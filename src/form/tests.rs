@@ -552,6 +552,147 @@ fn password_parts_restore_masking_and_report_submission_and_reset(cx: &mut TestA
 }
 
 #[gpui::test]
+fn password_keyboard_toggle_keeps_focus_and_disabled_submit_masks_it(cx: &mut TestAppContext) {
+    use crate::{
+        kernel::{ChangeSource, InputEvent},
+        password_input::*,
+    };
+
+    type Visibility = (
+        bool,
+        PasswordInputVisibleChangeReason,
+        ChangeSource,
+        Option<gpui::KeyboardButton>,
+    );
+
+    #[derive(Default)]
+    struct CredentialForm {
+        password: PasswordInputController,
+        form: FormController,
+        disabled: bool,
+        visibility: Rc<RefCell<Vec<Visibility>>>,
+        submitted_empty: Rc<RefCell<Vec<bool>>>,
+    }
+
+    impl Render for CredentialForm {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let visibility = self.visibility.clone();
+            let submitted_empty = self.submitted_empty.clone();
+            Form::new()
+                .controller(&self.form)
+                .on_submit(move |data, _, _| submitted_empty.borrow_mut().push(data.is_empty()))
+                .child(
+                    PasswordInput::new()
+                        .controller(&self.password)
+                        .name("passcode")
+                        .default_value("placeholder-secret")
+                        .disabled(self.disabled)
+                        .on_visible_change(move |visible, details, _, _| {
+                            let key = match &details.event {
+                                Some(InputEvent::Click(gpui::ClickEvent::Keyboard(event))) => {
+                                    Some(event.button)
+                                }
+                                None => None,
+                                event => panic!("unexpected visibility event: {event:?}"),
+                            };
+                            visibility.borrow_mut().push((
+                                *visible,
+                                details.reason,
+                                details.source,
+                                key,
+                            ));
+                        })
+                        .child(
+                            PasswordInputControl::new()
+                                .aria_label("Passcode")
+                                .w(px(120.))
+                                .h(px(30.)),
+                        )
+                        .child(
+                            PasswordInputToggle::new()
+                                .aria_label("Reveal passcode")
+                                .child("Reveal"),
+                        ),
+                )
+        }
+    }
+
+    let mut view = crate::testing::mount(cx, |_, _| CredentialForm::default());
+    let (password, form, visibility, submitted_empty) = view.read(|fixture, _, _| {
+        (
+            fixture.password.clone(),
+            fixture.form.clone(),
+            fixture.visibility.clone(),
+            fixture.submitted_empty.clone(),
+        )
+    });
+    assert!(!password.is_visible());
+    view.context().update(|window, cx| {
+        window.activate_window();
+        password.focus(window, cx);
+    });
+    view.settle();
+    let editor = view
+        .context()
+        .update(|window, cx| window.focused(cx).unwrap());
+    view.keys("tab");
+    assert!(!view.read(|_, window, _| editor.is_focused(window)));
+    view.keys("shift-tab");
+    assert!(view.read(|_, window, _| editor.is_focused(window)));
+    view.keys("tab");
+    assert_eq!(password.get_value().as_ref(), "placeholder-secret");
+    let toggle = view
+        .context()
+        .update(|window, cx| window.focused(cx).unwrap());
+    let tree = view.accessibility_tree().unwrap();
+    let focus = tree["gpui_focus"].as_str().unwrap();
+    assert_eq!(tree["nodes"][focus]["aria"]["label"], "Reveal passcode");
+
+    view.keys("enter");
+    assert!(password.is_visible());
+    assert!(view.read(|_, window, _| toggle.is_focused(window)));
+    assert_eq!(
+        visibility.borrow().as_slice(),
+        [(
+            true,
+            PasswordInputVisibleChangeReason::TogglePress,
+            ChangeSource::Keyboard,
+            Some(gpui::KeyboardButton::Enter),
+        )]
+    );
+    assert!(submitted_empty.borrow().is_empty());
+
+    let root = view.root().clone();
+    root.update(view.context(), |fixture, cx| {
+        fixture.disabled = true;
+        cx.notify();
+    });
+    view.settle();
+    assert!(
+        password.is_visible(),
+        "the retained field is still revealed before submit"
+    );
+    view.context().update(|window, cx| form.submit(window, cx));
+    view.settle();
+    assert_eq!(submitted_empty.borrow().as_slice(), [true]);
+    assert!(!password.is_visible());
+    assert_eq!(
+        visibility.borrow()[1..],
+        [(
+            false,
+            PasswordInputVisibleChangeReason::FormSubmit,
+            ChangeSource::Programmatic,
+            None,
+        )]
+    );
+    let tree = view.accessibility_tree().unwrap();
+    assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+        let aria = &node["aria"];
+        aria["label"] == "Passcode" && aria["role"] == "PasswordInput" && aria["value"].is_null()
+    }));
+}
+
+#[gpui::test]
 fn password_controlled_visibility_and_canceled_proposals_do_not_leak(cx: &mut TestAppContext) {
     use crate::password_input::*;
     let handle = create_password_input_controller();

@@ -61,7 +61,7 @@ pub(crate) fn normalize(text: &str) -> String {
 /// An editable single-line text field.
 pub type TextInput = TextField<false>;
 
-/// A single-line field with a password visibility toggle.
+/// The masked editor used by [`crate::password_input::PasswordInputControl`].
 pub type PasswordEditor = TextField<true>;
 
 /// Emitted when the field's value changes, including during composition.
@@ -98,12 +98,8 @@ impl FormSubmission {
     }
 }
 
-use crate::password_input::PasswordInputVisibleChangeReason as PasswordVisibilityReason;
-
 pub(crate) type TextChangeHandler =
     Box<dyn Fn(&str, &mut ChangeDetails<TextChangeReason, InputEvent>)>;
-type VisibilityHandler =
-    Box<dyn Fn(bool, &mut ChangeDetails<PasswordVisibilityReason, InputEvent>)>;
 
 pub(crate) fn allows_text_change(
     handler: Option<&TextChangeHandler>,
@@ -155,8 +151,6 @@ struct Composition {
     range: Range<usize>,
 }
 
-type Validator = Box<dyn Fn(&str) -> Result<(), SharedString>>;
-
 /// The shared editor behind [`TextInput`] and [`PasswordEditor`].
 pub struct TextField<const PASSWORD: bool> {
     focus: FocusHandle,
@@ -177,8 +171,6 @@ pub struct TextField<const PASSWORD: bool> {
     _blur: gpui::Subscription,
     dragging: bool,
     revealed: bool,
-    visibility_controlled: bool,
-    visibility_change: Option<VisibilityHandler>,
     controlled: bool,
     value_change: Option<TextChangeHandler>,
     bare: bool,
@@ -186,8 +178,6 @@ pub struct TextField<const PASSWORD: bool> {
     form_disabled: bool,
     read_only: bool,
     required: bool,
-    validator: Option<Validator>,
-    validation_message: Option<SharedString>,
     described: Option<SharedString>,
 }
 
@@ -223,14 +213,12 @@ impl<const PASSWORD: bool> std::fmt::Debug for TextField<PASSWORD> {
             .field("_blur", &self._blur)
             .field("dragging", &self.dragging)
             .field("revealed", &self.revealed)
-            .field("visibility_controlled", &self.visibility_controlled)
             .field("controlled", &self.controlled)
             .field("bare", &self.bare)
             .field("disabled", &self.disabled)
             .field("form_disabled", &self.form_disabled)
             .field("read_only", &self.read_only)
             .field("required", &self.required)
-            .field("validation_message", &self.validation_message)
             .field("described", &self.described)
             .finish_non_exhaustive()
     }
@@ -268,8 +256,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             _blur: blur,
             dragging: false,
             revealed: false,
-            visibility_controlled: false,
-            visibility_change: None,
             controlled: false,
             value_change: None,
             bare: false,
@@ -277,8 +263,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             form_disabled: false,
             read_only: false,
             required: false,
-            validator: None,
-            validation_message: None,
             described: None,
         }
     }
@@ -312,7 +296,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         }
         self.edit.text = self.default_value.clone();
         self.edit.collapse(self.edit.text.len());
-        self.validate();
         self
     }
 
@@ -390,7 +373,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             if self.committed_value() != value {
                 self.install_value(value);
                 self.geometry = None;
-                self.validate();
                 cx.notify();
             }
         }
@@ -492,7 +474,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.disabled = disabled;
         self.dragging = false;
         self.finish_composition(cx);
-        self.validate();
         cx.notify();
     }
 
@@ -506,46 +487,16 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         cx.notify();
     }
 
-    /// Requires a nonempty value for validation.
-    pub fn set_required(&mut self, required: bool, cx: &mut Context<Self>) {
-        self.required = required;
-        self.validate();
-        cx.notify();
-    }
-
-    /// Installs a validation callback that runs on each value change.
-    pub fn set_validator(
-        &mut self,
-        validator: impl Fn(&str) -> Result<(), SharedString> + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.validator = Some(Box::new(validator));
-        self.validate();
-        cx.notify();
-    }
-
-    /// Returns the current validation error, if any.
-    #[must_use]
-    pub fn validation_message(&self) -> Option<&str> {
-        self.validation_message.as_deref()
-    }
-
-    fn validate(&mut self) {
-        self.validation_message = if self.disabled() {
-            None
-        } else if self.required && self.value().is_empty() {
-            Some("A value is required".into())
-        } else {
-            self.validator
-                .as_ref()
-                .and_then(|validate| validate(self.value()).err())
-        };
+    pub(crate) fn set_required(&mut self, required: bool, cx: &mut Context<Self>) {
+        if self.required != required {
+            self.required = required;
+            cx.notify();
+        }
     }
 
     fn changed(&mut self, user: bool, cx: &mut Context<Self>) {
         self.note_editor_edit(user);
         self.geometry = None;
-        self.validate();
         cx.emit(TextChanged(self.edit.text.clone()));
         cx.notify();
     }
@@ -601,7 +552,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             } else {
                 self.edit = composition.before;
                 self.geometry = None;
-                self.validate();
             }
             cx.notify();
         }
@@ -959,41 +909,8 @@ impl PasswordEditor {
     }
 
     /// Shows or hides the password without changing its value or selection.
-    pub fn set_revealed(&mut self, revealed: bool, cx: &mut Context<Self>) {
-        self.request_visibility(revealed, PasswordVisibilityReason::Imperative, None, cx);
-    }
-
-    /// Sets the initial visibility.
-    #[must_use]
-    pub fn with_default_visible(mut self, visible: bool) -> Self {
-        self.revealed = visible;
-        self
-    }
-
-    /// Supplies owner-controlled visibility, or returns ownership to the field.
-    pub fn set_controlled_visibility(&mut self, visible: Option<bool>, cx: &mut Context<Self>) {
-        self.visibility_controlled = visible.is_some();
-        if let Some(visible) = visible {
-            self.apply_visibility(visible, cx);
-        }
-    }
-
-    /// Installs a synchronous handler for requested visibility changes.
-    pub fn on_visibility_change(
-        &mut self,
-        handler: impl Fn(bool, &mut ChangeDetails<PasswordVisibilityReason, InputEvent>) + 'static,
-    ) {
-        self.visibility_change = Some(Box::new(handler));
-    }
-
-    /// Requests toggling the password and reports whether the request was accepted.
-    pub fn toggle_visibility(&mut self, cx: &mut Context<Self>) -> bool {
-        self.request_visibility(
-            !self.revealed,
-            PasswordVisibilityReason::Imperative,
-            None,
-            cx,
-        )
+    pub(crate) fn set_revealed(&mut self, revealed: bool, cx: &mut Context<Self>) {
+        self.apply_visibility(revealed, cx);
     }
 }
 
@@ -1004,39 +921,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             self.geometry = None;
             cx.notify();
         }
-    }
-
-    fn request_visibility(
-        &mut self,
-        visible: bool,
-        reason: PasswordVisibilityReason,
-        event: Option<InputEvent>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.revealed == visible {
-            return true;
-        }
-        let change = match reason {
-            PasswordVisibilityReason::TogglePress => ChangeReason::TogglePress,
-            PasswordVisibilityReason::FormSubmit => ChangeReason::FormSubmit,
-            PasswordVisibilityReason::Reset => ChangeReason::Reset,
-            PasswordVisibilityReason::Imperative => ChangeReason::Imperative,
-            PasswordVisibilityReason::PageHide => ChangeReason::PageHide,
-        };
-        let details = EventDetails {
-            reason,
-            source: change.source(event.as_ref().map(InputEvent::source), Cause::current()),
-            event,
-        };
-        if let Some(handler) = &self.visibility_change
-            && dispatch(&visible, details, |value, details| handler(*value, details))
-        {
-            return false;
-        }
-        if !self.visibility_controlled {
-            self.apply_visibility(visible, cx);
-        }
-        true
     }
 }
 
@@ -1505,8 +1389,6 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
             });
         if self.bare && self.described.is_some() {
             editor = editor.aria_description(self.described.clone().unwrap_or_default());
-        } else if let Some(error) = &self.validation_message {
-            editor = editor.aria_description(error.clone());
         } else if self.disabled() {
             editor = editor.aria_description("Unavailable");
         } else if self.read_only {
@@ -1517,52 +1399,11 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
             return editor.w_full().into_any_element();
         }
 
-        let toggle = if self.revealed {
-            "Hide password"
-        } else {
-            "Show password"
-        };
         div()
             .flex()
-            .flex_col()
             .w_full()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(editor)
-                    .when(PASSWORD, |row| {
-                        row.child(
-                            div()
-                                .id("password-toggle")
-                                .role(Role::Button)
-                                .aria_label(toggle)
-                                .child(if self.revealed { "Hide" } else { "Show" })
-                                .when(!self.disabled(), |button| {
-                                    button.focusable().tab_stop(true).cursor_pointer().on_click(
-                                        cx.listener(
-                                            |field, event: &gpui::ClickEvent, window, cx| {
-                                                if field.disabled() {
-                                                    return;
-                                                }
-                                                field.request_visibility(
-                                                    !field.revealed,
-                                                    PasswordVisibilityReason::TogglePress,
-                                                    Some(InputEvent::Click(event.clone())),
-                                                    cx,
-                                                );
-                                                if matches!(event, gpui::ClickEvent::Mouse(_)) {
-                                                    field.focus.focus(window, cx);
-                                                }
-                                                cx.notify();
-                                            },
-                                        ),
-                                    )
-                                }),
-                        )
-                    }),
-            )
-            .children(self.validation_message.clone())
+            .items_center()
+            .child(editor)
             .into_any_element()
     }
 }
@@ -1652,7 +1493,6 @@ impl<const PASSWORD: bool> crate::forms::FormControl for TextField<PASSWORD> {
         self.form_disabled = disabled;
         self.dragging = false;
         self.finish_composition(cx);
-        self.validate();
         cx.notify();
         if disabled {
             blur_disabled_control(&self.focus, Self::disabled, cx);
@@ -1678,19 +1518,14 @@ impl<const PASSWORD: bool> crate::forms::FormControl for TextField<PASSWORD> {
         if !self.editable() {
             return vec![];
         }
-        self.validation_message
-            .iter()
-            .map(|message| {
-                crate::forms::Violation::new(
-                    if self.required && self.value().is_empty() {
-                        "valueMissing"
-                    } else {
-                        "customError"
-                    },
-                    message.clone(),
-                )
-            })
-            .collect()
+        if self.required && self.value().is_empty() {
+            vec![crate::forms::Violation::new(
+                "valueMissing",
+                "A value is required",
+            )]
+        } else {
+            vec![]
+        }
     }
     fn on_disabled_submit(&mut self, cx: &mut Context<Self>) {
         self.on_submit(cx);
@@ -1698,12 +1533,12 @@ impl<const PASSWORD: bool> crate::forms::FormControl for TextField<PASSWORD> {
 
     fn on_submit(&mut self, cx: &mut Context<Self>) {
         if PASSWORD && self.revealed {
-            self.request_visibility(false, PasswordVisibilityReason::FormSubmit, None, cx);
+            self.apply_visibility(false, cx);
         }
     }
     fn reset(&mut self, cx: &mut Context<Self>) {
         if PASSWORD {
-            self.request_visibility(false, PasswordVisibilityReason::Reset, None, cx);
+            self.apply_visibility(false, cx);
         }
         let default = self.default_value.clone();
         if !self.request_value(&default, TextChangeReason::Reset, cx) || self.controlled {
@@ -1713,7 +1548,6 @@ impl<const PASSWORD: bool> crate::forms::FormControl for TextField<PASSWORD> {
         if let Some(composition) = self.composition.take() {
             self.edit = composition.before;
             self.geometry = None;
-            self.validate();
         }
         self.undo.clear();
         self.redo.clear();
@@ -1890,137 +1724,6 @@ mod tests {
                 ("Grace".into(), TextChangeReason::Imperative),
                 ("Ada!".into(), TextChangeReason::InputChange),
             ],
-        );
-    }
-
-    #[gpui::test]
-    fn disabled_password_hides_on_submission(cx: &mut TestAppContext) {
-        let (view, cx) =
-            cx.add_window_view(|window, cx| PasswordEditor::new("Password", window, cx));
-        cx.update(|window, cx| {
-            let field =
-                cx.new(|cx| crate::forms::Field::new("password", "Password", view.clone(), cx));
-            let mut form = crate::forms::Form::new();
-            form.register(field.clone());
-            view.update(cx, |p, cx| assert!(p.toggle_visibility(cx)));
-            field.update(cx, |f, cx| f.set_disabled(true, cx));
-            assert!(form.submit(window, cx).unwrap().is_empty());
-            assert!(!view.read(cx).is_revealed());
-        });
-    }
-
-    #[gpui::test]
-    fn password_controller_reports_visibility_reasons_and_clears_its_value(
-        cx: &mut TestAppContext,
-    ) {
-        use std::{cell::RefCell, rc::Rc};
-
-        let visibility = Rc::new(RefCell::new(Vec::new()));
-        let changes = Rc::new(RefCell::new(Vec::new()));
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut field =
-                PasswordEditor::new("Password", window, cx).with_default_value("hunter2");
-            let visibility = visibility.clone();
-            field.on_visibility_change(move |visible, details| {
-                visibility.borrow_mut().push((visible, details.reason));
-            });
-            let changes = changes.clone();
-            field.on_value_change(move |value, details| {
-                changes
-                    .borrow_mut()
-                    .push((value.to_owned(), details.reason));
-            });
-            field
-        });
-        view.update(cx, |field, cx| {
-            assert_eq!(field.value(), "hunter2");
-            assert!(field.toggle_visibility(cx));
-            assert!(field.is_revealed());
-            assert!(field.request_visibility(
-                false,
-                PasswordVisibilityReason::TogglePress,
-                None,
-                cx
-            ));
-            assert!(!field.is_revealed());
-            field.set_value("", cx);
-            assert_eq!(field.value(), "");
-        });
-        assert_eq!(
-            *visibility.borrow(),
-            [
-                (true, PasswordVisibilityReason::Imperative),
-                (false, PasswordVisibilityReason::TogglePress)
-            ]
-        );
-        assert_eq!(
-            *changes.borrow(),
-            [(String::new(), TextChangeReason::Imperative)]
-        );
-    }
-
-    #[gpui::test]
-    fn password_toggle_passes_the_activating_click(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut field = PasswordEditor::new("Password", window, cx);
-            field.on_visibility_change(|_, details| {
-                assert_eq!(details.reason, PasswordVisibilityReason::TogglePress);
-                assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
-                assert!(matches!(
-                    details.event,
-                    Some(InputEvent::Click(gpui::ClickEvent::Keyboard(_)))
-                ));
-            });
-            field.focus.focus(window, cx);
-            field
-        });
-        cx.update(|window, cx| window.focus_next(cx));
-        cx.simulate_keystrokes("enter");
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
-        assert!(view.read_with(cx, |field, _| field.is_revealed()));
-    }
-
-    #[gpui::test]
-    fn fieldcontrol_password_visibility_requests(cx: &mut TestAppContext) {
-        use std::{cell::RefCell, rc::Rc};
-
-        let requests = Rc::new(RefCell::new(Vec::new()));
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            PasswordEditor::new("Password", window, cx).with_default_visible(true)
-        });
-        view.update(cx, |field, cx| {
-            assert!(field.is_revealed());
-            let requests = requests.clone();
-            field.on_visibility_change(move |value, details| {
-                requests.borrow_mut().push((value, details.reason));
-                if details.reason == PasswordVisibilityReason::TogglePress {
-                    details.cancel();
-                }
-            });
-            assert!(field.toggle_visibility(cx));
-            assert!(!field.is_revealed());
-            assert!(!field.request_visibility(
-                true,
-                PasswordVisibilityReason::TogglePress,
-                None,
-                cx
-            ));
-            assert!(!field.is_revealed());
-            field.set_controlled_visibility(Some(false), cx);
-            assert!(field.toggle_visibility(cx));
-            assert!(!field.is_revealed());
-            field.set_controlled_visibility(Some(true), cx);
-            assert!(field.is_revealed());
-        });
-        assert_eq!(
-            *requests.borrow(),
-            [
-                (false, PasswordVisibilityReason::Imperative),
-                (true, PasswordVisibilityReason::TogglePress),
-                (true, PasswordVisibilityReason::Imperative),
-            ]
         );
     }
 
@@ -2384,23 +2087,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn password_masks_and_selects_graphemes_and_reports_validation(cx: &mut TestAppContext) {
+    fn password_masks_and_selects_graphemes_across_reveal(cx: &mut TestAppContext) {
         let (view, cx) =
             cx.add_window_view(|window, cx| PasswordEditor::new("Password", window, cx));
         cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
         view.update(cx, |input, cx| {
             input.set_value("a👩‍👩‍👧‍👦z", cx);
-            input.set_validator(
-                |value| {
-                    if value.len() < 32 {
-                        Err("Password is too short".into())
-                    } else {
-                        Ok(())
-                    }
-                },
-                cx,
-            );
-            assert_eq!(input.validation_message(), Some("Password is too short"));
         });
         cx.run_until_parked();
         let (start, end) = view.read_with(cx, |input, _| {

@@ -348,7 +348,7 @@ impl PasswordInputApi {
             return;
         }
         if let Some(editor) = self.editor.borrow().as_ref() {
-            editor.update(cx, |e, c| e.set_controlled_visibility(Some(false), c));
+            editor.update(cx, |e, c| e.set_revealed(false, c));
         }
         self.set_visible(
             false,
@@ -521,10 +521,19 @@ impl RootPart for PasswordInputApi {
                     e.set_controlled_value(None, c);
                 }
                 e.form = Some(crate::text::FormSubmission(api.form.borrow().clone()));
-                e.set_controlled_visibility(Some(api.is_visible()), c);
+                e.set_revealed(api.is_visible(), c);
+                e.set_required(o.required, c);
                 e.set_disabled(api.disabled(), c);
                 e.set_read_only(o.read_only, c);
-                e.set_described(api.field.borrow().description.clone(), c);
+                e.set_described(
+                    crate::input::described(
+                        api.disabled(),
+                        o.read_only,
+                        o.required,
+                        &api.field.borrow(),
+                    ),
+                    c,
+                );
             });
         }
     }
@@ -845,6 +854,61 @@ impl PasswordInputController {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, div, prelude::*};
+
+    #[gpui::test]
+    fn masked_password_describes_live_field_errors_without_exposing_its_value(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::field::{Field, FieldDescription, FieldError, FieldLabel};
+
+        struct Host(bool);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Field::new()
+                    .invalid(self.0)
+                    .child(FieldLabel::new().child("Password"))
+                    .child(
+                        PasswordInput::new()
+                            .default_value("secret")
+                            .read_only(!self.0)
+                            .required(self.0)
+                            .child(PasswordInputControl::new()),
+                    )
+                    .child(FieldDescription::new().child("Use a passphrase"))
+                    .child(
+                        FieldError::new()
+                            .r#match(self.0)
+                            .child("Password is too short"),
+                    )
+            }
+        }
+        let mut page = crate::testing::mount(cx, |_, _| Host(true));
+        let root = page.root().clone();
+        for invalid in [true, false, true] {
+            root.update(page.context(), |host, cx| {
+                host.0 = invalid;
+                cx.notify();
+            });
+            page.settle();
+            let tree = page.accessibility_tree().unwrap();
+            let control = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == "PasswordInput")
+                .unwrap();
+            assert_eq!(control["aria"]["label"], "Password");
+            assert!(!control.to_string().contains("secret"));
+            assert_eq!(
+                control["aria"]["description"],
+                if invalid {
+                    "Required. Invalid. Use a passphrase. Password is too short"
+                } else {
+                    "Read only. Use a passphrase"
+                }
+            );
+        }
+    }
 
     #[gpui::test]
     fn password_caps_lock_clears_when_the_focused_control_is_removed(cx: &mut TestAppContext) {

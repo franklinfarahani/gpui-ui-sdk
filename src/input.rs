@@ -441,7 +441,12 @@ impl InputApi {
             .clone()
             .or_else(|| options.field.label.clone())
             .unwrap_or_default();
-        let described = described(this, &options);
+        let described = described(
+            disabled,
+            options.props.read_only,
+            options.props.required,
+            &options.field,
+        );
         input.update(cx, |input, cx| {
             // GPUI can draw between key-down and key-up, before the editor
             // observer delivers the edit to the value channel.
@@ -456,6 +461,7 @@ impl InputApi {
             input.set_placeholder(options.placeholder.clone().unwrap_or_default(), cx);
             input.set_disabled(disabled, cx);
             input.set_read_only(!editable && !disabled, cx);
+            input.set_required(options.props.required, cx);
             input.set_label(label, cx);
             input.set_described(described, cx);
         });
@@ -478,13 +484,18 @@ impl InputApi {
 
 // GPUI has no `aria-required`, `-invalid` or `-describedby`, so the
 // description says them, then the field's own.
-fn described(api: &InputApi, options: &InputOptions) -> Option<SharedString> {
+pub(crate) fn described(
+    disabled: bool,
+    read_only: bool,
+    required: bool,
+    field: &FieldProps,
+) -> Option<SharedString> {
     let flags = [
-        api.is_disabled().then_some("Unavailable"),
-        (options.props.read_only && !api.is_disabled()).then_some("Read only"),
-        options.props.required.then_some("Required"),
-        options.field.invalid.then_some("Invalid"),
-        options.field.description.as_deref(),
+        disabled.then_some("Unavailable"),
+        (read_only && !disabled).then_some("Read only"),
+        required.then_some("Required"),
+        field.invalid.then_some("Invalid"),
+        field.description.as_deref(),
     ];
     let said: Vec<&str> = flags.into_iter().flatten().collect();
     Some(said.join(". ").into())

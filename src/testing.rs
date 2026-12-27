@@ -297,8 +297,6 @@ impl<V: Render + 'static> Mounted<V> {
 
     fn dispatch_key(&mut self, stroke: Keystroke, navigate: bool) {
         self.cx.update(|window, app| {
-            let previous = window.focused(app);
-            let handled = window.dispatch_keystroke(stroke.clone(), app);
             if navigate
                 && stroke.key == "tab"
                 && !(Modifiers {
@@ -306,14 +304,28 @@ impl<V: Render + 'static> Mounted<V> {
                     ..stroke.modifiers
                 })
                 .modified()
-                && !handled
-                && previous == window.focused(app)
             {
-                if stroke.modifiers.shift {
-                    window.focus_prev(app);
-                } else {
-                    window.focus_next(app);
+                // dispatch_keystroke simulates IME input for Tab, which would
+                // insert a tab instead of navigating out of an active editor.
+                let previous = window.focused(app);
+                let result = window.dispatch_event(
+                    PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: stroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    app,
+                );
+                if result.propagate && !result.default_prevented && previous == window.focused(app)
+                {
+                    if stroke.modifiers.shift {
+                        window.focus_prev(app);
+                    } else {
+                        window.focus_next(app);
+                    }
                 }
+            } else {
+                window.dispatch_keystroke(stroke.clone(), app);
             }
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), app);
         });

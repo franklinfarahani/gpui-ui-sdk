@@ -8,6 +8,196 @@ use gpui::{
 };
 use std::cell::Cell;
 
+#[derive(Default)]
+struct VisibilityFixture {
+    controller: PasswordInputController,
+    default_visible: bool,
+    visible: Option<bool>,
+    veto_visibility: bool,
+    visibility_requests: Rc<RefCell<Vec<(bool, VisibleReason)>>>,
+    value_requests: Rc<RefCell<Vec<(SharedString, InputValueChangeReason)>>>,
+    filled: Rc<Cell<bool>>,
+    shown: Rc<Cell<bool>>,
+}
+
+impl Render for VisibilityFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let visibility_requests = self.visibility_requests.clone();
+        let value_requests = self.value_requests.clone();
+        let filled = self.filled.clone();
+        let shown = self.shown.clone();
+        let veto = self.veto_visibility;
+        PasswordInput::new()
+            .with_options(PasswordInputOptions {
+                controller: Some(self.controller.clone()),
+                default_visible: self.default_visible,
+                visible: self.visible,
+                default_value: Some("example-password".into()),
+                ..Default::default()
+            })
+            .on_visible_change(move |visible, details, _, _| {
+                visibility_requests
+                    .borrow_mut()
+                    .push((*visible, details.reason));
+                if veto {
+                    details.cancel();
+                }
+            })
+            .on_value_change(move |value, details, _, _| {
+                value_requests
+                    .borrow_mut()
+                    .push((value.clone(), details.reason));
+            })
+            .with_state(move |part, state| {
+                filled.set(state.filled);
+                shown.set(state.visible);
+                part
+            })
+            .child(PasswordInputControl::new().w(px(120.)).h(px(28.)))
+            .child(
+                PasswordInputToggle::new()
+                    .aria_label("Show password")
+                    .size(px(24.)),
+            )
+    }
+}
+
+fn assert_visibility(page: &mut crate::testing::Mounted<VisibilityFixture>, visible: bool) {
+    assert_eq!(page.read(|fixture, _, _| fixture.shown.get()), visible);
+    let tree = page
+        .accessibility_tree()
+        .expect("the password has an accessibility tree");
+    let toggle = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["aria"]["label"] == "Show password")
+        .expect("the native password visibility toggle is mounted");
+    assert_eq!(toggle["aria"]["role"], "Button");
+    assert_eq!(
+        toggle["aria"]["toggled"],
+        if visible { "True" } else { "False" }
+    );
+    let role = if visible {
+        "TextInput"
+    } else {
+        "PasswordInput"
+    };
+    assert!(
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|node| node["aria"]["role"] == role)
+    );
+}
+
+#[gpui::test]
+fn password_default_visible_sets_the_initial_native_toggle_state(cx: &mut TestAppContext) {
+    let mut page = crate::testing::mount(cx, |_, _| VisibilityFixture {
+        default_visible: true,
+        ..Default::default()
+    });
+    let (controller, requests) =
+        page.read(|view, _, _| (view.controller.clone(), view.visibility_requests.clone()));
+    assert!(controller.is_visible());
+    assert_visibility(&mut page, true);
+    assert!(requests.borrow().is_empty());
+}
+
+#[gpui::test]
+fn password_controller_reports_visibility_reasons_and_accepts_clear(cx: &mut TestAppContext) {
+    let mut page = crate::testing::mount(cx, |_, _| VisibilityFixture::default());
+    let (controller, visibility, values, filled) = page.read(|view, _, _| {
+        (
+            view.controller.clone(),
+            view.visibility_requests.clone(),
+            view.value_requests.clone(),
+            view.filled.clone(),
+        )
+    });
+    assert!(!controller.is_visible());
+    assert_visibility(&mut page, false);
+    assert_eq!(controller.get_value().as_ref(), "example-password");
+    assert!(filled.get());
+    page.context().update(|window, cx| {
+        assert!(controller.toggle_visible(Default::default(), window, cx));
+        assert!(controller.is_visible());
+        assert!(controller.set_visible(
+            false,
+            ChangeOptions {
+                reason: Some(VisibleReason::TogglePress),
+                event: None,
+            },
+            window,
+            cx,
+        ));
+        assert!(!controller.is_visible());
+        assert!(controller.clear(Default::default(), window, cx));
+        assert!(controller.get_value().is_empty());
+    });
+    page.settle();
+    assert!(!filled.get());
+    assert_eq!(
+        visibility.borrow().as_slice(),
+        &[
+            (true, VisibleReason::Imperative),
+            (false, VisibleReason::TogglePress)
+        ]
+    );
+    assert_eq!(
+        values.borrow().as_slice(),
+        &[(SharedString::default(), InputValueChangeReason::Imperative)]
+    );
+}
+
+#[gpui::test]
+fn password_visibility_veto_keeps_the_native_toggle_unpressed(cx: &mut TestAppContext) {
+    let mut page = crate::testing::mount(cx, |_, _| VisibilityFixture {
+        veto_visibility: true,
+        ..Default::default()
+    });
+    let (controller, requests) =
+        page.read(|view, _, _| (view.controller.clone(), view.visibility_requests.clone()));
+    page.context().update(|window, cx| {
+        assert!(!controller.toggle_visible(Default::default(), window, cx));
+    });
+    assert!(!controller.is_visible());
+    assert_visibility(&mut page, false);
+    assert_eq!(
+        requests.borrow().as_slice(),
+        &[(true, VisibleReason::Imperative)]
+    );
+}
+
+#[gpui::test]
+fn password_controlled_visibility_waits_for_the_retained_owner(cx: &mut TestAppContext) {
+    let mut page = crate::testing::mount(cx, |_, _| VisibilityFixture {
+        visible: Some(false),
+        ..Default::default()
+    });
+    let (controller, requests) =
+        page.read(|view, _, _| (view.controller.clone(), view.visibility_requests.clone()));
+    page.context().update(|window, cx| {
+        assert!(controller.set_value("retained-edit", Default::default(), window, cx));
+        assert!(controller.toggle_visible(Default::default(), window, cx));
+    });
+    assert!(!controller.is_visible());
+    assert_visibility(&mut page, false);
+    page.root().clone().update(page.context(), |view, cx| {
+        view.visible = Some(true);
+        cx.notify();
+    });
+    page.settle();
+    assert!(controller.is_visible());
+    assert_visibility(&mut page, true);
+    assert_eq!(controller.get_value().as_ref(), "retained-edit");
+    assert_eq!(
+        requests.borrow().as_slice(),
+        &[(true, VisibleReason::Imperative)]
+    );
+}
+
 #[gpui::test]
 fn password_clear_preserves_the_initiating_key_and_respects_veto(cx: &mut TestAppContext) {
     let controller = create_password_input_controller();
