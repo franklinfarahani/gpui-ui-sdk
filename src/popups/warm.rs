@@ -11,8 +11,9 @@ type Reopen = Box<dyn Fn(ChangeReason, &mut Window, &mut App)>;
 
 #[derive(Default)]
 struct WarmGroup {
-    active: Option<WarmPopup>,
-    covered: Vec<WarmPopup>,
+    // Several pointer-opened panels can coexist when their triggers are nested.
+    active: Vec<Rc<WarmPopup>>,
+    covered: Vec<Rc<WarmPopup>>,
     closed_at: Option<Instant>,
     escaped: Vec<(usize, Bounds<Pixels>)>,
 }
@@ -22,6 +23,7 @@ struct WarmPopup {
     anchor: Option<Anchor>,
     focus: Option<gpui::FocusHandle>,
     is_open: Box<dyn Fn() -> bool>,
+    panel: Box<dyn Fn() -> Option<gpui::FocusHandle>>,
     is_mounted: Box<dyn Fn() -> bool>,
     close: Close,
     reopen: Reopen,
@@ -63,7 +65,7 @@ pub(super) fn delay(delay: Duration, window: &Window, cx: &App) -> Duration {
         .try_global::<Groups>()
         .and_then(|groups| groups.0.get(&(window.window_handle().window_id(), true)));
     if warm.is_some_and(|group| {
-        group.active.as_ref().is_some_and(|popup| (popup.is_open)())
+        group.active.iter().any(|popup| (popup.is_open)())
             || group.closed_at.is_some_and(|at| {
                 cx.background_executor().now().saturating_duration_since(at)
                     < Duration::from_millis(400)
@@ -119,26 +121,31 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
 ) {
     let popup = controller.0.borrow();
     let tooltip = popup.preset.group;
-    let hover_card = popup.preset.behavior == PopupBehavior::HoverCard;
+    if !tooltip
+        && (!matches!(
+            popup.preset.behavior,
+            PopupBehavior::HoverCard | PopupBehavior::Popover
+        ) || (open && reason != ChangeReason::TriggerHover))
+    {
+        return;
+    }
+    let trigger = popup.trigger_focus.clone();
     let anchor = popup.anchor.clone();
     let focus = (tooltip && popup.opening_reason == ChangeReason::TriggerFocus)
         .then(|| popup.trigger_focus.clone())
         .flatten();
     drop(popup);
-    if !tooltip && !hover_card {
-        return;
-    }
     let id = Rc::as_ptr(&controller.0) as usize;
     let key = (window.window_handle().window_id(), tooltip);
     let now = cx.background_executor().now();
     let group = cx.default_global::<Groups>().0.entry(key).or_default();
-    let current = group.active.as_ref().is_some_and(|active| active.id == id);
 
     if !open {
+        let current = group.active.last().is_some_and(|active| active.id == id);
+        group.active.retain(|active| active.id != id);
         if !current {
             return;
         }
-        group.active = None;
         group.closed_at = Some(now);
         if reason != ChangeReason::TriggerHover {
             if tooltip && reason == ChangeReason::EscapeKey {
@@ -173,26 +180,27 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         }
         return;
     }
-    if current
-        || (!replace && group.active.as_ref().is_some_and(|popup| (popup.is_open)()))
-        || (hover_card && !tooltip && reason != ChangeReason::TriggerHover)
-    {
+    group.active.retain(|entry| (entry.is_open)());
+    if group.active.iter().any(|entry| entry.id == id) || (!replace && !group.active.is_empty()) {
         return;
     }
-    let previous = group.active.take();
+    let previous = group.active.clone();
     let popup = Rc::downgrade(&controller.0);
+    let panel = popup.clone();
     let mounted = popup.clone();
     let target = popup.clone();
     let resume = popup.clone();
-    let active = WarmPopup {
+    let active = Rc::new(WarmPopup {
         id,
         anchor,
         focus,
         is_open: Box::new(move || {
-            popup
-                .upgrade()
-                .is_some_and(|popup| popup.borrow().state.open)
+            popup.upgrade().is_some_and(|popup| {
+                let popup = popup.borrow();
+                popup.state.open && (tooltip || popup.opening_reason == ChangeReason::TriggerHover)
+            })
         }),
+        panel: Box::new(move || panel.upgrade()?.borrow().content_focus.clone()),
         is_mounted: Box::new(move || {
             mounted
                 .upgrade()
@@ -225,16 +233,25 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 );
             }
         }),
-    };
-    let previous_is_outer = reason == ChangeReason::TriggerHover
-        && previous
-            .as_ref()
-            .is_some_and(|outer| (outer.is_open)() && active.inside(outer));
-    if !previous_is_outer && previous.is_some() {
-        group.covered.clear();
-    }
-    group.active = Some(active);
-    if let Some(previous) = previous {
+    });
+    group.active.push(active.clone());
+    // Callbacks can re-enter this group. Never hold the window registry while
+    // proposing a close, and leave refused and controlled owners registered.
+    for previous in previous {
+        if !(previous.is_open)() || !(active.is_open)() {
+            continue;
+        }
+        if !tooltip
+            && (previous.panel)().is_some_and(|panel| {
+                panel.contains_focused(window, cx)
+                    || trigger
+                        .as_ref()
+                        .is_some_and(|trigger| panel.contains(trigger, window))
+            })
+        {
+            continue;
+        }
+        let covered = reason == ChangeReason::TriggerHover && active.inside(&previous);
         let close = match reason {
             ChangeReason::TriggerFocus => ChangeReason::FocusOut,
             ChangeReason::TriggerHover => ChangeReason::TriggerHover,
@@ -242,9 +259,14 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             _ => ChangeReason::Imperative,
         };
         (previous.close)(close, window, cx);
-        if previous_is_outer {
-            let group = cx.default_global::<Groups>().0.entry(key).or_default();
+        if (previous.is_open)() || !(active.is_open)() {
+            continue;
+        }
+        let group = cx.default_global::<Groups>().0.entry(key).or_default();
+        if covered {
             group.covered.push(previous);
+        } else {
+            group.covered.clear();
         }
     }
 }

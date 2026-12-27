@@ -797,6 +797,22 @@ fn press_keeps_a_hover_opened_popover_open_then_the_next_press_closes(cx: &mut T
         controller.0.borrow().opening_reason,
         ChangeReason::TriggerPress
     );
+    let peer: PopupController = create_popup(POPOVER_PRESET, None, None);
+    cx.update(|w, cx| {
+        assert!(peer.set_open(
+            true,
+            PopupChangeOptions {
+                reason: Some(ChangeReason::TriggerHover),
+                event: None,
+            },
+            w,
+            cx
+        ));
+    });
+    assert!(
+        controller.is_open(),
+        "a press pins the popup against hover takeover"
+    );
     cx.simulate_click(trigger, gpui::Modifiers::default());
     assert!(!controller.is_open());
 }
@@ -1250,6 +1266,8 @@ fn controlled_touch_open_focuses_the_panel_instead_of_the_first_field(cx: &mut T
 
 mod dismissal_layers;
 mod focus_loss;
+#[cfg(debug_assertions)]
+mod hover_takeover;
 mod modal_touch;
 mod nested_keys;
 mod pinned_cases;

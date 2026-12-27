@@ -1286,3 +1286,106 @@ fn assistive_popup_click_opens_like_a_key_without_a_pointer_press(cx: &mut TestA
         ]
     );
 }
+
+#[gpui::test]
+fn hover_takeover_keeps_a_focused_panel_and_other_windows_open(cx: &mut TestAppContext) {
+    fn hover(popup: &PopupController, cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| {
+            assert!(popup.set_open(
+                true,
+                PopupChangeOptions {
+                    reason: Some(ChangeReason::TriggerHover),
+                    event: None,
+                },
+                window,
+                cx
+            ));
+        });
+        crate::testing::settle(cx);
+    }
+
+    let peer = create_popup(HOVER_CARD_PRESET, None, None);
+    let (_, other) = cx.add_window_view(|_, _| Empty);
+    hover(&peer, other);
+    let first = create_popup(POPOVER_PRESET, None, None);
+    let (view, window) = cx.add_window_view(|_, cx| Page::new(first.clone(), cx));
+    window.update(|w, _| w.activate_window());
+    hover(&first, window);
+    assert!(first.is_open() && peer.is_open());
+
+    window.update(|w, cx| {
+        first.configure(
+            PopupOptions {
+                open_on_hover: true,
+                close_delay: Some(std::time::Duration::from_millis(35)),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        view.read(cx).inside.clone().focus(w, cx);
+    });
+    redraw(window);
+    let trigger = first.0.borrow().anchor.as_ref().unwrap().rect().unwrap();
+    window.simulate_mouse_move(trigger.center(), None, Default::default());
+    window.simulate_mouse_move(point(px(420.), px(360.)), None, Default::default());
+    window
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(60));
+    redraw(window);
+    assert!(first.is_open(), "pointer leave must respect content focus");
+    let next = create_popup(HOVER_CARD_PRESET, None, None);
+    hover(&next, window);
+    assert!(first.is_open() && next.is_open() && peer.is_open());
+    assert!(window.update(|w, cx| view.read(cx).inside.is_focused(w)));
+    let last = create_popup(POPOVER_PRESET, None, None);
+    hover(&last, window);
+    assert!(first.is_open() && last.is_open() && peer.is_open());
+    assert!(!next.is_open());
+}
+
+#[gpui::test]
+fn hover_takeover_retries_a_refused_close_on_the_next_entry(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let first = create_popup(POPOVER_PRESET, None, None);
+    let close_count = Rc::new(Cell::new(0));
+    let attempts = close_count.clone();
+    cx.update(|w, cx| {
+        first.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    if !open {
+                        assert_eq!(details.reason, ChangeReason::TriggerHover);
+                        if attempts.get() == 0 {
+                            details.cancel();
+                        }
+                        attempts.set(attempts.get() + 1);
+                    }
+                })),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        let open = |popup: &PopupController, w: &mut Window, cx: &mut gpui::App| {
+            assert!(popup.set_open(
+                true,
+                PopupChangeOptions {
+                    reason: Some(ChangeReason::TriggerHover),
+                    event: None,
+                },
+                w,
+                cx
+            ));
+        };
+        open(&first, w, cx);
+        let second = create_popup(HOVER_CARD_PRESET, None, None);
+        open(&second, w, cx);
+        assert!(first.is_open() && second.is_open());
+        assert_eq!(close_count.get(), 1);
+        let last = create_popup(POPOVER_PRESET, None, None);
+        open(&last, w, cx);
+        assert!(!first.is_open() && !second.is_open() && last.is_open());
+        assert_eq!(close_count.get(), 2);
+    });
+}

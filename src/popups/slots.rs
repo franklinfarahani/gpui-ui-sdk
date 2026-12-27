@@ -920,7 +920,11 @@ fn schedule_hover_close<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         }
         let retain = {
             let popup = controller.0.borrow();
-            (popup.preset.press && popup.opening_reason != ChangeReason::TriggerHover)
+            popup
+                .content_focus
+                .as_ref()
+                .is_some_and(|panel| panel.contains_focused(window, cx))
+                || (popup.preset.press && popup.opening_reason != ChangeReason::TriggerHover)
                 || (popup.opening_reason == ChangeReason::TriggerFocus
                     && popup
                         .trigger_focus
