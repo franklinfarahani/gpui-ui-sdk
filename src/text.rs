@@ -181,7 +181,6 @@ pub struct TextField<const PASSWORD: bool> {
     visibility_change: Option<VisibilityHandler>,
     controlled: bool,
     value_change: Option<TextChangeHandler>,
-    clear_button: bool,
     bare: bool,
     disabled: bool,
     form_disabled: bool,
@@ -226,7 +225,6 @@ impl<const PASSWORD: bool> std::fmt::Debug for TextField<PASSWORD> {
             .field("revealed", &self.revealed)
             .field("visibility_controlled", &self.visibility_controlled)
             .field("controlled", &self.controlled)
-            .field("clear_button", &self.clear_button)
             .field("bare", &self.bare)
             .field("disabled", &self.disabled)
             .field("form_disabled", &self.form_disabled)
@@ -274,7 +272,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             visibility_change: None,
             controlled: false,
             value_change: None,
-            clear_button: false,
             bare: false,
             disabled: false,
             form_disabled: false,
@@ -397,46 +394,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                 cx.notify();
             }
         }
-    }
-
-    /// Enables a clear button while the field holds editable text.
-    #[must_use]
-    pub fn with_clear_button(mut self) -> Self {
-        self.clear_button = true;
-        self
-    }
-
-    /// Indicates whether the clear button is currently shown.
-    #[must_use]
-    pub fn shows_clear_button(&self) -> bool {
-        self.clear_button && self.editable() && !self.committed_value().is_empty()
-    }
-
-    /// Requests an empty value programmatically.
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.set_value("", cx);
-    }
-
-    fn press_clear(&mut self, event: InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if allows_text_change(
-            self.value_change.as_ref(),
-            "",
-            TextChangeReason::ClearPress,
-            Some(event),
-        ) && !self.controlled
-        {
-            let before = self
-                .composition
-                .take()
-                .map(|state| state.before)
-                .or_else(|| self.inline_original.take())
-                .unwrap_or_else(|| self.edit.clone());
-            self.edit = Edit::default();
-            self.push_undo(before);
-            self.changed(true, cx);
-            window.notify_text_input_changed(&self.focus);
-        }
-        self.focus.focus(window, cx);
     }
 
     pub(crate) fn committed_value(&self) -> &str {
@@ -793,16 +750,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.recall.reset();
     }
 
-    /// A filter can reject a recalled value and leave its arrow key unhandled.
-    pub fn filter_history(&mut self, filter: impl Fn(&str, &gpui::Keystroke) -> bool + 'static) {
-        self.recall.set_filter(filter);
-    }
-
-    /// Leaves arrow keys to an open suggestion menu while suspended.
-    pub fn suspend_history(&mut self, suspended: bool) {
-        self.recall.suspend(suspended);
-    }
-
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled() || !self.focus.is_focused(window) || window.default_prevented() {
             return;
@@ -832,9 +779,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         let selection = self.edit.selection();
 
         match (stroke.key.as_str(), command && !modifiers.alt) {
-            ("escape", false) if self.shows_clear_button() && !self.is_composing() => {
-                self.press_clear(InputEvent::Key(event.clone()), window, cx);
-            }
             ("up" | "down", _) if !PASSWORD && self.editable() => {
                 let Some(direction) = FieldRecall::direction(stroke) else {
                     return;
@@ -1587,29 +1531,6 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                     .flex()
                     .items_center()
                     .child(editor)
-                    .when(self.shows_clear_button(), |row| {
-                        row.child(
-                            div()
-                                .id("input-clear")
-                                .role(Role::Button)
-                                .aria_label("Clear")
-                                .focusable()
-                                .tab_stop(true)
-                                .cursor_pointer()
-                                .child("Clear")
-                                .on_click(cx.listener(
-                                    |field, event: &gpui::ClickEvent, window, cx| {
-                                        if field.shows_clear_button() {
-                                            field.press_clear(
-                                                InputEvent::Click(event.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    },
-                                )),
-                        )
-                    })
                     .when(PASSWORD, |row| {
                         row.child(
                             div()
@@ -1875,7 +1796,7 @@ mod tests {
         use crate::agent::{Access, Agent, Step};
 
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut input = TextInput::new("Website", window, cx).with_clear_button();
+            let mut input = TextInput::new("Website", window, cx);
             input.set_placeholder("Name or email", cx);
             input.focus.focus(window, cx);
             input
@@ -1946,7 +1867,7 @@ mod tests {
         view.update(cx, |field, cx| {
             field.set_value("Grace", cx);
             assert_eq!(field.value(), "Grace");
-            field.clear(cx);
+            field.set_value("", cx);
             assert_eq!(field.value(), "Grace");
             field.set_controlled_value(Some("Ada"), cx);
             field.set_value("Grace", cx);
@@ -1969,52 +1890,6 @@ mod tests {
                 ("Grace".into(), TextChangeReason::Imperative),
                 ("Ada!".into(), TextChangeReason::InputChange),
             ],
-        );
-    }
-
-    #[gpui::test]
-    fn fieldcontrol_clear_visibility_and_escape(cx: &mut TestAppContext) {
-        use std::{cell::RefCell, rc::Rc};
-
-        let requests = Rc::new(RefCell::new(Vec::new()));
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut field = TextInput::new("Search", window, cx).with_clear_button();
-            let requests = requests.clone();
-            field.on_value_change(move |value, details| {
-                if details.reason == TextChangeReason::ClearPress {
-                    assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
-                    assert!(matches!(
-                        details.event,
-                        Some(crate::kernel::InputEvent::Key(_))
-                    ));
-                }
-                requests
-                    .borrow_mut()
-                    .push((value.to_owned(), details.reason));
-            });
-            field.focus.focus(window, cx);
-            field
-        });
-        view.update(cx, |field, cx| {
-            assert!(!field.shows_clear_button());
-            field.set_value("Ada", cx);
-            assert!(field.shows_clear_button());
-            field.set_disabled(true, cx);
-            assert!(!field.shows_clear_button());
-            field.set_disabled(false, cx);
-            field.set_read_only(true, cx);
-            assert!(!field.shows_clear_button());
-            field.set_read_only(false, cx);
-        });
-        cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
-        cx.simulate_keystrokes("escape");
-        view.read_with(cx, |field, _| {
-            assert_eq!(field.value(), "");
-            assert!(!field.shows_clear_button());
-        });
-        assert_eq!(
-            requests.borrow().last(),
-            Some(&(String::new(), TextChangeReason::ClearPress))
         );
     }
 
@@ -2068,7 +1943,7 @@ mod tests {
                 cx
             ));
             assert!(!field.is_revealed());
-            field.clear(cx);
+            field.set_value("", cx);
             assert_eq!(field.value(), "");
         });
         assert_eq!(
@@ -2350,7 +2225,7 @@ mod tests {
         cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
         view.update_in(cx, |input, window, cx| {
             input.replace_and_mark_text_in_range(None, "未", None, window, cx);
-            input.clear(cx);
+            input.set_value("", cx);
             assert!(!input.is_composing());
             assert_eq!(input.value(), "");
             input.set_value("a😀z", cx);

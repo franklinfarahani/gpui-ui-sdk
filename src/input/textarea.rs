@@ -446,14 +446,12 @@ impl Textarea {
 #[derive(Default, Clone, Debug)]
 pub struct TextareaController(Controller<TextareaApi>);
 impl TextareaController {
-    pub(super) fn agent_state(&self) -> Option<(SharedString, bool, bool, bool)> {
+    pub(super) fn agent_state(&self) -> Option<(SharedString, InputState, Option<SharedString>)> {
         let api = self.0.instance()?;
-        let state = api.state_for_part();
         Some((
             api.get_value(),
-            state.disabled,
-            state.read_only,
-            state.required,
+            api.state_for_part(),
+            Some(api.options().placeholder.clone()),
         ))
     }
 

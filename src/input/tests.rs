@@ -224,6 +224,166 @@ fn mounted_input_write_results_and_slot_states_follow_live_fieldset(cx: &mut Tes
 }
 
 #[gpui::test]
+fn input_controller_clear_and_veto_preserve_the_published_value(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct Writer {
+        input: InputController,
+        requests: Rc<RefCell<Vec<SharedString>>>,
+        owner: Option<&'static str>,
+        veto_clear: bool,
+    }
+    impl Render for Writer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let requests = self.requests.clone();
+            let veto_clear = self.veto_clear;
+            Input::new()
+                .controller(&self.input)
+                .map(|input| match self.owner {
+                    Some(value) => input.value(value),
+                    None => input.default_value("Ada"),
+                })
+                .on_value_change(move |value, details, _, _| {
+                    assert_eq!(details.reason, InputValueChangeReason::Imperative);
+                    requests.borrow_mut().push(value.clone());
+                    if value == "nope" || (value.is_empty() && veto_clear) {
+                        details.cancel();
+                    }
+                })
+        }
+    }
+    let mut page = crate::testing::mount(cx, |_, _| Writer::default());
+    let controller = page.read(|view, _, _| view.input.clone());
+    page.context().update(|window, cx| {
+        assert_eq!(controller.get_value().as_ref(), "Ada");
+        assert!(controller.set_value("Grace", Default::default(), window, cx));
+        assert!(!controller.set_value("nope", Default::default(), window, cx));
+        assert_eq!(controller.get_value().as_ref(), "Grace");
+        assert!(controller.clear(Default::default(), window, cx));
+        assert!(controller.get_value().is_empty());
+    });
+    page.settle();
+    page.read(|view, _, _| {
+        assert!(!controller.0.instance().unwrap().input_state().filled);
+        assert_eq!(&*view.requests.borrow(), &["Grace", "nope", ""]);
+    });
+
+    let root = page.root().clone();
+    root.update(page.context(), |view, cx| {
+        view.veto_clear = true;
+        view.requests.borrow_mut().clear();
+        cx.notify();
+    });
+    page.settle();
+    page.context().update(|window, cx| {
+        assert!(controller.set_value("Ada", Default::default(), window, cx));
+        assert!(!controller.clear(Default::default(), window, cx));
+        assert_eq!(controller.get_value().as_ref(), "Ada");
+    });
+
+    let mut controlled = crate::testing::mount(cx, |_, _| Writer {
+        owner: Some("Ada"),
+        ..Default::default()
+    });
+    let controller = controlled.read(|view, _, _| view.input.clone());
+    controlled.context().update(|window, cx| {
+        assert!(controller.set_value("Grace", Default::default(), window, cx));
+        assert_eq!(controller.get_value().as_ref(), "Ada");
+    });
+    let root = controlled.root().clone();
+    root.update(controlled.context(), |view, cx| {
+        view.owner = Some("");
+        cx.notify();
+    });
+    controlled.settle();
+    controlled.read(|view, _, _| {
+        assert_eq!(&*view.requests.borrow(), &["Grace"]);
+        assert!(controller.get_value().is_empty());
+        assert!(!controller.0.instance().unwrap().input_state().filled);
+    });
+}
+
+#[gpui::test]
+fn input_group_clear_tracks_live_editability_and_reports_escape(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct Group {
+        input: InputController,
+        disabled: bool,
+        read_only: bool,
+        requests: Rc<RefCell<Vec<InputValueChangeReason>>>,
+    }
+    impl Render for Group {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let requests = self.requests.clone();
+            InputGroup::new()
+                .child(Input::new()
+                    .controller(&self.input)
+                    .aria_label("Search")
+                    .disabled(self.disabled)
+                    .read_only(self.read_only)
+                    .on_value_change(move |value, details, _, _| {
+                        if details.reason == InputValueChangeReason::ClearPress {
+                            assert!(value.is_empty());
+                            assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                            assert!(matches!(&details.event, Some(InputEvent::Key(event)) if event.keystroke.key == "escape"));
+                        }
+                        requests.borrow_mut().push(details.reason);
+                    }))
+                .child(InputGroupClear::new().aria_label("Clear search").child("Clear"))
+        }
+    }
+    let mut page = crate::testing::mount(cx, |_, _| Group::default());
+    let controller = page.read(|view, _, _| view.input.clone());
+    assert!(page.part("input-group").is_some());
+    assert!(page.part("input-clear").is_none());
+    page.context().update(|window, cx| {
+        assert!(controller.set_value("Ada", Default::default(), window, cx));
+    });
+    page.settle();
+    assert!(page.part("input-clear").is_some());
+    let tree = page.accessibility_tree().unwrap();
+    let clear = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["aria"]["label"] == "Clear search")
+        .unwrap();
+    assert_eq!(clear["aria"]["role"], "Button", "{clear}");
+    let root = page.root().clone();
+    for (disabled, read_only) in [(true, false), (false, true), (false, false)] {
+        root.update(page.context(), |group, cx| {
+            group.disabled = disabled;
+            group.read_only = read_only;
+            cx.notify();
+        });
+        page.settle();
+        assert_eq!(page.part("input-clear").is_some(), !disabled && !read_only);
+        assert_eq!(controller.get_value().as_ref(), "Ada");
+    }
+    page.context()
+        .update(|window, cx| controller.focus(window, cx));
+    page.keys("escape");
+    assert!(controller.get_value().is_empty());
+    assert!(page.part("input-clear").is_none());
+    page.read(|group, window, cx| {
+        assert!(
+            controller
+                .editor()
+                .unwrap()
+                .read(cx)
+                .focus()
+                .is_focused(window)
+        );
+        assert_eq!(
+            *group.requests.borrow(),
+            [
+                InputValueChangeReason::Imperative,
+                InputValueChangeReason::ClearPress
+            ]
+        );
+    });
+}
+
+#[gpui::test]
 fn group_clear_takes_a_tab_stop_and_returns_focus_to_the_input(cx: &mut TestAppContext) {
     struct Host(InputController);
     impl Render for Host {

@@ -1,6 +1,6 @@
 //! Native agent access to mounted single-line and multiline controls.
 
-use super::{InputController, TextareaController};
+use super::{InputController, InputState, TextareaController};
 use crate::agent::{Control, State};
 use gpui::{AnyWindowHandle, App, Context, SharedString, Task, Window};
 use serde_json::Value;
@@ -48,16 +48,14 @@ impl TextAgentBinding {
         }
     }
 
-    fn state(&self) -> Option<(SharedString, bool, bool, bool)> {
+    fn state(&self) -> Option<(SharedString, InputState, Option<SharedString>)> {
         match &self.editor {
             Editor::Input(controller) => {
                 let api = controller.0.instance()?;
-                let options = api.options();
                 Some((
                     api.get_value(),
-                    api.is_disabled(),
-                    options.props.read_only,
-                    options.props.required,
+                    api.input_state(),
+                    api.options().placeholder.clone(),
                 ))
             }
             Editor::Textarea(controller) => controller.agent_state(),
@@ -71,8 +69,8 @@ impl TextAgentBinding {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), String> {
-        let (current, disabled, read_only, _) = self.state().ok_or("The input is unmounted")?;
-        if disabled || read_only {
+        let (current, field, _) = self.state().ok_or("The input is unmounted")?;
+        if field.disabled || field.read_only {
             return Err("The input is unavailable".into());
         }
         let value = match (action, args) {
@@ -109,10 +107,21 @@ impl Control for TextAgentBinding {
     }
 
     fn inspect(&self) -> State {
-        let Some((value, disabled, read_only, required)) = self.state() else {
+        let Some((value, field, placeholder)) = self.state() else {
             return State::default();
         };
         let mut state = State::writable(value.to_string());
+        let InputState {
+            filled,
+            disabled,
+            read_only,
+            required,
+        } = field;
+        if !filled && let Some(text) = placeholder.filter(|text| !text.is_empty()) {
+            state
+                .properties
+                .insert("placeholder".into(), text.to_string().into());
+        }
         state
             .properties
             .insert("disabled".into(), (disabled || read_only).into());

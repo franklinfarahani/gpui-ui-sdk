@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2451
+  "extra": 2446
  },
  "present": [
   "accordion",
@@ -9687,8 +9687,6 @@
   "text::TextChangeReason::Reset [variant]",
   "text::TextChanged [struct]",
   "text::TextField [struct]",
-  "text::TextField::clear<PASSWORD> [method]",
-  "text::TextField::filter_history<PASSWORD> [method]",
   "text::TextField::is_composing<PASSWORD> [method]",
   "text::TextField::is_revealed<true> [method]",
   "text::TextField::new<PASSWORD> [method]",
@@ -9704,12 +9702,9 @@
   "text::TextField::set_revealed<true> [method]",
   "text::TextField::set_validator<PASSWORD> [method]",
   "text::TextField::set_value<PASSWORD> [method]",
-  "text::TextField::shows_clear_button<PASSWORD> [method]",
-  "text::TextField::suspend_history<PASSWORD> [method]",
   "text::TextField::toggle_visibility<true> [method]",
   "text::TextField::validation_message<PASSWORD> [method]",
   "text::TextField::value<PASSWORD> [method]",
-  "text::TextField::with_clear_button<PASSWORD> [method]",
   "text::TextField::with_default_value<PASSWORD> [method]",
   "text::TextField::with_default_visible<true> [method]",
   "text::TextFieldAdapterTarget::text_adapter [method]",

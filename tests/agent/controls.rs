@@ -333,6 +333,74 @@ fn agent_reports_the_max_only_number_limit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn grouped_input_agent_tracks_placeholder_and_clears_one_field_by_label(cx: &mut TestAppContext) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
+    use gpui_ui_sdk::input::{
+        Input, InputController, InputGroup, InputGroupClear, TextAgentBinding,
+    };
+    struct Website(InputController, &'static str);
+    impl Render for Website {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            InputGroup::new()
+                .child(
+                    Input::new()
+                        .controller(&self.0)
+                        .aria_label("Website")
+                        .placeholder(self.1),
+                )
+                .child(
+                    InputGroupClear::new()
+                        .aria_label("Clear website")
+                        .child("Clear"),
+                )
+        }
+    }
+    let input = InputController::new();
+    let (view, cx) = cx.add_window_view(|_, _| Website(input.clone(), "Name or email"));
+    cx.run_until_parked();
+    let binding = cx
+        .update(|window, cx| cx.new(|_| TextAgentBinding::input("Website", input.clone(), window)));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+    let snapshot = |cx: &mut gpui::VisualTestContext| {
+        agent.update(cx, |agent, cx| {
+            let fields = agent.call("snapshot", &json!({}), cx);
+            assert_eq!(fields.as_array().unwrap().len(), 1);
+            let field = &fields[0];
+            assert_eq!(field["component"], "input");
+            assert_eq!(field["label"], "Website");
+            assert_eq!(field["actions"], json!(["setValue", "clear"]));
+            field.clone()
+        })
+    };
+    assert_eq!(snapshot(cx)["placeholder"], "Name or email");
+    let act = |name, args, cx: &mut gpui::VisualTestContext| {
+        agent.update(cx, |agent, cx| {
+            let result = agent.call("act", &action("Website", name, args), cx);
+            assert_eq!(result["ok"], true, "{result}");
+        });
+        cx.run_until_parked();
+    };
+    act("setValue", json!(["example.com"]), cx);
+    let filled = snapshot(cx);
+    assert_eq!(filled["value"], "example.com");
+    assert!(filled.get("placeholder").is_none());
+    assert!(cx.debug_bounds("input-clear").is_some());
+    view.update(cx, |view, cx| {
+        view.1 = "URL";
+        cx.notify();
+    });
+    cx.run_until_parked();
+    act("clear", json!([]), cx);
+    assert!(input.get_value().is_empty());
+    assert!(cx.debug_bounds("input-clear").is_none());
+    assert_eq!(snapshot(cx)["placeholder"], "URL");
+}
+
+#[gpui::test]
 fn native_text_agent_reports_fieldset_disabling_and_read_only_required(cx: &mut TestAppContext) {
     use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::{
@@ -359,6 +427,7 @@ fn native_text_agent_reports_fieldset_disabling_and_read_only_required(cx: &mut 
                     Textarea::new()
                         .controller(&self.textarea)
                         .default_value("Kept")
+                        .placeholder("Body text")
                         .read_only(!self.disabled_set)
                         .required(!self.disabled_set),
                 )
@@ -395,6 +464,7 @@ fn native_text_agent_reports_fieldset_disabling_and_read_only_required(cx: &mut 
             assert_eq!(state.as_array().unwrap().len(), 2);
             for entry in state.as_array().unwrap() {
                 assert_eq!(entry["disabled"], true, "{state}");
+                assert!(entry.get("placeholder").is_none(), "{state}");
                 assert_eq!(entry["readOnly"], !disabled, "{state}");
                 assert_eq!(entry["required"], !disabled, "{state}");
                 assert_eq!(entry["actions"], json!([]), "{state}");
@@ -410,6 +480,19 @@ fn native_text_agent_reports_fieldset_disabling_and_read_only_required(cx: &mut 
         assert_eq!(input.get_value().as_ref(), "Kept");
         assert_eq!(textarea.get_value().as_ref(), "Kept");
     }
+    cx.update(|window, cx| assert!(textarea.clear(Default::default(), window, cx)));
+    cx.run_until_parked();
+    agent.update(cx, |agent, cx| {
+        let state = agent.call("snapshot", &json!({}), cx);
+        let body = state
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["label"] == "Body")
+            .unwrap();
+        assert_eq!(body["value"], "");
+        assert_eq!(body["placeholder"], "Body text");
+    });
 }
 
 #[gpui::test]
