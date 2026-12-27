@@ -3549,7 +3549,14 @@ impl Render for Combobox {
                             } else {
                                 editor
                             };
-                            popup.child(ComboboxHeader::bind(header))
+                            if content_state.presentation == Presentation::Sheet {
+                                popup.child(
+                                    ComboboxHeader::bind(header)
+                                        .debug_selector(|| "combobox-header".into()),
+                                )
+                            } else {
+                                popup.child(header)
+                            }
                         })
                         .when_some(select_all.clone(), |popup, (state, render)| {
                             popup.child(render_select_all(

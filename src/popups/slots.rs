@@ -1052,6 +1052,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         presentation: popup.state.presentation,
         payload: popup.state.payload.clone(),
     };
+    let presentation = state.presentation;
     if !state.open {
         let duration = popup.options.exit_duration;
         let exiting = popup
@@ -1090,16 +1091,30 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 .with_animation(id, Animation::new(duration), |panel, progress| {
                     panel.opacity(1. - progress)
                 });
-            return Some(
-                deferred(
-                    anchored()
-                        .position(bounds.origin)
-                        .child(ExitingPanel(panel.into_any_element())),
-                )
-                .into_any_element(),
-            );
+            let panel = ExitingPanel(panel.into_any_element());
+            let exit = if presentation == Presentation::Sheet {
+                // Anchored would flip a partially expanded sheet back into
+                // the window. Keep its last position within the viewport.
+                let fixed = div()
+                    .absolute()
+                    .top(bounds.origin.y)
+                    .left(bounds.origin.x)
+                    .child(panel);
+                popup_viewport(presentation, fixed)
+            } else {
+                anchored()
+                    .position(bounds.origin)
+                    .child(panel)
+                    .into_any_element()
+            };
+            return Some(deferred(exit).into_any_element());
         }
-        return Some(panel.hidden().into_any_element());
+        let hidden = panel.hidden();
+        return Some(if presentation == Presentation::Sheet {
+            deferred(popup_viewport(presentation, hidden)).into_any_element()
+        } else {
+            hidden.into_any_element()
+        });
     }
     let preset = popup.preset;
     let trigger = popup.anchor.clone();
@@ -1272,15 +1287,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 );
             },
         );
-        if is_sheet {
-            gpui::anchored()
-                .anchor(gpui::Anchor::BottomLeft)
-                .position(gpui::point(gpui::px(0.), window.viewport_size().height))
-                .child(layer)
-                .into_any_element()
-        } else {
-            layer
-        }
+        popup_viewport(presentation, layer)
     };
     if inline && !is_sheet {
         return Some(build(None, window, cx));
@@ -1481,10 +1488,25 @@ pub fn popup_description<P, R>(
     element.into_any_element()
 }
 
-/// Renders the app's popup viewport.
+/// Places standalone sheet content at the bottom of the window. Popup content
+/// already supplies this viewport. Other presentations pass through unchanged.
 #[doc(alias = "popupViewport")]
-pub fn popup_viewport(element: impl IntoElement) -> AnyElement {
-    element.into_any_element()
+pub fn popup_viewport(presentation: Presentation, element: impl IntoElement) -> AnyElement {
+    if presentation != Presentation::Sheet {
+        return element.into_any_element();
+    }
+    WindowSurface(
+        div()
+            .size_full()
+            .debug_selector(|| "popup-viewport".into())
+            .flex()
+            .flex_col()
+            .items_start()
+            .justify_end()
+            .child(element)
+            .into_any_element(),
+    )
+    .into_any_element()
 }
 
 fn bind_tab<P: Clone + PartialEq + 'static, R: Clone + 'static>(

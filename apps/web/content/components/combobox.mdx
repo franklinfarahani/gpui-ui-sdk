@@ -222,7 +222,7 @@ Set `allow_custom_value` to accept unmatched text with Enter. Custom values cont
 
 ## Input in the Popup
 
-Set `input_placement` to `ComboboxInputPlacement::Popup` in the parts. The root moves its existing native editor into the popup header and restores focus to the collapsed anchor when the popup closes.
+Set `input_placement` to `ComboboxInputPlacement::Popup` in the parts. The root moves its existing native editor above the popup results and restores focus to the collapsed anchor when the popup closes.
 
 <Demo
   name="combobox/popup"
@@ -329,7 +329,7 @@ Use the content callback to set padding, width, and a maximum height. The native
 
 ### Viewport [#styling-viewport]
 
-Wrap clipped content with `ComboboxViewport::bind`. Native layout sizes take the place of CSS custom properties.
+The root wraps a sheet in a full-window viewport and places the editor in its header while open. Set a maximum height and scrolling on the results list.
 
 ## Data Attributes
 

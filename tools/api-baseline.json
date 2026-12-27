@@ -7726,7 +7726,7 @@
   "autocomplete::AutocompleteTrigger::bind [method]",
   "autocomplete::AutocompleteValueChangeDetails::composing [field]",
   "autocomplete::AutocompleteValueChangeDetails::item [field]",
-  "autocomplete::AutocompleteViewport::with_header [method]",
+  "autocomplete::AutocompleteViewport::bind [method]",
   "button::AgentButton::error [method]",
   "button::AgentButton::is_pending [method]",
   "button::AgentButton::new [method]",

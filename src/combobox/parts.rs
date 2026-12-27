@@ -338,14 +338,14 @@ structure!(
     Splitter
 );
 
-/// The clipping viewport containing a popup's list.
+/// The optional sheet viewport.
 #[derive(Debug)]
 pub struct ComboboxViewport;
+
 impl ComboboxViewport {
-    /// Renders the app's viewport.
-    #[must_use]
-    pub fn bind(element: Div) -> gpui::AnyElement {
-        crate::popups::popup_viewport(element)
+    /// Wraps standalone sheet content. The content slot already supplies this viewport.
+    pub fn bind(presentation: Presentation, element: impl gpui::IntoElement) -> gpui::AnyElement {
+        crate::popups::popup_viewport(presentation, element)
     }
 }
 

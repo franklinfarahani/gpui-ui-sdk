@@ -1504,6 +1504,7 @@ fn combobox_popup_editor_keeps_selection_but_sheet_editor_clears_it(cx: &mut Tes
                 .values()
                 .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == name)
         };
+        assert!(cx.debug_bounds("combobox-header").is_none());
         assert!(named(cx, "Button", "Country"));
         assert!(!named(cx, "ComboBox", "Search countries"));
         cx.simulate_keystrokes("enter");
@@ -1513,6 +1514,14 @@ fn combobox_popup_editor_keeps_selection_but_sheet_editor_clears_it(cx: &mut Tes
             assert_eq!(combo.popup.state().presentation, presentation.into());
             assert_eq!(crate::agent::Control::name(combo), ("combobox", "Country"));
         });
+        #[cfg(debug_assertions)]
+        for part in ["popup-viewport", "combobox-header"] {
+            assert_eq!(
+                cx.debug_bounds(part).is_some(),
+                presentation == ComboboxPresentation::Sheet,
+                "{part}"
+            );
+        }
         assert!(named(cx, "ComboBox", "Search countries"));
         assert_eq!(
             named(cx, "Dialog", "Country"),
@@ -1528,7 +1537,8 @@ fn combobox_popup_editor_keeps_selection_but_sheet_editor_clears_it(cx: &mut Tes
             window.blur(cx);
             window.draw(cx).clear(cx);
         });
-        cx.run_until_parked();
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("combobox-header").is_none());
         root.read_with(cx, |combo, _| {
             assert!(!combo.is_open());
             assert_eq!(

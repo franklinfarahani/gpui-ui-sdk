@@ -7,8 +7,8 @@ use gpui_ui_sdk::{
         DatePickerGrid, DatePickerHeading, DatePickerHint, DatePickerInput, DatePickerInputProps,
         DatePickerMode, DatePickerMonthChangeReason, DatePickerNext, DatePickerOpenChangeReason,
         DatePickerOptions, DatePickerPreset, DatePickerPresetProps, DatePickerPrevious,
-        DatePickerTrigger, DatePickerValue, DatePickerValueChangeReason, DatePickerViewport,
-        DatePickerWeek, DatePickerWeekday, DatePickerWeekdays, create_date_picker_controller,
+        DatePickerTrigger, DatePickerValue, DatePickerValueChangeReason, DatePickerWeek,
+        DatePickerWeekday, DatePickerWeekdays, create_date_picker_controller,
     },
     field::{Field, FieldDescription, FieldError, FieldLabel, ValidityKey},
     form::Form,
@@ -252,7 +252,7 @@ impl Render for Demo {
                     }
                 }
                 if state.presentation == Presentation::Sheet {
-                    panel().child(DatePickerViewport::bind(content))
+                    panel().child(content)
                 } else {
                     content
                 }

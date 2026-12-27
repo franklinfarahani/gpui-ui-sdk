@@ -371,14 +371,14 @@ impl DatePickerContent {
     }
 }
 
-/// The optional sheet viewport slot.
+/// The optional sheet viewport.
 #[derive(Debug)]
 pub struct DatePickerViewport;
 
 impl DatePickerViewport {
-    /// Marks the app's scroll port inside a sheet.
-    pub fn bind(element: impl IntoElement) -> AnyElement {
-        popup_viewport(element)
+    /// Wraps standalone sheet content. The content slot already supplies this viewport.
+    pub fn bind(presentation: Presentation, element: impl gpui::IntoElement) -> gpui::AnyElement {
+        popup_viewport(presentation, element)
     }
 }
 

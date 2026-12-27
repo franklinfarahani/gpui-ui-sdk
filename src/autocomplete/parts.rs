@@ -6,9 +6,7 @@ use crate::{
     lists::{ListEntry, ListItem},
     platform::{Align, Anchor, PositionProps, Side},
 };
-use gpui::{
-    Div, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
-};
+use gpui::{Div, InteractiveElement, IntoElement, Pixels, StatefulInteractiveElement};
 /// Reasons accepted for changes to text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutocompleteValueChangeReason {
@@ -610,20 +608,7 @@ impl AutocompleteStatus {
 }
 /// Header that stays above the scrolling list.
 pub struct AutocompleteHeader(pub Div);
-/// Scrollable content.
-pub struct AutocompleteViewport(pub Div);
-impl AutocompleteViewport {
-    /// Place a header outside the scrolling region.
-    #[must_use]
-    pub fn with_header(self, header: AutocompleteHeader) -> impl IntoElement {
-        use gpui::Styled;
-        gpui::div()
-            .flex()
-            .flex_col()
-            .child(header.0)
-            .child(self.0.id("autocomplete-viewport").overflow_y_scroll())
-    }
-}
+pub use crate::combobox::ComboboxViewport as AutocompleteViewport;
 /// Popup arrow.
 #[derive(Debug)]
 pub struct AutocompleteArrow;
@@ -652,12 +637,5 @@ impl AutocompleteArrow {
 impl std::fmt::Debug for AutocompleteHeader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AutocompleteHeader").finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for AutocompleteViewport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AutocompleteViewport")
-            .finish_non_exhaustive()
     }
 }

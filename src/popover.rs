@@ -628,13 +628,14 @@ impl PopoverDescription {
         popup_description(&root.api, text, element)
     }
 }
-/// The app's popover viewport.
+/// The optional sheet viewport.
 #[derive(Debug)]
 pub struct PopoverViewport;
+
 impl PopoverViewport {
-    /// Renders the app-provided viewport.
-    pub fn bind(element: impl gpui::IntoElement) -> AnyElement {
-        popup_viewport(element)
+    /// Wraps standalone sheet content. The content slot already supplies this viewport.
+    pub fn bind(presentation: Presentation, element: impl gpui::IntoElement) -> gpui::AnyElement {
+        popup_viewport(presentation, element)
     }
 }
 

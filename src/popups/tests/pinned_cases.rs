@@ -301,6 +301,30 @@ fn only_the_active_mounted_trigger_is_expanded_and_supplies_the_payload(cx: &mut
 }
 
 #[gpui::test]
+fn default_popover_acquires_a_viewport_after_reopening_as_a_sheet(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, Some(true));
+    let (cx, observed) = mount(cx, &popup);
+    assert_eq!(observed.panel.get().unwrap().1, Presentation::Popover);
+    assert!(cx.debug_bounds("popup-viewport").is_none());
+    cx.update(|window, cx| {
+        assert!(popup.close(Default::default(), None, window, cx));
+        popup.configure(
+            PopupOptions {
+                presentation: Some(Presentation::Sheet),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(popup.set_open(true, Default::default(), window, cx));
+    });
+    settle(cx);
+    assert_eq!(observed.panel.get().unwrap().1, Presentation::Sheet);
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("popup-viewport").is_some());
+}
+
+#[gpui::test]
 fn auto_presentation_resolves_again_when_a_mounted_popup_reopens(cx: &mut TestAppContext) {
     let popup = create_popup(POPOVER_PRESET, None, None);
     let (cx, observed) = mount(cx, &popup);
@@ -320,6 +344,7 @@ fn auto_presentation_resolves_again_when_a_mounted_popup_reopens(cx: &mut TestAp
     settle(cx);
     assert_eq!(observed.panel.get().unwrap().1, Presentation::Popover);
     assert_ne!(observed.bounds.get().bottom(), px(500.));
+    assert!(cx.debug_bounds("popup-viewport").is_none());
     cx.update(|window, cx| assert!(popup.set_open(false, Default::default(), window, cx)));
     for phase in [TouchPhase::Started, TouchPhase::Ended] {
         cx.simulate_event(TouchEvent {
@@ -336,6 +361,34 @@ fn auto_presentation_resolves_again_when_a_mounted_popup_reopens(cx: &mut TestAp
     settle(cx);
     assert_eq!(observed.panel.get().unwrap().1, Presentation::Sheet);
     assert_eq!(observed.bounds.get().bottom(), px(500.));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        cx.debug_bounds("popup-viewport"),
+        Some(Bounds::new(point(px(0.), px(0.)), size(px(560.), px(500.))))
+    );
+    cx.simulate_resize(size(px(520.), px(400.)));
+    settle(cx);
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        cx.debug_bounds("popup-viewport").unwrap().size,
+        size(px(520.), px(400.))
+    );
+    assert_eq!(observed.bounds.get().bottom(), px(400.));
+    cx.update(|window, cx| {
+        assert!(popup.close(Default::default(), None, window, cx));
+        popup.configure(
+            PopupOptions {
+                presentation: Some(Presentation::Popover),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(popup.set_open(true, Default::default(), window, cx));
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("popup-viewport").is_none());
+    assert_eq!(observed.panel.get().unwrap().1, Presentation::Popover);
 }
 
 #[gpui::test]
@@ -360,6 +413,16 @@ fn fixed_sheet_presents_from_its_initial_open_with_explicit_no_modality(cx: &mut
         Some((None, Presentation::Sheet, Modal::None))
     );
     assert_eq!(observed.bounds.get().bottom(), px(500.));
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        cx.debug_bounds("popup-viewport").unwrap().size,
+        size(px(560.), px(500.))
+    );
+    cx.simulate_click(point(px(350.), px(360.)), Default::default());
+    assert!(
+        !popup.is_open(),
+        "the viewport must not extend the panel's hit area"
+    );
 }
 
 #[gpui::test]
@@ -413,6 +476,48 @@ fn a_live_popup_waits_for_late_content_before_completing_its_open(cx: &mut TestA
     cx.update(|window, cx| assert!(popup.set_open(false, Default::default(), window, cx)));
     crate::testing::settle(cx);
     assert_eq!(*changes.borrow(), [true, false]);
+}
+
+#[gpui::test]
+fn sheet_exit_keeps_the_last_snap_position_inside_the_viewport(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (cx, observed) = mount(cx, &popup);
+    cx.simulate_resize(size(px(560.), px(500.)));
+    observed.keep_mounted.set(true);
+    observed.track_presses.set(true);
+    let duration = std::time::Duration::from_millis(200);
+    cx.update(|window, cx| {
+        popup.configure(
+            PopupOptions {
+                presentation: Some(Presentation::Sheet),
+                sheet_snap_points: vec![crate::motion::SnapPoint::Px(40.)],
+                exit_duration: duration,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(popup.set_open(true, Default::default(), window, cx));
+        window.simulate_next_frame(cx);
+        window.simulate_next_frame(cx);
+    });
+    settle(cx);
+    let visible = observed.painted.get().unwrap();
+    assert_eq!(visible.origin.y, px(460.));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!popup.is_open() && popup.state().mounted);
+    assert_eq!(observed.painted.get(), Some(visible));
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("popup-viewport").is_some());
+    cx.simulate_click(point(px(20.), px(480.)), Default::default());
+    settle(cx);
+    assert_eq!(observed.presses.take(), ["down", "click"]);
+    cx.executor().advance_clock(duration);
+    settle(cx);
+    assert!(!popup.state().mounted);
+    assert!(observed.panel.get().is_some());
+    assert!(observed.painted.get().is_none());
 }
 
 #[gpui::test]
