@@ -1,12 +1,18 @@
 use crate::shared::styles;
-use gpui::{App, Context, Entity, FocusHandle, Render, Window, div, prelude::*, px};
-use gpui_ui_sdk::focus::{SpatialRect, nearest_in_direction};
+use gpui::{
+    App, ClickEvent, Context, Entity, FocusHandle, KeyboardButton, Render, SharedString, Window,
+    div, prelude::*, px,
+};
+use gpui_ui_sdk::focus::{
+    RovingFocus, RovingFocusItem, RovingFocusKey, RovingFocusOptions, SpatialRect,
+    nearest_in_direction,
+};
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
     Focus,
     City,
-    Seats,
     Tiles,
 }
 
@@ -61,21 +67,6 @@ fn fixture(example: Example) -> Vec<(String, SpatialRect)> {
                 add(label, x * 4., y * 3., 65., 28.);
             }
         }
-        Example::Seats => {
-            for (row, count) in [4, 6, 8, 10, 12].into_iter().enumerate() {
-                for index in 0..count {
-                    let x = (index as f64 - (count - 1) as f64 / 2.) * 34.;
-                    let label = format!("{}{}", (b'A' + row as u8) as char, index + 1);
-                    add(
-                        &label,
-                        210. + x,
-                        36. + row as f64 * 41. + x * x / 620.,
-                        29.,
-                        24.,
-                    );
-                }
-            }
-        }
         Example::Tiles => {
             for (name, x, y, width) in [
                 ("Thermostat", 0., 0., 205.),
@@ -103,7 +94,6 @@ impl Render for Spatial {
             .aria_label(match self.example {
                 Example::Focus => "Notes",
                 Example::City => "City map",
-                Example::Seats => "Seat map",
                 Example::Tiles => "Home Dashboard",
             })
             .relative()
@@ -127,9 +117,7 @@ impl Render for Spatial {
                 let next = match key.key.as_str() {
                     "home" => Some(0),
                     "end" => Some(this.items.len() - 1),
-                    "enter" | "space"
-                        if matches!(this.example, Example::Seats | Example::Tiles) =>
-                    {
+                    "enter" | "space" if this.example == Example::Tiles => {
                         let item = &mut this.items[this.active];
                         item.selected = !item.selected;
                         Some(this.active)
@@ -193,7 +181,7 @@ impl Render for Spatial {
                         } else {
                             this.items[index].focus.focus(window, cx);
                         }
-                        if matches!(this.example, Example::Seats | Example::Tiles) {
+                        if this.example == Example::Tiles {
                             this.items[index].selected = !this.items[index].selected;
                         }
                         cx.notify();
@@ -220,4 +208,71 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             .collect(),
         surface: cx.focus_handle().tab_stop(true),
     })
+}
+
+pub(super) fn options<P: 'static>(slot: &'static str) -> RovingFocusOptions<P> {
+    let focused = Rc::new(RefCell::new(None));
+    let read = focused.clone();
+    RovingFocusOptions::new(
+        slot,
+        RovingFocusKey {
+            get: Rc::new(move || read.borrow().clone()),
+            set: Rc::new(move |key| {
+                focused.replace(key);
+            }),
+        },
+    )
+}
+
+pub(super) fn arrow_fallback(key: &gpui::Keystroke, from: &SharedString) -> Option<SharedString> {
+    (matches!(key.key.as_str(), "left" | "right" | "up" | "down")
+        && !key.modifiers.control
+        && !key.modifiers.platform
+        && !key.modifiers.alt)
+        .then(|| from.clone())
+}
+
+// GPUI synthesizes both keyboard clicks on release. Like the SDK's button,
+// activate on Enter down and keep the release click only for Space.
+pub(super) fn button<V: 'static, P: 'static>(
+    group: &RovingFocus<P>,
+    item: &RovingFocusItem<P>,
+    cx: &mut Context<V>,
+    reveal: impl Fn(&V, &str) + 'static,
+    press: impl Fn(&mut V, &mut Window, &mut Context<V>) + Clone + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let group = group.clone();
+    let tab = group.tab_index(item) == 0;
+    let handle = item.el.focus().clone();
+    let key = item.key.clone();
+    let enter = press.clone();
+    div()
+        .id(key.clone())
+        .debug_selector(move || key.to_string())
+        .role(gpui::Role::Button)
+        .track_focus(&handle.clone().tab_stop(tab))
+        .tab_stop(tab)
+        .on_key_down(
+            cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if let Some(moved) = group.keydown(event, &handle, false, window, cx) {
+                    reveal(this, &moved.key);
+                    cx.stop_propagation();
+                    cx.notify();
+                } else if event.keystroke.key == "enter"
+                    && !event.keystroke.modifiers.modified()
+                    && !window.default_prevented()
+                {
+                    if !event.is_held {
+                        enter(this, window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }),
+        )
+        .on_click(cx.listener(move |this, event, window, cx| {
+            if !matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
+                press(this, window, cx);
+            }
+        }))
 }

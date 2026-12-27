@@ -1,15 +1,16 @@
 // Adapted from UI SDK's spatial-shelves example (Apache-2.0).
+use super::spatial_examples;
 use crate::shared::styles;
 use gpui::{
-    App, ClickEvent, Context, KeyboardButton, Render, Role, ScrollHandle, SharedString,
-    Subscription, Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb,
+    App, Context, Render, Role, ScrollHandle, SharedString, Subscription, Window, div,
+    linear_color_stop, linear_gradient, prelude::*, px, rgb,
 };
 use gpui_ui_sdk::{
-    focus::{RovingFocus, RovingFocusKey, RovingFocusOptions, create_roving_focus, spatial_move},
+    focus::{RovingFocus, create_roving_focus, spatial_move},
     kernel::{Parts, commit},
     platform::{AnnounceOptions, announce, prepare_announcements},
 };
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{collections::HashSet, rc::Rc};
 
 struct Shelf {
     title: &'static str,
@@ -131,45 +132,53 @@ impl Render for Shelves {
             for item in items.iter().filter(|item| item.props.shelf == index) {
                 let (name, note, color) = shelf.films[item.props.column];
                 let saved = self.saved.contains(name);
-                let tab = self.group.tab_index(item) == 0;
-                let handle = item.el.focus().clone();
-                let keyboard = handle.clone();
                 row = row.child(
-                    div().id(name).debug_selector(move || name.to_owned())
-                        .track_focus(&handle.tab_stop(tab)).tab_stop(tab)
-                        .role(Role::Button).aria_label(name).aria_toggled(gpui::Toggled::from(saved))
-                        .relative().flex_none().flex().flex_col().justify_end()
-                        .w(px(shelf.width)).h(px(shelf.height)).p_2().rounded_md()
-                        .cursor_pointer().text_xs().line_height(px(14.)).text_color(colors.ink)
-                        .bg(linear_gradient(180.,
-                            linear_color_stop(colors.surface_1.blend(rgb(color).opacity(0.26)), 0.),
-                            linear_color_stop(colors.surface_1.blend(rgb(color).opacity(0.62)), 1.)))
-                        .border_1().border_color(colors.line)
-                        .hover(move |s| s.border_color(colors.ink))
-                        .focus_visible(move |s| s.border_2().border_color(colors.ink))
-                        .when(saved, |d| d.child(div().absolute().top_1().right_1().rounded_full()
-                            .bg(colors.ink).text_color(colors.paper).px_1().child("✓")))
-                        .child(name).child(div().text_size(px(11.)).child(note))
-                        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                            if let Some(moved) = this.group.keydown(event, &keyboard, false, window, cx) {
-                                this.reveal(&moved.key);
-                                cx.stop_propagation();
-                                cx.notify();
-                            } else if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified()
-                                && !window.default_prevented() {
-                                if !event.is_held {
-                                    this.toggle(name, window, cx);
-                                }
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, event, window, cx| {
-                            // Enter already activated on key down. Space activates on release.
-                            if !matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Enter) {
-                                this.toggle(name, window, cx);
-                            }
-                        })),
+                    spatial_examples::button(
+                        &self.group,
+                        item,
+                        cx,
+                        Self::reveal,
+                        move |this, window, cx| this.toggle(name, window, cx),
+                    )
+                    .aria_label(name)
+                    .aria_toggled(gpui::Toggled::from(saved))
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .w(px(shelf.width))
+                    .h(px(shelf.height))
+                    .p_2()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_xs()
+                    .line_height(px(14.))
+                    .text_color(colors.ink)
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(colors.surface_1.blend(rgb(color).opacity(0.26)), 0.),
+                        linear_color_stop(colors.surface_1.blend(rgb(color).opacity(0.62)), 1.),
+                    ))
+                    .border_1()
+                    .border_color(colors.line)
+                    .hover(move |s| s.border_color(colors.ink))
+                    .focus_visible(move |s| s.border_2().border_color(colors.ink))
+                    .when(saved, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_1()
+                                .right_1()
+                                .rounded_full()
+                                .bg(colors.ink)
+                                .text_color(colors.paper)
+                                .px_1()
+                                .child("✓"),
+                        )
+                    })
+                    .child(name)
+                    .child(div().text_size(px(11.)).child(note)),
                 );
             }
             home = home.child(
@@ -185,17 +194,7 @@ impl Render for Shelves {
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, |window, cx| {
-        let focused = Rc::new(RefCell::new(None));
-        let read = focused.clone();
-        let mut options = RovingFocusOptions::<Poster>::new(
-            "poster",
-            RovingFocusKey {
-                get: Rc::new(move || read.borrow().clone()),
-                set: Rc::new(move |key| {
-                    focused.replace(key);
-                }),
-            },
-        );
+        let mut options = spatial_examples::options::<Poster>("poster");
         // GPUI reports child bounds before the shelf's scroll translation.
         let nearest = spatial_move::<Poster>(Some(Rc::new(|handle| {
             let poster = handle.props::<Poster>()?;
@@ -212,11 +211,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 _ => Some(shelf),
             };
             ctx.items.retain(|item| Some(item.props.shelf) == target);
-            let stay = (matches!(key.key.as_str(), "left" | "right" | "up" | "down")
-                && !key.modifiers.control
-                && !key.modifiers.platform
-                && !key.modifiers.alt)
-                .then(|| ctx.from.key.clone());
+            let stay = spatial_examples::arrow_fallback(key, &ctx.from.key);
             nearest(event, ctx).or(stay)
         }));
         let group = create_roving_focus(options);

@@ -1966,6 +1966,78 @@ fn spatial_shelves_toggle_a_saved_poster_with_enter_and_click(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn spatial_seats_navigate_by_row_and_angle_including_taken_seats(cx: &mut TestAppContext) {
+    let view = mount("behaviors/spatial-seats", cx);
+    press("tab right", view);
+    assert_eq!(focused(view)["label"], "Row A, seat 2, taken");
+    assert!(focused(view)["toggled"].is_null());
+    press("enter", view);
+    assert_eq!(nodes("Status", view)[0]["label"], "C4, C5 · $36");
+
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Row A, seat 3");
+    assert_eq!(focused(view)["toggled"], "False");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Row B, seat 4, taken");
+    assert!(focused(view)["toggled"].is_null());
+    click("B4", view);
+    assert_eq!(nodes("Status", view)[0]["label"], "C4, C5 · $36");
+    press("up left", view);
+    assert_eq!(focused(view)["label"], "Row A, seat 2, taken");
+
+    // Screen centers alone would choose B2. The unrolled angle chooses B1.
+    press("home down", view);
+    assert_eq!(focused(view)["label"], "Row B, seat 1");
+    for width in [320., 600.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(410.)));
+        view.run_until_parked();
+        let edge = view.debug_bounds("E1").unwrap();
+        let left = view.debug_bounds("E6").unwrap();
+        let right = view.debug_bounds("E7").unwrap();
+        let adjacent = view.debug_bounds("E8").unwrap();
+        assert!(edge.left() >= gpui::px(0.));
+        assert!(view.debug_bounds("E12").unwrap().right() <= gpui::px(width));
+        assert!(edge.top() < left.top());
+        assert!(right.left() - left.right() > adjacent.left() - right.right());
+        assert_eq!(focused(view)["label"], "Row B, seat 1");
+    }
+}
+
+#[gpui::test]
+fn spatial_seats_keep_ticket_order_and_recalculate_the_total(cx: &mut TestAppContext) {
+    let view = mount("behaviors/spatial-seats", cx);
+    let total = |view: &mut VisualTestContext| nodes("Status", view)[0]["label"].clone();
+    assert_eq!(total(view), "C4, C5 · $36");
+    assert_eq!(
+        nodes("Button", view)
+            .iter()
+            .find(|seat| seat["label"] == "Row C, seat 4")
+            .unwrap()["toggled"],
+        "True"
+    );
+
+    press("tab enter", view);
+    assert_eq!(focused(view)["label"], "Row A, seat 1");
+    assert_eq!(focused(view)["toggled"], "True");
+    assert_eq!(total(view), "C4, C5, A1 · $54");
+
+    click("C4", view);
+    assert_eq!(focused(view)["toggled"], "False");
+    assert_eq!(total(view), "C5, A1 · $36");
+    click("D3", view);
+    assert_eq!(total(view), "C5, A1, D3 · $48");
+    click("C4", view);
+    assert_eq!(total(view), "C5, A1, D3, C4 · $66");
+
+    for seat in ["C5", "A1", "C4"] {
+        click(seat, view);
+    }
+    assert_eq!(total(view), "D3 · $12");
+    click("D3", view);
+    assert_eq!(total(view), "No seats chosen");
+}
+
+#[gpui::test]
 fn shortcut_demo_moves_and_archives_inbox_messages(cx: &mut TestAppContext) {
     let view = mount("shortcuts/inbox", cx);
     press("tab j", view);
