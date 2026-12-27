@@ -417,7 +417,7 @@ fn tooltip_trigger_takes_over_a_controller_anchor(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         pair(
             TooltipOptions {
-                delay: Some(Duration::ZERO),
+                delay: Some(Duration::from_millis(500)),
                 ..Default::default()
             },
             window,
@@ -425,14 +425,36 @@ fn tooltip_trigger_takes_over_a_controller_anchor(cx: &mut TestAppContext) {
         )
     });
     let api = view.read_with(cx, |view, _| view.tip.api().clone());
+    cx.simulate_mouse_move(gpui::point(px(420.), px(290.)), None, Modifiers::default());
+    crate::testing::settle(cx);
+    assert!(!api.is_open());
     cx.update(|window, cx| {
-        drop(api.open(crate::popups::PopupOpenOptions::default(), window, cx));
+        let anchor = crate::platform::VirtualAnchor::Point(gpui::point(px(310.), px(160.)));
+        drop(api.open(
+            crate::popups::PopupOpenOptions {
+                anchor: Some(anchor.into()),
+                payload: Some("Controller"),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ));
     });
-    let button = cx.debug_bounds("tooltip-mon").unwrap().center();
-    cx.simulate_mouse_move(button, None, Modifiers::default());
-    cx.run_until_parked();
+    crate::testing::settle(cx);
+    assert_eq!(api.geometry().unwrap().anchor, gpui::size(px(0.), px(0.)));
+    let first = cx.debug_bounds("tooltip-mon").unwrap();
     assert_eq!(api.state().trigger.as_deref(), Some("tooltip-mon"));
-    assert_eq!(api.get_payload(), Some("Mon"));
+    cx.simulate_mouse_move(first.center(), None, Modifiers::default());
+    crate::testing::settle(cx);
+    assert_eq!(api.get_payload(), Some("Controller"));
+    assert_eq!(api.geometry().unwrap().anchor, gpui::size(px(0.), px(0.)));
+
+    let second = cx.debug_bounds("tooltip-tue").unwrap();
+    cx.simulate_mouse_move(second.center(), None, Modifiers::default());
+    crate::testing::settle(cx);
+    assert_eq!(api.state().trigger.as_deref(), Some("tooltip-tue"));
+    assert_eq!(api.get_payload(), Some("Tue"));
+    assert_eq!(api.geometry().unwrap().anchor, second.size);
 }
 
 #[gpui::test]

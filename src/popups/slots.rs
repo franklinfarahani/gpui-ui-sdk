@@ -604,13 +604,6 @@ where
                 }
                 return;
             }
-            let previous = (
-                popup.state.trigger.clone(),
-                popup.state.payload.clone(),
-                popup.trigger_focus.clone(),
-                popup.trigger_label.clone(),
-                popup.anchor.clone(),
-            );
             let options = PopupChangeOptions {
                 reason: Some(reason),
                 event,
@@ -624,7 +617,18 @@ where
                 popup.opening_reason = reason;
                 popup.next_hover.take();
             }
-            if was_open && !active {
+            if active {
+                // Re-entering the same trigger preserves a controller-supplied payload and anchor.
+                return;
+            }
+            let previous = (
+                popup.state.trigger.clone(),
+                popup.state.payload.clone(),
+                popup.trigger_focus.clone(),
+                popup.trigger_label.clone(),
+                popup.anchor.clone(),
+            );
+            if was_open {
                 popup.open_anchor = None;
             }
             popup.state.trigger = Some(id.clone());
@@ -768,7 +772,9 @@ where
                 {
                     return;
                 }
-                let delay = if preset.group {
+                let delay = if controller.is_open() {
+                    std::time::Duration::ZERO
+                } else if preset.group {
                     super::warm::delay(open_delay, window, cx)
                 } else {
                     open_delay
@@ -1034,7 +1040,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         return Some(panel.hidden().into_any_element());
     }
     let preset = popup.preset;
-    let trigger = popup.open_anchor.clone().or_else(|| popup.anchor.clone());
+    let trigger = popup.anchor.clone();
     let close_delay = popup
         .options
         .close_delay
@@ -1046,7 +1052,12 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     let dismissible = popup.options.dismissible.unwrap_or(true);
     let snap_points = popup.options.sheet_snap_points.clone();
     let place_by_anchor = state.presentation == Presentation::Popover;
-    let anchor = props.anchor.or(trigger.clone());
+    // A controller can place the panel elsewhere without extending the trigger hit area.
+    let anchor = popup
+        .open_anchor
+        .clone()
+        .or(props.anchor)
+        .or_else(|| trigger.clone());
     popup.content_focus = Some(focus.clone());
     popup.final_focus = props.final_focus.unwrap_or(PopupFocusTarget::Auto);
     let focus_pending = std::mem::take(&mut popup.initial_focus_pending);

@@ -545,7 +545,7 @@ fn hover_card_reports_each_trigger_payload_without_reopening(cx: &mut TestAppCon
     let (links, cx) = cx.add_window_view(|w, cx| Links {
         card: HoverCard::new(
             HoverCardOptions {
-                delay: Some(Duration::ZERO),
+                delay: Some(Duration::from_millis(500)),
                 on_open_change: Some(Rc::new(move |open, _| {
                     if open {
                         count.set(count.get() + 1);
@@ -567,6 +567,10 @@ fn hover_card_reports_each_trigger_payload_without_reopening(cx: &mut TestAppCon
     redraw(cx);
     let bounds = links.read_with(cx, |links, _| links.measured.get());
     pointer(cx, bounds[0].center());
+    assert_eq!(opened.get(), 0);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    redraw(cx);
+    assert_eq!(*changes.borrow(), [Some("Ada")]);
     pointer(cx, bounds[1].center());
     assert_eq!(*changes.borrow(), [Some("Ada"), Some("Grace")]);
     assert_eq!(opened.get(), 1);

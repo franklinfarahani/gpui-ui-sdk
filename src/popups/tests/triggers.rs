@@ -6,6 +6,7 @@ use std::cell::Cell;
 struct Page {
     popup: PopupController,
     authored_link: bool,
+    content_anchor: Option<Rc<crate::kernel::PartHandle>>,
     before: FocusHandle,
     trigger: FocusHandle,
     content: FocusHandle,
@@ -21,6 +22,7 @@ impl Page {
         Self {
             popup,
             authored_link,
+            content_anchor: None,
             before: cx.focus_handle().tab_index(0).tab_stop(true),
             trigger: cx.focus_handle().tab_index(1).tab_stop(true),
             content: cx.focus_handle(),
@@ -65,7 +67,10 @@ impl Render for Page {
         let content = popup_content(
             &self.popup,
             self.content.clone(),
-            Default::default(),
+            PopupContentProps {
+                anchor: self.content_anchor.clone().map(Anchor::Element),
+                ..Default::default()
+            },
             window,
             cx,
             move |_| {
@@ -101,6 +106,14 @@ impl Render for Page {
                     }),
             )
             .child(trigger)
+            .children(self.content_anchor.as_ref().map(|part| {
+                crate::parts::wrap(
+                    crate::kernel::Scope::default(),
+                    div().w(px(125.)).h(px(36.)),
+                    Some("alternate".into()),
+                    vec![part.clone()],
+                )
+            }))
             .child(div().id("after").track_focus(&self.after))
             .children(content)
     }
@@ -156,6 +169,64 @@ fn dialog_dismissal_requires_an_outside_release_and_shields_lower_layers(cx: &mu
         matches!(requests.borrow().last(), Some((ChangeReason::EscapeKey, Some(InputEvent::Key(event)))) if event.keystroke.key == "escape")
     );
     assert_eq!(beneath.get(), 0);
+}
+
+fn open_at(popup: &PopupController, cx: &mut gpui::VisualTestContext) -> Bounds<Pixels> {
+    let rect = Bounds::new(point(px(280.), px(126.)), gpui::size(px(45.), px(28.)));
+    cx.update(|window, cx| {
+        let anchor = crate::platform::VirtualAnchor::Rect(Rc::new(move || rect));
+        drop(popup.open(
+            PopupOpenOptions {
+                anchor: Some(anchor.into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ));
+    });
+    redraw(cx);
+    rect
+}
+
+#[gpui::test]
+fn controller_anchor_precedes_content_anchor_only_for_its_open(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut page = Page::new(popup.clone(), cx);
+        page.content_anchor =
+            Some(crate::kernel::Parts::default().ensure("anchor", &"alternate".into(), cx));
+        page
+    });
+    let rect = open_at(&popup, cx);
+    assert_eq!(popup.geometry().unwrap().anchor, rect.size);
+    cx.update(|w, cx| assert!(popup.set_open(false, Default::default(), w, cx)));
+    redraw(cx);
+    let trigger = cx.debug_bounds("preview-project-trigger").unwrap();
+    cx.simulate_click(trigger.center(), Default::default());
+    redraw(cx);
+    assert!(popup.is_open());
+    assert_eq!(
+        popup.geometry().unwrap().anchor,
+        gpui::size(px(125.), px(36.))
+    );
+    view.update(cx, |page, cx| {
+        page.content_anchor = None;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(popup.geometry().unwrap().anchor, trigger.size);
+}
+
+#[gpui::test]
+fn controller_position_does_not_shield_an_outside_press(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| Page::new(popup.clone(), cx));
+    let rect = open_at(&popup, cx);
+    assert_eq!(popup.geometry().unwrap().anchor, rect.size);
+    assert!(!view.read_with(cx, |page, _| page.panel.get().contains(&rect.center())));
+    cx.simulate_mouse_down(rect.center(), MouseButton::Left, Default::default());
+    assert!(!popup.is_open());
+    cx.simulate_mouse_up(rect.center(), MouseButton::Left, Default::default());
 }
 
 #[gpui::test]
