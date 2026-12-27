@@ -4,8 +4,7 @@ use crate::{
     platform::{ShortcutPlatform, format_shortcut},
 };
 use gpui::{
-    AnyElement, Div, Element, InteractiveElement, IntoElement, ParentElement, Styled, deferred,
-    prelude::*,
+    AnyElement, Div, Element, InteractiveElement, IntoElement, ParentElement, Styled, prelude::*,
 };
 
 /// The options of a trigger inside or outside the dialog.
@@ -237,20 +236,6 @@ pub struct DialogBackdropState {
     #[doc(alias = "nestedOpen")]
     pub nested_open: bool,
 }
-// A deferred element keeps its original layout. Anchor the viewport at the
-// window origin even when the part is composed inside a small application view.
-#[derive(IntoElement)]
-struct WindowSurface(Div);
-impl gpui::RenderOnce for WindowSurface {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        gpui::anchored().position(gpui::Point::default()).child(
-            gpui::div()
-                .w(window.viewport_size().width)
-                .h(window.viewport_size().height)
-                .child(self.0),
-        )
-    }
-}
 
 /// Application-supplied backdrop.
 #[derive(Debug)]
@@ -280,7 +265,7 @@ impl DialogBackdrop {
         Some(if root.local.inline.get() && !viewport.placed {
             backdrop.into_any_element()
         } else {
-            deferred(WindowSurface(backdrop)).into_any_element()
+            popups::window_surface(backdrop)
         })
     }
 }
@@ -339,7 +324,7 @@ impl DialogViewport {
             })
             .when(!state.mounted, |el| el.hidden());
         Some(if props.placed {
-            deferred(WindowSurface(viewport.absolute().inset_0())).into_any_element()
+            popups::window_surface(viewport.absolute().inset_0())
         } else {
             viewport.into_any_element()
         })

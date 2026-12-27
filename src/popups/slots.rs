@@ -1345,15 +1345,88 @@ pub fn popup_arrow<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     }
 }
 
-/// Renders a popup backdrop with the shared open state.
+// A deferred element keeps its original layout. Anchor the viewport at the
+// window origin even when the part is composed inside a small application view.
+#[derive(IntoElement)]
+struct WindowSurface(AnyElement);
+impl gpui::RenderOnce for WindowSurface {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        gpui::anchored().position(gpui::Point::default()).child(
+            gpui::div()
+                .w(window.viewport_size().width)
+                .h(window.viewport_size().height)
+                .child(self.0),
+        )
+    }
+}
+
+pub(crate) fn window_surface(element: impl IntoElement) -> AnyElement {
+    deferred(WindowSurface(element.into_any_element())).into_any_element()
+}
+
+// While a modal exits after an outside press, a second press on the
+// backdrop must not activate the page. The old panel area stays transparent.
+fn block_backdrop(window: &mut Window, panel: Bounds<Pixels>, persistent: Vec<Bounds<Pixels>>) {
+    let view = Bounds::new(gpui::Point::default(), window.viewport_size());
+    let mut blocks = crate::platform::outside(view, panel);
+    for hole in persistent {
+        blocks = blocks
+            .into_iter()
+            .flat_map(|area| crate::platform::outside(area, hole))
+            .collect();
+    }
+    for block in blocks {
+        window.insert_hitbox(block, gpui::HitboxBehavior::BlockMouse);
+    }
+}
+
+/// Renders the window-sized backdrop before the popup content. Pass the same
+/// content props to both parts so they stay mounted together in either bind order.
+/// A press on the backdrop is an outside press for the content's layer.
 #[doc(alias = "popupBackdrop")]
 pub fn popup_backdrop<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
+    content: &PopupContentProps,
     render: impl FnOnce(PopupPartState) -> AnyElement,
 ) -> AnyElement {
-    render(PopupPartState {
-        open: controller.is_open(),
-    })
+    let popup = controller.0.borrow();
+    let open = popup.state.open;
+    let mounted = popup.state.mounted;
+    let shield = if matches!(popup.state.modal, Modal::Full | Modal::Pointer)
+        && popup.closing_reason == Some(ChangeReason::OutsidePress)
+    {
+        popup.content_bounds.get()
+    } else {
+        None
+    };
+    drop(popup);
+    if !mounted && !content.keep_mounted {
+        return gpui::Empty.into_any_element();
+    }
+    let backdrop = div()
+        .id(("popup-backdrop", controller.key()))
+        .absolute()
+        .inset_0()
+        .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+        .when(!mounted, |element| element.hidden())
+        .child(render(PopupPartState { open }));
+    if mounted && !open {
+        let exit = div()
+            .absolute()
+            .inset_0()
+            .child(ExitingPanel(backdrop.into_any_element()))
+            .children(shield.map(|panel| {
+                canvas(
+                    move |_, window, _| block_backdrop(window, panel, Vec::new()),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            }));
+        window_surface(exit)
+    } else {
+        window_surface(backdrop)
+    }
 }
 
 /// Attaches close behavior to an element.
@@ -1547,18 +1620,7 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
                 panel.child(
                     canvas(
                         move |panel, window, _| {
-                            let view =
-                                gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
-                            let mut blocks = crate::platform::outside(view, panel);
-                            for hole in scope.persistent {
-                                blocks = blocks
-                                    .into_iter()
-                                    .flat_map(|area| crate::platform::outside(area, hole))
-                                    .collect();
-                            }
-                            for block in blocks {
-                                window.insert_hitbox(block, gpui::HitboxBehavior::BlockMouse);
-                            }
+                            block_backdrop(window, panel, scope.persistent);
                         },
                         |_, (), _, _| {},
                     )

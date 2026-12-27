@@ -507,3 +507,151 @@ fn hidden_and_fresh_content_share_enter_timing_and_release_instant_exits(cx: &mu
         assert_eq!(*completed.borrow(), [true, false, true, false]);
     }
 }
+
+#[gpui::test]
+fn shared_backdrop_tracks_content_presence_and_dismisses_as_outside(cx: &mut TestAppContext) {
+    struct BackdropPage {
+        popup: PopupController,
+        focus: FocusHandle,
+        clicks: Rc<Cell<usize>>,
+        props: PopupContentProps,
+        bound: Rc<Cell<Option<bool>>>,
+        bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for BackdropPage {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.bound.set(None);
+            self.bounds.set(None);
+            let bound = self.bound.clone();
+            let bounds = self.bounds.clone();
+            let backdrop = popup_backdrop(&self.popup, &self.props, move |state| {
+                bound.set(Some(state.open));
+                div()
+                    .size_full()
+                    .child(
+                        canvas(|_, _, _| (), move |rect, (), _, _| bounds.set(Some(rect)))
+                            .size_full(),
+                    )
+                    .into_any_element()
+            });
+            let panel = popup_content(
+                &self.popup,
+                self.focus.clone(),
+                self.props.clone(),
+                w,
+                cx,
+                |_| div().size(px(70.)).debug_selector(|| "small-panel".into()),
+            );
+            let clicks = self.clicks.clone();
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .id("page-button")
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                )
+                .child(div().size(px(110.)).child(backdrop).children(panel))
+        }
+    }
+
+    for modal in [Modal::Full, Modal::Pointer] {
+        let popup = create_popup(POPOVER_PRESET, None, None);
+        let bound = Rc::new(Cell::new(None));
+        let clicks = Rc::new(Cell::new(0));
+        let bounds = Rc::new(Cell::new(None));
+        let reasons = Rc::new(RefCell::new(Vec::new()));
+        let duration = std::time::Duration::from_millis(120);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            let changes = reasons.clone();
+            popup.configure(
+                PopupOptions {
+                    modal: Some(modal),
+                    exit_duration: duration,
+                    on_open_change: Some(Rc::new(move |_, details| {
+                        changes.borrow_mut().push(details.reason)
+                    })),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            BackdropPage {
+                popup: popup.clone(),
+                focus: cx.focus_handle(),
+                clicks: clicks.clone(),
+                props: Default::default(),
+                bound: bound.clone(),
+                bounds: bounds.clone(),
+            }
+        });
+        settle(cx);
+        assert_eq!(bound.get(), None);
+        assert!(bounds.get().is_none());
+        view.update(cx, |page, cx| {
+            page.props.keep_mounted = true;
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(bound.get(), Some(false));
+        assert!(bounds.get().is_none());
+        cx.update(|w, cx| {
+            drop(popup.open(
+                PopupOpenOptions {
+                    anchor: Some(
+                        crate::platform::VirtualAnchor::Point(point(px(230.), px(180.))).into(),
+                    ),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            ));
+        });
+        settle(cx);
+        let viewport = cx.update(|w, _| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
+        assert_eq!(bound.get(), Some(true));
+        assert_eq!(bounds.get(), Some(viewport));
+        let panel = cx.debug_bounds("small-panel").unwrap().center();
+        cx.simulate_click(panel, Default::default());
+        assert!(popup.is_open());
+        cx.simulate_click(point(px(20.), px(20.)), Default::default());
+        settle(cx);
+        assert_eq!(
+            *reasons.borrow(),
+            [ChangeReason::Imperative, ChangeReason::OutsidePress]
+        );
+        assert!(!popup.is_open() && popup.state().mounted);
+        assert_eq!(bound.get(), Some(false));
+        assert_eq!(bounds.get(), Some(viewport));
+        assert_eq!(clicks.get(), 0, "the modal must shield the page");
+        let outside = point(px(20.), px(20.));
+        cx.simulate_click(outside, Default::default());
+        assert_eq!(clicks.get(), 0, "repeated backdrop press reached the page");
+        cx.simulate_click(panel, Default::default());
+        assert_eq!(clicks.get(), 1, "the area under the old panel is usable");
+        cx.executor().advance_clock(duration);
+        settle(cx);
+        assert!(!popup.state().mounted);
+        assert_eq!(bound.get(), Some(false));
+        assert!(bounds.get().is_none());
+        cx.simulate_click(outside, Default::default());
+        assert_eq!(clicks.get(), 2);
+        cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
+        settle(cx);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!popup.is_open() && popup.state().mounted);
+        cx.simulate_click(outside, Default::default());
+        assert_eq!(clicks.get(), 3, "Escape should allow a page click");
+        cx.executor().advance_clock(duration);
+        settle(cx);
+        view.update(cx, |page, cx| {
+            page.props.keep_mounted = false;
+            cx.notify();
+        });
+        settle(cx);
+        assert_eq!(bound.get(), None);
+    }
+}
