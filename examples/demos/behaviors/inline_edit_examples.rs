@@ -63,39 +63,41 @@ impl Rows {
         let Some(draft) = self.edit.draft() else {
             return;
         };
-        let select = !draft.initial_selection().is_empty();
         let (input, focus) = if self.multiline && label == "About" {
             let input = cx.new(|cx| {
                 Textarea::new(
                     TextareaOptions {
                         label: label.into(),
-                        default_value: draft.text.clone(),
+                        default_value: draft.to_owned(),
                         ..Default::default()
                     },
                     cx,
                 )
             });
-            if select {
-                input.update(cx, |input, cx| input.select_all(window, cx));
-            }
             let focus = input.read(cx).focus_handle(cx);
             (EditControl::Multi(input), focus)
         } else {
-            let input =
-                cx.new(|cx| TextInput::new(label, window, cx).with_default_value(&draft.text));
-            if select {
-                input.update(cx, |input, cx| input.select_all(window, cx));
-            }
+            let input = cx.new(|cx| TextInput::new(label, window, cx).with_default_value(draft));
             let focus = input.read(cx).focus_handle(cx);
             (EditControl::Single(input), focus)
         };
-        let _ = self.edit.bind_input(
+        let selection = self.edit.bind_input(
             focus.clone(),
             Some(self.focus[index].clone()),
             None,
             window,
             cx,
         );
+        if selection.is_some_and(|range| !range.is_empty()) {
+            match &input {
+                EditControl::Single(input) => {
+                    input.update(cx, |input, cx| input.select_all(window, cx));
+                }
+                EditControl::Multi(input) => {
+                    input.update(cx, |input, cx| input.select_all(window, cx));
+                }
+            }
+        }
         self.input = Some(input);
         self.blur = Some(cx.on_blur(&focus, window, |view, _, cx| {
             if view.edit.editing().is_none() {
@@ -121,13 +123,13 @@ impl Rows {
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
+        let active = self.edit.editing();
         div()
             .flex()
-            .when(self.title == "Prices", |grid| grid.flex_wrap())
-            .when(self.title != "Prices", |list| list.flex_col())
+            .flex_col()
             .gap_2()
             .children(self.rows.iter().enumerate().map(|(index, &(label, _))| {
-                let editor = self.edit.draft().filter(|draft| draft.id == label);
+                let editing = active.as_deref() == Some(label);
                 let value = self.values.borrow()[index].clone();
                 let focus = self.focus[index].clone();
                 let weak = cx.weak_entity();
@@ -137,11 +139,10 @@ impl Render for Rows {
                 let mut row = div()
                     .id(label)
                     .flex()
-                    .when(self.title == "Prices", |cell| cell.w(gpui::relative(0.48)))
                     .items_center()
                     .gap_2()
                     .child(div().w_24().child(label));
-                if editor.is_some() {
+                if editing {
                     let input = self.input.as_ref().expect("active editor").element();
                     row = row.child(
                         div()
@@ -181,12 +182,6 @@ impl Render for Rows {
                                             } else {
                                                 (index + 1).min(view.rows.len() - 1)
                                             }
-                                        } else if view.title == "Prices"
-                                            && result
-                                                == InlineEditKey::Saved(InlineEditReason::EnterKey)
-                                            && index + 2 < view.rows.len()
-                                        {
-                                            index + 2
                                         } else {
                                             index
                                         };

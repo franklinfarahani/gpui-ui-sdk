@@ -34,6 +34,7 @@ impl<S, K: fmt::Debug> fmt::Debug for InlineEditOptions<S, K> {
 }
 
 struct EditBinding {
+    get: Box<dyn Fn() -> Option<SharedString>>,
     set: Box<dyn Fn(Option<SharedString>)>,
     value: EditValue,
     commit: EditCommit,
@@ -55,16 +56,22 @@ where
     K: Clone + PartialEq + 'static,
 {
     let (key, field) = options.key;
+    let read = store.clone();
     InlineEdit {
-        binding: Some(EditBinding {
+        binding: EditBinding {
+            get: Box::new(move || field(&mut read.get()).take()),
             set: Box::new(move |id| {
                 store.update(vec![key.clone()], false, |state| *field(state) = id);
             }),
             value: options.value,
             commit: options.commit,
             disabled: options.disabled,
-        }),
-        ..Default::default()
+        },
+        text: String::new(),
+        typed: false,
+        origin: None,
+        holder: None,
+        editor: None,
     }
 }
 
@@ -115,183 +122,66 @@ pub enum InlineEditKey {
     Cancelled,
 }
 
-/// The current inline edit and the input state to render for it.
-#[derive(Clone, Debug)]
-pub struct InlineDraft {
-    /// Identity of the edited value.
-    pub id: SharedString,
-    /// Current draft text.
-    pub text: String,
-    /// Why the editing session was started.
-    pub reason: InlineEditReason,
-    select_all: bool,
-}
-
-impl InlineDraft {
-    /// Initial byte selection for a bound input. Typed starts use an end caret.
-    #[must_use]
-    pub fn initial_selection(&self) -> Range<usize> {
-        if self.select_all {
-            0..self.text.len()
-        } else {
-            self.text.len()..self.text.len()
-        }
-    }
-}
-
 /// A composable inline edit controller for a cell, row, or other value holder.
 ///
-/// Bind the draft to the application's text input, and pass its key and
-/// focus-out events to this controller along with its current saved value.
-#[derive(Debug, Default)]
+/// Create with [`create_inline_edit`]. Mount [`Self::draft`] in a native input
+/// and report the input text through [`Self::set_text`] before saving.
+#[derive(Debug)]
 pub struct InlineEdit {
-    draft: Option<InlineDraft>,
-    binding: Option<EditBinding>,
+    binding: EditBinding,
+    text: String,
+    typed: bool,
     origin: Option<FocusHandle>,
     holder: Option<FocusHandle>,
     editor: Option<FocusHandle>,
 }
 
 impl InlineEdit {
-    /// Identifies the current editor.
+    /// Reads the editing id from the owner's current store snapshot.
     #[must_use]
-    pub fn editing(&self) -> Option<&SharedString> {
-        self.draft.as_ref().map(|draft| &draft.id)
+    pub fn editing(&self) -> Option<SharedString> {
+        (self.binding.get)()
     }
 
-    /// Starts an edit using the owner's current value and disabled predicate.
+    /// Starts an edit using the owner's current value or a typed replacement.
     pub fn start(
         &mut self,
         id: impl Into<SharedString>,
         text: Option<&str>,
-        reason: InlineEditReason,
+        _reason: InlineEditReason,
     ) -> bool {
         let id = id.into();
-        let Some(binding) = &self.binding else {
-            return false;
-        };
-        let disabled = binding
+        if self
+            .binding
             .disabled
             .as_ref()
-            .is_some_and(|disabled| disabled(&id));
-        let value = (binding.value)(&id);
-        self.start_draft(id, &value, disabled, text, reason)
+            .is_some_and(|disabled| disabled(&id))
+            || self.editing().as_ref() == Some(&id)
+        {
+            return false;
+        }
+        self.text = text.map_or_else(|| (self.binding.value)(&id), str::to_owned);
+        self.typed = text.is_some();
+        self.unbind();
+        (self.binding.set)(Some(id));
+        true
     }
 
     /// Handles Enter, F2 and printable keys on an item using the owner's options.
     pub fn keydown(&mut self, id: impl Into<SharedString>, event: &KeyDownEvent) -> bool {
-        let id = id.into();
-        let Some(binding) = &self.binding else {
-            return false;
-        };
-        let disabled = binding
-            .disabled
-            .as_ref()
-            .is_some_and(|disabled| disabled(&id));
-        let value = (binding.value)(&id);
-        self.display_key(id, &value, disabled, event)
-    }
-
-    /// Opens the editor after a double-click on a value.
-    pub fn dblclick(&mut self, id: impl Into<SharedString>, event: &MouseDownEvent) -> bool {
-        event.click_count == 2 && self.start(id, None, InlineEditReason::DoubleClick)
-    }
-
-    /// Saves the current edit using the owner's value and commit callbacks.
-    pub fn end(&mut self, reason: InlineEditReason, event: Option<InputEvent>) -> bool {
-        let (Some(binding), Some(id)) = (&self.binding, self.editing()) else {
-            return false;
-        };
-        let saved = (binding.value)(id);
-        let save = binding.commit.clone();
-        self.commit_draft(&saved, reason, |id, text, reason| {
-            save(id, text, reason, event)
-        })
-    }
-
-    /// Handles an editor key, passing the native input event to the owner's save callback.
-    #[doc(alias = "inputKeydown")]
-    pub fn input_keydown(
-        &mut self,
-        event: &KeyDownEvent,
-        mode: EditorMode,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> InlineEditKey {
-        let (Some(binding), Some(id)) = (&self.binding, self.editing()) else {
-            return InlineEditKey::Ignored;
-        };
-        let saved = (binding.value)(id);
-        let save = binding.commit.clone();
-        self.input_key(
-            event,
-            mode,
-            &saved,
-            |id, text, reason| save(id, text, reason, Some(InputEvent::Key(event.clone()))),
-            window,
-            cx,
-        )
-    }
-
-    /// The active draft, if any.
-    #[must_use]
-    pub fn draft(&self) -> Option<&InlineDraft> {
-        self.draft.as_ref()
-    }
-
-    /// Starts an edit with the displayed value or typed replacement.
-    fn start_draft(
-        &mut self,
-        id: impl Into<SharedString>,
-        value: &str,
-        disabled: bool,
-        replacement: Option<&str>,
-        reason: InlineEditReason,
-    ) -> bool {
-        let id = id.into();
-        if disabled || self.draft.as_ref().is_some_and(|draft| draft.id == id) {
-            return false;
-        }
-        self.draft = Some(InlineDraft {
-            id,
-            text: replacement.unwrap_or(value).into(),
-            reason,
-            select_all: replacement.is_none(),
-        });
-        self.origin = None;
-        self.holder = None;
-        self.editor = None;
-        if let Some(binding) = &self.binding {
-            (binding.set)(self.editing().cloned());
-        }
-        true
-    }
-
-    /// Starts editing from Enter, F2, or a printable non-space character.
-    fn display_key(
-        &mut self,
-        id: impl Into<SharedString>,
-        value: &str,
-        disabled: bool,
-        event: &KeyDownEvent,
-    ) -> bool {
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
-        if self.draft.is_some() || modifiers.control || modifiers.platform || modifiers.alt {
+        if modifiers.control || modifiers.platform || modifiers.alt || self.editing().is_some() {
             return false;
         }
         match stroke.key.as_str() {
-            "enter" | "f2" => {
-                self.start_draft(id, value, disabled, None, InlineEditReason::EditKey)
-            }
+            "enter" | "f2" => self.start(id, None, InlineEditReason::EditKey),
             _ => crate::printable_key(stroke)
                 .filter(|character| *character != ' ')
                 .is_some_and(|character| {
                     let mut buffer = [0; 4];
-                    self.start_draft(
+                    self.start(
                         id,
-                        value,
-                        disabled,
                         Some(character.encode_utf8(&mut buffer)),
                         InlineEditReason::r#type,
                     )
@@ -299,7 +189,32 @@ impl InlineEdit {
         }
     }
 
-    /// Attaches focus restoration and focuses the input after it mounts.
+    /// Opens the editor after a double-click on a value.
+    pub fn dblclick(&mut self, id: impl Into<SharedString>, event: &MouseDownEvent) -> bool {
+        event.click_count == 2 && self.start(id, None, InlineEditReason::DoubleClick)
+    }
+
+    /// Saves a changed draft. A rejected save keeps the editor available for correction.
+    pub fn end(&mut self, reason: InlineEditReason, event: Option<InputEvent>) -> bool {
+        let Some(id) = self.editing() else {
+            return false;
+        };
+        if self.text != (self.binding.value)(&id)
+            && !(self.binding.commit)(&id, &self.text, reason, event)
+        {
+            return false;
+        }
+        self.cancel();
+        true
+    }
+
+    /// The text to mount in the native input during an active edit.
+    #[must_use]
+    pub fn draft(&self) -> Option<&str> {
+        self.editing().and(Some(self.text.as_str()))
+    }
+
+    /// Focuses the mounted input and returns its initial UTF-8 byte selection.
     #[doc(alias = "bindInput")]
     pub fn bind_input(
         &mut self,
@@ -309,71 +224,45 @@ impl InlineEdit {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Range<usize>> {
-        let selection = self.draft.as_ref()?.initial_selection();
+        let len = self.draft()?.len();
         self.origin = origin;
         self.holder = holder;
         self.editor = Some(input.clone());
         input.focus(window, cx);
-        Some(selection)
+        Some(if self.typed { len..len } else { 0..len })
     }
 
     /// Updates the draft from the text input.
     pub fn set_text(&mut self, text: impl Into<String>) {
-        if let Some(draft) = &mut self.draft {
-            draft.text = text.into();
+        if self.editing().is_some() {
+            self.text = text.into();
         }
-    }
-
-    /// Commits a changed draft. An unchanged value succeeds without validation.
-    fn commit_draft(
-        &mut self,
-        saved: &str,
-        reason: InlineEditReason,
-        commit: impl FnOnce(&str, &str, InlineEditReason) -> bool,
-    ) -> bool {
-        let Some(draft) = &self.draft else {
-            return false;
-        };
-        if draft.text != saved && !commit(&draft.id, &draft.text, reason) {
-            return false;
-        }
-        self.cancel();
-        true
     }
 
     /// Discards the draft and unbinds the input.
     pub fn cancel(&mut self) {
-        self.draft = None;
-        if let Some(binding) = &self.binding {
-            (binding.set)(None);
-        }
+        self.unbind();
+        self.text.clear();
+        self.typed = false;
+        (self.binding.set)(None);
+    }
+
+    fn unbind(&mut self) {
         self.editor = None;
         self.origin = None;
         self.holder = None;
     }
 
-    /// Saves on blur while keeping a rejected edit available for correction.
-    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
-    fn focus_out(
-        &mut self,
-        saved: &str,
-        commit: impl FnOnce(&str, &str, InlineEditReason) -> bool,
-    ) -> bool {
-        self.commit_draft(saved, InlineEditReason::FocusOut, commit)
-    }
-
-    /// Handles input keys and restores focus when the originating control still owns it.
-    /// The caller supplies the input's current IME composition and multiline status.
-    fn input_key(
+    /// Handles editor keys, forwarding save events and restoring focus to the initiating control.
+    #[doc(alias = "inputKeydown")]
+    pub fn input_keydown(
         &mut self,
         event: &KeyDownEvent,
         mode: EditorMode,
-        saved: &str,
-        commit: impl FnOnce(&str, &str, InlineEditReason) -> bool,
         window: &mut Window,
         cx: &mut App,
     ) -> InlineEditKey {
-        if self.draft.is_none() || mode.composing {
+        if mode.composing || self.editing().is_none() {
             return InlineEditKey::Ignored;
         }
         let stroke = &event.keystroke;
@@ -395,11 +284,13 @@ impl InlineEdit {
             .filter(|handle| handle.is_rendered(window))
             .cloned();
         window.prevent_default();
+        // GPUI can dispatch a second action on the newly focused control
+        // after prevent_default, including Enter or Tab in the web host.
         cx.stop_propagation();
         let result = if reason == InlineEditReason::EscapeKey {
             self.cancel();
             InlineEditKey::Cancelled
-        } else if self.commit_draft(saved, reason, commit) {
+        } else if self.end(reason, Some(InputEvent::Key(event.clone()))) {
             InlineEditKey::Saved(reason)
         } else {
             if focused && let Some(editor) = &self.editor {
@@ -426,6 +317,118 @@ pub struct EditorMode {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn bound_edit_reads_owner_id_and_discards_a_cleared_draft() {
+        let store = Store::new(None::<SharedString>, []);
+        let mut edit = create_inline_edit(
+            store.clone(),
+            InlineEditOptions {
+                key: ("editing", |state| state),
+                value: Rc::new(|_| "old".into()),
+                commit: Rc::new(|_, _, _, _| panic!("cleared drafts cannot commit")),
+                disabled: None,
+            },
+        );
+
+        store.update(vec!["editing"], false, |id| *id = Some("cell".into()));
+        assert_eq!(edit.editing().as_deref(), Some("cell"));
+        assert!(!edit.start("cell", None, InlineEditReason::Imperative));
+        assert!(!edit.keydown("other", &key_event("enter")));
+
+        store.update(vec!["editing"], false, |id| *id = None);
+        assert!(edit.start("cell", Some("changed"), InlineEditReason::Imperative));
+        store.update(vec!["editing"], false, |id| *id = None);
+        assert!(edit.editing().is_none());
+        assert!(!edit.end(InlineEditReason::FocusOut, None));
+        assert!(edit.start("cell", None, InlineEditReason::Imperative));
+        assert_eq!(store.get().as_deref(), Some("cell"));
+    }
+
+    #[gpui::test]
+    fn bound_edit_only_calls_options_for_eligible_starts_and_saves(cx: &mut gpui::TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| TestEditor);
+        visual.update(|window, cx| {
+            let disabled = Rc::new(Cell::new(0));
+            let value = Rc::new(Cell::new(0));
+            let commits = Rc::new(Cell::new(0));
+            let store = Store::new(None::<SharedString>, []);
+            let mut edit = create_inline_edit(
+                store,
+                InlineEditOptions {
+                    key: ("editing", |state| state),
+                    value: Rc::new({
+                        let value = value.clone();
+                        move |_| {
+                            value.set(value.get() + 1);
+                            "old".into()
+                        }
+                    }),
+                    commit: Rc::new({
+                        let commits = commits.clone();
+                        move |id, text, reason, event| {
+                            assert_eq!(
+                                (id, text, reason),
+                                ("cell", "x", InlineEditReason::EnterKey)
+                            );
+                            assert!(matches!(event, Some(InputEvent::Key(_))));
+                            commits.set(commits.get() + 1);
+                            true
+                        }
+                    }),
+                    disabled: Some(Rc::new({
+                        let disabled = disabled.clone();
+                        move |id| {
+                            disabled.set(disabled.get() + 1);
+                            id == "locked"
+                        }
+                    })),
+                },
+            );
+            let counts = || (disabled.get(), value.get(), commits.get());
+            for key in ["up", "space", "ctrl-x"] {
+                assert!(!edit.keydown("cell", &key_event(key)));
+            }
+            assert_eq!(counts(), (0, 0, 0));
+            assert!(!edit.keydown("locked", &key_event("enter")));
+            assert_eq!(counts(), (1, 0, 0));
+            assert!(edit.keydown("cell", &key_event("x")));
+            assert!(!edit.start("cell", None, InlineEditReason::Imperative));
+            assert_eq!(counts(), (3, 0, 0));
+
+            let standard = EditorMode {
+                composing: false,
+                multiline: false,
+            };
+            for (key, composing) in [("left", false), ("enter", true), ("escape", true)] {
+                assert_eq!(
+                    edit.input_keydown(
+                        &key_event(key),
+                        EditorMode {
+                            composing,
+                            ..standard
+                        },
+                        window,
+                        cx
+                    ),
+                    InlineEditKey::Ignored
+                );
+            }
+            assert_eq!(
+                edit.input_keydown(&key_event("escape"), standard, window, cx),
+                InlineEditKey::Cancelled
+            );
+            assert_eq!(counts(), (3, 0, 0));
+
+            assert!(edit.keydown("cell", &key_event("x")));
+            assert_eq!(
+                edit.input_keydown(&key_event("enter"), standard, window, cx),
+                InlineEditKey::Saved(InlineEditReason::EnterKey)
+            );
+            assert_eq!(counts(), (4, 1, 1));
+        });
+    }
 
     #[test]
     fn inline_edit_binding_updates_the_owner_and_retries_a_rejected_commit() {
@@ -453,23 +456,37 @@ mod tests {
         assert_eq!(store.get(), None);
     }
 
+    fn editor(value: &'static str, commit: EditCommit) -> InlineEdit {
+        create_inline_edit(
+            Store::new(None, []),
+            InlineEditOptions {
+                key: ((), |editing| editing),
+                value: Rc::new(move |_| value.to_owned()),
+                commit,
+                disabled: None,
+            },
+        )
+    }
+
     #[test]
     fn validation_keeps_draft_and_unchanged_save_skips_callback() {
-        let mut edit = InlineEdit::default();
-        assert!(edit.start_draft("file", "report", false, None, InlineEditReason::EditKey));
-        assert_eq!(edit.draft().unwrap().initial_selection(), 0..6);
-        edit.set_text("");
-        assert!(!edit.focus_out("report", |id, text, reason| {
-            assert_eq!((id, text, reason), ("file", "", InlineEditReason::FocusOut));
-            false
-        }));
-        assert!(edit.draft().is_some());
-        edit.set_text("report");
-        assert!(
-            edit.commit_draft("report", InlineEditReason::TabKey, |_, _, _| panic!(
-                "unchanged"
-            ))
+        let calls = Rc::new(Cell::new(0));
+        let seen = calls.clone();
+        let mut edit = editor(
+            "report",
+            Rc::new(move |id, text, reason, _| {
+                assert_eq!((id, text, reason), ("file", "", InlineEditReason::FocusOut));
+                seen.set(seen.get() + 1);
+                false
+            }),
         );
+        assert!(edit.start("file", None, InlineEditReason::EditKey));
+        edit.set_text("");
+        assert!(!edit.end(InlineEditReason::FocusOut, None));
+        assert_eq!(edit.draft(), Some(""));
+        edit.set_text("report");
+        assert!(edit.end(InlineEditReason::TabKey, None));
+        assert_eq!(calls.get(), 1);
         assert!(edit.draft().is_none());
     }
 
@@ -477,83 +494,46 @@ mod tests {
     fn inline_edit_commits_once_after_composition(cx: &mut gpui::TestAppContext) {
         let (_, visual) = cx.add_window_view(|_, _| TestEditor);
         visual.update(|window, cx| {
-            let mut edit = InlineEdit::default();
-            let typed = KeyDownEvent {
-                keystroke: gpui::Keystroke::parse("x").unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            };
-            assert!(edit.display_key("cell", "old", false, &typed));
-            assert_eq!(edit.draft().unwrap().initial_selection(), 1..1);
-            let tab = KeyDownEvent {
-                keystroke: gpui::Keystroke::parse("tab").unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            };
-            let mut commits = Vec::new();
-            let mut commit = |id: &str, text: &str, reason| {
-                commits.push((id.to_owned(), text.to_owned(), reason));
-                true
-            };
-            assert_eq!(
-                edit.input_key(
-                    &tab,
-                    EditorMode {
-                        composing: true,
-                        multiline: false
-                    },
-                    "old",
-                    &mut commit,
-                    window,
-                    cx,
-                ),
-                InlineEditKey::Ignored
+            let commits = Rc::new(RefCell::new(Vec::new()));
+            let log = commits.clone();
+            let mut edit = editor(
+                "old",
+                Rc::new(move |id, text, reason, _| {
+                    assert_eq!(id, "cell");
+                    log.borrow_mut().push((text.to_owned(), reason));
+                    true
+                }),
             );
-            assert_eq!(
-                edit.input_key(&tab, EditorMode::default(), "old", &mut commit, window, cx),
-                InlineEditKey::Saved(InlineEditReason::TabKey)
-            );
-            assert_eq!(
-                commits,
-                [("cell".into(), "x".into(), InlineEditReason::TabKey)]
-            );
-            assert!(edit.draft().is_none());
-
-            let enter = key_event("enter");
-            assert!(edit.display_key("cell", "old", false, &enter));
-            edit.set_text("東京");
-            assert_eq!(
-                edit.input_key(
-                    &enter,
-                    EditorMode {
-                        composing: true,
-                        multiline: false
-                    },
-                    "old",
-                    |_, _, _| panic!("composition must not commit"),
-                    window,
-                    cx,
-                ),
-                InlineEditKey::Ignored,
-            );
-            assert_eq!(edit.draft().unwrap().text, "東京");
-            assert_eq!(
-                edit.input_key(
-                    &enter,
-                    EditorMode::default(),
-                    "old",
-                    |id, text, reason| {
-                        assert_eq!(
-                            (id, text, reason),
-                            ("cell", "東京", InlineEditReason::EnterKey)
-                        );
-                        true
-                    },
-                    window,
-                    cx
-                ),
-                InlineEditKey::Saved(InlineEditReason::EnterKey),
-            );
+            for (start, key, text, reason) in [
+                ("x", "tab", "x", InlineEditReason::TabKey),
+                ("enter", "enter", "東京", InlineEditReason::EnterKey),
+            ] {
+                assert!(edit.keydown("cell", &key_event(start)));
+                if start == "enter" {
+                    edit.set_text(text);
+                }
+                let key = key_event(key);
+                assert_eq!(
+                    edit.input_keydown(
+                        &key,
+                        EditorMode {
+                            composing: true,
+                            multiline: false
+                        },
+                        window,
+                        cx
+                    ),
+                    InlineEditKey::Ignored
+                );
+                assert!(commits.borrow().is_empty());
+                assert_eq!(edit.draft(), Some(text));
+                assert_eq!(
+                    edit.input_keydown(&key, EditorMode::default(), window, cx),
+                    InlineEditKey::Saved(reason)
+                );
+                assert_eq!(commits.take(), [(text.to_owned(), reason)]);
+                assert!(edit.draft().is_none());
+            }
         });
     }
 
@@ -569,14 +549,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn typed_start_collapses_selection_and_cancel_discards_draft() {
-        let mut edit = InlineEdit::default();
-        assert!(edit.start_draft("file", "report", false, Some("é"), InlineEditReason::r#type));
-        assert_eq!(edit.draft().unwrap().initial_selection(), 2..2);
-        assert!(!edit.start_draft("file", "report", false, None, InlineEditReason::DoubleClick));
-        edit.cancel();
-        assert!(edit.draft().is_none());
+    #[gpui::test]
+    fn typed_start_collapses_selection_and_cancel_discards_draft(cx: &mut gpui::TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| TestEditor);
+        visual.update(|window, cx| {
+            let mut edit = editor(
+                "report",
+                Rc::new(|_, _, _, _| panic!("cancel does not save")),
+            );
+            assert!(edit.start("file", Some("é"), InlineEditReason::r#type));
+            assert_eq!(
+                edit.bind_input(cx.focus_handle(), None, None, window, cx),
+                Some(2..2)
+            );
+            assert!(!edit.start("file", None, InlineEditReason::DoubleClick));
+            edit.cancel();
+            assert!(edit.draft().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn handled_edit_keys_do_not_activate_the_enclosing_control(cx: &mut gpui::TestAppContext) {
+        use gpui::{InteractiveElement, ParentElement};
+        struct EnclosingControl {
+            edit: InlineEdit,
+            input: FocusHandle,
+            bubbled: Vec<String>,
+        }
+        impl gpui::Render for EnclosingControl {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                        this.bubbled.push(event.keystroke.key.clone())
+                    }))
+                    .child(
+                        gpui::div()
+                            .id("input")
+                            .track_focus(&self.input)
+                            .capture_key_down(cx.listener(|this, event, window, cx| {
+                                this.edit
+                                    .input_keydown(event, EditorMode::default(), window, cx);
+                            })),
+                    )
+            }
+        }
+        let (parent, visual) = cx.add_window_view(|_, cx| EnclosingControl {
+            edit: editor("old", Rc::new(|_, _, _, _| true)),
+            input: cx.focus_handle(),
+            bubbled: vec![],
+        });
+        for key in ["enter", "tab", "escape"] {
+            parent.update_in(visual, |this, window, cx| {
+                assert!(this.edit.start("cell", None, InlineEditReason::Imperative));
+                this.edit
+                    .bind_input(this.input.clone(), None, None, window, cx);
+            });
+            visual.simulate_keystrokes("left");
+            visual.simulate_keystrokes(key);
+            parent.read_with(visual, |this, _| assert!(this.edit.editing().is_none()));
+        }
+        parent.read_with(visual, |this, _| {
+            assert_eq!(this.bubbled, ["left", "left", "left"])
+        });
     }
 
     #[gpui::test]
@@ -635,15 +673,23 @@ mod tests {
                 )
             });
             visual.update(|window, cx| {
-                let mut edit = InlineEdit::default();
+                let saved = Rc::new(RefCell::new(None));
+                let log = saved.clone();
+                let mut edit = editor(
+                    "Alpha",
+                    Rc::new(move |_, text, reason, _| {
+                        log.replace(Some((text.to_owned(), reason)));
+                        true
+                    }),
+                );
                 let start = if key == "escape" { "x" } else { "enter" };
-                assert!(edit.display_key("a", "Alpha", false, &key_event(start)));
+                assert!(edit.keydown("a", &key_event(start)));
                 let (text, selection) = if key == "escape" {
                     ("x", 1..1)
                 } else {
                     ("Alpha", 0..5)
                 };
-                assert_eq!(edit.draft().unwrap().text, text);
+                assert_eq!(edit.draft().unwrap(), text);
                 assert_eq!(
                     edit.bind_input(
                         input.clone(),
@@ -656,18 +702,8 @@ mod tests {
                 );
                 assert!(input.is_focused(window));
                 edit.set_text("Alpha 2");
-                let mut saved = None;
-                let result = edit.input_key(
-                    &key_event(key),
-                    EditorMode::default(),
-                    "Alpha",
-                    |_, text, reason| {
-                        saved = Some((text.to_owned(), reason));
-                        true
-                    },
-                    window,
-                    cx,
-                );
+                let result = edit.input_keydown(&key_event(key), EditorMode::default(), window, cx);
+                let saved = saved.take();
                 assert!(edit.draft().is_none());
                 match key {
                     "enter" => {

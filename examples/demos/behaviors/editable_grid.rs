@@ -130,7 +130,7 @@ impl<T: 'static> EditableGrid<T> {
     fn begin(&mut self, cell: GridCell, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.edit.draft().expect("started a draft");
         let label = format!("{}, {}", self.rows[cell.row], self.columns[cell.col]);
-        let input = cx.new(|cx| TextInput::new(label, window, cx).with_default_value(&draft.text));
+        let input = cx.new(|cx| TextInput::new(label, window, cx).with_default_value(draft));
 
         let handle = input.read(cx).focus_handle(cx);
         let id = input.entity_id();

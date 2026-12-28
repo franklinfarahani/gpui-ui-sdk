@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2396
+  "extra": 2392
  },
  "present": [
   "accordion",
@@ -8600,10 +8600,6 @@
   "lists::EditorMode::composing [field]",
   "lists::EditorMode::multiline [field]",
   "lists::GroupType::Group [variant]",
-  "lists::InlineDraft::id [field]",
-  "lists::InlineDraft::initial_selection [method]",
-  "lists::InlineDraft::reason [field]",
-  "lists::InlineDraft::text [field]",
   "lists::InlineEditKey::Cancelled [variant]",
   "lists::InlineEditKey::Ignored [variant]",
   "lists::InlineEditKey::Rejected [variant]",

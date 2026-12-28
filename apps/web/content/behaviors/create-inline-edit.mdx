@@ -39,7 +39,9 @@ Call `keydown` or `dblclick` from the item to enter the editor when its start co
 
 ### Connect the Input
 
-Use `bind_input` to attach the native editor, selection and focus to the active edit.
+Create the input with the text from `draft()`. Pass its focus handle, the initiating control and a fallback row to `bind_input`. It focuses the input and returns the initial selection in UTF-8 bytes. Enter and F2 select the value. Typing places the caret after the replacement.
+
+Copy the input value into `set_text` before calling `input_keydown` or saving on blur. Pass the input’s composition and multiline state in `EditorMode` so Enter can confirm an IME candidate and Shift+Enter can insert a line break.
 
 <Demo
   name="behaviors/inline-edit"
@@ -108,7 +110,9 @@ Format the held price independently of the edit text and refuse invalid numeric 
 
 ## Keyboard
 
-Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+On the display value, forward unhandled keys to `keydown`. When it starts editing, prevent the default action so the first character appears only once.
+
+In the editor, Enter and Tab save, and Escape cancels. `input_keydown` restores focus to the initiating control or its fallback when the editor still owns focus. A grid can then move to the next cell. If the result is `Rejected`, keep the input mounted for correction.
 
 ## API Reference
 

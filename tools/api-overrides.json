@@ -3654,11 +3654,6 @@
       "reason": "A typed state key and setter replace indexed reads and writes by property name"
     },
     {
-      "path": "lists::InlineDraft",
-      "kind": "struct",
-      "reason": "GPUI inputs need the retained draft and initial selection when they mount"
-    },
-    {
       "path": "lists::InlineEdit::draft",
       "kind": "method",
       "reason": "Exposes the native draft for mounting a GPUI text input"
