@@ -7325,3 +7325,125 @@ fn inline_edit_prices_switches_editors_and_keeps_focus_at_the_ends(cx: &mut Test
     press("f2 shift-enter", view);
     assert_eq!(focused(view)["label"], "Iced tea, Large, $3.25");
 }
+
+#[gpui::test]
+fn inline_edit_playlists_roves_and_replaces_the_focused_name(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit", cx);
+    assert!(
+        nodes("List", view)
+            .iter()
+            .any(|list| list["label"] == "Playlists")
+    );
+    assert_eq!(nodes("ListItem", view).len(), 4);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Morning run");
+    press("down down", view);
+    assert_eq!(focused(view)["label"], "Road trip");
+
+    press("j", view);
+    assert_eq!(focused(view)["label"], "Playlist name");
+    assert_eq!(focused(view)["value"], "j");
+    view.simulate_input("azz  ");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "jazz");
+    assert!(view.debug_bounds("playlist-c").is_some());
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Rainy Sunday");
+    press("up", view);
+    assert_eq!(focused(view)["label"], "jazz");
+}
+
+#[gpui::test]
+fn inline_edit_files_buffers_typeahead_and_renames_the_basename(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit-files", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|group| group["label"] == "Garden project")
+    );
+    assert!(
+        nodes("List", view)
+            .iter()
+            .any(|list| list["label"] == "Files")
+    );
+    assert_eq!(nodes("ListItem", view).len(), 6);
+    press("tab down m", view);
+    assert_eq!(focused(view)["label"], "Meeting notes.txt");
+    wait(1100, view);
+    press("g p", view);
+    assert_eq!(focused(view)["label"], "Garden plan.pdf");
+    wait(1100, view);
+    press("p", view);
+    assert_eq!(focused(view)["label"], "Porch at dusk.jpg");
+
+    press("f2", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "File name");
+    view.simulate_input("Front porch");
+    assert_eq!(focused(view)["value"], "Front porch.jpg");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Front porch.jpg");
+    assert!(view.debug_bounds("file-porch").is_some());
+}
+
+#[gpui::test]
+fn inline_edit_files_clears_validation_on_change_and_cancels_invalid_blur(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit-files", cx);
+    press("tab enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "File name");
+
+    press("home shift-end", view);
+    view.simulate_input("garden plan.PDF");
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "File name");
+    assert!(
+        nodes("Alert", view)
+            .iter()
+            .any(|alert| { alert["label"] == "There's already a file named garden plan.PDF." })
+    );
+
+    press("home shift-end backspace", view);
+    assert!(nodes("Alert", view).is_empty());
+    press("enter", view);
+    assert!(
+        nodes("Alert", view)
+            .iter()
+            .any(|alert| alert["label"] == "A file needs a name.")
+    );
+    click("file-plan", view);
+    next_frame(view);
+    assert!(nodes("Alert", view).is_empty());
+    assert_eq!(focused(view)["label"], "Garden plan.pdf");
+    assert!(
+        nodes("ListItem", view)
+            .iter()
+            .any(|file| file["label"] == "Meeting notes.txt")
+    );
+}
+
+#[gpui::test]
+fn inline_edit_files_preserves_only_the_last_extension_on_double_click(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit-files", cx);
+    press("tab enter", view);
+    next_frame(view);
+    view.simulate_input("筆記.第一稿");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "筆記.第一稿.txt");
+    let at = view.debug_bounds("file-notes").unwrap().center();
+    view.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        click_count: 2,
+        ..Default::default()
+    });
+    view.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    next_frame(view);
+    view.simulate_input("Revised");
+    assert_eq!(focused(view)["value"], "Revised.txt");
+    press("escape", view);
+    assert_eq!(focused(view)["label"], "筆記.第一稿.txt");
+}

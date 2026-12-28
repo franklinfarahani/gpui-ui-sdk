@@ -108,9 +108,6 @@ impl Rows {
             }
             if view.edit.end(InlineEditReason::FocusOut, None) {
                 view.input = None;
-            } else if view.title == "Files" {
-                view.edit.cancel();
-                view.input = None;
             } else {
                 view.invalid = true;
             }
@@ -211,24 +208,7 @@ impl Render for Rows {
                             .child(value)
                             .on_key_down(move |event, window, cx| {
                                 let _ = weak.update(cx, |view, cx| {
-                                    let stroke = &event.keystroke;
-                                    if view.title == "Files"
-                                        && !stroke.modifiers.modified()
-                                        && stroke.key.chars().count() == 1
-                                    {
-                                        let letter = stroke.key.to_lowercase();
-                                        let values = view.values.borrow();
-                                        if let Some(next) = (1..=values.len())
-                                            .map(|offset| (index + offset) % values.len())
-                                            .find(|&next| {
-                                                values[next].to_lowercase().starts_with(&letter)
-                                            })
-                                        {
-                                            view.focus[next].focus(window, cx);
-                                        }
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                    } else if view.edit.keydown(label, event) {
+                                    if view.edit.keydown(label, event) {
                                         window.prevent_default();
                                         cx.stop_propagation();
                                         view.bind(index, window, cx);
@@ -267,30 +247,6 @@ impl Render for Rows {
                 }
                 row
             }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::{
-        shared::LOGGED,
-        tests::{click, focused, mount, press},
-    };
-    use gpui::TestAppContext;
-
-    #[gpui::test]
-    fn playlist_typing_replaces_the_selected_name_and_enter_saves(cx: &mut TestAppContext) {
-        let view = mount("behaviors/inline-edit", cx);
-        click("First playlist", view);
-        press("a", view);
-        assert_eq!(focused(view)["label"], "First playlist");
-        view.simulate_input("fter work");
-        press("enter", view);
-        assert_eq!(LOGGED.take(), ["First playlist: after work"]);
-        press("enter", view);
-        view.simulate_input("Road trip");
-        click("Second playlist", view);
-        assert_eq!(LOGGED.take(), ["First playlist: Road trip"]);
     }
 }
 
@@ -336,11 +292,6 @@ pub(super) fn example(
                                 && text
                                     .parse::<f64>()
                                     .map_or(true, |price| !price.is_finite() || price < 0.))
-                            || (title == "Files"
-                                && values
-                                    .iter()
-                                    .enumerate()
-                                    .any(|(other, value)| other != index && value == text))
                         {
                             return false;
                         }

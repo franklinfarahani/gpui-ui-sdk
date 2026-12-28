@@ -17,6 +17,7 @@ mod grid_focus_examples;
 mod hint_fields;
 mod hold_examples;
 mod inline_edit_examples;
+mod inline_edit_list;
 mod keep_focus_examples;
 mod lasso_collection;
 pub(crate) mod link_preview;
