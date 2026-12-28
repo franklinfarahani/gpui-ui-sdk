@@ -513,7 +513,7 @@ fn closed_rows_keep_their_refs_and_sample_three_distinct_rows(cx: &mut TestAppCo
         .collect::<Vec<_>>();
     let agent = cx.new(|cx| {
         let mut agent = Agent::default();
-        let parent = agent.track(&panel, Access::Confirm("Team access".into()), cx);
+        let parent = agent.track(&panel, Access::Interactive, cx);
         for (i, field) in fields.iter().enumerate() {
             let id = agent.track_in_row(field, Access::Interactive, &format!("Row {}", i / 2), cx);
             agent
@@ -537,6 +537,12 @@ fn closed_rows_keep_their_refs_and_sample_three_distinct_rows(cx: &mut TestAppCo
             assert_eq!(row["ref"], format!("@{}", i + 2));
         }
         assert!(!panel.read(cx).is_open());
+        // The same route can acquire a confirmation after discovery.
+        agent
+            .confirm_item("Team", json!(true), Some("Team access".into()), cx)
+            .unwrap();
+        let guarded = agent.call("query", &json!({"closed":true}), cx);
+        assert!(!guarded.to_string().contains("Row 0"));
         let action = step(rows[0]["ref"].as_str().unwrap(), "setChecked", json!(true));
         assert!(agent.act(&[action], cx).is_err());
         assert!(!panel.read(cx).is_open());

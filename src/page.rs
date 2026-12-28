@@ -237,18 +237,26 @@ impl PageAgent {
     /// Read visible components.
     #[must_use]
     pub fn snapshot(&self, cx: &App) -> Vec<AgentComponent> {
-        self.query(&Query::default(), cx)
-    }
-    /// Search named components and page through choices.
-    #[must_use]
-    pub fn query(&self, query: &Query, cx: &App) -> Vec<AgentComponent> {
         self.0
             .read(cx)
-            .query(query, cx)
+            .snapshot(cx)
             .into_iter()
-            .map(AgentComponent::from)
+            .map(Into::into)
             .collect()
     }
+
+    /// Search named components and page through choices. A closed search waits
+    /// for the page policy before inspecting each inactive section.
+    pub fn query(
+        &self,
+        query: Query,
+        window: &gpui::Window,
+        cx: &mut App,
+    ) -> gpui::Task<Result<Vec<AgentComponent>, String>> {
+        self.0
+            .update(cx, |agent, cx| agent.page_query(query, window, cx))
+    }
+
     /// Run steps in order. Use [`Self::act_in`] for asynchronous approval.
     ///
     /// # Errors

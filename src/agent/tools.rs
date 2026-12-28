@@ -1,3 +1,6 @@
+mod closed;
+pub(super) use closed::ClosedRead;
+
 use super::{Agent, Component, Failure, Query, Step};
 use gpui::{App, Context};
 use serde_json::{Value, json};
@@ -152,6 +155,22 @@ fn describe(info: &Component, query: Option<&Query>) -> Option<Value> {
     Some(out)
 }
 
+fn parse_query(input: &Value) -> Result<Query, Value> {
+    let Ok(query) = serde_json::from_value::<Query>(input.clone()) else {
+        return Err(json!({"error":"Invalid query arguments"}));
+    };
+    if query.within.as_deref().is_none_or(str::is_empty) {
+        if input.get("from").is_some() {
+            return Err(json!({"error":"from requires within"}));
+        }
+        if query.text.is_empty() && query.kind.as_deref().is_none_or(str::is_empty) && !query.closed
+        {
+            return Err(json!({"error":"Expected text, within, kind or closed"}));
+        }
+    }
+    Ok(query)
+}
+
 impl Agent {
     /// Dispatch a local JSON tool request. Marked writes need a page policy or [`Self::call_with`].
     pub fn call(&mut self, name: &str, input: &Value, cx: &mut Context<Self>) -> Value {
@@ -168,35 +187,27 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Value {
         match name {
-            "snapshot" => self.describe_controls(None, cx),
+            "snapshot" => self.describe_controls(None, &ClosedRead::default(), cx),
             "query" => {
-                let Ok(query) = serde_json::from_value::<Query>(input.clone()) else {
-                    return json!({"error":"Invalid query arguments"});
+                let query = match parse_query(input) {
+                    Ok(query) => query,
+                    Err(error) => return error,
                 };
-                if query.within.as_deref().is_none_or(str::is_empty) {
-                    if input.get("from").is_some() {
-                        return json!({"error":"from requires within"});
-                    }
-                    if query.text.is_empty()
-                        && query.kind.as_deref().is_none_or(str::is_empty)
-                        && !query.closed
-                    {
-                        return json!({"error":"Expected text, within, kind or closed"});
-                    }
-                }
-                self.describe_controls(Some(&query), cx)
+                let read = ClosedRead::immediate(self, &query, allow, cx);
+                self.describe_controls(Some(&query), &read, cx)
             }
             "act" => self.act_json(input, allow, cx),
             _ => json!({"error":"Unknown tool"}),
         }
     }
 
-    fn describe_controls(&self, query: Option<&Query>, cx: &App) -> Value {
+    fn describe_controls(&self, query: Option<&Query>, read: &ClosedRead, cx: &App) -> Value {
         if let Some(target) = query.and_then(|q| q.within.as_deref()) {
-            return match self
-                .resolve(target)
-                .and_then(|key| self.current(key, cx).ok_or("Control was removed".into()))
-            {
+            return match self.resolve(target).and_then(|key| {
+                self.current(key, cx)
+                    .filter(|info| !info.off_page)
+                    .ok_or("Control is off the page or was removed".into())
+            }) {
                 Ok(info) => json!([describe(&info, query)]),
                 Err(message) => json!({"error":message}),
             };
@@ -205,8 +216,11 @@ impl Agent {
         let mut results: Vec<_> = self
             .entries
             .keys()
-            .filter_map(|&key| self.current(key, cx))
-            .filter(|info| !info.off_page || query.is_some_and(|q| q.closed))
+            .filter_map(|&key| {
+                let info = self.current(key, cx)?;
+                (!info.off_page || query.is_some_and(|q| q.closed) && read.permits(self, key, cx))
+                    .then_some(info)
+            })
             .chain(self.retired.fields.iter().map(|(_, info)| info.clone()))
             .filter(Component::listed)
             .filter(|info| {
@@ -437,6 +451,28 @@ impl Agent {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
+        // A host can impose a tighter deadline, but cannot extend the page's.
+        let timeout = self
+            .policy
+            .as_ref()
+            .map_or(timeout, |policy| timeout.min(policy.timeout));
+        if name == "query" {
+            let query = match parse_query(input) {
+                Ok(query) => query,
+                Err(error) => return gpui::Task::ready(error),
+            };
+            let task = self.queue_query(
+                query,
+                (timeout, signal),
+                allow,
+                window,
+                cx,
+                |agent, query, read, cx| agent.describe_controls(Some(query), read, cx),
+            );
+            return cx.spawn(async move |_, _| {
+                task.await.unwrap_or_else(|error| json!({"error":error}))
+            });
+        }
         if name != "act" {
             let ticket = self.calls.reserve();
             let name = name.to_owned();
@@ -469,11 +505,6 @@ impl Agent {
         {
             return gpui::Task::ready(cancelled(&steps, 0));
         }
-        // A host can impose a tighter deadline, but cannot extend the page's.
-        let timeout = self
-            .policy
-            .as_ref()
-            .map_or(timeout, |policy| timeout.min(policy.timeout));
         let policy = self.policy.clone().unwrap_or_default();
         let ticket = self.calls.reserve();
         cx.spawn_in(window, async move |agent, cx| {
@@ -782,11 +813,11 @@ impl Drop for ActiveDiscovery {
     }
 }
 
-async fn approval_before_deadline(
-    decision: impl Future<Output = Result<(), String>>,
+async fn approval_before_deadline<T>(
+    decision: impl Future<Output = Result<T, String>>,
     timer: impl Future<Output = ()>,
     expired: impl FnOnce() -> String,
-) -> Result<(), String> {
+) -> Result<T, String> {
     use futures_util::future::{Either, select};
     match select(std::pin::pin!(decision), std::pin::pin!(timer)).await {
         Either::Left((answer, _)) => answer,

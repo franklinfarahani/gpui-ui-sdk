@@ -186,6 +186,23 @@ impl State {
         }
     }
 
+    fn reveal_action(&self) -> Option<&'static str> {
+        if self.value.is_array() && self.actions.contains(&"open") {
+            Some("open")
+        } else {
+            self.setter().map(|(action, _)| action)
+        }
+    }
+
+    fn reveals(&self, value: &Value) -> bool {
+        self.accepts(value)
+            || self.actions.contains(&"open")
+                && self
+                    .value
+                    .as_array()
+                    .is_some_and(|held| held.contains(value))
+    }
+
     fn accepts(&self, expected: &Value) -> bool {
         let matches = |actual: &Value, expected: &Value| {
             if actual == expected
@@ -855,7 +872,7 @@ impl Agent {
                     None => prompt.clone(),
                 });
             }
-            if entry.info.off_page || !entry.current(cx)?.state.accepts(&value) {
+            if entry.info.off_page || !entry.current(cx)?.state.reveals(&value) {
                 info.off_page = true;
             }
         }
@@ -879,6 +896,11 @@ impl Agent {
 
     /// Search current controls and page through matching items.
     pub fn query(&self, q: &Query, cx: &App) -> Vec<Component> {
+        let read = tools::ClosedRead::immediate(self, q, self.default_allow(), cx);
+        self.query_authorized(q, &read, cx)
+    }
+
+    fn query_authorized(&self, q: &Query, read: &tools::ClosedRead, cx: &App) -> Vec<Component> {
         let needle = crate::fold(&q.text);
         let within = q.within.as_deref().map(|target| self.resolve(target).ok());
         self.entries
@@ -892,7 +914,8 @@ impl Agent {
                     return None;
                 }
                 let mut info = self.current(key, cx)?;
-                if !info.listed() || (info.off_page && !q.closed && within.is_none()) {
+                if !info.listed() || (info.off_page && (!q.closed || !read.permits(self, key, cx)))
+                {
                     return None;
                 }
                 let all = needle.is_empty()
@@ -1222,10 +1245,13 @@ impl Agent {
             if owner.off_page {
                 return Err("Section is unavailable".into());
             }
-            if owner.state.accepts(&value) {
+            if owner.state.reveals(&value) {
                 continue;
             }
-            let (setter, _) = owner.state.setter().ok_or("Cannot open this section")?;
+            let setter = owner
+                .state
+                .reveal_action()
+                .ok_or("Cannot open this section")?;
             let open = Step {
                 target: owner.id.clone(),
                 action: setter.into(),
@@ -1237,7 +1263,7 @@ impl Agent {
             if window.is_some()
                 || !self
                     .current(parent, cx)
-                    .is_some_and(|c| c.state.accepts(&value))
+                    .is_some_and(|c| c.state.reveals(&value))
             {
                 if window.is_none() {
                     return Err("Section did not open".into());

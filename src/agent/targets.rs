@@ -331,7 +331,7 @@ impl Agent {
 }
 
 impl State {
-    fn enabled(&self, key: &Value) -> bool {
+    pub(super) fn enabled(&self, key: &Value) -> bool {
         !self
             .properties
             .get("disabledItems")

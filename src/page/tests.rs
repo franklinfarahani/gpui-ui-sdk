@@ -1280,3 +1280,362 @@ async fn cancelling_inside_registered_approval_keeps_the_reveal_but_skips_the_wr
         });
     }
 }
+
+#[gpui::test]
+async fn closed_queries_ask_once_per_route_and_do_not_open_sections(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (page, settings, nested, _children) = cx.update(|_, cx| {
+        let seen = asked.clone();
+        let page = create_agent(
+            AgentOptions {
+                allow: Some(std::rc::Rc::new(move |step| {
+                    seen.borrow_mut().push((step.action, step.args[0].clone()));
+                    gpui::Task::ready(step.args[0] != "Members")
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        let settings = cx.new(|_| json!("General"));
+        page.entity().update(cx, |agent, cx| {
+            agent.bind(
+                &settings,
+                ("tabs", "Settings"),
+                Access::Interactive,
+                |value| {
+                    let mut state = State::writable(value.clone());
+                    state.items = ["General", "Members", "Notifications", "Advanced"]
+                        .map(String::from)
+                        .into();
+                    state.choice_labels = Some(
+                        state
+                            .items
+                            .iter()
+                            .map(|name| (json!(name), name.clone()))
+                            .collect(),
+                    );
+                    state
+                },
+                |_, _, _, _| panic!("query switched tabs"),
+                cx,
+            );
+        });
+        let nested = cx.new(|_| json!([]));
+        page.entity().update(cx, |agent, cx| {
+            agent.bind(
+                &nested,
+                ("accordion", "Channels"),
+                Access::Interactive,
+                |value| {
+                    let mut state = State::writable(value.clone());
+                    state.actions.push("open");
+                    state
+                },
+                |_, _, _, _| panic!("query opened the accordion"),
+                cx,
+            );
+        });
+        let children = ["Invite only", "Digest", "Deploy", "Mentions", "Theme"]
+            .map(|label| field(&page, label, Access::Interactive, cx));
+        page.entity().update(cx, |agent, cx| {
+            for (child, owner, section) in [
+                ("Invite only", "Settings", "Members"),
+                ("Channels", "Settings", "Notifications"),
+                ("Digest", "Channels", "email"),
+                ("Deploy", "Channels", "email"),
+                ("Mentions", "Channels", "slack"),
+                ("Theme", "Settings", "Advanced"),
+            ] {
+                agent
+                    .place_behind(child, owner, json!(section), section, cx)
+                    .unwrap();
+            }
+        });
+        (page, settings, nested, children)
+    });
+    let first = cx
+        .update(|window, cx| {
+            page.query(
+                Query {
+                    closed: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let labels = |data: &Value| {
+        data.as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        first
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Settings", "Channels", "Digest", "Deploy", "Mentions", "Theme"
+        ]
+    );
+    assert_eq!(
+        asked.take(),
+        [
+            ("setValue".into(), json!("Members")),
+            ("setValue".into(), json!("Notifications")),
+            ("open".into(), json!("email")),
+            ("open".into(), json!("slack")),
+            ("setValue".into(), json!("Advanced"))
+        ]
+    );
+    let host = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let dispatch = register_tools(&page, {
+        let host = host.clone();
+        move |step| {
+            host.borrow_mut().push(step.args[0].clone());
+            gpui::Task::ready(false)
+        }
+    });
+    let result = cx
+        .update(|window, cx| {
+            dispatch(
+                "query",
+                &json!({"closed":true}),
+                Default::default(),
+                window,
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(labels(&result), ["Settings"]);
+    assert_eq!(host.take(), [json!("Notifications"), json!("Advanced")]);
+    assert_eq!(asked.take().len(), 3);
+    cx.update(|_, cx| {
+        assert_eq!(settings.read(cx), "General");
+        assert_eq!(nested.read(cx), &json!([]));
+        assert_eq!(page.snapshot(cx).len(), 1);
+    });
+}
+
+#[gpui::test]
+async fn a_closed_query_timeout_or_cancellation_keeps_the_page_and_frees_the_queue(
+    cx: &mut TestAppContext,
+) {
+    let clock = cx.executor();
+    let cx = cx.add_empty_window();
+    for mode in ["timeout", "cancel", "mark", "revoke"] {
+        let (cancel, signal) = oneshot::channel();
+        let (answer, wait) = oneshot::channel();
+        let (page, owner, child, id, task, next) = cx.update(|window, cx| {
+            let page = create_agent(
+                AgentOptions {
+                    timeout: std::time::Duration::from_millis(50),
+                    ..Default::default()
+                },
+                cx,
+            );
+            let owner = field(&page, "Section", Access::Interactive, cx);
+            let child = field(&page, "Address", Access::Interactive, cx);
+            let id = page.snapshot(cx)[0].r#ref.clone();
+            page.entity().update(cx, |agent, cx| {
+                agent
+                    .place_behind("Address", &id, json!("Office"), "Office", cx)
+                    .unwrap()
+            });
+            let app = cx.to_async();
+            let wait = std::cell::RefCell::new(Some(wait));
+            let dispatch = register_tools(&page, move |step| {
+                assert_eq!(step.args, [json!("Office")]);
+                let wait = wait.take().unwrap();
+                app.spawn(async move |_| wait.await.unwrap_or(false))
+            });
+            let task = dispatch(
+                "query",
+                &json!({"closed":true}),
+                AgentActOptions {
+                    signal: Some(signal),
+                },
+                window,
+                cx,
+            );
+            let next = dispatch(
+                "query",
+                &json!({"text":"Section"}),
+                Default::default(),
+                window,
+                cx,
+            );
+            (page, owner, child, id, task, next)
+        });
+        cx.run_until_parked();
+        let mut next = std::pin::pin!(next);
+        assert!(futures_util::poll!(next.as_mut()).is_pending());
+        if mode == "timeout" || mode == "cancel" {
+            if mode == "timeout" {
+                clock.advance_clock(std::time::Duration::from_millis(51));
+            } else {
+                cancel.send(()).unwrap();
+            }
+            cx.run_until_parked();
+            assert!(answer.is_canceled());
+            let message = if mode == "timeout" {
+                format!(
+                    "No answer to setValue on {id} in 50 ms, so it didn't run. The page asks before an agent's step and nobody answered: tell the person what you could and couldn't do before trying again."
+                )
+            } else {
+                format!("setValue on {id} was cancelled.")
+            };
+            assert_eq!(
+                task.await,
+                json!({"error":format!("{message} What is closed wasn't read.")})
+            );
+        } else {
+            cx.update(|_, cx| {
+                page.entity().update(cx, |agent, cx| {
+                    if mode == "mark" {
+                        agent
+                            .confirm_item(&id, json!("Office"), Some("Now protected".into()), cx)
+                            .unwrap();
+                    } else {
+                        let child = agent.query(
+                            &Query {
+                                closed: true,
+                                text: "Address".into(),
+                                ..Default::default()
+                            },
+                            cx,
+                        )[0]
+                        .id
+                        .clone();
+                        agent.remove(&child, cx);
+                    }
+                })
+            });
+            answer.send(true).unwrap();
+            let result = task.await;
+            assert_eq!(result.as_array().unwrap().len(), 1);
+            assert_eq!(result[0]["ref"], id);
+        }
+        assert_eq!(next.await[0]["ref"], id);
+        cx.update(|_, cx| {
+            assert_eq!(owner.read(cx), "Paris");
+            assert_eq!(child.read(cx), "Paris");
+            assert_eq!(page.snapshot(cx).len(), 1);
+        });
+    }
+}
+
+#[gpui::test]
+fn closed_query_skips_confirmed_routes_and_never_retains_an_unseen_child(cx: &mut TestAppContext) {
+    let (page, _owner, _other) = cx.update(|cx| {
+        let page = create_agent(Default::default(), cx);
+        let owner = field(&page, "Section", Access::Confirm("Open?".into()), cx);
+        let other = field(&page, "Other", Access::Interactive, cx);
+        let address = field(&page, "Address", Access::Interactive, cx);
+        let label = field(&page, "Label", Access::Interactive, cx);
+        page.entity().update(cx, |agent, cx| {
+            agent
+                .place_behind("Address", "Section", json!("Office"), "Office", cx)
+                .unwrap();
+            agent
+                .place_behind("Label", "Other", json!("Work"), "Work", cx)
+                .unwrap();
+            let query = json!({"closed":true});
+            let result = agent.call_with(
+                "query",
+                &query,
+                |owner, _| {
+                    assert_eq!(owner.label, "Other");
+                    true
+                },
+                cx,
+            );
+            assert!(!result.to_string().contains("Address"));
+            assert!(result.to_string().contains("Label"));
+            let scoped = agent.call("query", &json!({"within":"Address","closed":true}), cx);
+            assert!(scoped["error"].is_string(), "{scoped}");
+            let denied = agent.call_with("query", &query, |_, _| false, cx);
+            assert!(!denied.to_string().contains("Label"));
+            assert!(
+                !agent
+                    .query(
+                        &Query {
+                            closed: true,
+                            ..Default::default()
+                        },
+                        cx
+                    )
+                    .iter()
+                    .any(|item| item.label == "Address")
+            );
+        });
+        drop((address, label));
+        (page, owner, other)
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        page.entity().update(cx, |agent, cx| {
+            let fields = agent.call("query", &json!({"closed":true}), cx);
+            assert_eq!(fields.as_array().unwrap().len(), 2, "{fields}");
+        })
+    });
+}
+
+#[gpui::test]
+fn accordion_look_and_reveal_use_the_same_section_key_and_do_not_repeat_open(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        let page = create_agent(Default::default(), cx);
+        let sections = cx.new(|_| json!([]));
+        page.entity().update(cx, |agent, cx| {
+            agent.bind(
+                &sections,
+                ("accordion", "Channels"),
+                Access::Interactive,
+                |value| {
+                    let mut state = State::writable(value.clone());
+                    state.actions.push("open");
+                    state
+                },
+                |value, action, args, cx| {
+                    assert_eq!(action, "open");
+                    assert_eq!(args, [json!("email")]);
+                    assert_eq!(*value, json!([]));
+                    *value = json!(args);
+                    cx.notify();
+                    Ok(())
+                },
+                cx,
+            );
+        });
+        let child = field(&page, "Address", Access::Interactive, cx);
+        page.entity().update(cx, |agent, cx| {
+            agent
+                .place_behind("Address", "Channels", json!("email"), "Email", cx)
+                .unwrap();
+            let results = agent.call_with(
+                "query",
+                &json!({"closed":true}),
+                |_, step| {
+                    assert_eq!(step.action, "open");
+                    assert_eq!(step.args, [json!("email")]);
+                    true
+                },
+                cx,
+            );
+            assert_eq!(results[1]["offPage"], true);
+        });
+        assert_eq!(sections.read(cx), &json!([]));
+        page.act(&[set("Address", "Rome"), set("Address", "Oslo")], cx)
+            .unwrap();
+        assert_eq!(sections.read(cx), &json!(["email"]));
+        assert_eq!(child.read(cx), "Oslo");
+        assert_eq!(page.snapshot(cx).len(), 2);
+    });
+}

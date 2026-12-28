@@ -36,7 +36,7 @@ Supply the reference from a current query or an unambiguous accessible name. Res
 
 ### Behind a Closed Tab or Section
 
-Query with `closed` to locate a control behind a closed section. Open the required parent before trying a protected interaction.
+Set `closed` to search inactive sections. The agent checks the page policy and then the registered host’s policy once per section. GPUI can inspect registered controls without opening the section. A section that requires confirmation stays private until the person approves a separate action to open it.
 
 ### Result
 
@@ -44,7 +44,7 @@ Success returns the committed changes. On rejection, inspect the failed step and
 
 ## query(\{ text?, within?, kind?, closed?, from? \})
 
-Use `page.query(&query, cx)` to search by text, scope and kind or to page through items.
+Call `page.query(query, window, cx)` and await the task to search by text, scope and kind or to page through items. A refusal skips that section and its children. A timeout returns an error and leaves the visible page unchanged. Use `within` on a visible list to read its items.
 
 <Snippet file="src/agent.rs" item="struct Query" />
 
