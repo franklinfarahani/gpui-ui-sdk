@@ -10,6 +10,7 @@ pub(crate) mod date_examples;
 mod drag_pointer_examples;
 mod drag_preview_examples;
 mod drag_tree_examples;
+mod editable_grid;
 mod focus_recovery_examples;
 mod gesture_examples;
 mod grid_focus_examples;

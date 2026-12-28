@@ -113,6 +113,7 @@ impl Render for Stage {
             "behaviors/popup-profile" => 520.,
             "experiments/link-preview" => 448.,
             "behaviors/grid-focus" | "behaviors/grid-focus-disabled" => 236.,
+            "behaviors/inline-edit-prices" => 416.,
             "behaviors/grid-focus-range" => 224.,
             "behaviors/grid-focus-budget" | "behaviors/grid-focus-month" => 520.,
             "behaviors/grid-focus-reveal" => 288.,

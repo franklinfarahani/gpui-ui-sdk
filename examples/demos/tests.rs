@@ -7232,3 +7232,96 @@ fn stick_comments_only_submits_the_composer_and_returns_to_live_chat(cx: &mut Te
     complete_key("enter", view);
     assert!(view.debug_bounds("stream-message-11").is_none());
 }
+
+fn assert_price_cell(view: &mut VisualTestContext, label: &str) {
+    assert!(
+        nodes("Cell", view)
+            .iter()
+            .any(|cell| cell["label"] == label),
+        "no price cell named {label}"
+    );
+}
+
+#[gpui::test]
+fn inline_edit_prices_typing_and_commit_follow_grid_navigation(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit-prices", cx);
+    assert!(
+        nodes("Grid", view)
+            .iter()
+            .any(|grid| grid["label"] == "Drink prices")
+    );
+    assert_eq!(nodes("Cell", view).len(), 12);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Reset Prices");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Espresso, Small, $2.50");
+
+    press("6", view);
+    assert_eq!(focused(view)["label"], "Espresso, Small");
+    assert_eq!(focused(view)["value"], "6");
+    press("enter", view);
+    assert_price_cell(view, "Espresso, Small, $6.00");
+    assert_eq!(focused(view)["label"], "Latte, Small, $3.75");
+
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Latte, Large, $4.50");
+    press("5 tab", view);
+    assert_price_cell(view, "Latte, Large, $5.00");
+    assert_eq!(focused(view)["label"], "Cappuccino, Small, $3.50");
+    press("7 shift-tab", view);
+    assert_price_cell(view, "Cappuccino, Small, $7.00");
+    assert_eq!(focused(view)["label"], "Latte, Large, $5.00");
+}
+
+#[gpui::test]
+fn inline_edit_prices_rejects_invalid_drafts_and_can_reset_commits(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit-prices", cx);
+    press("tab tab 8 escape", view);
+    assert_eq!(focused(view)["label"], "Espresso, Small, $2.50");
+
+    press("9", view);
+    view.simulate_input("99");
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "Espresso, Small");
+    assert_eq!(focused(view)["value"], "999");
+
+    click("price-0-1", view);
+    assert_price_cell(view, "Espresso, Small, $2.50");
+    assert_eq!(focused(view)["label"], "Espresso, Large, $3.00");
+    press("4 enter", view);
+    assert_price_cell(view, "Espresso, Large, $4.00");
+
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "Reset Prices");
+    complete_key("enter", view);
+    assert_price_cell(view, "Espresso, Large, $3.00");
+}
+
+#[gpui::test]
+fn inline_edit_prices_switches_editors_and_keeps_focus_at_the_ends(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit-prices", cx);
+    press("tab tab enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["value"], "2.50");
+    view.simulate_input(" $0.05 ");
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "Espresso, Small, $0.05");
+    press("1", view);
+    let at = view.debug_bounds("price-5-1").unwrap().center();
+    view.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        click_count: 2,
+        ..Default::default()
+    });
+    view.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    next_frame(view);
+    assert_price_cell(view, "Espresso, Small, $1.00");
+    assert_eq!(focused(view)["label"], "Hot chocolate, Large");
+    assert_eq!(focused(view)["value"], "4.00");
+    view.simulate_input("$99.9");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Hot chocolate, Large, $99.90");
+    press("f2 shift-enter", view);
+    assert_eq!(focused(view)["label"], "Iced tea, Large, $3.25");
+}
