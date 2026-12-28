@@ -235,7 +235,10 @@ setter. The result lists that change before the edit to the child.
 
 `page::AGENT_TOOLS` provides schemas for `snapshot`, `query` and `act`.
 The following tool call selects Grace and checks the result. If a step fails,
-the agent stops and keeps the changes it already made.
+the agent stops and keeps the changes it already made. An `expect` step
+can open an enclosing section with approval. It checks the current public
+value, item label or row text after the section opens. A failed check can
+include that value or row in its error message.
 
 ```rust
 use gpui::{App, Entity, Task, Window};

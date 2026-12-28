@@ -2294,9 +2294,11 @@ fn agent_names_closed_places_and_tracks_rows_across_navigation(cx: &mut TestAppC
         assert_eq!(outcome["ok"],true,"{outcome}");
         assert_eq!(outcome["steps"][1]["gone"][10],"and 3 more");
         assert!(rows[12].read(cx).checked());
-        a.act(&[step("Member 12","expect",json!("Member"))],cx).unwrap();
         assert_eq!(section.read(cx).open_items()[0],"email");
         assert_eq!(a.call("snapshot",&json!({}),cx)[2]["closed"],json!(["General","Members","Slack"]));
+        a.act(&[step("Member 12","expect",json!("Member"))],cx).unwrap();
+        assert_eq!(a.call("snapshot",&json!({}),cx)[0]["value"],"Members");
+        assert!(rows[12].read(cx).checked());
         a.act(&[step("accordion","press",json!("Slack"))],cx).unwrap();
         assert_eq!(section.read(cx).open_items()[0],"slack");
         let scoped = a.call("act", &json!({"steps":[{"ref":"Notifications > Email","action":"open"}]}),cx);

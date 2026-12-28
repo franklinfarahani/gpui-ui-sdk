@@ -576,7 +576,19 @@ impl Step {
                         .and_then(|s| s.as_bytes().first())
                         .is_some_and(u8::is_ascii_uppercase))
             {
-                return Err(invalid(i, "Expected a value in args"));
+                let need = if step.action == "expect" {
+                    "what to check"
+                } else {
+                    "its value"
+                };
+                return Err(invalid(
+                    i,
+                    &format!(
+                        r#"{} on {} needs {need}, as "args": [value]"#,
+                        step.action,
+                        json!(step.target)
+                    ),
+                ));
             }
         }
         Ok(())
@@ -1224,63 +1236,36 @@ impl Agent {
                 info.label
             ));
         }
-        let mut normalized;
-        let request = if !private
-            && matches!(request.action.as_str(), "setValue" | "expect")
-            && let Some(resolve) = &self.entries[&key].resolve_choice
-            && let [value] = request.args.as_slice()
-            && (value.is_object() || value.is_array())
-        {
-            normalized = request.clone();
-            normalized.args[0] = match value {
-                Value::Array(_)
-                    if info.component == "token-input" && request.action == "expect" =>
-                {
-                    resolve(value, cx)?
-                }
-                Value::Array(items) => Value::Array(
-                    items
-                        .iter()
-                        .map(|item| resolve(item, cx))
-                        .collect::<Result<_, _>>()?,
-                ),
-                other => resolve(other, cx)?,
-            };
-            &normalized
-        } else {
-            request
-        };
-        if request.action == "expect" {
-            if !matches!(request.args.as_slice(),[expected] if info.state.accepts(expected) || info.matches_row(expected))
-            {
-                return Err("Expectation failed".into());
-            }
-            return Ok(Outcome {
-                info,
-                changes: Vec::new(),
-                pending: None,
-                goal: request.clone(),
-                deferred: false,
-            });
+        let checking = request.action == "expect";
+        if checking && self.entries[&key].info.off_page {
+            return Err("Control is off the page".into());
         }
-        if self.covered(key, cx) {
+        if !checking && self.covered(key, cx) {
             return Err(format!(
                 "{} ({}) is behind what is open. Finish that or close it first.",
                 info.label, info.id
             ));
         }
-        if !info.state.actions.contains(&info.action_alias(request)) {
+        if !checking && !info.state.actions.contains(&info.action_alias(request)) {
             return Err(info.unavailable(&request.action));
         }
         let can_wait = window.is_some() || self.page_restore_source.is_some();
         let mut changes = Vec::new();
         for (parent, value) in self.ancestors(key)? {
             let owner = self.current(parent, cx).ok_or("Section was removed")?;
+            // A visible field covered by a modal can still be checked, but
+            // a check must never open an obscured or host-hidden section.
+            let revealed = owner.state.reveals(&value);
+            if revealed
+                && (!owner.off_page
+                    || (checking
+                        && self.covered(parent, cx)
+                        && !self.entries[&parent].info.off_page))
+            {
+                continue;
+            }
             if owner.off_page {
                 return Err("Section is unavailable".into());
-            }
-            if owner.state.reveals(&value) {
-                continue;
             }
             let setter = owner
                 .state
@@ -1312,8 +1297,44 @@ impl Agent {
             }
         }
         let current = self.current(key, cx).ok_or("Control was removed")?;
-        if current.off_page {
+        if current.off_page && !(checking && self.covered(key, cx)) {
             return Err("Control is off the page".into());
+        }
+        let mut normalized;
+        let request = if !private
+            && matches!(request.action.as_str(), "setValue" | "expect")
+            && let Some(resolve) = &self.entries[&key].resolve_choice
+            && let [value] = request.args.as_slice()
+            && (value.is_object() || value.is_array())
+        {
+            normalized = request.clone();
+            normalized.args[0] = match value {
+                Value::Array(_)
+                    if current.component == "token-input" && request.action == "expect" =>
+                {
+                    resolve(value, cx)?
+                }
+                Value::Array(items) => Value::Array(
+                    items
+                        .iter()
+                        .map(|item| resolve(item, cx))
+                        .collect::<Result<_, _>>()?,
+                ),
+                other => resolve(other, cx)?,
+            };
+            &normalized
+        } else {
+            request
+        };
+        if checking {
+            current.check_expectation(&request.args)?;
+            return Ok(Outcome {
+                info: current,
+                changes,
+                pending: None,
+                goal: request.clone(),
+                deferred: false,
+            });
         }
         if inspected.is_none()
             && let Some((normalize, begin)) = self.entries[&key].discovery_for(&request.action, cx)

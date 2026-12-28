@@ -493,18 +493,39 @@ impl Component {
         message
     }
 
-    pub(super) fn matches_row(&self, expected: &Value) -> bool {
-        let Some(text) = expected.as_str() else {
-            return false;
+    pub(super) fn check_expectation(&self, args: &[Value]) -> Result<(), String> {
+        let [expected] = args else {
+            return Err("expect needs one value".into());
         };
-        let term = words(text);
-        !term.is_empty()
-            && self
-                .state
-                .properties
-                .get("row")
-                .and_then(Value::as_str)
-                .is_some_and(|s| format!(" {} ", words(s)).contains(&format!(" {term} ")))
+        if self.state.accepts(expected) {
+            return Ok(());
+        }
+        let row = self
+            .state
+            .properties
+            .get("row")
+            .filter(|row| row.is_string());
+        let mut actual = &self.state.value;
+        if let Some(text) = expected.as_str() {
+            let term = words(text);
+            if !term.is_empty() {
+                let label = words(&self.label);
+                let context = row.and_then(Value::as_str).map(words).unwrap_or_default();
+                if format!(" {label} {context} ").contains(&format!(" {term} ")) {
+                    return Ok(());
+                }
+                actual = row.unwrap_or(actual);
+            }
+        }
+        let label = if self.label.is_empty() {
+            &self.component
+        } else {
+            &self.label
+        };
+        Err(format!(
+            "{label} ({}) is {actual}, not {expected}.",
+            self.id
+        ))
     }
 
     pub(super) fn action_alias<'a>(&'a self, request: &'a Step) -> &'a str {
