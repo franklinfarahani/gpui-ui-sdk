@@ -696,6 +696,26 @@ fn collection_and_popup_examples_mount_their_native_views(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn command_filter_switches_live_between_fuzzy_words_and_keyword_search(cx: &mut TestAppContext) {
+    let view = mount("command/filter", cx);
+    press("tab tab n f", view);
+    assert_eq!(labels(view), ["New file", "New folder"]);
+    press("shift-tab down end enter", view);
+    assert_eq!(value(view), "Words");
+    assert!(labels(view).is_empty());
+    press("tab ctrl-a", view);
+    view.simulate_input("zo in");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Zoom in"]);
+    press("shift-tab down home down enter", view);
+    assert_eq!(value(view), "Contains");
+    press("tab ctrl-a", view);
+    view.simulate_input("smiley");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Search emoji"]);
+}
+
+#[gpui::test]
 fn command_popover_runs_an_action_and_closes(cx: &mut TestAppContext) {
     let cx = mount("command/popover", cx);
     press("tab enter", cx);

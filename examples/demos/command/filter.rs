@@ -4,9 +4,10 @@ use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     command::*,
     field::{Field, FieldLabel},
+    lists::{ListFilter, ListItem, SearchFilter},
     select::*,
-    text::MatchMode,
 };
+use std::rc::Rc;
 
 const MODES: [(&str, &str); 4] = [
     ("fuzzy", "Fuzzy"),
@@ -15,51 +16,55 @@ const MODES: [(&str, &str); 4] = [
     ("words", "Words"),
 ];
 
-fn words(_: &str, label: &str, _: &[String], query: &str) -> f64 {
-    let label = label.to_lowercase();
-    let matches = query
+fn words(item: &ListItem, query: &str) -> bool {
+    let label = item.label.to_lowercase();
+    query
         .to_lowercase()
         .split_whitespace()
-        .all(|word| label.split_whitespace().any(|part| part.starts_with(word)));
-    f64::from(matches)
+        .all(|word| label.split_whitespace().any(|part| part.starts_with(word)))
+}
+
+fn options(filter: SearchFilter) -> CommandOptions {
+    let items = [
+        ("Home", &[][..]),
+        ("Inbox", &["mail", "messages"]),
+        ("Documents", &[]),
+        ("Downloads", &[]),
+        ("New file", &[]),
+        ("New folder", &[]),
+        ("Copy", &[]),
+        ("Paste", &[]),
+        ("Delete", &["remove", "trash"]),
+        ("Zoom in", &[]),
+        ("Zoom out", &[]),
+        ("Search emoji", &["smiley", "face"]),
+        ("Keyboard shortcuts", &["hotkeys"]),
+        ("Settings", &["preferences"]),
+    ]
+    .into_iter()
+    .map(|(label, keywords)| {
+        CommandEntry::Item(CommandDataItem {
+            value: label.into(),
+            label: label.into(),
+            keywords: keywords.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        })
+    })
+    .collect();
+    CommandOptions {
+        items,
+        filter: Some(filter),
+        ..Default::default()
+    }
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
 
     let command = window.use_state(cx, |window, cx| {
-        let items = [
-            ("Home", &[][..]),
-            ("Inbox", &["mail", "messages"]),
-            ("Documents", &[]),
-            ("Downloads", &[]),
-            ("New file", &[]),
-            ("New folder", &[]),
-            ("Copy", &[]),
-            ("Paste", &[]),
-            ("Delete", &["remove", "trash"]),
-            ("Zoom in", &[]),
-            ("Zoom out", &[]),
-            ("Search emoji", &["smiley", "face"]),
-            ("Keyboard shortcuts", &["hotkeys"]),
-            ("Settings", &["preferences"]),
-        ]
-        .into_iter()
-        .map(|(label, keywords)| {
-            CommandEntry::Item(CommandDataItem {
-                value: label.into(),
-                label: label.into(),
-                keywords: keywords.iter().map(|s| s.to_string()).collect(),
-                ..Default::default()
-            })
-        })
-        .collect();
         Command::new(
             "Try “nf”, “zo in” or “smiley”",
-            CommandOptions {
-                items,
-                ..Default::default()
-            },
+            options(SearchFilter::Fuzzy),
             window,
             cx,
         )
@@ -96,13 +101,14 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .on_value_change({
                             let command = command.clone();
                             move |mode, _, _, cx| {
-                                command.update(cx, |command, cx| match mode.as_deref() {
-                                    Some("words") => command.set_custom_filter(words, cx),
-                                    Some("startsWith") => {
-                                        command.set_filter(MatchMode::StartsWith, cx)
-                                    }
-                                    Some("contains") => command.set_filter(MatchMode::Contains, cx),
-                                    _ => command.set_filter(MatchMode::Fuzzy, cx),
+                                let filter = match mode.as_deref() {
+                                    Some("words") => ListFilter::Custom(Rc::new(words)).into(),
+                                    Some("startsWith") => ListFilter::StartsWith.into(),
+                                    Some("contains") => ListFilter::Contains.into(),
+                                    _ => SearchFilter::Fuzzy,
+                                };
+                                command.update(cx, |command, cx| {
+                                    command.set_options(options(filter), cx)
                                 })
                             }
                         })

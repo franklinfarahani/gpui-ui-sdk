@@ -72,7 +72,7 @@ Use `CommandItemText::state` with the same match mode as the root to split a lab
 
 ## Filter and Keywords
 
-The default fuzzy search ranks by label and keywords. Set `MatchMode::Unfiltered` for prefiltered results.
+The default fuzzy search ranks by label and keywords. Set `filter: Some(ListFilter::Off.into())` for prefiltered results. Words checks the start of each word in the label. Switch to Contains to search keywords such as “smiley”.
 
 <Demo
   name="command/filter"

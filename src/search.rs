@@ -6,7 +6,7 @@ use crate::{
     text::{MatchMode, TextInput, fuzzy_score, match_ranges},
 };
 use gpui::{prelude::*, *};
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, rc::Rc};
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]
 mod command_tests;
@@ -62,10 +62,11 @@ pub(crate) enum AutoHighlight {
 }
 
 /// Initial options shared by the native search controls.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct SearchOptions<K> {
     /// Search mode, or the control's default when omitted.
     pub filter: Option<MatchMode>,
+    pub score: Option<Rc<Filter<K>>>,
     /// Highlight policy, or the control's default when omitted.
     pub auto_highlight: Option<AutoHighlight>,
     /// Show these items in place of the regular list for an empty query.
@@ -82,6 +83,7 @@ impl<K> Default for SearchOptions<K> {
     fn default() -> Self {
         Self {
             filter: None,
+            score: None,
             auto_highlight: None,
             empty_items: None,
             looping: false,
@@ -158,7 +160,7 @@ impl<'a, K> CommandSelectEvent<'a, K> {
 
 type CommandSelectListener<K> = Box<dyn Fn(&mut CommandSelectEvent<'_, K>) -> Option<ActionFuture>>;
 
-type Filter<K> = dyn Fn(&SearchItem<K>, &str) -> f64;
+pub(crate) type Filter<K> = dyn Fn(&SearchItem<K>, &str) -> f64;
 
 type ActionFuture = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
 
@@ -179,7 +181,6 @@ pub(crate) struct Command<K = String> {
     pub(crate) scroll: ScrollHandle,
     options: SearchOptions<K>,
     mode: MatchMode,
-    filter: Option<Box<Filter<K>>>,
     auto_highlight: AutoHighlight,
     items: Vec<SearchItem<K>>,
     pages: Vec<K>,
@@ -288,7 +289,6 @@ impl<K: Clone + Eq + 'static> Command<K> {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             mode: options.search.filter.unwrap_or(MatchMode::Fuzzy),
-            filter: None,
             auto_highlight: options
                 .search
                 .auto_highlight
@@ -332,7 +332,6 @@ impl<K: Clone + Eq + 'static> Command<K> {
     ) {
         self.items = items;
         self.mode = options.filter.unwrap_or(MatchMode::Fuzzy);
-        self.filter = None;
         self.auto_highlight = options.auto_highlight.unwrap_or(AutoHighlight::Always);
         self.options = options;
         self.status = status;
@@ -558,7 +557,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
     }
 
     fn filters_command(&self) -> bool {
-        self.mode != MatchMode::Unfiltered || self.filter.is_some()
+        self.mode != MatchMode::Unfiltered || self.options.score.is_some()
     }
 
     pub(crate) fn visible(&self) -> Vec<&SearchItem<K>> {
@@ -673,7 +672,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
         }
         if self.filters_command()
             && items.iter().any(|item| item.group.is_some())
-            && (self.filter.is_some() || self.mode == MatchMode::Fuzzy)
+            && (self.options.score.is_some() || self.mode == MatchMode::Fuzzy)
         {
             let mut groups: Vec<Vec<(&SearchItem<K>, f64)>> = Vec::new();
             for group in items.chunk_by(|left, right| {
@@ -682,7 +681,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
                 let mut matches: Vec<_> = group
                     .iter()
                     .filter_map(|item| {
-                        let score = self.filter.as_ref().map_or_else(
+                        let score = self.options.score.as_ref().map_or_else(
                             || {
                                 item.keywords
                                     .iter()
@@ -703,7 +702,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             groups.sort_by(|left, right| right[0].1.total_cmp(&left[0].1));
             return groups.into_iter().flatten().map(|(item, _)| item).collect();
         }
-        if let Some(filter) = &self.filter {
+        if let Some(filter) = &self.options.score {
             let mut ranked = items
                 .iter()
                 .filter_map(|item| {
@@ -1117,23 +1116,6 @@ impl<K: Clone + Eq + 'static> Command<K> {
             && item.shortcut.as_ref().is_some_and(|shortcut| {
                 shortcut.key == stroke.key && shortcut.modifiers == stroke.modifiers
             })
-    }
-
-    pub(crate) fn set_match_mode(&mut self, mode: MatchMode, cx: &mut Context<Self>) {
-        self.mode = mode;
-        self.filter = None;
-        self.reconcile(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn set_filter(
-        &mut self,
-        filter: impl Fn(&SearchItem<K>, &str) -> f64 + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.filter = Some(Box::new(filter));
-        self.reconcile(cx);
-        cx.notify();
     }
 
     #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]

@@ -65,27 +65,6 @@ fn command_fuzzy_scores_ignore_case_and_accents() {
 }
 
 #[gpui::test]
-fn command_custom_scoring_ranks_and_hides_zeroes(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Command::new(
-            "Command",
-            ["a", "bb", "ccc"]
-                .map(|key| SearchItem::new(key, key))
-                .to_vec(),
-            Default::default(),
-            window,
-            cx,
-        )
-    });
-    view.update(cx, |command, cx| {
-        command.set_filter(|item, _| item.label.len() as f64 - 1.0, cx);
-        command.set_query("x", cx);
-        let keys: Vec<_> = command.visible().iter().map(|item| item.key).collect();
-        assert_eq!(keys, ["ccc", "bb"]);
-    });
-}
-
-#[gpui::test]
 fn command_filters_ten_thousand_items_within_a_frame_budget(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         let items = (0..10_000)
@@ -444,7 +423,7 @@ fn command_reveals_a_retained_highlight_after_filter_reorders_results(cx: &mut T
     view.update(cx, |command, cx| {
         command.set_auto_highlight(super::AutoHighlight::None, cx);
         command.highlight(Some(0), cx);
-        command.set_filter(|item, _| if item.key == 0 { 1. } else { 2. }, cx);
+        command.options.score = Some(Rc::new(|item, _| if item.key == 0 { 1. } else { 2. }));
         command.set_query("result", cx);
         assert_eq!(command.visible().last().unwrap().key, 0);
         assert_eq!(command.highlighted, Some(0));

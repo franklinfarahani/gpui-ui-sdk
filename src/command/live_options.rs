@@ -86,7 +86,7 @@ fn live_command_options_replace_handlers_and_policy_on_the_focused_editor(cx: &m
     let next = CommandOptions {
         controller: Some(current.clone()),
         items: vec!["Disconnect".into(), "Code".into(), "Color".into()],
-        filter: Some(MatchMode::StartsWith),
+        filter: Some(ListFilter::StartsWith.into()),
         default_query: "ignored".into(),
         default_pages: vec!["ignored".into()],
         r#loop: Some(false),

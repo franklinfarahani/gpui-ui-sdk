@@ -18,7 +18,9 @@ use crate::{
         ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent, PropKind, PropSchema,
         TextChangeDetails, dispatch, with_source,
     },
-    lists::{AsyncOptionsStatus, ListAnnouncement, describe_list},
+    lists::{
+        AsyncOptionsStatus, ListAnnouncement, ListFilter, ListItem, SearchFilter, describe_list,
+    },
     platform::{ShortcutPlatform, format_shortcut},
     search::{self, SearchEvent, SearchItem},
     text::{MatchMode, match_ranges, match_segments},
@@ -461,8 +463,9 @@ pub struct CommandOptions {
     /// Suggestions for an empty query.
     #[doc(alias = "emptyItems")]
     pub empty_items: Option<CommandData>,
-    /// Fuzzy by default.
-    pub filter: Option<MatchMode>,
+    /// Fuzzy by default. A custom predicate can inspect the command's string
+    /// key, label, keywords and disabled state. Positive ranks sort highest first.
+    pub filter: Option<SearchFilter>,
     /// Highlight the first enabled result by default.
     #[doc(alias = "autoHighlight")]
     pub auto_highlight: Option<bool>,
@@ -831,8 +834,29 @@ impl ComposedPage {
 
 impl CommandOptions {
     fn search_options(&self, platform: OperatingSystem) -> search::SearchOptions<String> {
+        let mut score: Option<Rc<search::Filter<String>>> = None;
+        let filter = match self.filter.as_ref() {
+            None | Some(SearchFilter::Fuzzy) => MatchMode::Fuzzy,
+            Some(SearchFilter::List(ListFilter::Contains)) => MatchMode::Contains,
+            Some(SearchFilter::List(ListFilter::StartsWith)) => MatchMode::StartsWith,
+            Some(SearchFilter::List(ListFilter::Off)) => MatchMode::Unfiltered,
+            Some(SearchFilter::List(custom)) => {
+                let custom = custom.clone();
+                score = Some(Rc::new(move |row, query| {
+                    let item = ListItem {
+                        value: row.key.clone().into(),
+                        label: row.label.clone(),
+                        keywords: row.keywords.iter().cloned().map(Into::into).collect(),
+                        disabled: row.disabled,
+                    };
+                    custom.scorer(query)(&item)
+                }));
+                MatchMode::Fuzzy
+            }
+        };
         search::SearchOptions {
-            filter: self.filter,
+            filter: Some(filter),
+            score,
             auto_highlight: Some(if self.auto_highlight.unwrap_or(true) {
                 search::AutoHighlight::Always
             } else {
@@ -1149,28 +1173,6 @@ impl Command {
             input.update(cx, |input, cx| input.set_label(label, cx));
             cx.notify();
         }
-    }
-
-    /// Switch to a built-in filter and rerank the current query.
-    pub fn set_filter(&mut self, mode: MatchMode, cx: &mut Context<Self>) {
-        self.options.filter = Some(mode);
-        self.engine
-            .update(cx, |engine, cx| engine.set_match_mode(mode, cx));
-    }
-
-    /// Score a command by its key, label, keywords and query. Positive scores
-    /// appear in descending order. Switching to a built-in filter clears this callback.
-    pub fn set_custom_filter(
-        &mut self,
-        score: impl Fn(&str, &str, &[String], &str) -> f64 + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.engine.update(cx, |engine, cx| {
-            engine.set_filter(
-                move |row, query| score(&row.key, &row.label, &row.keywords, query),
-                cx,
-            );
-        });
     }
 
     /// Replace asynchronous results while retaining the active command if possible.
@@ -2280,19 +2282,29 @@ mod tests {
         };
         assert_eq!(command.read_with(cx, visible).len(), 2);
         command.update(cx, |cmd, cx| {
-            cmd.set_custom_filter(
-                |_, label, _, query| {
-                    if query == "nf" && label == "New folder" {
-                        1.
-                    } else {
-                        0.
-                    }
+            cmd.set_options(
+                CommandOptions {
+                    filter: Some(
+                        ListFilter::Custom(Rc::new(|item, query| {
+                            query == "nf" && item.label == "New folder"
+                        }))
+                        .into(),
+                    ),
+                    ..cmd.options.clone()
                 },
                 cx,
             )
         });
         assert_eq!(command.read_with(cx, visible), ["New folder"]);
-        command.update(cx, |cmd, cx| cmd.set_filter(MatchMode::Contains, cx));
+        command.update(cx, |cmd, cx| {
+            cmd.set_options(
+                CommandOptions {
+                    filter: Some(ListFilter::Contains.into()),
+                    ..cmd.options.clone()
+                },
+                cx,
+            )
+        });
         assert!(command.read_with(cx, visible).is_empty());
         cx.update(|_, cx| assert_eq!(controller.get_query(cx), "nf"));
     }

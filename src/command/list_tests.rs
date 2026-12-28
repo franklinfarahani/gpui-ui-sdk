@@ -137,8 +137,13 @@ fn command_keeps_separators_only_when_filtered_rows_keep_their_order(cx: &mut Te
             .collect::<Vec<_>>()
     };
     view.update(cx, |cmd, cx| {
-        cmd.set_custom_filter(
-            |_, label, _, _| if label.starts_with('A') { 1. } else { 0. },
+        cmd.set_options(
+            CommandOptions {
+                filter: Some(
+                    ListFilter::Custom(Rc::new(|item, _| item.label.starts_with('A'))).into(),
+                ),
+                ..cmd.options.clone()
+            },
             cx,
         )
     });
@@ -148,7 +153,22 @@ fn command_keeps_separators_only_when_filtered_rows_keep_their_order(cx: &mut Te
     assert!(cx.debug_bounds("command-divider").is_some());
     assert_eq!(labels(), ["Apple", "Apricot", "|", "Avocado"]);
     view.update(cx, |cmd, cx| {
-        cmd.set_custom_filter(|key, _, _, _| if key == "Avocado" { 2. } else { 1. }, cx)
+        cmd.set_options(
+            CommandOptions {
+                filter: Some(
+                    ListFilter::Rank(Rc::new(|item, _| {
+                        if item.value.get::<String>().unwrap() == "Avocado" {
+                            2.
+                        } else {
+                            1.
+                        }
+                    }))
+                    .into(),
+                ),
+                ..cmd.options.clone()
+            },
+            cx,
+        )
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("command-divider").is_none());
@@ -189,7 +209,7 @@ fn command_page_filter_keeps_equal_headings_distinct_and_skips_hidden_boundaries
             CommandOptions {
                 items,
                 empty_items: Some(vec!["Recent".into()]),
-                filter: Some(MatchMode::StartsWith),
+                filter: Some(ListFilter::StartsWith.into()),
                 ..Default::default()
             },
             window,
@@ -221,10 +241,50 @@ fn command_page_filter_keeps_equal_headings_distinct_and_skips_hidden_boundaries
         assert_eq!(right.items[0].value, "Apply");
         assert_eq!(last.value, "Append");
     }
-    view.update(cx, |cmd, cx| cmd.set_filter(MatchMode::Unfiltered, cx));
+    view.update(cx, |cmd, cx| {
+        cmd.set_options(
+            CommandOptions {
+                filter: Some(ListFilter::Off.into()),
+                ..cmd.options.clone()
+            },
+            cx,
+        )
+    });
     cx.run_until_parked();
     assert_eq!(data.borrow().len(), 8);
     cx.update(|_, cx| assert!(api.push("unloaded", Default::default(), cx)));
     cx.run_until_parked();
     assert!(data.borrow().is_empty());
+}
+
+#[gpui::test]
+fn command_custom_scoring_ranks_and_hides_zeroes(cx: &mut TestAppContext) {
+    let data = Rc::new(RefCell::new(Vec::new()));
+    let score = ListFilter::Rank(Rc::new(|item, query| {
+        assert_eq!(query, "x");
+        item.label.len() as f64 - 1.
+    }));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        Command::new(
+            "Search",
+            CommandOptions {
+                items: vec!["a".into(), "bb".into(), "ccc".into()],
+                default_query: "x".into(),
+                filter: Some(score.into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .list(capture_list(data.clone()))
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        commands(&data.borrow())
+            .map(|(item, _)| item.value.clone())
+            .collect::<Vec<_>>(),
+        ["ccc", "bb"]
+    );
+    let api = CommandApi::new(&view);
+    cx.update(|_, cx| assert_eq!(api.get_value(cx).as_deref(), Some("ccc")));
 }

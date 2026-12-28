@@ -2,8 +2,7 @@ use crate::shared::styles;
 use gpui::{App, Task, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     command::{Command, CommandData, CommandInput, CommandOptions, CommandStatus},
-    lists::AsyncOptionsStatus,
-    text::MatchMode,
+    lists::{AsyncOptionsStatus, ListFilter},
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -28,7 +27,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         Command::new(
             "Search issues…",
             CommandOptions {
-                filter: Some(MatchMode::Unfiltered),
+                filter: Some(ListFilter::Off.into()),
                 on_query_change: Some(Rc::new(move |query, _| {
                     let command = weak.clone();
                     let query = query.to_lowercase();

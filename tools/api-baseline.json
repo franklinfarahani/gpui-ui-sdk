@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2376
+  "extra": 2374
  },
  "present": [
   "accordion",
@@ -7931,8 +7931,6 @@
   "command::Command::item [method]",
   "command::Command::list [method]",
   "command::Command::new [method]",
-  "command::Command::set_custom_filter [method]",
-  "command::Command::set_filter [method]",
   "command::Command::set_items [method]",
   "command::Command::sync [method]",
   "command::Command::virtualized [method]",
