@@ -14,7 +14,7 @@ pub(super) struct Snapshot {
 impl Snapshot {
     pub(super) fn read(combo: &Combobox) -> Self {
         Self {
-            text: combo.get_query(),
+            text: combo.input_value(),
             open: combo.is_open(),
             disabled: combo.is_disabled(),
             read_only: combo.read_only(),
@@ -41,11 +41,11 @@ impl Autocomplete {
             }
             let accepted = match (action, args) {
                 ("setValue", [Value::String(value)]) => {
-                    combo.get_query().as_str() == value
+                    combo.input_value().as_str() == value
                         || combo.set_query(value.clone(), Default::default(), window, cx)
                 }
                 ("clear", []) => {
-                    combo.get_query().is_empty()
+                    combo.input_value().is_empty()
                         || combo.set_query("", Default::default(), window, cx)
                 }
                 ("open" | "close", []) => {

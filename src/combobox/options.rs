@@ -89,11 +89,10 @@ impl ComboboxApi {
         if !next.open_on_focus {
             self.focus_watch.take();
         }
-        if !next.inline_complete
-            && self.options.inline_complete
-            && let Some(editor) = self.input.editor()
-        {
-            editor.update(cx, |editor, cx| editor.clear_preview(cx));
+        if !next.inline_complete && self.options.inline_complete {
+            let value = self.input_value();
+            self.clear_completion(cx);
+            self.query.replace(value);
         }
 
         // Install all dependencies before processing a controlled selection.
@@ -133,17 +132,8 @@ impl ComboboxApi {
             window,
             cx,
         );
-        if self.is_open() {
-            if changed_status {
-                self.schedule_result_announcement(cx);
-            }
-            if self
-                .input
-                .editor()
-                .is_some_and(|editor| editor.read(cx).has_preview())
-            {
-                self.preview(false, window, cx);
-            }
+        if self.is_open() && changed_status {
+            self.schedule_result_announcement(cx);
         }
     }
 }

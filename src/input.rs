@@ -470,6 +470,7 @@ impl InputApi {
             if this.observed_edit.get() == input.edit_revision()
                 && !input.is_composing()
                 && input.committed_value() != value.as_ref()
+                && !(input.has_preview() && input.value() == value.as_ref())
             {
                 input.set_controlled_value(Some(value.as_ref()), cx);
                 input.set_controlled_value(None, cx);

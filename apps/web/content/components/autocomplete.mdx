@@ -76,7 +76,9 @@ With `auto_highlight`, Enter accepts the first enabled result while typing. Set 
 
 ## Inline Completion
 
-The editor selects the suggested suffix. The owner still reads the typed prefix until the user accepts the preview.
+With `inline_complete`, typing at the end of the field fills in the first enabled suggestion that starts with the typed text. The value includes the selected suffix. The typed prefix still filters the list, so Down and Up can fill in other matching labels.
+
+Press End or Right Arrow to accept the completion as the search text. Backspace removes the selected suffix. Escape restores the text you typed and closes the list. A controlled field reports the proposed value through `on_value_change` and waits for the owner to apply it.
 
 <Demo
   name="autocomplete/inline"

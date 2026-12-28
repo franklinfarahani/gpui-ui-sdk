@@ -380,7 +380,7 @@ impl Autocomplete {
     /// Returns the current text.
     #[must_use]
     pub fn get_value(&self, cx: &App) -> SharedString {
-        self.suggestions.read(cx).get_query()
+        self.suggestions.read(cx).input_value()
     }
 
     /// Returns the highlighted suggestion string.
@@ -611,6 +611,9 @@ impl Render for Autocomplete {
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
 mod disabled;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
+mod inline;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
 mod live_options;
@@ -883,7 +886,7 @@ mod tests {
         });
         cx.simulate_keystrokes("b l");
         view.read_with(cx, |input, cx| {
-            assert_eq!(input.get_value(cx), "bl");
+            assert_eq!(input.get_value(cx), "blackberry");
             assert_eq!(editor.read(cx).value(), "blackberry");
         });
         cx.simulate_keystrokes("backspace");
@@ -1260,7 +1263,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn inline_completion_stays_a_preview_until_the_user_accepts_it(cx: &mut TestAppContext) {
+    fn accepting_inline_completion_keeps_its_value_on_escape(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             Autocomplete::new(
                 AutocompleteOptions {
@@ -1275,7 +1278,7 @@ mod tests {
         cx.simulate_keystrokes("v a");
         cx.run_until_parked();
         view.read_with(cx, |input, cx| {
-            assert_eq!(input.get_value(cx), "va");
+            assert_eq!(input.get_value(cx), "vancouver");
             let editor = input
                 .suggestions
                 .read(cx)

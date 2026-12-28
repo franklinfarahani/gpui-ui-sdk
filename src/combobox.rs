@@ -9,6 +9,7 @@ mod agent;
 mod cases;
 mod chips;
 mod form;
+mod inline;
 mod options;
 mod parts;
 mod reasons;
@@ -751,6 +752,7 @@ pub struct ComboboxApi {
     trigger_focus: FocusHandle,
     trigger_control: Rc<RefCell<Option<FocusHandle>>>,
     query: Rc<RefCell<SharedString>>,
+    inline_value: Option<SharedString>,
     dirty: Rc<Cell<bool>>,
     composition: Rc<RefCell<Option<(SharedString, bool)>>>,
     composition_watch: Option<Subscription>,
@@ -974,6 +976,7 @@ impl ComboboxApi {
             id,
             list,
             query,
+            inline_value: None,
             dirty,
             composition,
             composition_watch: None,
@@ -1164,6 +1167,13 @@ impl ComboboxApi {
         self.query.borrow().clone()
     }
 
+    pub(crate) fn input_value(&self) -> SharedString {
+        if let Some(value) = &self.inline_value {
+            return self.options.query.as_ref().unwrap_or(value).clone();
+        }
+        self.query.borrow().clone()
+    }
+
     /// Whether the popup is open.
     #[must_use]
     #[doc(alias = "isOpen")]
@@ -1271,7 +1281,8 @@ impl ComboboxApi {
         }
         let list = self.list.read(cx);
         let rows = list.visible_rows();
-        let searching = !list.filter_query().is_empty();
+        let filter = list.filter_query();
+        let searching = !filter.is_empty();
         let current = self.highlight.borrow().clone();
         let kept = current
             .as_ref()
@@ -1288,13 +1299,21 @@ impl ComboboxApi {
         } else {
             None
         };
-        let automatic = mode == Always || (searching && mode != Off) || selected.is_some();
+        let automatic = mode == Always
+            || (searching && (mode != Off || self.options.inline_complete))
+            || selected.is_some();
         let follow = automatic
             && (fresh
-                || self.auto_placed.get()
+                || (self.auto_placed.get() && !self.options.text_value)
                 || (!kept && !keep_create && self.select_all_highlighted.borrow().is_none()));
         let next = if follow {
+            let preferred = if searching && self.options.inline_complete {
+                enabled().find(|row| inline::prefix_end(&row.label, &filter).is_some())
+            } else {
+                None
+            };
             selected
+                .or(preferred)
                 .or_else(|| enabled().next())
                 .map(|row| row.key.clone())
         } else {
@@ -1353,9 +1372,9 @@ impl ComboboxApi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let query_changed = query
-            .as_ref()
-            .is_some_and(|query| *query != self.get_query());
+        let query_changed = query.as_ref().is_some_and(|query| {
+            self.inline_value.as_ref() != Some(query) && *query != self.get_query()
+        });
         if query_changed {
             self.select_all_highlighted.take();
             self.select_all_bounds.borrow_mut().clear();
@@ -1383,7 +1402,10 @@ impl ComboboxApi {
                 }
             }
         }
-        if let Some(query) = &query {
+        if let Some(query) = &query
+            && self.inline_value.as_ref() != Some(query)
+        {
+            self.clear_completion(cx);
             self.dirty.set(true);
             self.query.replace(query.clone());
         }
@@ -1417,12 +1439,8 @@ impl ComboboxApi {
         self.fill_restored_selection();
         self.refresh_display_label();
         self.refresh_query_list(false, window, cx);
-        if self
-            .input
-            .editor()
-            .is_some_and(|input| input.read(cx).has_preview())
-        {
-            self.preview(false, window, cx);
+        if self.inline_value.is_some() {
+            self.refresh_completion(window, cx);
         }
         cx.notify();
     }
@@ -1528,8 +1546,11 @@ impl ComboboxApi {
         .into();
         self.set_status(status, cx);
         self.set_items(items, window, cx);
-        if self.options.inline_complete && status == AsyncOptionsStatus::Idle {
-            self.preview(false, window, cx);
+        if self.options.inline_complete
+            && status == AsyncOptionsStatus::Idle
+            && self.inline_value.is_none()
+        {
+            self.refresh_completion(window, cx);
         }
     }
 
@@ -1728,6 +1749,9 @@ impl ComboboxApi {
     ) -> bool {
         // The native editor enforces user input locks. A controller can still
         // update the search independently of the guarded selection.
+        if self.options.text_value && !self.editable() && how.reason != Some(ChangeReason::Reset) {
+            return false;
+        }
         self.change_query(value.into(), QueryWrite::Search, how, window, cx)
     }
 
@@ -1822,7 +1846,14 @@ impl ComboboxApi {
             || self.options.text_value
             || self.options.query.is_some()
             || matches!(write, QueryWrite::Search);
-        if value == self.get_query() {
+        if value == self.input_value() {
+            if self.options.text_value && matches!(write, QueryWrite::Suggestion(_)) {
+                self.clear_completion(cx);
+                self.query.replace(value);
+                self.refresh_query_list(true, window, cx);
+                cx.notify();
+                return true;
+            }
             // The same text can switch from an unfiltered label to a search
             // (or back) without proposing a text change.
             let filter_changed = self.dirty.replace(dirty) != dirty;
@@ -1884,6 +1915,7 @@ impl ComboboxApi {
             }
         }
         if self.options.query.is_none() {
+            self.clear_completion(cx);
             self.dirty.set(dirty);
             self.query.replace(value);
             self.create_error = None;
@@ -2037,6 +2069,17 @@ impl ComboboxApi {
             self.composition_watch = Some(window.observe(&text, cx, move |text, window, cx| {
                 if !text.read(cx).is_composing() {
                     _ = owner.update(cx, |combo, cx| {
+                        // Typing the final selected character leaves the visible value
+                        // unchanged, so Input has no value proposal to dispatch.
+                        if combo.inline_value.is_some()
+                            && text.read(cx).inserted_at_end()
+                            && !text.read(cx).has_preview()
+                            && combo.inline_value.as_deref() == Some(text.read(cx).value())
+                        {
+                            combo.query.replace(combo.inline_value.take().unwrap());
+                            combo.refresh_query_list(true, window, cx);
+                            cx.notify();
+                        }
                         if combo.composition.take().is_some() {
                             combo.notify_query(
                                 &combo.get_query(),
@@ -2057,7 +2100,7 @@ impl ComboboxApi {
                 }
             }));
         }
-        let query = self.get_query();
+        let query = self.input_value();
         let controller = self.input.clone();
         let render = self.parts.input.clone();
         let owner = cx.weak_entity();
@@ -2114,7 +2157,7 @@ impl ComboboxApi {
                     .on_value_change(move |query, proposed, window, cx| {
                         let accepted = observed
                             .update(cx, |combo, cx| {
-                                let accepted = combo.search(
+                                let accepted = combo.complete_input(
                                     query.clone(),
                                     ComboboxChangeOptions {
                                         reason: Some(ChangeReason::InputChange),
@@ -2133,12 +2176,6 @@ impl ComboboxApi {
                                         window,
                                         cx,
                                     );
-                                    if combo.options.inline_complete {
-                                        cx.defer_in(window, |combo, window, cx| {
-                                            combo.preview(false, window, cx);
-                                            cx.notify();
-                                        });
-                                    }
                                 }
                                 accepted
                             })
@@ -2282,6 +2319,9 @@ impl ComboboxApi {
         self.select_all_highlighted.take();
         self.create_highlighted.set(false);
         if self.options.text_value {
+            if details.reason == Some(ChangeReason::EscapeKey) && self.inline_value.is_some() {
+                self.change_query(self.get_query(), QueryWrite::Search, details, window, cx);
+            }
             return;
         }
         if self.options.multiple {
@@ -2677,75 +2717,6 @@ impl ComboboxApi {
         }
     }
 
-    fn preview(&self, highlighted_only: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.get_query();
-        if !self.options.inline_complete
-            || !self.is_open()
-            || query.is_empty()
-            || query.trim() != query.as_ref()
-        {
-            return;
-        }
-        let Some(input) = self.input.editor() else {
-            return;
-        };
-        let highlighted = self.highlight.borrow().clone();
-        let candidate = self
-            .list
-            .read(cx)
-            .visible_rows()
-            .iter()
-            .filter(|row| {
-                !row.disabled && (!highlighted_only || highlighted.as_ref() == Some(&row.key))
-            })
-            .find_map(|row| {
-                let prefix = crate::text::match_ranges(
-                    &row.label,
-                    &query,
-                    crate::text::MatchMode::StartsWith,
-                )
-                .into_iter()
-                .next()?;
-                (prefix.start == 0).then(|| (row.key.clone(), row.label[prefix.end..].to_owned()))
-            });
-        if let Some((key, suffix)) = candidate {
-            input.update(cx, |input, cx| input.preview_suffix(&suffix, cx));
-            self.list
-                .update(cx, |list, cx| list.highlight(Some(key), None, window, cx));
-            self.emit_highlights(cx);
-        } else {
-            input.update(cx, |input, cx| input.clear_preview(cx));
-        }
-    }
-
-    fn inline_key(
-        &self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if event.keystroke.modifiers.modified() {
-            return false;
-        }
-        let Some(input) = self
-            .input
-            .editor()
-            .filter(|input| input.read(cx).has_preview())
-        else {
-            return false;
-        };
-        match event.keystroke.key.as_str() {
-            "right" | "end" => input.update(cx, |input, cx| input.accept_preview(cx)),
-            "escape" | "backspace" | "delete" => {
-                input.update(cx, |input, cx| input.clear_preview(cx))
-            }
-            _ => return false,
-        }
-        window.prevent_default();
-        cx.stop_propagation();
-        true
-    }
-
     fn highlight_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.create_highlighted.get() {
             self.select_all_highlighted.take();
@@ -3047,7 +3018,7 @@ impl ComboboxApi {
                     cx,
                 );
                 if let Some(submit) = &self.options.submit {
-                    submit(&self.get_query(), input);
+                    submit(&self.input_value(), input);
                 }
                 if self.bound_to_form {
                     self.submit_form(window, cx);
@@ -3158,7 +3129,7 @@ impl ComboboxApi {
             _ => return,
         }
         self.emit_highlights(cx);
-        self.preview(true, window, cx);
+        self.fill_navigation(event, window, cx);
         window.prevent_default();
         cx.stop_propagation();
         cx.notify();
@@ -3192,7 +3163,7 @@ impl ComboboxController {
     #[must_use]
     #[doc(alias = "getQuery")]
     pub fn get_query(&self, cx: &App) -> Option<SharedString> {
-        Some(self.entity()?.read(cx).get_query())
+        Some(self.entity()?.read(cx).input_value())
     }
 
     /// Reads the highlighted value.

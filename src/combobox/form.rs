@@ -27,7 +27,7 @@ impl Member {
         self.state.replace(FormState {
             name: combo.options.name.clone().or_else(|| field.name.clone()),
             values: if combo.options.text_value {
-                vec![combo.get_query()]
+                vec![combo.input_value()]
             } else {
                 combo
                     .get_value()

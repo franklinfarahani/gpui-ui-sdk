@@ -174,6 +174,7 @@ pub struct TextField<const PASSWORD: bool> {
     geometry: Option<Geometry>,
     popup_expanded: bool,
     editor_edit: (u64, bool),
+    inserted: bool,
     scroll: Pixels,
     focused: bool,
     _focus_listeners: [gpui::Subscription; 2],
@@ -265,6 +266,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             geometry: None,
             popup_expanded: false,
             editor_edit: (0, false),
+            inserted: false,
             scroll: px(0.),
             focused: false,
             _focus_listeners: [enter, blur],
@@ -442,23 +444,42 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.inline_original.is_some()
     }
 
-    pub(crate) fn preview_suffix(&mut self, suffix: &str, cx: &mut Context<Self>) {
-        self.clear_preview(cx);
-        if suffix.is_empty()
-            || self.is_composing()
-            || self.edit.selection() != (self.value().len()..self.value().len())
-        {
+    pub(crate) fn inserted_at_end(&self) -> bool {
+        self.inserted && self.caret_at_end()
+    }
+
+    pub(crate) fn show_completion(
+        &mut self,
+        typed: &str,
+        value: &str,
+        start: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_composing() {
             return;
         }
-        self.inline_original = Some(self.edit.clone());
-        self.edit.text.push_str(&single_line(suffix));
+        self.inline_original = (typed != value).then(|| Edit {
+            text: typed.to_owned(),
+            anchor: typed.len(),
+            caret: typed.len(),
+        });
+        self.edit.text = single_line(value);
+        self.edit.anchor = start.min(self.edit.text.len());
         self.edit.caret = self.edit.text.len();
         self.geometry = None;
         cx.notify();
     }
 
+    // The owner is replacing the displayed value. Restoring the typed prefix
+    // first would send that intermediate text through Input as another edit.
+    pub(crate) fn discard_preview(&mut self) {
+        self.inline_original = None;
+        self.inserted = false;
+    }
+
     pub(crate) fn clear_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(original) = self.inline_original.take() {
+            self.inserted = false;
             self.edit = original;
             self.geometry = None;
             cx.notify();
@@ -529,6 +550,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     fn note_editor_edit(&mut self, user: bool) {
+        self.inserted = false;
         self.editor_edit = (self.editor_edit.0.wrapping_add(1), user);
     }
 
@@ -681,6 +703,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             self.geometry = None;
             cx.notify();
         }
+        self.inserted = user && !text.is_empty() && self.composition.is_none();
     }
 
     fn selection_changed(&self, window: &Window, cx: &mut Context<Self>) {

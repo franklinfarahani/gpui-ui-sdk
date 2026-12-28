@@ -1212,14 +1212,26 @@ fn editing_text_filters_rows_and_replacing_items_clears_the_highlight(cx: &mut T
         );
         assert_eq!(combo.get_highlighted(cx), Some("apple".into()));
     });
+    let deliveries = Rc::new(RefCell::new(Vec::new()));
+    let _watch = cx.update(|_, cx| {
+        let deliveries = deliveries.clone();
+        cx.observe(&root, move |root, cx| {
+            let combo = root.read(cx);
+            let rows = combo.list.read(cx).visible_rows();
+            deliveries.borrow_mut().push((
+                combo.get_highlighted(cx),
+                rows.iter().map(|row| row.label.clone()).collect::<Vec<_>>(),
+            ));
+        })
+    });
     root.update_in(cx, |combo, window, cx| {
-        combo.set_items(
-            Rc::from([ListItem::new("banana", "Banana").into()]),
-            window,
-            cx,
-        );
+        combo.set_items(Rc::from([ListItem::new("snap", "Snap").into()]), window, cx);
         assert_eq!(combo.get_highlighted(cx), None);
     });
+    assert_eq!(
+        deliveries.borrow().as_slice(),
+        &[(None, vec![SharedString::from("Snap")])]
+    );
 }
 
 #[gpui::test]
