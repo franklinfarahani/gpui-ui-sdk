@@ -58,6 +58,11 @@ fn button_matches(label: &str, requested: &str) -> bool {
     !term.is_empty() && format!(" {} ", words(label)).contains(&format!(" {term} "))
 }
 
+pub(super) enum ClosedHint {
+    Missing,
+    Ambiguous(Vec<u64>),
+}
+
 struct Candidate {
     key: u64,
     description: String,
@@ -115,20 +120,30 @@ impl Agent {
 
     // Only disclose labels from registered public sections. In particular, an
     // unsuccessful lookup must never activate a panel or expose its values.
-    pub(super) fn append_closed_hint(&self, message: &mut String, cx: &App) {
-        let mut sections = std::collections::BTreeMap::<String, Vec<String>>::new();
-        for (&key, entry) in &self.entries {
-            if entry.parent.is_none() || entry.access.private() || self.covered(key, cx) {
-                continue;
+    pub(super) fn append_closed_hint(
+        &self,
+        message: &mut String,
+        hint: ClosedHint,
+        read: &super::tools::ClosedRead,
+        cx: &App,
+    ) {
+        let allowed = |key| {
+            let entry = self.entries.get(&key)?;
+            if entry.parent.is_none() || entry.access.private() || !read.permits(self, key, cx) {
+                return None;
             }
-            let Some(info) = self.current(key, cx) else {
-                continue;
-            };
-            if !info.off_page
-                || info.confirm.is_some()
-                || info.section.is_empty()
-                || info.label.is_empty()
-            {
+            let info = self.current(key, cx)?;
+            (info.off_page && info.confirm.is_none() && !info.label.is_empty()).then_some(info)
+        };
+        if let ClosedHint::Ambiguous(keys) = hint {
+            for info in keys.into_iter().filter_map(allowed) {
+                message.push_str(&format!(" {} {} > {}.", info.id, info.section, info.label));
+            }
+            return;
+        }
+        let mut sections = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for info in self.entries.keys().copied().filter_map(allowed) {
+            if info.section.is_empty() {
                 continue;
             }
             let labels = sections.entry(info.section).or_default();
@@ -188,7 +203,12 @@ impl Agent {
         }
     }
 
-    pub(super) fn resolve_step(&self, step: &Step, cx: &App) -> Result<u64, String> {
+    pub(super) fn resolve_step(
+        &self,
+        step: &Step,
+        hint: &mut Option<ClosedHint>,
+        cx: &App,
+    ) -> Result<u64, String> {
         let target = step.target.trim();
         if target.starts_with('@') {
             return self.resolve(target);
@@ -301,7 +321,7 @@ impl Agent {
         }
         let Some(first) = matched.first() else {
             let mut message = format!("No component {target:?}.");
-            self.append_closed_hint(&mut message, cx);
+            *hint = Some(ClosedHint::Missing);
             self.append_modal_hint(&mut message, cx);
             return Err(message);
         };
@@ -317,6 +337,13 @@ impl Agent {
         matched.retain(|item| item.preference == preferred);
         if let [item] = matched.as_slice() {
             return Ok(item.key);
+        }
+        if best.is_some_and(|(visible, ..)| !visible) {
+            let count = matched.len();
+            *hint = Some(ClosedHint::Ambiguous(
+                matched.into_iter().map(|item| item.key).collect(),
+            ));
+            return Err(format!("{target:?} names {count} components. Use a ref."));
         }
         let descriptions = matched
             .into_iter()

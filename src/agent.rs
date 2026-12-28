@@ -413,6 +413,7 @@ impl ChoiceDiscovery {
 
 #[derive(Default)]
 struct Discovery {
+    hint: Option<targets::ClosedHint>,
     registration: Option<u64>,
     finish: Option<ChoiceDiscovery>,
 }
@@ -1106,6 +1107,7 @@ impl Agent {
     }
 
     /// Ask the host to approve each write against a freshly read component.
+    /// Failed lookups also check approval before suggesting closed controls.
     ///
     /// # Errors
     ///
@@ -1141,7 +1143,7 @@ impl Agent {
                 return Err(cancelled_step(step, request));
             }
             let result = self
-                .execute(
+                .execute_now(
                     request,
                     &|_, info, goal| {
                         if aborted() {
@@ -1156,9 +1158,7 @@ impl Agent {
                         }
                         Ok(())
                     },
-                    None,
                     &mut None,
-                    None,
                     cx,
                 )
                 .map_err(|message| {
@@ -1173,17 +1173,43 @@ impl Agent {
         Ok(changes)
     }
 
+    fn execute_now(
+        &mut self,
+        request: &Step,
+        allow: &impl Fn(u64, &Component, &Step) -> Result<(), String>,
+        warning: &mut Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<Outcome, String> {
+        let mut discovery = Discovery::default();
+        self.execute(request, allow, None, warning, &mut discovery, cx)
+            .map_err(|mut message| {
+                if let Some(hint) = discovery.hint {
+                    let read = tools::ClosedRead::authorize(
+                        self,
+                        &Query {
+                            closed: true,
+                            ..Default::default()
+                        },
+                        |key, info, goal| allow(key, info, goal).is_ok(),
+                        cx,
+                    );
+                    self.append_closed_hint(&mut message, hint, &read, cx);
+                }
+                message
+            })
+    }
+
     fn execute(
         &mut self,
         request: &Step,
         allow: &impl Fn(u64, &Component, &Step) -> Result<(), String>,
         mut window: Option<&mut gpui::Window>,
         warning: &mut Option<String>,
-        discovery: Option<&mut Discovery>,
+        discovery: &mut Discovery,
         cx: &mut Context<Self>,
     ) -> Result<Outcome, String> {
-        let key = self.resolve_step(request, cx)?;
-        let inspected = discovery.as_ref().and_then(|state| state.registration);
+        let key = self.resolve_step(request, &mut discovery.hint, cx)?;
+        let inspected = discovery.registration;
         if inspected.is_some_and(|original| original != key) {
             return Err("The control changed during option inspection".into());
         }
@@ -1292,7 +1318,7 @@ impl Agent {
         if inspected.is_none()
             && let Some((normalize, begin)) = self.entries[&key].discovery_for(&request.action, cx)
         {
-            let (Some(discovery), Some(window)) = (discovery, window.as_deref_mut()) else {
+            let Some(window) = window.as_deref_mut() else {
                 return Err(
                     "Use call_in to check the list's options before changing its selection".into(),
                 );
@@ -1322,13 +1348,13 @@ impl Agent {
             && let [value] = goal.args.as_slice()
             && !(0..current.state.items.len()).any(|i| current.state.choice_key(i) == *value)
         {
-            let mut message = format!(
+            let message = format!(
                 "No item {value} in {} ({}). Its items: {}.",
                 current.label,
                 current.id,
                 current.state.items.join(", ")
             );
-            self.append_closed_hint(&mut message, cx);
+            discovery.hint = Some(targets::ClosedHint::Missing);
             return Err(message);
         }
         if current.component == "number-input"

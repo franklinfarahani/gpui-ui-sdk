@@ -143,6 +143,26 @@ impl ClosedRead {
         allow: impl Fn(&Component, &Step) -> bool,
         cx: &App,
     ) -> Self {
+        Self::authorize(
+            agent,
+            query,
+            |_, info, goal| {
+                agent
+                    .policy
+                    .as_ref()
+                    .is_none_or(|policy| policy.check_now(info, goal).is_ok())
+                    && allow(info, goal)
+            },
+            cx,
+        )
+    }
+
+    pub(in crate::agent) fn authorize(
+        agent: &Agent,
+        query: &Query,
+        allow: impl Fn(u64, &Component, &Step) -> bool,
+        cx: &App,
+    ) -> Self {
         let mut read = Self::default();
         let mut remaining = REACH;
         for look in Self::plan(agent, query, cx) {
@@ -153,16 +173,74 @@ impl ClosedRead {
                 continue;
             }
             remaining -= 1;
-            if agent
-                .policy
-                .as_ref()
-                .is_none_or(|policy| policy.check_now(&look.component, &look.goal).is_ok())
-                && allow(&look.component, &look.goal)
-            {
+            if allow(look.registration, &look.component, &look.goal) {
                 read.approved.push(look);
             }
         }
         read
+    }
+
+    // The caller owns the queue ticket. A failed action must not wait for
+    // a second queued query behind itself.
+    pub(super) async fn inspect<F: Future<Output = Result<(), String>>>(
+        agent: &gpui::WeakEntity<Agent>,
+        query: &Query,
+        (timeout, cancelled): (Duration, impl Future<Output = ()> + Clone + Unpin),
+        allow: &impl Fn(Component, Step) -> F,
+        cx: &mut gpui::AsyncWindowContext,
+    ) -> Result<Self, String> {
+        use futures_util::{
+            FutureExt,
+            future::{Either, select},
+        };
+        let removed = |_| "Agent was removed".to_owned();
+        let (plan, policy) = agent
+            .update(cx, |agent, cx| {
+                (
+                    Self::plan(agent, query, cx),
+                    agent.policy.clone().unwrap_or_default(),
+                )
+            })
+            .map_err(removed)?;
+        let mut read = ClosedRead::default();
+        let mut remaining = REACH;
+        for look in plan {
+            if remaining == 0 {
+                break;
+            }
+            if !agent
+                .update(cx, |agent, cx| read.current(agent, &look, cx))
+                .map_err(removed)?
+            {
+                continue;
+            }
+            remaining -= 1;
+            let answer = approval_before_deadline(
+                async {
+                    let approved = policy.check(&look.component, &look.goal).await.is_ok()
+                        && cancelled.clone().now_or_never().is_none()
+                        && allow(look.component.clone(), look.goal.clone())
+                            .await
+                            .is_ok();
+                    Ok(approved)
+                },
+                cx.background_executor().timer(timeout),
+                || look.timeout_message(timeout),
+            );
+            let approved = match select(cancelled.clone(), std::pin::pin!(answer)).await {
+                Either::Right((result, _)) if cancelled.clone().now_or_never().is_none() => result?,
+                _ => {
+                    return Err(format!(
+                        "{} on {} was cancelled.",
+                        look.goal.action, look.component.id
+                    ));
+                }
+            };
+            if approved {
+                read.approved.push(look);
+            }
+        }
+        Ok(read)
     }
 }
 
@@ -196,74 +274,21 @@ impl Agent {
         cx: &mut Context<Self>,
         describe: impl FnOnce(&Agent, &Query, &ClosedRead, &App) -> Result<T, String> + 'static,
     ) -> gpui::Task<Result<T, String>> {
-        use futures_util::{
-            FutureExt,
-            future::{Either, select},
-        };
+        use futures_util::future::{Either, select};
         let ticket = self.calls.reserve();
-        let policy = self.policy.clone().unwrap_or_default();
         cx.spawn_in(window, async move |agent, cx| {
-            let cancelled = async move {
-                if let Some(signal) = signal
-                    && signal.await.is_ok()
-                {
-                    return;
-                }
-                std::future::pending::<()>().await
-            }
-            .shared();
+            let cancelled = super::cancellation(signal);
             let stopped = |message: String| format!("{message} What is closed wasn't read.");
             if let Either::Left(_) = select(cancelled.clone(), std::pin::pin!(ticket.enter())).await
             {
                 return Err(stopped("Query was cancelled.".into()));
             }
-            let removed = |_| "Agent was removed".to_owned();
-            let plan = agent
-                .update(cx, |agent, cx| ClosedRead::plan(agent, &query, cx))
-                .map_err(removed)?;
-            let mut read = ClosedRead::default();
-            let mut remaining = REACH;
-            for look in plan {
-                if remaining == 0 {
-                    break;
-                }
-                if !agent
-                    .update(cx, |agent, cx| read.current(agent, &look, cx))
-                    .map_err(removed)?
-                {
-                    continue;
-                }
-                remaining -= 1;
-                let answer = approval_before_deadline(
-                    async {
-                        let approved = policy.check(&look.component, &look.goal).await.is_ok()
-                            && cancelled.clone().now_or_never().is_none()
-                            && allow(look.component.clone(), look.goal.clone())
-                                .await
-                                .is_ok();
-                        Ok(approved)
-                    },
-                    cx.background_executor().timer(timeout),
-                    || look.timeout_message(timeout),
-                );
-                let approved = match select(cancelled.clone(), std::pin::pin!(answer)).await {
-                    Either::Right((result, _)) if cancelled.clone().now_or_never().is_none() => {
-                        result.map_err(stopped)?
-                    }
-                    _ => {
-                        return Err(stopped(format!(
-                            "{} on {} was cancelled.",
-                            look.goal.action, look.component.id
-                        )));
-                    }
-                };
-                if approved {
-                    read.approved.push(look);
-                }
-            }
+            let read = ClosedRead::inspect(&agent, &query, (timeout, cancelled), &allow, cx)
+                .await
+                .map_err(stopped)?;
             agent
                 .update(cx, |agent, cx| describe(agent, &query, &read, cx))
-                .map_err(removed)?
+                .map_err(|_| "Agent was removed".to_owned())?
         })
     }
 }

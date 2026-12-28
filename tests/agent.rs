@@ -2611,6 +2611,8 @@ mod page;
 mod page_credentials;
 #[path = "agent/page_drag.rs"]
 mod page_drag;
+#[path = "agent/page_hints.rs"]
+mod page_hints;
 #[path = "agent/page_history_owner.rs"]
 mod page_history_owner;
 #[path = "agent/page_history_reveal.rs"]

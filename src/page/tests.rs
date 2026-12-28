@@ -1573,6 +1573,98 @@ async fn closed_queries_ask_once_per_route_and_do_not_open_sections(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn missing_tab_keeps_its_error_when_closed_discovery_times_out_or_is_cancelled(
+    cx: &mut TestAppContext,
+) {
+    let clock = cx.executor();
+    let cx = cx.add_empty_window();
+    for mode in ["timeout", "cancel", "mark"] {
+        let (cancel, signal) = oneshot::channel();
+        let (answer, wait) = oneshot::channel();
+        let (page, settings, child, id, task) = cx.update(|window, cx| {
+            let app = cx.to_async();
+            let wait = std::cell::RefCell::new(Some(wait));
+            let page = create_agent(
+                AgentOptions {
+                    timeout: std::time::Duration::from_millis(50),
+                    allow: Some(std::rc::Rc::new(move |step| {
+                        assert_eq!(step.label, "Settings");
+                        assert_eq!(step.args, [json!("Members")]);
+                        let wait = wait.take().unwrap();
+                        app.spawn(async move |_| wait.await.unwrap_or(false))
+                    })),
+                },
+                cx,
+            );
+            let settings = cx.new(|_| json!("General"));
+            let child = field(&page, "Invite only", Access::Interactive, cx);
+            let id = page.0.update(cx, |a, cx| {
+                let id = a.bind(
+                    &settings,
+                    ("tabs", "Settings"),
+                    Access::Interactive,
+                    |value| {
+                        let mut state = State::writable(value.clone());
+                        state.items = ["General", "Members", "Notifications"]
+                            .map(String::from)
+                            .into();
+                        state.choice_labels =
+                            Some(state.items.iter().map(|n| (json!(n), n.clone())).collect());
+                        state
+                    },
+                    |_, _, _, _| panic!("failed action switched tabs"),
+                    cx,
+                );
+                a.place_behind("Invite only", &id, json!("Members"), "Members", cx)
+                    .unwrap();
+                id
+            });
+            let task = page.act_in(
+                &[set("Settings", "Billing")],
+                AgentActOptions {
+                    signal: Some(signal),
+                },
+                window,
+                cx,
+            );
+            (page, settings, child, id, task)
+        });
+        cx.run_until_parked();
+        assert!(!answer.is_canceled());
+        match mode {
+            "timeout" => clock.advance_clock(std::time::Duration::from_millis(51)),
+            "cancel" => cancel.send(()).unwrap(),
+            _ => {
+                page.0.update(cx, |a, cx| {
+                    a.confirm_item(&id, json!("Members"), Some("Restricted".into()), cx)
+                        .unwrap()
+                });
+                answer.send(true).unwrap();
+            }
+        }
+        let result = task.await;
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"]["step"], 0);
+        let message = result["error"]["message"].as_str().unwrap();
+        if mode == "cancel" {
+            assert!(message.contains("cancelled"), "{result}");
+        } else {
+            assert_eq!(
+                message,
+                format!(
+                    r#"No item "Billing" in Settings ({id}). Its items: General, Members, Notifications."#
+                )
+            );
+        }
+        assert!(!result.to_string().contains("Invite only"), "{result}");
+        cx.update(|_, cx| {
+            assert_eq!(settings.read(cx), "General");
+            assert_eq!(child.read(cx), "Paris");
+        });
+    }
+}
+
+#[gpui::test]
 async fn a_closed_query_timeout_or_cancellation_keeps_the_page_and_frees_the_queue(
     cx: &mut TestAppContext,
 ) {

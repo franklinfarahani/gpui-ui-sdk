@@ -227,7 +227,8 @@ native chooser or a file supplied by the app.
 
 `Agent::place_behind` links a control to the tab or section that reveals it.
 For example, `Email > Deploy failures` names the section and control separately.
-A query leaves the section closed. A write can open it through the parent's
+Closed queries and hints in failed actions ask permission to inspect the
+section and leave it closed. A write can open it through the parent's
 setter. The result lists that change before the edit to the child.
 
 ### Run a sequence of actions

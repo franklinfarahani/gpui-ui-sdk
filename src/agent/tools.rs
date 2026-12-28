@@ -459,7 +459,7 @@ impl Agent {
             self.calls.check_idle()?;
             for (step, request) in steps.iter().enumerate() {
                 let outcome = self
-                    .execute(
+                    .execute_now(
                         request,
                         &|_, info, goal| {
                             policy.check_now(info, goal)?;
@@ -467,9 +467,7 @@ impl Agent {
                                 .then_some(())
                                 .ok_or_else(|| "Needs a person".into())
                         },
-                        None,
                         &mut batch.warning,
-                        None,
                         cx,
                     )
                     .map_err(|message| Failure::action(step, steps.len(), message))?;
@@ -621,7 +619,11 @@ impl Agent {
         cx.spawn_in(window, async move |agent, cx| {
             let step_index = std::cell::Cell::new(0);
             let awaiting = std::cell::Cell::new(None::<String>);
-            let signal = std::cell::RefCell::new(signal);
+            use futures_util::{
+                FutureExt,
+                future::{Either, select},
+            };
+            let signal = cancellation(signal);
             let report = std::cell::RefCell::new(None::<Batch>);
             let mut cancellation_cx = cx.clone();
             let capture = |cx: &mut gpui::AsyncWindowContext| {
@@ -642,13 +644,8 @@ impl Agent {
                     .unwrap_or_default();
                 batch.finish(result, after, retired)
             };
-            let check_signal = || {
-                signal
-                    .borrow_mut()
-                    .as_mut()
-                    .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(()))))
-            };
-            let mut run = std::pin::pin!(async {
+            let check_signal = || signal.clone().now_or_never().is_some();
+            let run = std::pin::pin!(async {
                 ticket.enter().await;
                 report.replace(Some(Batch::new(capture(cx).unwrap_or_default())));
                 let mut result = Ok(());
@@ -691,7 +688,7 @@ impl Agent {
                                         &authorize,
                                         Some(window),
                                         &mut report.borrow_mut().as_mut().unwrap().warning,
-                                        Some(&mut discovery),
+                                        &mut discovery,
                                         cx,
                                     )?;
                                     let goal = std::rc::Rc::new(outcome.goal.clone());
@@ -781,9 +778,32 @@ impl Agent {
                         approved = None;
                         let (outcome, goal) = match outcome {
                             Ok(outcome) => outcome,
-                            Err(message) => {
+                            Err(mut message) => {
                                 if let Some(mut inspection) = inspection.take() {
                                     inspection.close(cx);
+                                }
+                                if let Some(hint) = discovery.hint.take() {
+                                    let query = Query {
+                                        closed: true,
+                                        ..Default::default()
+                                    };
+                                    let read = ClosedRead::inspect(
+                                        &agent,
+                                        &query,
+                                        (timeout, signal.clone()),
+                                        &allow,
+                                        cx,
+                                    )
+                                    .await;
+                                    if check_signal() {
+                                        result = Err(super::cancelled_step(step, request));
+                                        break 'steps;
+                                    }
+                                    if let Ok(read) = read {
+                                        let _ = agent.update(cx, |a, cx| {
+                                            a.append_closed_hint(&mut message, hint, &read, cx)
+                                        });
+                                    }
                                 }
                                 result = Err(Failure::action(step, steps.len(), message));
                                 break 'steps;
@@ -868,38 +888,41 @@ impl Agent {
                 }
                 finish(report.take().unwrap(), result, cx)
             });
-            std::future::poll_fn(|context| {
-                use std::{pin::Pin, task::Poll};
-                {
-                    let mut signal = signal.borrow_mut();
-                    match signal
-                        .as_mut()
-                        .map(|receiver| Pin::new(receiver).poll(context))
-                    {
-                        Some(Poll::Ready(Ok(()))) => {
-                            let step = step_index.get();
-                            return Poll::Ready(if let Some(batch) = report.take() {
-                                finish(
-                                    batch,
-                                    Err(awaiting.take().map_or_else(
-                                        || super::cancelled_step(step, &steps[step]),
-                                        |message| Failure { step, message },
-                                    )),
-                                    &mut cancellation_cx,
-                                )
-                            } else {
-                                cancelled(&steps, step)
-                            });
-                        }
-                        Some(Poll::Ready(Err(_))) => *signal = None,
-                        _ => {}
+            match select(signal.clone(), run).await {
+                Either::Right((result, _)) => result,
+                Either::Left(_) => {
+                    let step = step_index.get();
+                    if let Some(batch) = report.take() {
+                        finish(
+                            batch,
+                            Err(awaiting.take().map_or_else(
+                                || super::cancelled_step(step, &steps[step]),
+                                |message| Failure { step, message },
+                            )),
+                            &mut cancellation_cx,
+                        )
+                    } else {
+                        cancelled(&steps, step)
                     }
                 }
-                run.as_mut().poll(context)
-            })
-            .await
+            }
         })
     }
+}
+
+fn cancellation(
+    signal: Option<futures_channel::oneshot::Receiver<()>>,
+) -> impl Future<Output = ()> + Clone + Unpin {
+    use futures_util::FutureExt;
+    async move {
+        if let Some(signal) = signal
+            && signal.await.is_ok()
+        {
+            return;
+        }
+        std::future::pending::<()>().await
+    }
+    .shared()
 }
 
 struct ActiveDiscovery(gpui::AsyncWindowContext, Option<super::ChoiceDiscovery>);
@@ -1091,7 +1114,7 @@ impl Agent {
             },
             None,
             &mut None,
-            None,
+            &mut Default::default(),
             cx,
         );
         let approval = decision.take()?;
@@ -1161,7 +1184,7 @@ impl Agent {
                 },
                 None,
                 &mut None,
-                None,
+                &mut Default::default(),
                 cx,
             )
             .ok();
