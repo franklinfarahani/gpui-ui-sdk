@@ -6882,6 +6882,26 @@ fn combobox_clear_controls_the_value_and_returns_to_the_input(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn combobox_touch_clear_accepts_the_tap_once_without_losing_the_editor(cx: &mut TestAppContext) {
+    let view = mount("combobox/clear", cx);
+    press("tab down", view);
+    let at = view.debug_bounds("clear-framework").unwrap().center();
+    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+        view.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            position: at,
+            phase,
+            ..Default::default()
+        });
+    }
+    view.run_until_parked();
+    assert_eq!(LOGGED.take(), ["Cleared (clear-press)"]);
+    assert!(is_open(view));
+    assert_eq!(focused(view)["value"], "");
+    assert!(view.debug_bounds("clear-framework").is_none());
+}
+
+#[gpui::test]
 fn combobox_popup_resets_search_and_returns_to_country_trigger(cx: &mut TestAppContext) {
     let view = mount("combobox/popup", cx);
     press("tab enter", view);

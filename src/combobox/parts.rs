@@ -190,18 +190,34 @@ impl ComboboxTrigger {
         state: ComboboxTriggerState,
         controller: ComboboxController,
     ) -> crate::button::Button {
+        Self::bind_button(button, state, move || controller.entity())
+    }
+
+    pub(super) fn bind_button(
+        button: crate::button::Button,
+        state: ComboboxTriggerState,
+        root: impl Fn() -> Option<Entity<Combobox>> + 'static,
+    ) -> crate::button::Button {
         button
             .disabled(state.disabled)
-            .on_click(move |_, window, cx| {
-                controller.focus(window, cx);
-                controller.toggle(
-                    ComboboxChangeOptions {
-                        reason: Some(ComboboxOpenChangeReason::TriggerPress),
-                        event: None,
-                    },
-                    window,
-                    cx,
-                );
+            .keep_focus_on_press()
+            .on_native_press(move |_, press, window, cx| {
+                let Some(root) = root() else { return };
+                root.update(cx, |combo, cx| {
+                    if !combo.popup_editor() {
+                        combo.focus(window, cx);
+                    }
+                    combo.toggle(
+                        ComboboxChangeOptions {
+                            reason: Some(ComboboxOpenChangeReason::TriggerPress),
+                            event: press
+                                .event
+                                .map(|click| InputEvent::from_click(click, press.source)),
+                        },
+                        window,
+                        cx,
+                    );
+                });
             })
     }
 }
@@ -567,7 +583,7 @@ impl ComboboxClear {
         (props.keep_mounted || (!disabled && present)).then(|| {
             button
                 .disabled(disabled)
-                .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                .keep_focus_on_press()
                 .on_click(move |_, window, cx| {
                     controller.clear(
                         ComboboxChangeOptions {

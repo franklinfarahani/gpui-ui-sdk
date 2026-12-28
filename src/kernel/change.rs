@@ -321,6 +321,20 @@ pub enum InputEvent {
 }
 
 impl InputEvent {
+    // GPUI also generates a mouse click for a tap. Keep the touch source
+    // when forwarding that click through a second primitive.
+    pub(crate) fn from_click(event: &gpui::ClickEvent, source: ChangeSource) -> Self {
+        if matches!(event, gpui::ClickEvent::Mouse(_)) && source == ChangeSource::Touch {
+            Self::Click(gpui::ClickEvent::Touch(gpui::TouchClickEvent {
+                position: event.position(),
+                tap_count: event.click_count(),
+                long_press: false,
+            }))
+        } else {
+            Self::Click(event.clone())
+        }
+    }
+
     /// What made the event.
     #[must_use]
     pub fn source(&self) -> ChangeSource {

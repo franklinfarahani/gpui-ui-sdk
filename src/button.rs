@@ -24,14 +24,17 @@ use crate::{
     foundation::forms::{Control, ControlKind, announcement},
     kernel::{
         ActionDetails, ActionResult, Attrs, CanceledAction, Cause, ChangeReason, ChangeSource,
-        Focusable, PartContext, Pending, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
-        SlotDefinition,
+        Focusable, PartContext, Pending, Press, Primitive, PrimitiveContext, PrimitiveInstance,
+        Scope, SlotDefinition,
     },
     parts::{PartSpec, Root, RootPart},
 };
-use gpui::{AnyElement, App, Bounds, Pixels, SharedString, Task, Window, accesskit::Role};
+use gpui::{
+    AnyElement, App, Bounds, InteractiveElement as _, Pixels, SharedString, Task, Window,
+    accesskit::Role,
+};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -52,7 +55,12 @@ pub enum ButtonType {
 pub type ButtonActionDetails = ActionDetails;
 
 type Action = Rc<
-    dyn Fn(&ButtonActionDetails, &mut Window, &mut App) -> Result<Option<Pending>, CanceledAction>,
+    dyn Fn(
+        &ButtonActionDetails,
+        Press<'_>,
+        &mut Window,
+        &mut App,
+    ) -> Result<Option<Pending>, CanceledAction>,
 >;
 
 /// The button's options.
@@ -82,6 +90,7 @@ pub struct ButtonInternalOptions {
     set_disabled: bool,
     expanded: Option<bool>,
     skip_tab: bool,
+    held_touch: Option<Rc<Cell<bool>>>,
 }
 
 impl std::fmt::Debug for ButtonInternalOptions {
@@ -232,16 +241,16 @@ impl ButtonApi {
     }
 
     /// Runs the action, unless the button is disabled or still pending.
-    fn press(&self, source: ChangeSource, window: &mut Window, cx: &mut App) {
+    fn press(&self, press: Press<'_>, window: &mut Window, cx: &mut App) {
         if self.is_disabled() || self.context.store().get().pending {
             return;
         }
-        let source = ChangeReason::Action.source(Some(source), Cause::current());
+        let source = ChangeReason::Action.source(Some(press.source), Cause::current());
         self.write(source, |store| store.error = None, cx);
         let options = self.context.options();
         let details = ButtonActionDetails { source };
         if let Some(action) = &options.action {
-            match action(&details, window, cx) {
+            match action(&details, press, window, cx) {
                 Err(_) => return,
                 Ok(Some(pending)) => self.wait(pending, source, cx),
                 Ok(None) => {}
@@ -332,7 +341,14 @@ impl Control for PrimitiveInstance<ButtonApi> {
     fn click(&self, window: &mut Window, cx: &mut App) {
         let button = self.this.borrow().upgrade();
         if let Some(button) = button {
-            button.press(ChangeSource::Keyboard, window, cx);
+            button.press(
+                Press {
+                    source: ChangeSource::Keyboard,
+                    event: None,
+                },
+                window,
+                cx,
+            );
         }
     }
 }
@@ -351,7 +367,12 @@ impl PartSpec for ButtonPart {
     fn slot() -> SlotDefinition<ButtonApi, (), ButtonState> {
         SlotDefinition::new("root", |_, part: &Part| part.instance.button_state())
             .role(Role::Button)
-            .press_after_touch_focus()
+            .press_after_touch_down(|part, window, _| {
+                match &part.instance.context.options().held_touch {
+                    Some(held) => held.take(),
+                    None => part.handle.focus().is_focused(window),
+                }
+            })
             .focusable(|_, part| {
                 let options = part.instance.context.options();
                 if part.instance.is_disabled() && !options.options.focusable_when_disabled {
@@ -369,7 +390,7 @@ impl PartSpec for ButtonPart {
                 ..Attrs::default()
             })
             .press(|part, press, window, cx| {
-                part.instance.press(press.source, window, cx);
+                part.instance.press(press, window, cx);
             })
     }
 }
@@ -436,6 +457,17 @@ impl Button {
         })
     }
 
+    // An editor accessory can cancel focus on down. GPUI dispatches a tap's
+    // release with that same cancellation, so accept only the tap we held.
+    pub(crate) fn keep_focus_on_press(self) -> Self {
+        let held = Rc::new(Cell::new(false));
+        self.set(|options| options.held_touch = Some(held.clone()))
+            .capture_any_mouse_down(move |_, window, _| {
+                held.set(window.last_input_was_touch() && !window.default_prevented());
+                window.prevent_default();
+            })
+    }
+
     pub(crate) fn popup_trigger(self, expanded: bool, skip_tab: bool) -> Self {
         self.set(|options| {
             options.expanded = Some(expanded);
@@ -488,8 +520,16 @@ impl Button {
         self,
         action: impl Fn(&ButtonActionDetails, &mut Window, &mut App) -> R + 'static,
     ) -> Self {
-        let action: Action =
-            Rc::new(move |details, window, cx| action(details, window, cx).into_pending());
+        self.on_native_press(move |details, _, window, cx| action(details, window, cx))
+    }
+
+    pub(crate) fn on_native_press<R: ActionResult>(
+        self,
+        action: impl Fn(&ButtonActionDetails, Press<'_>, &mut Window, &mut App) -> R + 'static,
+    ) -> Self {
+        let action: Action = Rc::new(move |details, press, window, cx| {
+            action(details, press, window, cx).into_pending()
+        });
         self.set(|options| options.action = Some(action))
     }
 }
@@ -507,7 +547,7 @@ mod tests {
         let button = crate::kernel::define_primitive::<ButtonApi>().create(
             "b1",
             ButtonInternalOptions {
-                action: Some(Rc::new(|details, _, _| {
+                action: Some(Rc::new(|details, _, _, _| {
                     assert_eq!(details.source, ChangeSource::Keyboard);
                     Ok(Some(Box::pin(async { Err("Offline".into()) })))
                 })),
@@ -517,7 +557,14 @@ mod tests {
         button.this.replace(Rc::downgrade(&button));
         view.update(|window, cx| {
             crate::kernel::with_source(ChangeSource::Keyboard, || {
-                button.press(ChangeSource::Programmatic, window, cx)
+                button.press(
+                    Press {
+                        source: ChangeSource::Programmatic,
+                        event: None,
+                    },
+                    window,
+                    cx,
+                )
             });
         });
         view.run_until_parked();

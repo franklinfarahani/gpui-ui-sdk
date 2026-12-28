@@ -439,13 +439,10 @@ pub(crate) fn popup_click(
         && window.last_input_was_touch()
         && focus.is_focused(window)
     {
-        return Some(InputEvent::Click(gpui::ClickEvent::Touch(
-            gpui::TouchClickEvent {
-                position: event.position(),
-                tap_count: event.click_count(),
-                long_press: false,
-            },
-        )));
+        return Some(InputEvent::from_click(
+            event,
+            crate::kernel::ChangeSource::Touch,
+        ));
     }
     if window.default_prevented()
         || matches!(event,gpui::ClickEvent::Keyboard(click) if click.button==gpui::KeyboardButton::Enter)

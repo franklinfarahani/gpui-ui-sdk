@@ -2120,45 +2120,93 @@ fn combobox_popup_editor_keeps_selection_but_sheet_editor_clears_it(cx: &mut Tes
 
 #[gpui::test]
 #[cfg(debug_assertions)]
+fn inline_trigger_keeps_focus_and_forwards_cancelable_clicks(cx: &mut TestAppContext) {
+    let proposals = Rc::new(RefCell::new(Vec::new()));
+    let captured = proposals.clone();
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let options = ComboboxOptions::default()
+            .items(frameworks())
+            .on_open_change(move |open, details| {
+                let mut log = captured.borrow_mut();
+                log.push((
+                    *open,
+                    details.reason,
+                    matches!(details.event, Some(InputEvent::Click(_))),
+                ));
+                if log.len() == 1 {
+                    details.cancel();
+                }
+            });
+        let mut combo = Combobox::new(options, cx);
+        combo.set_parts(
+            ComboboxParts {
+                trigger: Some(Rc::new(|_, button| {
+                    div()
+                        .debug_selector(|| "combo-action".into())
+                        .w(gpui::px(120.))
+                        .child(button.w_full().h(gpui::px(32.)).child("Toggle"))
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        root.update(cx, |combo, cx| combo.focus(window, cx));
+    });
+    crate::testing::settle(cx);
+    for open in [false, true, false] {
+        let at = cx.debug_bounds("combo-action").unwrap().center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, Default::default());
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert!(
+                root.read(cx)
+                    .editor
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .focus()
+                    .is_focused(window)
+            )
+        });
+        cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+        crate::testing::settle(cx);
+        assert_eq!(root.read_with(cx, |combo, _| combo.is_open()), open);
+    }
+    assert_eq!(
+        *proposals.borrow(),
+        [true, true, false].map(|open| (open, ChangeReason::TriggerPress, true))
+    );
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
 fn adaptive_popup_avoids_the_keyboard_on_touch(cx: &mut TestAppContext) {
     use gpui::{TouchEvent, TouchId, TouchPhase, px, size};
 
     let proposals = Rc::new(RefCell::new(Vec::new()));
     let captured = proposals.clone();
-    let controller = create_combobox_controller();
     let (root, cx) = cx.add_window_view(|_, cx| {
         let mut options = ComboboxOptions::default()
             .items(frameworks())
             .on_open_change(move |open, details| {
-                captured.borrow_mut().push((*open, details.reason))
+                captured
+                    .borrow_mut()
+                    .push((*open, details.reason, details.event.clone()))
             });
         options.presentation = Some(ComboboxPresentation::Auto);
-        options.controller = Some(controller.clone());
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(
             ComboboxParts {
                 input_placement: ComboboxInputPlacement::Popup,
-                trigger: Some(Rc::new(move |_, _| {
-                    let controller = controller.clone();
-                    div().child(
-                        div()
-                            .id("combobox-touch-trigger")
-                            .debug_selector(|| "combobox-test-trigger".to_string())
-                            .w(px(120.))
-                            .h(px(32.))
-                            .child("Open options")
-                            .on_click(move |event, window, cx| {
-                                controller.set_open(
-                                    true,
-                                    ComboboxChangeOptions {
-                                        reason: Some(ComboboxOpenChangeReason::TriggerPress),
-                                        event: Some(InputEvent::Click(event.clone())),
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    )
+                trigger: Some(Rc::new(move |_, button| {
+                    div()
+                        .debug_selector(|| "combobox-test-trigger".to_string())
+                        .w(px(120.))
+                        .child(button.w_full().h(px(32.)).child("Open options"))
                 })),
                 ..Default::default()
             },
@@ -2192,6 +2240,14 @@ fn adaptive_popup_avoids_the_keyboard_on_touch(cx: &mut TestAppContext) {
         let editor = root.read(cx).editor.as_ref().unwrap();
         assert!(!editor.read(cx).focus().is_focused(window));
     });
+    assert!(matches!(
+        proposals.borrow().as_slice(),
+        [(
+            true,
+            ChangeReason::TriggerPress,
+            Some(InputEvent::Click(gpui::ClickEvent::Touch(_)))
+        )]
+    ));
     cx.simulate_resize(size(px(800.), px(540.)));
     crate::testing::settle(cx);
     root.read_with(cx, |combo, _| {
@@ -2207,6 +2263,10 @@ fn adaptive_popup_avoids_the_keyboard_on_touch(cx: &mut TestAppContext) {
         assert!(combo.is_open());
         assert_eq!(combo.popup.state().presentation, Presentation::Popover);
     });
+    assert!(matches!(
+        proposals.borrow().last(),
+        Some((true, ChangeReason::TriggerPress, Some(InputEvent::Key(_))))
+    ));
 }
 
 #[gpui::test]

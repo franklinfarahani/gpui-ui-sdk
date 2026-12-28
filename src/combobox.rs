@@ -2138,7 +2138,6 @@ impl ComboboxApi {
         let button = crate::button::Button::new()
             .popup_trigger(state.open, inline)
             .aria_label(label)
-            .disabled(state.disabled)
             .with_state(move |button, _| {
                 let scope = crate::kernel::Scope::current();
                 let handle = scope
@@ -2149,22 +2148,8 @@ impl ComboboxApi {
                 button.when_some(description, |button, description| {
                     button.aria_description(description)
                 })
-            })
-            .on_click(move |_, window, cx| {
-                _ = owner.update(cx, |combo, cx| {
-                    if inline {
-                        combo.focus(window, cx);
-                    }
-                    combo.toggle(
-                        ComboboxChangeOptions {
-                            reason: Some(ComboboxOpenChangeReason::TriggerPress),
-                            event: None,
-                        },
-                        window,
-                        cx,
-                    );
-                });
             });
+        let button = ComboboxTrigger::bind_button(button, state, move || owner.upgrade());
         let visual = if let Some(render) = &self.parts.trigger {
             render(state, button)
         } else {
