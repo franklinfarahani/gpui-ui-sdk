@@ -6596,6 +6596,7 @@ fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppCon
         assert!(view.debug_bounds("tree-behavior-demo").is_some(), "{name}");
         let role = match name {
             "nav" | "flat" => "Link",
+            "check-filters" => "CheckBox",
             "replies" => "Article",
             "expand" => "Button",
             "outline" | "paths" => "Label",
@@ -8547,4 +8548,97 @@ fn tree_paths_live_multiline_editor_builds_folders_and_file_basenames(cx: &mut T
     assert!(view.debug_bounds("path-notes/changelog.md").is_some());
     assert!(tree_demo_has_label(view, "changelog.md"));
     assert!(view.debug_bounds("path-src/lib/util.ts").is_some());
+}
+
+fn catalog_filter_products(view: &mut VisualTestContext, count: &str, product: &str) {
+    assert!(tree_demo_has_label(view, count));
+    assert!(
+        nodes("ListItem", view)
+            .iter()
+            .any(|row| row["label"] == product)
+    );
+}
+
+#[gpui::test]
+fn tree_check_filters_promotes_full_branches_and_recovers_focus_when_chips_disappear(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-check-filters", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|group| group["label"] == "Category")
+    );
+    let checked = |view: &mut VisualTestContext, name: &str, expected: &str| {
+        let rows = nodes("CheckBox", view);
+        assert_eq!(rows.len(), 9);
+        assert_eq!(
+            rows.iter().find(|row| row["label"] == name).unwrap()["toggled"],
+            expected
+        );
+    };
+    let tab_to = |view: &mut VisualTestContext, label: &str| {
+        for _ in 0..13 {
+            press("tab", view);
+            if focused(view)["label"] == label {
+                return;
+            }
+        }
+        panic!("{label} was unreachable by Tab");
+    };
+
+    catalog_filter_products(view, "5 products", "Linen Shirt, Tops, $38");
+    checked(view, "Clothing", "Mixed");
+    checked(view, "Tops", "True");
+    checked(view, "Shoes", "True");
+    checked(view, "Jackets", "False");
+    assert!(view.debug_bounds("remove-tops").is_some());
+    assert!(view.debug_bounds("remove-clothing").is_none());
+
+    click("filter-jackets", view);
+    catalog_filter_products(view, "6 products", "Rain Jacket, Jackets, $96");
+    checked(view, "Clothing", "True");
+    assert!(view.debug_bounds("remove-tops").is_none());
+    tab_to(view, "Remove Clothing");
+    complete_key("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Clothing");
+    checked(view, "Clothing", "False");
+    catalog_filter_products(view, "3 products", "Ankle Boots, Boots, $120");
+
+    tab_to(view, "Clear All");
+    complete_key("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Clothing");
+    assert!(view.debug_bounds("clear-all").is_none());
+    assert_eq!(nodes("ListItem", view).len(), 8);
+    catalog_filter_products(view, "8 products", "Market Tote, Totes, $28");
+
+    click("filter-jackets", view);
+    checked(view, "Clothing", "Mixed");
+    checked(view, "Jackets", "True");
+    assert_eq!(nodes("ListItem", view).len(), 1);
+    catalog_filter_products(view, "1 product", "Rain Jacket, Jackets, $96");
+}
+
+#[gpui::test]
+fn tree_check_filters_removing_shoes_returns_to_its_box_and_space_checks_the_branch(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-check-filters", cx);
+    for _ in 0..11 {
+        press("tab", view);
+    }
+    assert_eq!(focused(view)["label"], "Remove Shoes");
+    complete_key("space", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Shoes");
+    assert_eq!(focused(view)["toggled"], "False");
+    assert_eq!(nodes("ListItem", view).len(), 2);
+    catalog_filter_products(view, "2 products", "Striped Tee, Tops, $22");
+    complete_key("space", view);
+    assert_eq!(focused(view)["toggled"], "True");
+    assert_eq!(nodes("ListItem", view).len(), 5);
+    catalog_filter_products(view, "5 products", "Canvas Sneakers, Sneakers, $64");
+    assert!(view.debug_bounds("remove-shoes").is_some());
 }

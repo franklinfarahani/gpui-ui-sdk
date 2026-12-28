@@ -15,7 +15,6 @@ use std::collections::HashMap;
 pub(crate) enum Example {
     Access,
     Backup,
-    Filters,
     Strategies,
 }
 
@@ -51,17 +50,6 @@ impl Example {
                 ("screens", Some("photos"), "Screenshots"),
                 ("music", None, "Music"),
                 ("downloads", None, "Downloads"),
-            ],
-            Self::Filters => &[
-                ("clothing", None, "Clothing"),
-                ("tops", Some("clothing"), "Tops"),
-                ("jackets", Some("clothing"), "Jackets"),
-                ("shoes", None, "Shoes"),
-                ("sneakers", Some("shoes"), "Sneakers"),
-                ("boots", Some("shoes"), "Boots"),
-                ("bags", None, "Bags"),
-                ("backpacks", Some("bags"), "Backpacks"),
-                ("totes", Some("bags"), "Totes"),
             ],
             Self::Strategies => &[
                 ("photos", None, "Photos"),
@@ -327,20 +315,6 @@ impl Render for Browser {
                     ),
             );
         }
-        if mode == Example::Filters {
-            shell = shell.child(styles::row().flex_wrap().children(
-                self.checked.iter().cloned().map(|key| {
-                    let label = self.label(&key).clone();
-                    styles::button(Button::new(), false)
-                        .aria_label(format!("Remove {label}"))
-                        .child(format!("{label} ×"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.check(&key);
-                            cx.notify();
-                        }))
-                }),
-            ));
-        }
         shell
     }
 }
@@ -349,14 +323,13 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
     window.use_state(cx, |_, _| {
         let (tree, names) = load(mode);
         let expanded = match mode {
-            Example::Access | Example::Filters | Example::Strategies => tree.keys(),
+            Example::Access | Example::Strategies => tree.keys(),
             Example::Backup => Vec::new(),
         };
         let checked = match mode {
             Example::Access => vec!["view".into()],
             Example::Backup => vec!["reports".into(), "2023".into()],
-            Example::Filters => vec!["tops".into()],
-            _ => Vec::new(),
+            Example::Strategies => Vec::new(),
         };
         Browser {
             mode,
@@ -367,11 +340,7 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
             checked,
             selected: None,
             stop: None,
-            strategy: if mode == Example::Filters {
-                TreeCheckStrategy::Trunk
-            } else {
-                TreeCheckStrategy::Leaf
-            },
+            strategy: TreeCheckStrategy::Leaf,
         }
     })
 }
