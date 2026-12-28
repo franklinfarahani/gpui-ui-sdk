@@ -234,6 +234,134 @@ fn controlled_query_moves_the_highlight_when_the_owner_applies_it(cx: &mut TestA
 }
 
 #[gpui::test]
+fn selection_limit_blocks_only_unchosen_rows_and_survives_replacement(cx: &mut TestAppContext) {
+    let items = |more: bool| -> ListData {
+        let mut items = vec![
+            ListItem::new("apple", "Apple").into(),
+            ListItem::new("banana", "Banana").into(),
+            ListItem::new("grape", "Grape").disabled(true).into(),
+        ];
+        if more {
+            items.push(ListItem::new("mango", "Mango").into());
+        }
+        items.into()
+    };
+    // Compare just the option fields exposed by the renderer.
+    const AVAILABLE: (bool, bool, bool, bool) = (false, false, false, false);
+    const SELECTED: (bool, bool, bool, bool) = (true, false, false, false);
+    const BLOCKED: (bool, bool, bool, bool) = (false, true, true, false);
+    let rendered = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default()
+            .items(items(false))
+            .max_selected(2);
+        options.multiple = true;
+        let mut combo = Combobox::new(options, cx);
+        let rows = rendered.clone();
+        combo.set_parts(
+            ComboboxParts {
+                item: Rc::new(move |row| {
+                    rows.borrow_mut().insert(
+                        row.label.to_string(),
+                        (row.selected, row.disabled, row.max_reached, row.highlighted),
+                    );
+                    div().h(px(24.)).child(row.label)
+                }),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    });
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        rendered.borrow_mut().clear();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        rendered.take()
+    };
+    view.update_in(cx, |combo, window, cx| {
+        combo.focus(window, cx);
+        combo.set_open(true, Default::default(), window, cx);
+        assert!(combo.highlight(Some(&"apple".into()), window, cx));
+    });
+    let start = draw(cx);
+    assert_eq!(start.len(), 3);
+    assert_eq!(start["Apple"], (false, false, false, true));
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_query("a", Default::default(), window, cx));
+    });
+    assert_eq!(draw(cx), start);
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_query("an", Default::default(), window, cx));
+    });
+    let filtered = draw(cx);
+    assert_eq!(filtered.len(), 1);
+    assert!(filtered.contains_key("Banana"));
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_query("a", Default::default(), window, cx));
+        combo.choose("apple".into(), None, window, cx);
+        assert_eq!(combo.get_query(), "");
+    });
+    let one = draw(cx);
+    assert_eq!(one["Apple"], SELECTED);
+    view.update_in(cx, |combo, window, cx| {
+        combo.choose("banana".into(), None, window, cx);
+    });
+    let full = draw(cx);
+    assert_eq!(full["Apple"], one["Apple"]);
+    assert_eq!(full["Banana"], SELECTED);
+    assert_eq!(full["Grape"], BLOCKED);
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_items(items(true), window, cx);
+        assert!(!combo.highlight(Some(&"mango".into()), window, cx));
+        combo.choose("mango".into(), None, window, cx);
+        assert_eq!(
+            combo.get_value().values(),
+            &[Value::from("apple"), Value::from("banana")]
+        );
+    });
+    let replaced = draw(cx);
+    assert_eq!(replaced["Mango"], BLOCKED);
+    let fresh = cx.new(|cx| {
+        let mut options = ComboboxOptions::default()
+            .items(items(true))
+            .max_selected(2);
+        options.multiple = true;
+        options.default_value = Some(ComboboxSelection::Multiple(vec![
+            "apple".into(),
+            "banana".into(),
+        ]));
+        Combobox::new(options, cx)
+    });
+    fresh.read_with(cx, |combo, cx| {
+        let results = combo.capture_results(cx);
+        assert_eq!(results.rows.len(), replaced.len());
+        for row in &*results.rows {
+            let state = &row.state;
+            assert_eq!(
+                replaced[state.label.as_ref()],
+                (
+                    state.selected,
+                    state.disabled,
+                    state.max_reached,
+                    state.highlighted
+                )
+            );
+        }
+    });
+    for (label, state) in full {
+        assert_eq!(replaced[&label], state);
+    }
+    view.update_in(cx, |combo, window, cx| {
+        combo.choose("apple".into(), None, window, cx)
+    });
+    let released = draw(cx);
+    assert_eq!(released["Apple"], AVAILABLE);
+    assert_eq!(released["Banana"], replaced["Banana"]);
+    assert_eq!(released["Grape"], (false, true, false, false));
+    assert_eq!(released["Mango"], AVAILABLE);
+}
+
+#[gpui::test]
 fn hitting_the_selection_limit_preserves_navigation_and_existing_values(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut options = ComboboxOptions::default()

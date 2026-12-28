@@ -543,7 +543,7 @@ pub struct ComboboxItemState {
     pub highlighted: bool,
     /// Whether selection is unavailable.
     pub disabled: bool,
-    /// Whether the maximum number of selections has been reached.
+    /// Whether the selection limit prevents choosing this option.
     #[doc(alias = "maxReached")]
     pub max_reached: bool,
 }
@@ -1769,7 +1769,8 @@ impl ComboboxApi {
             .options
             .control
             .selected(self.selected.values(), &row.value);
-        let at_limit = self.options.multiple
+        let max_reached = !selected
+            && self.options.multiple
             && self
                 .options
                 .max_selected
@@ -1778,11 +1779,8 @@ impl ComboboxApi {
             label: row.label.clone(),
             selected,
             highlighted: self.highlight.borrow().as_ref() == Some(&row.key),
-            disabled: self.is_disabled()
-                || self.options.read_only
-                || row.disabled
-                || (!selected && at_limit),
-            max_reached: at_limit,
+            disabled: self.is_disabled() || self.options.read_only || row.disabled || max_reached,
+            max_reached,
         }
     }
 
