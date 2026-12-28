@@ -58,7 +58,7 @@ fn inline_trigger_arrows_deliver_the_key_to_payload_and_open(cx: &mut TestAppCon
                 }
             })
         });
-        let focus = view.read(|menu, _, _| menu.focus.clone());
+        let focus = view.read(|menu, _, cx| menu.focus_handle(cx));
         view.context().update(|window, cx| {
             window.activate_window();
             focus.focus(window, cx);
@@ -98,7 +98,7 @@ fn menu_primary_press_toggles_once_before_release(cx: &mut TestAppContext) {
         cx.update(|window, cx| {
             let menu = menu.read(cx);
             assert_eq!(menu.is_open(), open);
-            assert!(menu.focus.is_focused(window));
+            assert!(menu.focus_handle(cx).is_focused(window));
             assert!(menu.highlighted().is_none());
         });
         cx.simulate_mouse_up(trigger, MouseButton::Left, Modifiers::default());

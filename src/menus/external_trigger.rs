@@ -419,7 +419,7 @@ impl MenuTrigger {
             }
         })
         .track_focus(&trigger.focus.clone().tab_stop(focusable))
-        .child(trigger.measure(target))
+        .child(trigger.clone().measure(target))
         .when(disabled, |element| {
             element.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
         })
@@ -452,7 +452,17 @@ impl MenuTrigger {
                     accessible(None, window, cx)
                 })
                 .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "down" | "up") {
+                    let stroke = &event.keystroke;
+                    if stroke.key == "enter"
+                        && !stroke.modifiers.modified()
+                        && !window.default_prevented()
+                    {
+                        if !event.is_held {
+                            keyboard(Some(enter_click(trigger.bounds.get())), window, cx);
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    } else if matches!(stroke.key.as_str(), "down" | "up") {
                         keyboard(Some(InputEvent::Key(event.clone())), window, cx);
                         window.prevent_default();
                         cx.stop_propagation();

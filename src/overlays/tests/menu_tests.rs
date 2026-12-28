@@ -325,7 +325,12 @@ fn scrollable_dialog_keeps_submenu_above_controls_and_inside_window(cx: &mut Tes
     cx.simulate_keystrokes("escape");
     assert_active_item(cx, "Export");
     cx.simulate_keystrokes("escape");
-    assert_active_item(cx, "File");
+    let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(tree["active_descendant_focus"].is_null());
+    let button_id = tree["gpui_focus"].as_str().expect("focused menu button");
+    assert_eq!(tree["nodes"][button_id]["aria"]["role"], "Button");
+    assert_eq!(tree["nodes"][button_id]["aria"]["label"], "File");
     assert_dialog_menu(cx, &[]);
 
     cx.simulate_keystrokes("down right");

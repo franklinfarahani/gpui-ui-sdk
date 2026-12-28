@@ -47,7 +47,9 @@ fn check(view: &mut Mounted<Menu>, focused: bool, highlighted: Option<&str>) {
             menu.highlighted().map(|item| item.value.as_ref()),
             highlighted
         );
-        assert_eq!(menu.focus_handle(cx).is_focused(window), focused);
+        let panel = menu.native_panel(&[]).expect("mounted panel");
+        assert_eq!(menu.focus_handle(cx), panel.focus);
+        assert_eq!(panel.focus.is_focused(window), focused);
     });
 }
 
@@ -443,4 +445,264 @@ fn a_scheduled_row_reveal_does_not_keep_an_unmounted_menu_alive(cx: &mut TestApp
         result.now_or_never().unwrap().reason,
         PopupResultReason::Unmount
     );
+}
+
+#[gpui::test]
+fn inline_trigger_focus_and_panel_focus_are_independent(cx: &mut TestAppContext) {
+    let (mut view, controller) = fixture(cx, options());
+    let button = view.read(|_, _, cx| controller.trigger_element(cx).unwrap().focus);
+    request_focus(&mut view, &controller, MenuInitialFocus::First);
+    let panel = view.read(|_, _, cx| controller.popup_element(cx).unwrap().focus);
+    assert_ne!(button, panel);
+    for (focus, edge) in [
+        (MenuInitialFocus::Last, "a"),
+        (MenuInitialFocus::First, "z"),
+    ] {
+        view.context()
+            .update(|window, cx| controller.focus_trigger(window, cx));
+        request_focus(&mut view, &controller, MenuInitialFocus::None);
+        view.read(|_, window, cx| {
+            assert_eq!(controller.trigger_element(cx).unwrap().focus, button);
+            assert!(button.is_focused(window));
+            assert!(!panel.is_focused(window));
+        });
+        request_focus(&mut view, &controller, focus);
+        check(&mut view, true, Some(edge));
+        view.read(|_, window, _| assert!(panel.is_focused(window)));
+    }
+    view.keys("escape");
+    view.settle();
+    view.read(|_, window, _| assert!(button.is_focused(window)));
+}
+
+#[gpui::test]
+fn arrows_on_the_open_button_return_to_the_requested_edge(cx: &mut TestAppContext) {
+    let (mut view, controller) = fixture(cx, options());
+    request_focus(&mut view, &controller, MenuInitialFocus::First);
+    for (key, edge) in [("down", "z"), ("up", "a"), ("alt-up", "a")] {
+        view.context()
+            .update(|window, cx| controller.focus(window, cx));
+        view.settle();
+        view.keys(key);
+        check(&mut view, true, Some(edge));
+    }
+}
+
+#[gpui::test]
+fn pressing_the_open_button_never_chooses_the_highlight(cx: &mut TestAppContext) {
+    let (mut view, controller) = fixture(
+        cx,
+        MenuOptions {
+            on_open_change: Some(Rc::new(|open, details| {
+                if !open {
+                    assert_eq!(details.reason, MenuOpenChangeReason::TriggerPress);
+                    assert!(matches!(
+                        details.event,
+                        Some(InputEvent::Click(ClickEvent::Keyboard(_)))
+                    ));
+                }
+            })),
+            ..options()
+        },
+    );
+    for key in ["enter", "space"] {
+        request_focus(&mut view, &controller, MenuInitialFocus::Last);
+        view.context()
+            .update(|window, cx| controller.focus_trigger(window, cx));
+        view.settle();
+        view.keys(key);
+        view.settle();
+        assert!(!controller.is_open());
+        view.read(|_, window, cx| {
+            assert!(
+                controller
+                    .trigger_element(cx)
+                    .unwrap()
+                    .focus
+                    .is_focused(window)
+            )
+        });
+    }
+}
+
+#[gpui::test]
+fn only_the_focused_panel_reports_a_virtual_row(cx: &mut TestAppContext) {
+    let (mut view, controller) = fixture(cx, options());
+    request_focus(&mut view, &controller, MenuInitialFocus::Last);
+    for button in [false, true, false] {
+        if button {
+            view.context()
+                .update(|window, cx| controller.focus(window, cx));
+        } else {
+            request_focus(&mut view, &controller, MenuInitialFocus::Last);
+        }
+        let tree = view.accessibility_tree().unwrap();
+        let focused = tree["gpui_focus"].as_str().unwrap();
+        if button {
+            assert_eq!(tree["nodes"][focused]["aria"]["role"], "Button");
+            assert!(tree["active_descendant_focus"].is_null());
+        } else {
+            let row = tree["active_descendant_focus"]
+                .as_str()
+                .unwrap_or_else(|| panic!("missing row {tree}"));
+            assert_eq!(tree["nodes"][row]["aria"]["label"], "Later");
+        }
+    }
+}
+
+struct InlineHost {
+    before: FocusHandle,
+    after: FocusHandle,
+    menu: Entity<Menu>,
+}
+
+impl Render for InlineHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(div().track_focus(&self.before).child("Before"))
+            .child(self.menu.clone())
+            .child(div().track_focus(&self.after).child("After"))
+    }
+}
+
+fn inline_host(cx: &mut TestAppContext, explicit: bool) -> (Mounted<InlineHost>, MenuController) {
+    use crate::menu::{MenuContent, MenuContentProps, MenuFinalFocus};
+    let controller = create_menu_controller();
+    let mut view = mount(cx, |window, cx| {
+        let before = cx.focus_handle().tab_stop(true);
+        let after = cx.focus_handle().tab_stop(true);
+        let menu = cx.new(|cx| {
+            Menu::from_options(
+                "Actions",
+                MenuOptions {
+                    controller: Some(controller.clone()),
+                    modal: Some(MenubarModal::None),
+                    ..options()
+                },
+                window,
+                cx,
+            )
+            .content(MenuContent::new(
+                MenuContentProps {
+                    final_focus: explicit.then(|| MenuFinalFocus::Handle(before.clone())),
+                    ..Default::default()
+                },
+                |_| div().w(px(120.)),
+            ))
+        });
+        InlineHost {
+            before,
+            after,
+            menu,
+        }
+    });
+    view.context().update(|window, _| window.activate_window());
+    view.settle();
+    (view, controller)
+}
+
+#[gpui::test]
+fn tab_from_the_open_button_skips_the_popup_without_dismissing(cx: &mut TestAppContext) {
+    for backwards in [false, true] {
+        let (mut view, controller) = inline_host(cx, false);
+        view.context()
+            .update(|window, cx| drop(controller.open(Default::default(), window, cx)));
+        view.settle();
+        view.context()
+            .update(|window, cx| controller.focus_trigger(window, cx));
+        view.settle();
+        view.keys(if backwards { "shift-tab" } else { "tab" });
+        view.settle();
+        assert!(controller.is_open());
+        view.read(|host, window, _| {
+            let stop = if backwards { &host.before } else { &host.after };
+            assert!(stop.is_focused(window));
+        });
+    }
+}
+
+#[gpui::test]
+fn inline_outside_return_and_escape_follow_the_live_button_and_final_target(
+    cx: &mut TestAppContext,
+) {
+    for explicit in [false, true] {
+        for disabled in [false, true] {
+            for outside in [false, true] {
+                let (mut view, controller) = inline_host(cx, explicit);
+                view.context()
+                    .update(|window, cx| drop(controller.open(Default::default(), window, cx)));
+                view.settle();
+                let menu = view.read(|host, _, _| host.menu.clone());
+                menu.update(view.context(), |menu, cx| {
+                    menu.set_trigger_disabled(disabled, cx)
+                });
+                view.settle();
+                if disabled {
+                    view.context()
+                        .update(|window, cx| controller.focus_trigger(window, cx));
+                    view.read(|_, window, cx| {
+                        assert!(
+                            controller
+                                .popup_element(cx)
+                                .unwrap()
+                                .focus
+                                .is_focused(window)
+                        )
+                    });
+                }
+                if outside {
+                    let point = point(px(420.), px(420.));
+                    view.context().simulate_mouse_down(
+                        point,
+                        MouseButton::Left,
+                        Default::default(),
+                    );
+                    view.settle();
+                    view.read(|_, window, cx| assert!(window.focused(cx).is_none()));
+                    view.context()
+                        .simulate_mouse_up(point, MouseButton::Left, Default::default());
+                } else {
+                    view.keys("escape");
+                }
+                view.settle();
+                assert!(!controller.is_open());
+                view.read(|host, window, cx| {
+                    let expected = if explicit {
+                        host.before.clone()
+                    } else if disabled {
+                        host.after.clone()
+                    } else {
+                        controller.trigger_element(cx).unwrap().focus
+                    };
+                    assert!(
+                        expected.is_focused(window),
+                        "explicit={explicit} disabled={disabled} outside={outside}"
+                    );
+                });
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn vetoed_direct_opens_leave_focus_on_the_button(cx: &mut TestAppContext) {
+    let (mut view, controller) = fixture(
+        cx,
+        MenuOptions {
+            on_open_change: Some(Rc::new(|_, details| details.cancel())),
+            ..options()
+        },
+    );
+    view.context()
+        .update(|window, cx| controller.focus(window, cx));
+    view.root()
+        .clone()
+        .update_in(view.context(), |menu, window, cx| {
+            let button = menu.focus_handle(cx);
+            menu.open("Actions", window, cx);
+            assert!(button.is_focused(window));
+            menu.open_at(point(px(20.), px(20.)), window, cx);
+            assert!(button.is_focused(window));
+        });
+    assert!(!controller.is_open());
 }

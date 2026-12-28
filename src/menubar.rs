@@ -523,10 +523,11 @@ impl MenubarApi {
         } else {
             matches!(key, "left" | "right")
         };
+        let was_open = instance.open.get() == Some(id);
         let movement = !event.keystroke.modifiers.shift && (arrow || matches!(key, "home" | "end"));
         if movement {
             if let Some(next) = instance.next(id, key) {
-                Self::defer_move(instance, next, event.clone(), false, window, cx);
+                Self::defer_move(instance, next, event.clone(), was_open, window, cx);
             }
             return true;
         }
@@ -548,7 +549,7 @@ impl MenubarApi {
             if let Some(index) = found
                 && let Some((_, _, member)) = members.get(index)
             {
-                Self::defer_move(instance, member.id, event.clone(), false, window, cx);
+                Self::defer_move(instance, member.id, event.clone(), was_open, window, cx);
                 return true;
             }
         }

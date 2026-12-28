@@ -121,7 +121,7 @@ Use arrows to change the highlight. Home and End reach the available ends, Enter
 
 ## Focus After Closing
 
-Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.
+From the popup or a menu item, Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.
 
 Pressing empty space closes the menu on mouse-down. Focus returns to the trigger or `final_focus` after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
 
@@ -170,7 +170,9 @@ Set `MenuOptions::open` and apply an accepted update with `set_controlled_open`.
 
 ## Triggers Outside the Menu
 
-Attach a `MenuController` to open or close a menu from elsewhere in the window. Set the content’s virtual anchor to position the same menu at different controls, and supply the active item through `MenuOpenOptions.payload`.
+Attach a `MenuController` to open or close a menu from elsewhere in the window. Both `focus()` and `focus_trigger()` move focus to the trigger, even while the menu is open. On the focused button, Enter or Space toggles the menu. Down and Up focus the first and last items respectively. In a nonmodal menu, Tab from the button moves on without closing the menu.
+
+Call `open` or `show` again with `MenuInitialFocus::Popup` to focus the popup without selecting an item. Set the content’s virtual anchor to position the same menu at different controls, and supply the active item through `MenuOpenOptions.payload`.
 
 <Demo
   name="menu/payload"
