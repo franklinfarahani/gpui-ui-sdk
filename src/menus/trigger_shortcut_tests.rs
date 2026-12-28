@@ -749,31 +749,213 @@ fn menu_trigger_shortcuts_follow_the_current_button_owner(cx: &mut TestAppContex
     });
 }
 
+fn shortcut_event(keys: &'static str) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: gpui::Keystroke::parse(keys).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
 #[gpui::test]
 fn disabled_submenu_releases_its_shortcut_to_the_root(cx: &mut TestAppContext) {
-    let actions = Rc::new(Cell::new(0));
-    let mut options = save(actions.clone());
-    options.items = vec![MenuItem::submenu("more", "More", options.items).into()];
-    let mut view = page(cx, true, Some("ctrl+s"), options);
-    let menu = view.read(|page, _, _| page.menu.clone());
-    for disabled in [false, true, false] {
-        menu.update(view.context(), |menu, cx| {
-            assert!(menu.set_submenu_disabled(&["File", "more"], disabled, cx));
-        });
-        view.settle();
-        let before = actions.get();
-        view.keys("ctrl-s");
-        view.settle();
-        assert_eq!(actions.get(), before + usize::from(!disabled));
-        assert_eq!(
-            menu.read_with(view.context(), |menu, _| menu.is_open()),
-            disabled
-        );
-        if disabled {
+    for (detached, chord) in [
+        (true, Some("ctrl+s")),
+        (false, Some("ctrl+s")),
+        (false, None),
+    ] {
+        let actions = Rc::new(Cell::new(0));
+        let mut options = save(actions.clone());
+        options.items = vec![MenuItem::submenu("more", "More", options.items).into()];
+        let mut view = page(cx, detached, chord, options);
+        let menu = view.read(|page, _, _| page.menu.clone());
+        let registry = view.context().update(|window, cx| SHORTCUTS(window, cx));
+        if chord.is_none() {
+            // Mount the data shortcut after its explicit fallback in the same layer.
+            change(&mut view, |page, _| page.show = false);
+            menu.update(view.context(), |menu, cx| {
+                menu.register_shortcut(
+                    &["File"],
+                    "ctrl+s",
+                    ShortcutPlatform::Other,
+                    &registry,
+                    Default::default(),
+                    cx,
+                )
+                .unwrap();
+            });
+            change(&mut view, |page, _| page.show = true);
+        }
+
+        let event = shortcut_event("ctrl-s");
+        for disabled in [false, true, false] {
+            let dispatch = |window: &mut Window, cx: &mut App| {
+                let before = actions.get();
+                let was_open = menu.read(cx).is_open();
+                assert!(Shortcuts::dispatch(
+                    &registry,
+                    &event,
+                    Default::default(),
+                    window,
+                    cx,
+                ));
+                assert_eq!(actions.get(), before + usize::from(!disabled));
+                assert_eq!(menu.read(cx).is_open(), was_open ^ disabled);
+                assert_eq!(
+                    registry.read(cx).list(Default::default()).len(),
+                    1 + usize::from(!disabled)
+                );
+            };
+            view.context().update(|window, cx| {
+                menu.update(cx, |menu, cx| {
+                    assert!(menu.set_submenu_disabled(&["File", "more"], disabled, cx));
+                });
+                dispatch(window, cx);
+            });
+            view.settle();
+            let before = actions.get();
             view.keys("ctrl-s");
             view.settle();
+            assert_eq!(actions.get(), before + usize::from(!disabled));
+            view.read(|_, _, cx| {
+                assert!(!menu.read(cx).is_open());
+                assert_eq!(
+                    registry.read(cx).list(Default::default()).len(),
+                    1 + usize::from(!disabled)
+                );
+            });
         }
     }
+}
+
+#[gpui::test]
+fn nested_shortcuts_match_a_fresh_mount_without_a_trigger_chord(cx: &mut TestAppContext) {
+    let mount = |cx: &mut TestAppContext, outer, inner| {
+        let actions = Rc::new(Cell::new(0));
+        let mut options = save(actions.clone());
+        let mut more = MenuItem::submenu("more", "More", options.items);
+        more.disabled = inner;
+        let group = MenuEntry::Group(None, vec![more.into()]);
+        let mut tools = MenuItem::submenu("tools", "Tools", vec![group]);
+        tools.disabled = outer;
+        options.items = vec![tools.into()];
+        let mut view = page(cx, true, None, options);
+        change(&mut view, |page, cx| page.panel = Some(cx.focus_handle()));
+        (view, actions)
+    };
+    let dispatch = |actions: &Cell<usize>, window: &mut Window, cx: &mut App| {
+        let registry = SHORTCUTS(window, cx);
+        let before = actions.get();
+        let handled = Shortcuts::dispatch(
+            &registry,
+            &shortcut_event("ctrl-s"),
+            Default::default(),
+            window,
+            cx,
+        );
+        let keys = registry
+            .read(cx)
+            .list(Default::default())
+            .into_iter()
+            .map(|info| info.keys)
+            .collect::<Vec<_>>();
+        (handled, actions.get() - before, keys)
+    };
+    let (mut view, actions) = mount(cx, true, true);
+    let menu = view.read(|page, _, _| page.menu.clone());
+    for (outer, inner) in [
+        (true, false),
+        (false, false),
+        (false, true),
+        (true, true),
+        (false, true),
+        (false, false),
+        (true, false),
+    ] {
+        let (mut fresh, fresh_actions) = mount(cx, outer, inner);
+        let expected = fresh
+            .context()
+            .update(|window, cx| dispatch(&fresh_actions, window, cx));
+        if outer || inner {
+            assert_eq!(expected, (false, 0, vec![]));
+        } else {
+            assert_eq!(expected, (true, 1, vec!["mod+s".to_string()]));
+        }
+        view.context().update(|window, cx| {
+            menu.update(cx, |menu, cx| {
+                assert!(menu.set_submenu_disabled(&["File", "tools"], outer, cx));
+                assert!(menu.set_submenu_disabled(&["File", "tools", "more"], inner, cx));
+            });
+            assert_eq!(dispatch(&actions, window, cx), expected);
+        });
+        view.settle();
+        view.context()
+            .update(|window, cx| assert_eq!(dispatch(&actions, window, cx), expected));
+    }
+    change(&mut view, |page, _| page.button = None);
+    view.context().update(|window, cx| {
+        menu.update(cx, |menu, cx| {
+            assert!(menu.set_submenu_disabled(&["File", "tools"], false, cx));
+        });
+        assert_eq!(dispatch(&actions, window, cx), (false, 0, vec![]));
+    });
+}
+
+#[gpui::test]
+fn changing_data_refreshes_only_item_registrations_on_each_trigger(cx: &mut TestAppContext) {
+    let actions = Rc::new(Cell::new(0));
+    let mut options = save(actions.clone());
+    let mut item = MenuItem::action("other", "Other");
+    item.shortcut = Some("ctrl+o".into());
+    options
+        .items
+        .push(MenuItem::submenu("more", "More", vec![item.into()]).into());
+    let controller = crate::menu::create_menu_controller();
+    options.controller = Some(controller.clone());
+    cx.update(|cx| crate::platform::set_platform(cx, ShortcutPlatform::Other));
+    let mut view = crate::testing::mount(cx, |window, cx| Host {
+        controller,
+        outside: cx.focus_handle(),
+        shortcuts: SHORTCUTS(window, cx),
+        menu: cx.new(|cx| Menu::from_options("File", options, window, cx).external_triggers()),
+    });
+    view.settle();
+    let (menu, registry) = view.read(|host, _, _| (host.menu.clone(), host.shortcuts.clone()));
+    let list = |cx: &App| {
+        registry
+            .read(cx)
+            .list(Default::default())
+            .into_iter()
+            .map(|info| info.keys)
+            .collect::<Vec<_>>()
+    };
+    view.context().update(|window, cx| {
+        assert_eq!(
+            list(cx),
+            ["ctrl+j", "mod+s", "ctrl+o", "ctrl+k", "mod+s", "ctrl+o"]
+        );
+        registry.update(cx, |registry, _| {
+            registry.register(
+                "ctrl+s",
+                |_, _, _| panic!("stale item order"),
+                Default::default(),
+            );
+        });
+        menu.update(cx, |menu, cx| {
+            assert!(menu.set_submenu_disabled(&["File", "more"], true, cx));
+        });
+        assert_eq!(list(cx), ["ctrl+j", "ctrl+k", "ctrl+s", "mod+s", "mod+s"]);
+        assert!(Shortcuts::dispatch(
+            &registry,
+            &shortcut_event("ctrl-s"),
+            Default::default(),
+            window,
+            cx
+        ));
+        assert_eq!(actions.get(), 1);
+    });
+    view.settle();
+    view.read(|_, _, cx| assert_eq!(list(cx), ["ctrl+j", "ctrl+k", "ctrl+s", "mod+s", "mod+s"]));
 }
 
 #[gpui::test]
@@ -789,11 +971,7 @@ fn inline_shortcut_reads_enabled_state_before_repaint(cx: &mut TestAppContext) {
         menu.update(cx, |menu, cx| menu.set_trigger_disabled(false, cx));
         assert!(Shortcuts::dispatch(
             &registry,
-            &KeyDownEvent {
-                keystroke: gpui::Keystroke::parse("ctrl-f").unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            },
+            &shortcut_event("ctrl-f"),
             Default::default(),
             window,
             cx
@@ -848,6 +1026,50 @@ fn deferred_save(
 
 const SAVE_ROW: &[&str] = &["File", "save"];
 const SAVE_SHORTCUT: &[&str] = &["shortcut:save"];
+
+#[gpui::test]
+fn a_shortcut_handler_can_restore_a_pending_data_binding_and_dispatch_again(
+    cx: &mut TestAppContext,
+) {
+    let (mut view, controller, calls) = deferred_save(cx);
+    let menu = view.read(|page, _, _| page.menu.clone());
+    let fallback = Rc::new(Cell::new(0));
+    view.context().update(|window, cx| {
+        let registry = SHORTCUTS(window, cx);
+        registry.update(cx, |registry, _| {
+            let fallback = fallback.clone();
+            let menu = menu.downgrade();
+            registry.register(
+                "ctrl+h",
+                move |event, window, cx| {
+                    assert_eq!(fallback.replace(1), 0, "the restored shortcut must win");
+                    menu.update(cx, |menu, cx| {
+                        assert!(menu.set_submenu_disabled(&["File", "folder"], false, cx));
+                    })
+                    .unwrap();
+                    assert!(Shortcuts::dispatch(
+                        &SHORTCUTS(window, cx),
+                        event,
+                        Default::default(),
+                        window,
+                        cx
+                    ));
+                },
+                Default::default(),
+            );
+        });
+    });
+    view.keys("ctrl-s ctrl-h");
+    assert_eq!(fallback.get(), 1);
+    assert_eq!(calls.borrow().len(), 1);
+    view.read(|_, _, cx| assert!(controller.is_pending(SAVE_SHORTCUT, cx)));
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.settle();
+    view.keys("ctrl-h");
+    assert_eq!(calls.borrow().len(), 1);
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.settle();
+}
 
 #[gpui::test]
 fn closed_data_shortcut_announces_only_after_continuous_pending(cx: &mut TestAppContext) {

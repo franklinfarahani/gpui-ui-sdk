@@ -610,7 +610,7 @@ pub(crate) struct MenuState {
     placement: RefCell<Placement>,
     content_anchor: RefCell<Option<crate::platform::Anchor>>,
     external: Rc<external_trigger::Triggers>,
-    item_keys: RefCell<Vec<(usize, SharedString)>>,
+    item_keys: RefCell<trigger_shortcuts::ItemKeys>,
     press: RefCell<Option<Rc<TriggerPress>>>,
     outside_return: RefCell<Option<outside_press::OutsideReturn>>,
     geometry: Geometry,
@@ -1082,7 +1082,7 @@ impl Menu {
             cx,
         )
         .parts(MenuParts::default());
-        menu.collect_item_keys();
+        menu.refresh_item_shortcuts(cx);
         menu
     }
 
@@ -1133,7 +1133,7 @@ impl Menu {
             menu = menu.controller(controller, cx);
         }
         if !menu.item_shortcuts {
-            menu.state.item_keys.borrow_mut().clear();
+            menu.state.item_keys.take();
         }
         menu
     }
@@ -1589,7 +1589,8 @@ impl Menu {
     }
 
     /// Updates a submenu trigger's disabled state. The path starts with the
-    /// root value, followed by the submenu trigger values.
+    /// root value, followed by the submenu trigger values. Mounted triggers
+    /// refresh their data shortcuts before this returns.
     pub fn set_submenu_disabled(
         &mut self,
         path: &[&str],
@@ -1621,7 +1622,7 @@ impl Menu {
                     self.submenu_rest.take();
                 }
             }
-            self.collect_item_keys();
+            self.refresh_item_shortcuts(cx);
             cx.notify();
         }
         true

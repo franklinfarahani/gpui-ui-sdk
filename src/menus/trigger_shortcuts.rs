@@ -5,12 +5,57 @@ use crate::shortcuts::{SHORTCUTS, ShortcutLayer};
 use gpui::ElementId;
 
 #[derive(Default)]
+pub(super) struct ItemKeys {
+    // Keep listening when all shortcuts are behind disabled submenus.
+    has_shortcuts: bool,
+    enabled: Vec<(usize, SharedString)>,
+    mounts: Vec<gpui::WeakEntity<Bindings>>,
+}
+
 struct Bindings {
+    registry: gpui::WeakEntity<Shortcuts>,
     props: MenuTriggerProps,
     trigger: Option<ShortcutId>,
-    items: Vec<(usize, SharedString)>,
     item_ids: Vec<ShortcutId>,
     layer: Rc<Cell<ShortcutLayer>>,
+}
+
+impl Bindings {
+    fn options(&self, menu: &gpui::WeakEntity<Menu>) -> impl Fn() -> ShortcutOptions + use<> {
+        let menu = menu.clone();
+        let layer = self.layer.clone();
+        let live: Rc<dyn Fn() -> bool> = Rc::new(move || menu.upgrade().is_some());
+        let resolve: Rc<dyn Fn() -> ShortcutLayer> = Rc::new(move || layer.get());
+        move || ShortcutOptions {
+            when: Some(live.clone()),
+            layer: Some(resolve.clone()),
+            ..Default::default()
+        }
+    }
+
+    fn replace_items(
+        &mut self,
+        menu: &gpui::WeakEntity<Menu>,
+        items: &[(usize, SharedString)],
+        cx: &mut App,
+    ) {
+        let options = self.options(menu);
+        _ = self.registry.update(cx, |registry, _| {
+            for id in self.item_ids.drain(..) {
+                registry.unregister(id);
+            }
+            for &(row, ref keys) in items {
+                let menu = menu.clone();
+                self.item_ids.push(registry.register(
+                    keys.to_string(),
+                    move |_, _, cx| {
+                        _ = menu.update(cx, |menu, cx| menu.item_shortcut(row, cx));
+                    },
+                    options(),
+                ));
+            }
+        });
+    }
 }
 
 impl MenuState {
@@ -22,17 +67,20 @@ impl MenuState {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let items = self.item_keys.borrow();
+        let mut items = self.item_keys.borrow_mut();
         let keys = props.shortcut.as_ref().filter(|s| !s.trim().is_empty());
-        if keys.is_none() && items.is_empty() {
+        if keys.is_none() && !items.has_shortcuts {
             return;
         }
-        let registry = SHORTCUTS(window, cx);
-        let bindings =
-            window.use_keyed_state(("menu-shortcuts", self.entity.entity_id()), cx, |_, cx| {
-                let registry = registry.downgrade();
+        let mut mounted = false;
+        let bindings = window.use_keyed_state(
+            ("menu-shortcuts", self.entity.entity_id()),
+            cx,
+            |window, cx| {
+                mounted = true;
+                let registry = SHORTCUTS(window, cx).downgrade();
                 cx.on_release(move |bindings: &mut Bindings, cx| {
-                    _ = registry.update(cx, |registry, _| {
+                    _ = bindings.registry.update(cx, |registry, _| {
                         for id in bindings
                             .trigger
                             .take()
@@ -44,8 +92,15 @@ impl MenuState {
                     });
                 })
                 .detach();
-                Bindings::default()
-            });
+                Bindings {
+                    registry,
+                    props: Default::default(),
+                    trigger: None,
+                    item_ids: Vec::new(),
+                    layer: Default::default(),
+                }
+            },
+        );
         // GPUI publishes the trigger's focus ancestry after painting.
         let layer = bindings.read(cx).layer.clone();
         let focus = focus.clone();
@@ -55,26 +110,17 @@ impl MenuState {
                 ShortcutLayer::Popup(Some(order))
             }));
         });
+        if mounted && items.has_shortcuts {
+            items.mounts.retain(|mount| mount.upgrade().is_some());
+            items.mounts.push(bindings.downgrade());
+        }
         bindings.update(cx, |bindings, cx| {
             let changed = bindings.props.shortcut != props.shortcut;
             bindings.props = props.clone();
-            if !changed && bindings.items == *items {
-                return;
-            }
-            let binding = cx.weak_entity();
-            let layer = bindings.layer.clone();
-            let resolve: Rc<dyn Fn() -> ShortcutLayer> = Rc::new(move || layer.get());
-            let target = self.entity.clone();
-            let live: Rc<dyn Fn() -> bool> = Rc::new(move || target.upgrade().is_some());
-            let options = || ShortcutOptions {
-                when: Some(live.clone()),
-                layer: Some(resolve.clone()),
-                ..Default::default()
-            };
-            registry.update(cx, |registry, _| {
-                // Last registration wins in a layer. Items come last on mount.
-                // Replacing just the trigger chord makes it the newest one.
-                if changed {
+            if changed {
+                let binding = cx.weak_entity();
+                let options = bindings.options(&self.entity);
+                _ = bindings.registry.update(cx, |registry, _| {
                     if let Some(id) = bindings.trigger.take() {
                         registry.unregister(id);
                     }
@@ -95,50 +141,47 @@ impl MenuState {
                         bindings.trigger =
                             Some(registry.register(keys.to_string(), toggle, options()));
                     }
-                }
-                if bindings.items != *items {
-                    for id in bindings.item_ids.drain(..) {
-                        registry.unregister(id);
-                    }
-                    for (row, keys) in items.iter() {
-                        let menu = self.entity.clone();
-                        let row = *row;
-                        bindings.item_ids.push(registry.register(
-                            keys.to_string(),
-                            move |_, _, cx| {
-                                _ = menu.update(cx, |menu, cx| menu.item_shortcut(row, cx));
-                            },
-                            options(),
-                        ));
-                    }
-                    bindings.items.clone_from(&items);
-                }
-            });
+                });
+            }
+            // Items come last on mount. Later trigger edits only replace the trigger.
+            if mounted && !items.enabled.is_empty() {
+                bindings.replace_items(&self.entity, &items.enabled, cx);
+            }
         });
     }
 }
 
 impl Menu {
-    pub(super) fn collect_item_keys(&self) {
-        fn visit(rows: &[Row], panel: &[PanelRow], out: &mut Vec<(usize, SharedString)>) {
+    pub(super) fn refresh_item_shortcuts(&self, cx: &mut App) {
+        fn visit(rows: &[Row], panel: &[PanelRow], enabled: bool, out: &mut ItemKeys) {
             for id in items(panel) {
                 let row = &rows[id];
-                if row.item.disabled {
-                    continue;
-                }
-                if matches!(row.item.kind, MenuItemKind::Action)
+                if !row.item.disabled
+                    && matches!(row.item.kind, MenuItemKind::Action)
                     && let Some(keys) = &row.item.shortcut
                     && !keys.trim().is_empty()
                 {
-                    out.push((id, keys.clone()));
+                    out.has_shortcuts = true;
+                    if enabled {
+                        out.enabled.push((id, keys.clone()));
+                    }
                 }
-                visit(rows, &row.children, out);
+                visit(rows, &row.children, enabled && !row.item.disabled, out);
             }
         }
+        if !self.item_shortcuts {
+            return;
+        }
         let mut keys = self.state.item_keys.borrow_mut();
-        keys.clear();
-        if self.item_shortcuts {
-            visit(&self.rows, &self.panels[0], &mut keys);
+        keys.has_shortcuts = false;
+        keys.enabled.clear();
+        visit(&self.rows, &self.panels[0], true, &mut keys);
+        // Core re-registers the whole data set in subscription order, including
+        // surviving chords. A later dispatch in this update must see that order.
+        for mount in &keys.mounts {
+            _ = mount.update(cx, |bindings, cx| {
+                bindings.replace_items(&self.state.entity, &keys.enabled, cx);
+            });
         }
     }
 

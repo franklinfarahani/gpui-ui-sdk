@@ -49,7 +49,11 @@ Supply child entries with `MenuItem::submenu`. The arrow toward the submenu open
 
 ## Shortcuts
 
-Set the shortcut on `MenuItemProps` or use `register_shortcut` with an existing menu path. Bind the window’s shared shortcut registry at the window root. The shortcuts can run while the menu is closed when `item_shortcuts` is enabled.
+Bind the window’s shared shortcut registry at the window root with `shortcuts::bind_shortcuts`. Set `shortcut` on a command’s `MenuItemProps`. Each mounted menu button registers the command in its own layer, even when the menu is closed. The shortcut calls `on_action` directly and leaves the menu open if it’s already open.
+
+Disabling a submenu with `set_submenu_disabled` immediately releases its commands’ shortcuts. Re-enabling it restores them if every ancestor is enabled. Set `item_shortcuts` to `false` to show hints without automatic registration.
+
+For an explicit binding to a menu path, use `Menu::register_shortcut`. Keep the returned ID and pass it to `Shortcuts::unregister` when you remove the binding.
 
 <Demo
   name="menu/shortcuts"
