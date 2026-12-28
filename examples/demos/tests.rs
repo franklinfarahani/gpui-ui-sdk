@@ -7051,3 +7051,184 @@ fn popup_share_done_bypasses_guard_and_resets_copy_feedback(cx: &mut TestAppCont
             .any(|button| button["label"] == "Copy Link")
     );
 }
+
+fn stream_tick(view: &mut VisualTestContext, ms: u64) {
+    wait(ms, view);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.run_until_parked();
+}
+
+fn stream_button(view: &mut VisualTestContext, label: &str) -> bool {
+    nodes("Button", view)
+        .iter()
+        .any(|node| node["label"] == label)
+}
+
+fn stream_row_visible(view: &mut VisualTestContext, row: &'static str) -> bool {
+    let log = view.debug_bounds("stick-log").unwrap();
+    view.debug_bounds(row)
+        .is_some_and(|row| row.top() >= log.top() && row.bottom() <= log.bottom())
+}
+
+#[gpui::test]
+fn stick_build_replays_once_and_marks_unseen_output_while_paused(cx: &mut TestAppContext) {
+    let view = mount("behaviors/stick-build", cx);
+    let status = |view: &mut VisualTestContext, label: &str| {
+        assert!(
+            nodes("Status", view)
+                .iter()
+                .any(|node| node["label"] == label)
+        );
+    };
+    status(view, "Ready in 10.8s");
+    assert!(stream_row_visible(view, "stream-line-44"));
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Follow Output");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Run Again");
+    complete_key("enter", view);
+    status(view, "Building");
+    assert!(view.debug_bounds("stream-line-0").is_none());
+    stream_tick(view, 240);
+    assert!(view.debug_bounds("stream-line-0").is_some());
+    assert!(view.debug_bounds("stream-line-1").is_none());
+    complete_key("enter", view);
+    assert!(
+        view.debug_bounds("stream-line-0").is_some(),
+        "a repeat press cannot reset the run"
+    );
+    for _ in 1..15 {
+        stream_tick(view, 240);
+    }
+    press("tab home", view);
+    assert_eq!(focused(view)["label"], "Build output");
+    let held = view.debug_bounds("stream-line-0").unwrap();
+    stream_tick(view, 240);
+    assert_eq!(view.debug_bounds("stream-line-0"), Some(held));
+    assert!(stream_button(view, "Follow Output"));
+    assert!(view.debug_bounds("stream-unseen").is_some());
+    press("end", view);
+    for _ in 16..45 {
+        stream_tick(view, 240);
+    }
+    status(view, "Ready in 10.8s");
+    assert!(stream_row_visible(view, "stream-line-44"));
+    assert!(view.debug_bounds("stream-unseen").is_none());
+    stream_tick(view, 240);
+    assert!(view.debug_bounds("stream-line-45").is_none());
+}
+
+#[gpui::test]
+fn stick_assistant_grows_one_reply_and_jump_restores_conversation_focus(cx: &mut TestAppContext) {
+    let view = mount("behaviors/stick-assistant", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Conversation");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Message");
+    assert_eq!(focused(view)["value"], "What should we pack?");
+    complete_key("enter", view);
+    assert!(view.debug_bounds("stream-writing").is_some());
+    assert!(view.debug_bounds("stream-line-5").is_some());
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Send");
+    complete_key("enter", view);
+    assert!(view.debug_bounds("stream-line-6").is_none());
+    press("shift-tab shift-tab home", view);
+    assert_eq!(focused(view)["label"], "Conversation");
+    let held = view.debug_bounds("stream-line-0").unwrap();
+    assert!(stream_button(view, "Jump to latest"));
+    for expected in ["Assistant: Pack", "Assistant: Pack light,"] {
+        stream_tick(view, 70);
+        assert!(
+            nodes("ListItem", view)
+                .iter()
+                .any(|row| row["label"] == expected)
+        );
+    }
+    assert_eq!(view.debug_bounds("stream-line-0"), Some(held));
+    assert!(view.debug_bounds("stream-writing").is_some());
+    assert!(view.debug_bounds("stream-line-6").is_none());
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Jump to latest");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Conversation");
+    stream_tick(view, 200);
+    assert!(stream_row_visible(view, "stream-line-5"));
+    assert!(!stream_button(view, "Jump to latest"));
+}
+
+#[gpui::test]
+fn stick_comments_pauses_resumes_and_jumps_to_the_latest_message(cx: &mut TestAppContext) {
+    let view = mount("behaviors/stick-comments", cx);
+    assert!(view.debug_bounds("stream-message-9").is_some());
+    stream_tick(view, 1000);
+    assert!(view.debug_bounds("stream-message-10").is_none());
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Play stream");
+    complete_key("enter", view);
+    press("tab home", view);
+    assert_eq!(focused(view)["label"], "Live chat");
+    let held = view.debug_bounds("stream-message-0").unwrap();
+    stream_tick(view, 1000);
+    assert!(stream_button(view, "1 New Comment"));
+    assert_eq!(view.debug_bounds("stream-message-0"), Some(held));
+
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "Pause stream");
+    complete_key("enter", view);
+    stream_tick(view, 2000);
+    assert!(view.debug_bounds("stream-message-11").is_none());
+    assert!(stream_button(view, "1 New Comment"));
+
+    assert_eq!(focused(view)["label"], "Play stream");
+    complete_key("enter", view);
+    press("tab", view);
+    stream_tick(view, 1000);
+    assert_eq!(view.debug_bounds("stream-message-0"), Some(held));
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "2 New Comments");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Live chat");
+    stream_tick(view, 200);
+    assert!(stream_row_visible(view, "stream-message-11"));
+    assert!(!stream_button(view, "2 New Comments"));
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Comment");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Send comment");
+    for _ in 12..41 {
+        stream_tick(view, 1000);
+    }
+    assert!(view.debug_bounds("stream-message-0").is_none());
+    assert!(view.debug_bounds("stream-message-1").is_some());
+    assert!(stream_row_visible(view, "stream-message-40"));
+}
+
+#[gpui::test]
+fn stick_comments_only_submits_the_composer_and_returns_to_live_chat(cx: &mut TestAppContext) {
+    let view = mount("behaviors/stick-comments", cx);
+    press("tab tab tab", view);
+    view.simulate_input("  good crust!  ");
+    press("shift-tab home enter", view);
+    assert!(
+        !nodes("ListItem", view)
+            .iter()
+            .any(|row| row["label"] == "You: good crust!")
+    );
+    assert!(stream_button(view, "Back to Latest"));
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Comment");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["value"], "");
+    assert!(
+        nodes("ListItem", view)
+            .iter()
+            .any(|row| row["label"] == "You: good crust!")
+    );
+    assert!(stream_row_visible(view, "stream-message-10"));
+    assert!(!stream_button(view, "Back to Latest"));
+    complete_key("enter", view);
+    assert!(view.debug_bounds("stream-message-11").is_none());
+}
