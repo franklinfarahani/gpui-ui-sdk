@@ -1,6 +1,6 @@
 // Adapted from UI SDK's tree-flat example (Apache-2.0).
 use super::tree_list;
-use crate::shared::{log, styles};
+use crate::shared::{follow_fragment, styles};
 use gpui::{
     AnyElement, App, ClickEvent, Context, KeyDownEvent, Render, Role, SharedString, Window, div,
     prelude::*, px,
@@ -76,15 +76,15 @@ impl Render for FlatTree {
                         })
                         .into_any_element()
                 } else if let Some(href) = item.href.clone() {
-                    let url = href.clone();
-                    let keyboard = href.clone();
+                    let fragment = href.trim_start_matches('#').to_owned();
+                    let keyboard = fragment.clone();
                     content
                         .id(key)
                         .debug_selector(move || selector)
                         .role(Role::Link)
                         .aria_label(label)
                         .a11y_synthetic_children(move |tree| {
-                            tree.parent_node().set_url(url.to_string());
+                            tree.parent_node().set_url(href.to_string());
                         })
                         .focusable()
                         .tab_stop(true)
@@ -98,12 +98,12 @@ impl Render for FlatTree {
                             {
                                 window.prevent_default();
                                 cx.stop_propagation();
-                                log(format!("Opened {keyboard}"));
+                                follow_fragment(&keyboard);
                             }
                         })
                         .on_click(move |event, _, _| {
                             if !matches!(event, ClickEvent::Keyboard(_)) {
-                                log(format!("Opened {href}"));
+                                follow_fragment(&fragment);
                             }
                         })
                         .into_any_element()

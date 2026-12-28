@@ -8481,7 +8481,7 @@ fn tree_flat_recalculates_visible_row_notes_and_skips_inert_items_on_tab(cx: &mu
     press("tab", view);
     assert_eq!(focused(view)["label"], "Install");
     complete_key("enter", view);
-    assert_eq!(LOGGED.take(), ["Opened #install"]);
+    assert_eq!(LOGGED.take(), ["#install"]);
     press("tab", view);
     assert_eq!(focused(view)["label"], "Guides");
     assert_eq!(focused(view)["expanded"], false);
@@ -8500,6 +8500,8 @@ fn tree_flat_recalculates_visible_row_notes_and_skips_inert_items_on_tab(cx: &mu
             .iter()
             .any(|link| link["label"] == "Theming")
     );
+    click("tree-flat-theming", view);
+    assert_eq!(LOGGED.take(), ["#theming"]);
 }
 
 #[gpui::test]

@@ -3,14 +3,15 @@ title: createTreeCollection
 description: Look up parents, children, levels and the rows that show in a tree.
 ---
 
-import { Fields, Methods, Variants } from "@/components/Api";
+import { Fields, Methods } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
-A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-tree-collection.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-tree-collection.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
-Index hierarchical data and derive a visible sequence while the app owns expansion and focus.
+Build a file explorer, navigation sidebar or comment thread from a set of keys and parent relationships.
 
 <Demo
   name="behaviors/tree-explorer"
@@ -21,19 +22,23 @@ Index hierarchical data and derive a visible sequence while the app owns expansi
 
 ## What It Does
 
-Index hierarchical data and derive a visible sequence while the app owns expansion and focus.
+Keep the open branch keys in your view. `TreeCollection` uses them to list the visible rows in tree order. The same collection gives you the path to a node, its depth and its position among siblings, even when the row is off screen.
 
 ## Use It
 
-Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+Import `create_tree_collection` and `TreeCollectionNode` from `gpui_ui_sdk::lists`. Build the collection when the data changes and keep it in the view or in your [primitive's API](/core/kernel/define-a-primitive/). Opening a folder only changes the expanded keys.
 
 ### List the Nodes
 
-Pass stable keys and parent relationships to `create_tree_collection`.
+Give each node a unique key. Use `None` for a root. A child can appear before its parent. A missing parent places the child at the top level. The first occurrence of a key wins, and a cycle returns `TreeCycle`.
+
+The file list derives each parent from the part of the path before the last slash.
+
+<Snippet file="examples/demos/behaviors/tree_expand.rs" item="fn example" />
 
 ### Read Levels and Places
 
-Use `level` and `position` to expose indentation and sibling position without walking the rendered views.
+Roots have level 1. `position` returns a one-based sibling index and the size of the sibling set. Set `branch` to `true` for a folder that can open before its children load, like Extras below. A node with children is always a branch.
 
 <Demo
   name="behaviors/tree-outline"
@@ -42,7 +47,13 @@ Use `level` and `position` to expose indentation and sibling position without wa
 
 ### Show Open Branches
 
-Pass the expanded branch keys to `visible`. The result preserves depth-first display order.
+Call `visible` with the expanded keys. Closing `src` hides everything below it, even if `src/lib` remains in the expanded set. Keeping that key lets the view restore the open subfolder when you reopen `src`.
+
+<Snippet
+  file="examples/demos/behaviors/tree_explorer.rs"
+  item="fn render"
+  line="let shown = self.tree.visible"
+/>
 
 <Demo
   name="behaviors/tree-expand"
@@ -52,19 +63,31 @@ Pass the expanded branch keys to `visible`. The result preserves depth-first dis
 
 ### Connect the Rows
 
-Use each row's key when associating native focus or selection. The collection works even when rows are not currently mounted.
+Give each `TreeItem` its stable key and expose its position in the tree through `aria_level`, `aria_position_in_set` and `aria_size_of_set`. Set `aria_expanded` on branches. Use [roving focus](/behaviors/create-roving-focus/) to give the tree one tab stop. The [keyboard table](#keyboard) shows how the Explorer moves that stop.
 
 ## Walk Up and Down
 
-Use parent, ancestors, children, or descendants to move between related nodes.
+Use `children(None)` for the roots and `children(Some(key))` for the next level. `keys()` visits every node, with each parent before its children. `descendants` includes the entire subtree below a key. To count files, skip every descendant for which `is_branch` returns `true`.
+
+`ancestors` returns the path from the root to the immediate parent. Append the selected file to get the path shown in the console.
+
+<Snippet file="examples/demos/behaviors/tree_expand.rs" item="fn activate" />
+
+An unknown key has no children. Its level is 1 and both fields of its position are zero.
 
 ## Start from Nested Data
 
-Use tree_data_nodes or visible_tree_rows to flatten the part of nested TreeItemData that the app needs.
+Call `tree_data_nodes` on a slice of `TreeItemData`. Each pair contains an owned collection node and a reference to the original item. Pass the nodes to `create_tree_collection` and use the item references to read labels, links and disabled state. `Some(Vec::new())` marks an empty folder, while `None` marks a file.
 
 ## Start from File Paths
 
-Turn path strings into tree data with `tree_from_paths` and render the visible result.
+Pass paths separated by `/` to `tree_from_paths`. Each item uses its full path as its key and its last segment as its label. At each level, folders appear first. Both folders and files keep their original order within those groups.
+
+<Snippet
+  file="examples/demos/behaviors/tree_paths.rs"
+  item="fn render"
+  line="let items = tree_from_paths"
+/>
 
 <Demo
   name="behaviors/tree-paths"
@@ -74,24 +97,26 @@ Turn path strings into tree data with `tree_from_paths` and render the visible r
 
 ## Render Flat Rows
 
-Use `visible_tree_rows` to read each visible item, its parent, and its depth for a flat virtual list.
+For a [virtual list](/behaviors/create-virtualizer/), `visible_tree_rows` produces a flat sequence from nested data and expanded keys. Each row borrows its item and parent key. Use the zero-based `index` to place it in the list and the one-based `level` to indent it.
 
 <Demo
   name="behaviors/tree-flat"
   caption="Open Guides to reveal its rows. The labels show each row's index and parent; Old setup remains unavailable."
 />
 
+Install, Theming and FAQ are links. In the browser they update the guide’s URL fragment. The desktop demo prints the fragment. Old setup is a disabled label, so Tab skips it. In the [Tree component](/components/tree/), a disabled item can still take focus.
+
 ## Nest Items in Markup
 
-The collection can remain the source for keys and relationships when the GPUI views render child branches inside their parent's view.
+When a child row handles a click or key, call `cx.stop_propagation()` so a parent row does not also activate. For keyboard navigation, check which row’s `FocusHandle` owns focus before moving it.
+
+For a virtualized tree, see [rows that aren't rendered](/behaviors/create-grid-focus/#move-to-rows-that-arent-rendered) to move focus to an item as it appears.
 
 ## Examples
 
-Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
-
 ### Docs Sidebar
 
-Build stable page keys from the navigation tree and preserve expansion separately from the currently selected page.
+Previous and Next step through all page links in tree order. Opening a page also opens its ancestors so the current link stays visible.
 
 <Demo
   name="behaviors/tree-nav"
@@ -102,7 +127,7 @@ Build stable page keys from the navigation tree and preserve expansion separatel
 
 ### Comment Thread
 
-Use parent keys and levels for replies so comments preserve hierarchy when a branch folds.
+Count `descendants` to include nested replies in a collapsed thread. Below level three the comments line up, and each reply names its parent’s author.
 
 <Demo
   name="behaviors/tree-replies"
@@ -113,11 +138,20 @@ Use parent keys and levels for replies so comments preserve hierarchy when a bra
 
 ## Keyboard
 
-Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+The Explorer handles these keys while a row has focus.
+
+| Key       | Action                                                              | Collection lookup                |
+| --------- | ------------------------------------------------------------------- | -------------------------------- |
+| Down, Up  | Move one visible row forward or back.                               | `visible`                        |
+| Home, End | Focus the first or last visible row.                                | `visible`                        |
+| Right     | Open the folder or focus its first child.                           | `is_branch`, `children`          |
+| Left      | Close the folder or focus its parent.                               | `parent`                         |
+| `*`       | Open the branches at this sibling level.                            | `children` of the current parent |
+| A letter  | Find a visible name with [typeahead](/behaviors/create-typeahead/). | `visible`                        |
 
 ## API Reference
 
-The native types expose the configuration and operations used by the app.
+All of the following types and functions are available in `gpui_ui_sdk::lists`.
 
 ### Nodes
 
@@ -137,4 +171,9 @@ The native types expose the configuration and operations used by the app.
 
 ### Functions
 
-The native helpers include tree_data_nodes, tree_from_paths and visible_tree_rows, alongside the collection constructor.
+| Function                 | Result                                            |
+| ------------------------ | ------------------------------------------------- |
+| `create_tree_collection` | A collection of keyed nodes, or a cycle error     |
+| `tree_data_nodes`        | Node and item pairs for every item in nested data |
+| `tree_from_paths`        | Nested items built from slash-separated paths     |
+| `visible_tree_rows`      | Rows whose ancestors are expanded                 |
