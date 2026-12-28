@@ -37,7 +37,7 @@ fn page_agent_preflight_cancellation_skips_dispatch_and_leaves_no_observation(
     cx: &mut TestAppContext,
 ) {
     let (agent, city, seen, subscription) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let subscription = agent.subscribe(
@@ -87,7 +87,7 @@ async fn page_agent_cancels_queued_action_without_waiting_for_prior_approval(
     let (approval, decision) = oneshot::channel();
     let (cancel, signal) = oneshot::channel();
     let (agent, city, first, queued) = cx.update(|window, cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let decision = std::cell::RefCell::new(Some(decision));
         let first = agent.entity().update(cx, |agent, cx| {
@@ -141,7 +141,7 @@ async fn active_agent_cancellation_reports_completed_steps_and_current_values(
     let cx = cx.add_empty_window();
     let (cancel, signal) = oneshot::channel();
     let (_agent, city, key, task) = cx.update(|window, cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let key = format!("{} City", agent.snapshot(cx)[0].r#ref);
         let task = agent.entity().update(cx, |agent, cx| {
@@ -181,7 +181,7 @@ async fn active_agent_cancellation_reports_completed_steps_and_current_values(
 #[gpui::test]
 fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppContext) {
     cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let other = field(&agent, "Other", Access::Interactive, cx);
         let private = field(&agent, "Address", Access::Redacted, cx);
@@ -212,7 +212,7 @@ fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppConte
 #[gpui::test]
 fn agency_requires_fresh_approval_and_tracks_only_mounted_refs(cx: &mut TestAppContext) {
     let (agent, id) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Confirm("Replace city?".into()), cx);
         let id = agent.snapshot(cx)[0].r#ref.clone();
         assert_eq!(element_of(&agent, &id, cx), Some(city.entity_id()));
@@ -252,7 +252,7 @@ fn agency_requires_fresh_approval_and_tracks_only_mounted_refs(cx: &mut TestAppC
 #[gpui::test]
 fn history_seeks_without_recording_itself_and_truncates_the_future(cx: &mut TestAppContext) {
     let (agent, city, history) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let history = create_history(
             &agent,
@@ -294,7 +294,7 @@ fn history_seeks_without_recording_itself_and_truncates_the_future(cx: &mut Test
 #[gpui::test]
 fn history_reports_a_controlled_owner_that_ignores_restoration(cx: &mut TestAppContext) {
     let (view, history) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let view = cx.new(|_| json!("Paris"));
         agent.0.update(cx, |registry, cx| {
             registry.bind(
@@ -332,7 +332,7 @@ fn history_reports_a_controlled_owner_that_ignores_restoration(cx: &mut TestAppC
 fn history_restore_is_programmatic_and_does_not_feed_other_histories(cx: &mut TestAppContext) {
     let sources = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (city, first, second, _subscription) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let first = create_history(
             &agent,
@@ -371,7 +371,7 @@ fn history_restore_is_programmatic_and_does_not_feed_other_histories(cx: &mut Te
 fn history_restores_exact_decimals_and_preserves_the_cursor_on_rejection(cx: &mut TestAppContext) {
     let refuse = std::rc::Rc::new(std::cell::Cell::new(false));
     let (history, count) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let count = cx.new(|_| json!(0.121));
         agent.0.update(cx, |registry, cx| {
             let refuse = refuse.clone();
@@ -430,7 +430,7 @@ fn history_restore_setter_receives_the_callers_source(cx: &mut TestAppContext) {
 
     let sources = Rc::new(RefCell::new(Vec::new()));
     let (history, count) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let count = cx.new(|_| json!(1));
         agent.0.update(cx, |registry, cx| {
             let sources = sources.clone();
@@ -475,7 +475,7 @@ fn history_restore_setter_receives_the_callers_source(cx: &mut TestAppContext) {
 #[gpui::test]
 fn history_seek_replaces_an_uncommitted_edit_and_keeps_forward_entries(cx: &mut TestAppContext) {
     let (history, count) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let count = cx.new(|_| (1, false));
         agent.0.update(cx, |registry, cx| {
             registry.bind(
@@ -561,7 +561,7 @@ async fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut Te
     let (_, cx) = cx.add_window_view(|_, _| HistoryTabs(tabs.clone()));
     crate::testing::settle(cx);
     let (agent, history, _settings, digest) = cx.update(|window, cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         let settings = cx.new(|cx| TabsBinding::new("Settings", &tabs, window, cx));
         let digest = cx.new(|_| true);
         agent.0.update(cx, |registry, cx| {
@@ -685,7 +685,7 @@ async fn pending_history_preserves_newer_drafts_and_unrelated_edits(cx: &mut Tes
         for coalesce in [false, true] {
             for edit in [None, Some(0), Some(1)] {
                 let (history, fields, agent) = cx.update(|cx| {
-                    let agent = create_agent(cx);
+                    let agent = create_agent(Default::default(), cx);
                     let fields = ["First", "Second"].map(|label| {
                         let field = cx.new(|_| (1, false));
                         agent.0.update(cx, |a, cx| {
@@ -845,7 +845,7 @@ async fn keyboard_edit_back_to_original_value_still_supersedes_a_pending_restore
     }
     let counter = cx.new(|_| Counter(1));
     let (history, agent) = cx.update(|cx| {
-        let agent = create_agent(cx);
+        let agent = create_agent(Default::default(), cx);
         agent
             .0
             .update(cx, |a, cx| a.track(&counter, Access::Interactive, cx));
@@ -895,5 +895,200 @@ async fn keyboard_edit_back_to_original_value_still_supersedes_a_pending_restore
         assert_eq!(history.entries()[1].source, ChangeSource::Keyboard);
         assert_eq!(history.entries()[1].value, 3);
         assert_eq!(agent.snapshot(cx)[0].state["value"], 2);
+    });
+}
+
+#[gpui::test]
+fn creation_policy_runs_before_tool_approval_and_cannot_be_skipped_via_entity(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let page = create_agent(
+            AgentOptions {
+                allow: Some(std::rc::Rc::new(move |step| {
+                    log.borrow_mut().push(("page", step.clone()));
+                    gpui::Task::ready(step.args != [json!("Rome")])
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        let city = field(&page, "City", Access::Confirm("Change city?".into()), cx);
+        let id = page.snapshot(cx)[0].r#ref.clone();
+        let log = seen.clone();
+        let dispatch = register_tools(&page, move |step| {
+            log.borrow_mut().push(("host", step.clone()));
+            step.args != [json!("Lima")]
+        });
+        let input = |value: &str| json!({"steps":[set("City",value)]});
+        let refused = dispatch("act", &input("Rome"), cx);
+        assert_eq!(refused["ok"], false);
+        assert_eq!(
+            refused["error"]["message"],
+            r#"The person said no to "Change city?"."#
+        );
+        let blocked = dispatch("act", &input("Lima"), cx);
+        assert_eq!(blocked["ok"], false);
+        assert_eq!(
+            blocked["error"]["message"],
+            format!("The app refused setValue on {id}.")
+        );
+        assert_eq!(city.read(cx), "Paris");
+        assert_eq!(dispatch("act", &input("Oslo"), cx)["ok"], true);
+        let calls = seen.borrow();
+        assert_eq!(
+            calls.iter().map(|(who, _)| *who).collect::<Vec<_>>(),
+            ["page", "page", "host", "page", "host"]
+        );
+        assert_eq!(calls[1].1, calls[2].1);
+        assert_eq!(calls[3].1, calls[4].1);
+        assert_eq!(
+            calls[3].1,
+            AgentAction {
+                r#ref: id,
+                component: "input".into(),
+                label: "City".into(),
+                action: "setValue".into(),
+                args: vec![json!("Oslo")],
+                confirm: Some("Change city?".into())
+            }
+        );
+        drop(calls);
+        page.entity().update(cx, |agent, cx| {
+            assert_eq!(
+                agent.call_with("act", &input("Rome"), |_, _| true, cx)["ok"],
+                false
+            );
+        });
+        assert_eq!(city.read(cx), "Oslo");
+        page.act(&[set("City", "Tokyo")], cx).unwrap();
+        assert_eq!(city.read(cx), "Tokyo");
+    });
+}
+
+#[gpui::test]
+async fn creation_policy_waits_for_approval_then_cancels_or_times_out_without_writing(
+    cx: &mut TestAppContext,
+) {
+    use std::time::Duration;
+    assert_eq!(AgentOptions::default().timeout, Duration::from_secs(300));
+    let clock = cx.executor();
+    let cx = cx.add_empty_window();
+    for mode in ["approve", "cancel", "timeout"] {
+        let (answer, decision) = oneshot::channel();
+        let (cancel, signal) = oneshot::channel();
+        let (page, city, task, next) = cx.update(|window, cx| {
+            let decision = std::cell::RefCell::new(Some(decision));
+            let app = cx.to_async();
+            let page = create_agent(
+                AgentOptions {
+                    timeout: Duration::from_millis(50),
+                    allow: Some(std::rc::Rc::new(move |step| {
+                        assert_eq!(step.confirm.as_deref(), Some("Change city?"));
+                        assert_eq!(step.args, [json!("Oslo")]);
+                        let pending = decision.take().unwrap();
+                        app.spawn(async move |_| pending.await.unwrap_or(false))
+                    })),
+                },
+                cx,
+            );
+            let city = field(&page, "City", Access::Confirm("Change city?".into()), cx);
+            let mut steps = vec![set("City", "Oslo")];
+            if mode != "approve" {
+                steps.push(set("City", "Rome"));
+            }
+            let task = page.act_in(
+                &steps,
+                AgentActOptions {
+                    signal: Some(signal),
+                },
+                window,
+                cx,
+            );
+            let next = page.entity().update(cx, |agent, cx| {
+                agent.call_in("snapshot", &json!({}), window, cx)
+            });
+            (page, city, task, next)
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(city.read(cx), "Paris"));
+        if mode == "approve" {
+            answer.send(true).unwrap();
+            assert_eq!(task.await["ok"], true);
+        } else {
+            if mode == "cancel" {
+                cancel.send(()).unwrap();
+            } else {
+                clock.advance_clock(Duration::from_millis(51));
+            }
+            cx.run_until_parked();
+            let report = task.await;
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(if mode == "cancel" {
+                    "cancelled"
+                } else {
+                    "in 50 ms, so it didn't run."
+                }),
+                "{report}"
+            );
+            cx.run_until_parked();
+            assert!(answer.is_canceled());
+        }
+        let expected = if mode == "approve" { "Oslo" } else { "Paris" };
+        assert_eq!(next.await[0]["value"], expected);
+        cx.update(|_, cx| assert_eq!(page.snapshot(cx)[0].state["value"], expected));
+    }
+}
+
+#[gpui::test]
+fn page_policy_does_not_dispatch_after_cancellation_or_a_pending_answer(cx: &mut TestAppContext) {
+    let (answer, pending) = oneshot::channel::<bool>();
+    let (cancel, signal) = oneshot::channel();
+    let (page, city) = cx.update(|cx| {
+        let cancel = std::cell::Cell::new(Some(cancel));
+        let pending = std::cell::RefCell::new(Some(pending));
+        let app = cx.to_async();
+        let page = create_agent(
+            AgentOptions {
+                allow: Some(std::rc::Rc::new(move |_| {
+                    if let Some(sender) = cancel.take() {
+                        sender.send(()).unwrap();
+                        return gpui::Task::ready(true);
+                    }
+                    let receiver = pending.take().unwrap();
+                    app.spawn(async move |_| receiver.await.unwrap_or(false))
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        let city = field(&page, "City", Access::Interactive, cx);
+        let step = set("City", "Lima");
+        let error = page
+            .act_with_options(
+                std::slice::from_ref(&step),
+                AgentActOptions {
+                    signal: Some(signal),
+                },
+                cx,
+            )
+            .unwrap_err();
+        assert_eq!(error.message, "setValue on City was cancelled.");
+        assert!(
+            page.act(&[step], cx)
+                .unwrap_err()
+                .message
+                .contains("pending")
+        );
+        (page, city)
+    });
+    cx.run_until_parked();
+    assert!(answer.is_canceled());
+    cx.update(|cx| {
+        assert_eq!(city.read(cx), "Paris");
+        assert_eq!(page.snapshot(cx)[0].state["value"], "Paris");
     });
 }

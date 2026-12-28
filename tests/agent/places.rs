@@ -567,7 +567,7 @@ fn late_page_agent_tracks_controls_that_are_already_mounted(cx: &mut TestAppCont
     let (field, cx) =
         cx.add_window_view(|_, cx| AgentSwitch::new("Keep me signed in", Default::default(), cx));
     cx.run_until_parked();
-    let agent = cx.update(|_, cx| gpui_ui_sdk::page::create_agent(cx));
+    let agent = cx.update(|_, cx| gpui_ui_sdk::page::create_agent(Default::default(), cx));
     agent.entity().update(cx, |agent, cx| {
         agent.track(&field, Access::Interactive, cx);
     });

@@ -263,7 +263,7 @@ fn page_number_commits_preserve_the_history_callers_source(cx: &mut TestAppConte
     cx.run_until_parked();
     let binding = view.read_with(cx, |view, _| view.0.binding());
     let (page, history) = cx.update(|_, cx| {
-        let page = create_agent(cx);
+        let page = create_agent(Default::default(), cx);
         page.entity().update(cx, |agent, cx| {
             agent.track(&binding, Access::Interactive, cx)
         });

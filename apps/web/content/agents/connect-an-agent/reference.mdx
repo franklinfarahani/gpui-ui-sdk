@@ -10,7 +10,11 @@ Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/refe
 
 ## createAgent(options?)
 
-`page::create_agent(cx)` returns a new `PageAgent` with its own registry. Use `entity()` for native control registration.
+`page::create_agent(Default::default(), cx)` returns a new `PageAgent` with its own registry. Use `entity()` for native control registration.
+
+Pass `AgentOptions` to set a policy for the entire registry. The `allow` callback receives the resolved `AgentAction`, including its arguments and any confirmation prompt. Return `gpui::Task::ready(true)` to approve immediately or `gpui::Task::ready(false)` to refuse. Without a policy, direct actions that require confirmation stay blocked.
+
+<Snippet file="src/page.rs" item="struct AgentOptions" />
 
 ## snapshot()
 
@@ -18,7 +22,9 @@ Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/refe
 
 ## act(\{ steps \})
 
-`page.act(steps, cx)` runs the requests in order. Use `act_with_options` to supply a cancellation signal.
+`page.act(steps, cx)` runs the requests in order. Use `act_with_options` to supply a cancellation signal. Both synchronous calls require an immediate decision.
+
+Use `page.act_in(steps, options, window, cx)` to wait for a prompt or a mounted control. Set `AgentOptions::timeout` to limit approval time per action. The default is five minutes. Cancellation or timeout drops the pending approval task and leaves earlier steps applied.
 
 ### Steps
 
@@ -52,7 +58,7 @@ Use `page.query(&query, cx)` to search by text, scope and kind or to page throug
 
 ## registerTools(agent, \{ allow \})
 
-`page::register_tools(&page, allow)` returns a callable dispatcher. Pass it the requested name, arguments and app context.
+`page::register_tools(&page, allow)` returns a callable dispatcher. Pass it the requested name, arguments and app context. This dispatcher requires immediate answers. The page policy runs first. If it refuses, the dispatcher skips the host callback and the action.
 
 ## Custom Primitives
 

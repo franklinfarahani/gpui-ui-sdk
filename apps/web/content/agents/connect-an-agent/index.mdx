@@ -10,7 +10,7 @@ Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/inde
 
 ## Create the Bridge
 
-Call `gpui_ui_sdk::page::create_agent(cx)` once per independent registry. Retain the returned `PageAgent` on the owning view.
+Call `gpui_ui_sdk::page::create_agent(Default::default(), cx)` once per independent registry. Retain the returned `PageAgent` on the owning view. To review every write, pass [`AgentOptions`](/agents/connect-an-agent/reference/) with an `allow` callback. This policy also runs before a registered tool asks the host for permission.
 
 <Snippet file="src/page.rs" item="fn create_agent" />
 

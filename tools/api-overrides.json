@@ -5919,6 +5919,21 @@
       "reason": "agent-marks.test.ts passes an optional signal to act. Rust represents the options object and signal explicitly."
     },
     {
+      "path": "page::AgentOptions",
+      "kind": "struct",
+      "reason": "createAgent accepts an anonymous object with allow and timeout. Rust needs a named options type."
+    },
+    {
+      "path": "page::AgentOptions::allow",
+      "kind": "field",
+      "reason": "createAgent options.allow authorizes resolved steps. Dropping a pending GPUI Task cancels the decision."
+    },
+    {
+      "path": "page::AgentOptions::timeout",
+      "kind": "field",
+      "reason": "createAgent options.timeout bounds approval. Rust uses Duration for the five-minute default."
+    },
+    {
       "path": "page::PageAgent::act_in",
       "kind": "method",
       "reason": "Page act can await mounted control operations. GPUI needs a live Window and an owned Task across approval and discovery."

@@ -505,6 +505,7 @@ impl Component {
 /// Per-window registry. Subscribe to `Change` for commits or `Live` for individual edits.
 #[derive(Debug, Default)]
 pub struct Agent {
+    policy: Option<crate::page::AgentOptions>,
     entries: BTreeMap<u64, Entry>,
     retired: retired::Retired,
     next: u64,
@@ -551,6 +552,28 @@ impl EventEmitter<Change> for Agent {}
 impl EventEmitter<Live> for Agent {}
 
 impl Agent {
+    pub(crate) fn for_page(policy: crate::page::AgentOptions) -> Self {
+        Self {
+            policy: Some(policy),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn approval_timeout(&self) -> std::time::Duration {
+        self.policy
+            .as_ref()
+            .map_or(std::time::Duration::ZERO, |policy| policy.timeout)
+    }
+
+    // Without a caller check, marked writes still need a decision from the page.
+    pub(crate) fn default_allow(&self) -> impl Fn(&Component, &Step) -> bool + use<> {
+        let configured = self
+            .policy
+            .as_ref()
+            .is_some_and(|options| options.allow.is_some());
+        move |info, _| configured || info.confirm.is_none()
+    }
+
     /// Keep at most this many committed changes. Zero disables retention.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
@@ -1049,7 +1072,7 @@ impl Agent {
     ///
     /// Same as [`Self::act_with`].
     pub fn act(&mut self, steps: &[Step], cx: &mut Context<Self>) -> Result<Vec<Change>, Failure> {
-        self.act_with(steps, |info, _| info.confirm.is_none(), cx)
+        self.act_with(steps, self.default_allow(), cx)
     }
 
     /// Ask the host to approve each write against a freshly read component.
@@ -1081,6 +1104,7 @@ impl Agent {
             return Err(cancelled_step(0, &steps[0]));
         }
         self.calls.check_idle()?;
+        let policy = self.policy.clone().unwrap_or_default();
         let mut changes = Vec::new();
         for (step, request) in steps.iter().enumerate() {
             if aborted() {
@@ -1089,7 +1113,19 @@ impl Agent {
             let result = self
                 .execute(
                     request,
-                    &|_, info, goal| !aborted() && allow(info, goal),
+                    &|_, info, goal| {
+                        if aborted() {
+                            return Err("Cancelled".into());
+                        }
+                        policy.check_now(info, goal)?;
+                        if aborted() || !allow(info, goal) {
+                            return Err("Needs a person".into());
+                        }
+                        if aborted() {
+                            return Err("Cancelled".into());
+                        }
+                        Ok(())
+                    },
                     None,
                     &mut None,
                     None,
@@ -1110,7 +1146,7 @@ impl Agent {
     fn execute(
         &mut self,
         request: &Step,
-        allow: &impl Fn(u64, &Component, &Step) -> bool,
+        allow: &impl Fn(u64, &Component, &Step) -> Result<(), String>,
         mut window: Option<&mut gpui::Window>,
         warning: &mut Option<String>,
         discovery: Option<&mut Discovery>,
@@ -1228,9 +1264,7 @@ impl Agent {
                 );
             };
             let preflight = normalize(request, cx);
-            if !allow(key, &current, &preflight) {
-                return Err("Needs a person".into());
-            }
+            allow(key, &current, &preflight)?;
             discovery.registration = Some(key);
             discovery.finish = Some(
                 crate::kernel::Cause {
@@ -1385,7 +1419,7 @@ impl Agent {
         key: u64,
         info: &Component,
         request: &Step,
-        allow: &impl Fn(u64, &Component, &Step) -> bool,
+        allow: &impl Fn(u64, &Component, &Step) -> Result<(), String>,
         window: Option<&mut gpui::Window>,
         cx: &mut Context<Self>,
     ) -> Result<(Option<Change>, Option<Completion>), String> {
@@ -1398,9 +1432,7 @@ impl Agent {
         let entry = &self.entries[&key];
         let private = entry.access.private();
         let guarded = entry.guarded(info, request, cx);
-        if !allow(key, &guarded, request) {
-            return Err("Needs a person".into());
-        }
+        allow(key, &guarded, request)?;
         self.entries[&key].check_replacement(request, cx)?;
         let mut pending = None;
         let write = match window {

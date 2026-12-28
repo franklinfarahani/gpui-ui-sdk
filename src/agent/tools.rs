@@ -153,9 +153,9 @@ fn describe(info: &Component, query: Option<&Query>) -> Option<Value> {
 }
 
 impl Agent {
-    /// Dispatch a local JSON tool request. Confirmed writes require [`Self::call_with`].
+    /// Dispatch a local JSON tool request. Marked writes need a page policy or [`Self::call_with`].
     pub fn call(&mut self, name: &str, input: &Value, cx: &mut Context<Self>) -> Value {
-        self.call_with(name, input, |info, _| info.confirm.is_none(), cx)
+        self.call_with(name, input, self.default_allow(), cx)
     }
 
     /// Ask the host before each write. A malformed batch has no side effects.
@@ -165,6 +165,25 @@ impl Agent {
         name: &str,
         input: &Value,
         allow: impl Fn(&Component, &Step) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        self.call_guarded(
+            name,
+            input,
+            |info, step| {
+                allow(info, step)
+                    .then_some(())
+                    .ok_or_else(|| "Needs a person".into())
+            },
+            cx,
+        )
+    }
+
+    pub(crate) fn call_guarded(
+        &mut self,
+        name: &str,
+        input: &Value,
+        allow: impl Fn(&Component, &Step) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) -> Value {
         match name {
@@ -325,9 +344,10 @@ impl Agent {
     fn act_json(
         &mut self,
         input: &Value,
-        allow: impl Fn(&Component, &Step) -> bool,
+        allow: impl Fn(&Component, &Step) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) -> Value {
+        let policy = self.policy.clone().unwrap_or_default();
         let mut batch = Batch::new(self.capture(cx));
         let result = parse_steps(input).and_then(|steps| {
             self.calls.check_idle()?;
@@ -335,7 +355,10 @@ impl Agent {
                 let outcome = self
                     .execute(
                         request,
-                        &|_, info, goal| allow(info, goal),
+                        &|_, info, goal| {
+                            policy.check_now(info, goal)?;
+                            allow(info, goal)
+                        },
                         None,
                         &mut batch.warning,
                         None,
@@ -365,7 +388,7 @@ impl Agent {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
-        self.call_in_with(name, input, |info, _| info.confirm.is_none(), window, cx)
+        self.call_in_with(name, input, self.default_allow(), window, cx)
     }
 
     /// Like [`Self::call_in`], with a host approval callback for each write.
@@ -380,7 +403,7 @@ impl Agent {
         self.call_in_with_approval(
             name,
             input,
-            std::time::Duration::ZERO,
+            self.approval_timeout(),
             move |info, step| std::future::ready(allow(&info, &step)),
             window,
             cx,
@@ -429,7 +452,13 @@ impl Agent {
         }
         let steps = match parse_steps(input) {
             Ok(steps) => steps,
-            Err(_) => return gpui::Task::ready(self.act_json(input, |_, _| false, cx)),
+            Err(_) => {
+                return gpui::Task::ready(self.act_json(
+                    input,
+                    |_, _| Err("Invalid steps".into()),
+                    cx,
+                ));
+            }
         };
         let cancelled = |steps: &[Step], step: usize| {
             json!({
@@ -446,6 +475,12 @@ impl Agent {
         {
             return gpui::Task::ready(cancelled(&steps, 0));
         }
+        // A host can impose a tighter deadline, but cannot extend the page's.
+        let timeout = self
+            .policy
+            .as_ref()
+            .map_or(timeout, |policy| timeout.min(policy.timeout));
+        let policy = self.policy.clone().unwrap_or_default();
         let ticket = self.calls.reserve();
         cx.spawn_in(window, async move |agent, cx| {
             let step_index = std::cell::Cell::new(0);
@@ -498,10 +533,10 @@ impl Agent {
                                     || inspection.is_some()
                                         && prior.matches_numeric_discovery(key, info, goal)
                                 {
-                                    return true;
+                                    return Ok(());
                                 }
                                 if inspection.is_none() {
-                                    return false;
+                                    return Err("Needs a person".into());
                                 }
                             }
                             decision.set(Some(Approval {
@@ -509,7 +544,7 @@ impl Agent {
                                 component: info.clone(),
                                 goal: goal.clone(),
                             }));
-                            false
+                            Err("Needs a person".into())
                         };
                         let outcome = cx
                             .update(|window, cx| {
@@ -570,36 +605,31 @@ impl Agent {
                             continue;
                         }
                         if let Some(prompt) = decision.take() {
-                            let mut response = std::pin::pin!(allow(
-                                prompt.component.clone(),
-                                prompt.goal.clone()
-                            ));
-                            let mut deadline =
-                                std::pin::pin!(cx.background_executor().timer(timeout));
-                            let accepted = std::future::poll_fn(|cx| {
-                                if let std::task::Poll::Ready(answer) = response.as_mut().poll(cx) {
-                                    return std::task::Poll::Ready(Some(answer));
-                                }
-                                deadline.as_mut().poll(cx).map(|_| None)
-                            })
+                            let answer = approval_before_deadline(
+                                async {
+                                    policy.check(&prompt.component, &prompt.goal).await?;
+                                    if check_signal() {
+                                        return Err(super::cancelled_step(step, request).message);
+                                    }
+                                    if allow(prompt.component.clone(), prompt.goal.clone()).await {
+                                        Ok(())
+                                    } else {
+                                        Err("Needs a person".into())
+                                    }
+                                },
+                                cx.background_executor().timer(timeout),
+                                || prompt.timeout_message(timeout),
+                            )
                             .await;
-                            if accepted == Some(true) {
-                                approved = Some(prompt);
-                                continue;
-                            }
-                            if let Some(mut inspection) = inspection.take() {
-                                inspection.close(cx);
-                            }
-                            result = Err(Failure {
-                                step,
-                                message: if accepted.is_none() {
-                                    "Approval timed out"
-                                } else {
-                                    "Needs a person"
+                            if let Err(message) = answer {
+                                if let Some(mut inspection) = inspection.take() {
+                                    inspection.close(cx);
                                 }
-                                .into(),
-                            });
-                            break 'steps;
+                                result = Err(Failure { step, message });
+                                break 'steps;
+                            }
+                            approved = Some(prompt);
+                            continue;
                         }
                         approved = None;
                         let (outcome, goal) = match outcome {
@@ -747,6 +777,18 @@ impl Drop for ActiveDiscovery {
     }
 }
 
+async fn approval_before_deadline(
+    decision: impl Future<Output = Result<(), String>>,
+    timer: impl Future<Output = ()>,
+    expired: impl FnOnce() -> String,
+) -> Result<(), String> {
+    use futures_util::future::{Either, select};
+    match select(std::pin::pin!(decision), std::pin::pin!(timer)).await {
+        Either::Left((answer, _)) => answer,
+        Either::Right(_) => Err(expired()),
+    }
+}
+
 async fn settle(
     mut action: super::Completion,
     cx: &gpui::AsyncWindowContext,
@@ -849,6 +891,18 @@ struct Approval {
 }
 
 impl Approval {
+    fn timeout_message(&self, timeout: std::time::Duration) -> String {
+        let wait = if timeout.as_secs() == 0 {
+            format!("{} ms", timeout.as_millis())
+        } else {
+            format!("{:.0} seconds", timeout.as_secs_f64().round())
+        };
+        format!(
+            "No answer to {} on {} in {wait}, so it didn't run. The page asks before an agent's step and nobody answered: tell the person what you could and couldn't do before trying again.",
+            self.goal.action, self.component.id
+        )
+    }
+
     fn matches(&self, key: u64, info: &Component, goal: &Step) -> bool {
         self.registration == key && &self.component == info && &self.goal == goal
     }

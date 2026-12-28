@@ -157,13 +157,76 @@ pub struct AgentActOptions {
     pub signal: Option<oneshot::Receiver<()>>,
 }
 
+/// Approval policy shared by every action dispatched through a page's registry.
+#[derive(Clone)]
+pub struct AgentOptions {
+    /// Decide each resolved write, including reveals, before any caller's own check.
+    /// Return `Task::ready` for immediate answers. Pending tasks require a window
+    /// call and are dropped if the request is cancelled or times out.
+    pub allow: Option<std::rc::Rc<dyn Fn(AgentAction) -> gpui::Task<bool>>>,
+    /// Time allowed for both checks on one action. Defaults to five minutes.
+    pub timeout: std::time::Duration,
+}
+
+impl Default for AgentOptions {
+    fn default() -> Self {
+        Self {
+            allow: None,
+            timeout: std::time::Duration::from_secs(300),
+        }
+    }
+}
+
+impl std::fmt::Debug for AgentOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentOptions")
+            .field("allow", &self.allow.is_some())
+            .field("timeout", &self.timeout)
+            .finish()
+    }
+}
+
+impl AgentOptions {
+    pub(crate) async fn check(&self, info: &Component, step: &Step) -> Result<(), String> {
+        if let Some(allow) = &self.allow
+            && !allow(AgentAction::resolved(info, step)).await
+        {
+            return Err(match &info.confirm {
+                Some(prompt) => format!("The person said no to \"{prompt}\"."),
+                None => format!("The app refused {} on {}.", step.action, info.id),
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_now(&self, info: &Component, step: &Step) -> Result<(), String> {
+        use futures_util::FutureExt;
+        self.check(info, step).now_or_never().unwrap_or_else(|| {
+            Err("Approval is pending. Use a window call to wait for the answer.".into())
+        })
+    }
+}
+
+impl AgentAction {
+    pub(crate) fn resolved(c: &Component, s: &Step) -> Self {
+        Self {
+            r#ref: c.id.clone(),
+            component: c.component.clone(),
+            label: c.label.clone(),
+            action: s.action.clone(),
+            args: s.args.clone(),
+            confirm: c.confirm.clone(),
+        }
+    }
+}
+
 /// Native page bridge. The host registers GPUI entities on the agent.
 #[derive(Clone, Debug)]
 pub struct PageAgent(Entity<Agent>);
 /// Create a page with an independent component registry.
 #[doc(alias = "createAgent")]
-pub fn create_agent(cx: &mut App) -> PageAgent {
-    PageAgent(cx.new(|_| Agent::default()))
+pub fn create_agent(options: AgentOptions, cx: &mut App) -> PageAgent {
+    PageAgent(cx.new(|_| Agent::for_page(options)))
 }
 impl PageAgent {
     /// Native entity for component registration and window-bound actions.
@@ -186,7 +249,7 @@ impl PageAgent {
             .map(AgentComponent::from)
             .collect()
     }
-    /// Run steps in order.
+    /// Run steps in order. Use [`Self::act_in`] for asynchronous approval.
     ///
     /// # Errors
     /// Returns the first rejected step. Earlier successful writes stay applied.
@@ -231,7 +294,7 @@ impl PageAgent {
         };
         self.0
             .update(cx, |agent, cx| {
-                agent.act_until(&steps, |info, _| info.confirm.is_none(), aborted, cx)
+                agent.act_until(&steps, agent.default_allow(), aborted, cx)
             })
             .map(|changes| {
                 changes
@@ -263,11 +326,12 @@ impl PageAgent {
     ) -> gpui::Task<Value> {
         let input = serde_json::json!({"steps": steps});
         self.0.update(cx, |agent, cx| {
+            let allow = agent.default_allow();
             agent.call_in_with_signal(
                 "act",
                 &input,
-                (std::time::Duration::ZERO, options.signal),
-                |info, _| std::future::ready(info.confirm.is_none()),
+                (agent.approval_timeout(), options.signal),
+                move |info, step| std::future::ready(allow(&info, &step)),
                 window,
                 cx,
             )
@@ -294,7 +358,8 @@ impl PageAgent {
 }
 
 /// Register the three tool handlers with a per-write approval policy.
-/// The returned dispatcher owns the registration and releases it on drop.
+/// The page's creation policy must approve before the host is asked. Both
+/// checks must answer immediately. Dropping the dispatcher releases its registration.
 #[doc(alias = "registerTools")]
 pub fn register_tools<F: Fn(&AgentAction) -> bool + 'static>(
     agent: &PageAgent,
@@ -303,18 +368,15 @@ pub fn register_tools<F: Fn(&AgentAction) -> bool + 'static>(
     let entity = agent.0.clone();
     move |name, input, cx| {
         entity.update(cx, |a, cx| {
-            a.call_with(
+            a.call_guarded(
                 name,
                 input,
                 |c, s| {
-                    allow(&AgentAction {
-                        r#ref: c.id.clone(),
-                        component: c.component.clone(),
-                        label: c.label.clone(),
-                        action: s.action.clone(),
-                        args: s.args.clone(),
-                        confirm: c.confirm.clone(),
-                    })
+                    if allow(&AgentAction::resolved(c, s)) {
+                        Ok(())
+                    } else {
+                        Err(format!("The app refused {} on {}.", s.action, c.id))
+                    }
                 },
                 cx,
             )

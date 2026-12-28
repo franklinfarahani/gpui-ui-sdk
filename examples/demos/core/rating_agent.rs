@@ -26,7 +26,7 @@ struct Example {
 
 impl Example {
     fn new(cx: &mut Context<Self>) -> Self {
-        let page = create_agent(cx);
+        let page = create_agent(Default::default(), cx);
         let rating = cx.new(|_| Rating::default());
         cx.observe(&rating, |_, _, cx| cx.notify()).detach();
         page.entity().update(cx, |agent, cx| {
@@ -112,7 +112,8 @@ impl Render for Example {
         styles::stack()
             .child(
                 styles::row()
-                    .id("rating").role(Role::Group)
+                    .id("rating")
+                    .role(Role::Group)
                     .aria_label("Your rating")
                     .children(stars),
             )
@@ -120,7 +121,8 @@ impl Render for Example {
             .when(!self.output.is_empty(), |stack| {
                 stack.child(
                     div()
-                        .id("rating-result").role(Role::Status)
+                        .id("rating-result")
+                        .role(Role::Status)
                         .text_xs()
                         .child(self.output.clone()),
                 )

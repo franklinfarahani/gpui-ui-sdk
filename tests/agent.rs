@@ -1688,6 +1688,7 @@ async fn unanswered_or_canceled_approval_releases_the_next_call(cx: &mut TestApp
         a
     });
     let input = json!({"steps":[{"ref":"Publish","action":"setChecked","args":[true]}]});
+    let target = cx.update(|_, cx| registry.read(cx).snapshot(cx)[0].id.clone());
     for mode in ["abort", "expire", "approve"] {
         let (sender, receiver) = futures_channel::oneshot::channel();
         let answer = RefCell::new(Some(receiver));
@@ -1710,7 +1711,13 @@ async fn unanswered_or_canceled_approval_releases_the_next_call(cx: &mut TestApp
             "expire" => {
                 clock.advance_clock(Duration::from_secs(3));
                 cx.run_until_parked();
-                assert_eq!(first.await["error"]["message"], "Approval timed out");
+                assert_eq!(
+                    first.await["error"]["message"],
+                    format!(
+                        "No answer to setChecked on {target} in 2 seconds, so it didn't run. The page asks before an agent's step and nobody answered: tell the person what you could and couldn't do before trying again."
+                    )
+                );
+                assert!(sender.is_canceled());
             }
             _ => {
                 sender.send(true).unwrap();
