@@ -44,7 +44,7 @@ behaviors(["inline-edit", "inline-edit-files"], "inline_edit_list", "spatial_exa
 behaviors(["inline-edit-fields", "inline-edit-profile"], "inline_edit_examples");
 behaviors(["inline-edit-prices"], "editable_grid");
 behaviors(["tree-outline", "tree-expand", "tree-paths", "tree-flat"], "tree_list");
-behaviors(["tree-check-access", "tree-check-backup"], "tree_collection_examples");
+behaviors(["tree-check-backup"], "spatial_examples", "tree_list");
 examples(
   ["core/tree-checkboxes", "behaviors/tree-check-strategies"],
   "behaviors/check_tree",

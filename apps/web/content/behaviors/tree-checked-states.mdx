@@ -3,43 +3,54 @@ title: treeCheckedStates
 description: Check a branch and everything in it, and show which branches are partly checked.
 ---
 
-import { Fields, Methods, Variants } from "@/components/Api";
+import { Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
-A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/tree-checked-states.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/tree-checked-states.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
-Derive checked, unchecked and mixed indicators for a hierarchy without storing extra per-row state.
+Keep the selected keys in one list. Derive a checkbox for each file and folder, including folders that are closed.
 
 <Demo
   name="behaviors/tree-check-access"
+  height={416}
+  narrowHeight={576}
   caption="Check Pages to grant every page permission, then press it again. View pages stays checked, since every editor needs it, so Pages turns mixed. Tab moves between the boxes and Space checks one."
 />
 
 ## What It Does
 
-Derive checked, unchecked and mixed indicators for a hierarchy without storing extra per-row state.
+`tree_checked_states` returns a lookup for the current selection. In a cascading tree a branch is checked when every leaf beneath it is checked. It is mixed when only some are checked. `toggle_tree_checked` returns the keys to store after a press.
 
 ## Use It
 
-Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+Import both functions and `TreeCheckStrategy` from `gpui_ui_sdk::lists`. Keep the checked keys in your GPUI view or [primitive](/core/kernel/define-a-primitive/). Expansion and focus can change independently of those keys.
 
 ### Describe the Tree
 
-Provide the same keys and parent relationships used to render the tree.
+Build a [tree collection](/behaviors/create-tree-collection/) from all the nodes, including hidden descendants. For nested `TreeItemData`, pass the nodes from `tree_data_nodes` to `create_tree_collection`. Each key must identify the same item in the collection and the checked value.
 
 ### Read Each Node
 
-Use `tree_checked_states` to inspect a branch's derived state, including checked, mixed and unchecked.
+Build the lookup once per value and strategy. Read it for every row you render. If the value or the tree changes, create a new lookup.
+
+<Snippet
+  file="examples/demos/behaviors/tree_check_backup.rs"
+  item="fn render"
+  line="let checked = tree_checked_states"
+/>
 
 ### Toggle a Node
 
-Pass the node, held keys and policy to `toggle_tree_checked`. Accept and store the returned value.
+Pass the tree, current keys, pressed key and strategy to `toggle_tree_checked`. For unrestricted changes, pass `None` as the last argument. Checking a mixed branch selects its remaining editable leaves. Pressing it when all editable leaves are checked clears them.
+
+<Snippet file="examples/demos/behaviors/tree_check_backup.rs" item="fn check" />
 
 ### Connect the Checkboxes
 
-Use the derived state for the visible checkbox and route its press through the tree toggle behavior.
+Map `Checked`, `Unchecked` and `Indeterminate` to the AccessKit toggle states `True`, `False` and `Mixed`. Handle a press on the row once. In this example each row is a checkbox in a group, so Tab moves between rows.
 
 <Demo
   name="core/tree-checkboxes"
@@ -48,7 +59,14 @@ Use the derived state for the visible checkbox and route its press through the t
 
 ## Choose What the Value Lists
 
-Choose a TreeCheckStrategy to control which keys are written when a branch is checked.
+Pass the same `TreeCheckStrategy` to the lookup and the toggle. The [Tree component](/components/tree/#checkboxes) also accepts it through `TreeOptions::check_strategy`.
+
+| Strategy      | Keys in the returned value                                        |
+| ------------- | ----------------------------------------------------------------- |
+| `Leaf`        | The checked leaves. This is the default.                          |
+| `Trunk`       | The highest checked branches and any checked leaves outside them. |
+| `Branch`      | All fully checked branches and leaves.                            |
+| `Independent` | Only the items checked directly. No item becomes mixed.           |
 
 <Demo
   name="behaviors/tree-check-strategies"
@@ -57,28 +75,29 @@ Choose a TreeCheckStrategy to control which keys are written when a branch is ch
 
 ## A Branch in the Value
 
-A parent key can represent checked descendants depending on the chosen strategy.
+With a cascading strategy, a folder key selects all its leaves. An empty folder counts as a leaf until its children load. Rebuild the tree with those children and the stored folder key selects them too. A cascading toggle drops unknown keys from its result. `Independent` changes only the requested key.
 
 ## Lock Items
 
-Supply the disabled keys in the policy so toggling a branch preserves locked descendants.
+Supply a `checkable` predicate to protect a node and the items below it. Pressing a protected node leaves the value unchanged. The predicate controls edits, so render the read-only or disabled state on the corresponding control as well.
+
+In Editor permissions, View pages is required. Pressing Pages twice grants all page permissions and then clears the editable ones. The required permission keeps Pages mixed.
 
 ## Examples
 
-Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
-
 ### Folders to Back Up
 
-Use stable paths and allow the parent indicators to show when only part of a folder is selected.
+This tree uses [roving focus](/behaviors/create-roving-focus/) for one tab stop. `Trunk` stores Documents as a single key. The summary adds the sizes of the selected folders and counts the keys that the backup action will receive.
 
 <Demo
   name="behaviors/tree-check-backup"
+  height={536}
   caption="Click a folder to check it, or its arrow to open it. A closed folder shows mixed when only some of it is checked. Use the arrow keys to move and open folders, and Space to check one. Back Up Now logs the value."
 />
 
 ### Shop Filters
 
-Present category selection independently from whether the branch is expanded.
+When all children of Clothing are selected, `Trunk` replaces their chips with one Clothing chip. Removing a chip returns focus to that category. Clear All removes the filters and shows every product.
 
 <Demo
   name="behaviors/tree-check-filters"
@@ -89,13 +108,13 @@ Present category selection independently from whether the branch is expanded.
 
 ## API Reference
 
-The native types expose the configuration and operations used by the app.
-
 ### Functions
 
-Use `tree_checked_states` to read derived state and `toggle_tree_checked` to propose a new checked key list.
+`tree_checked_states(tree, value, strategy)` returns a function from `&SharedString` to `TreeCheckedState`. `toggle_tree_checked(tree, value, key, strategy, checkable)` returns a new `Vec<SharedString>`. Both read the tree and a slice of checked keys.
 
 ### Options
+
+Pass a strategy explicitly. For the default behavior, use `TreeCheckStrategy::Leaf` and `None` for `checkable`. To restrict changes, use `Some(&predicate)` where the predicate accepts `&SharedString` and returns `bool`.
 
 <Variants file="src/lists/tree_checked.rs" name="TreeCheckStrategy" />
 

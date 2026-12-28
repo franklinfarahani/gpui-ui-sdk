@@ -6596,7 +6596,7 @@ fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppCon
         assert!(view.debug_bounds("tree-behavior-demo").is_some(), "{name}");
         let role = match name {
             "nav" | "flat" => "Link",
-            "check-filters" | "check-strategies" => "CheckBox",
+            "check-access" | "check-filters" | "check-strategies" => "CheckBox",
             "replies" => "Article",
             "expand" => "Button",
             "outline" | "paths" => "Label",
@@ -8740,4 +8740,116 @@ fn core_tree_checkboxes_reports_leaf_and_trunk_values_after_keyboard_activation(
     assert_eq!(LOGGED.take(), ["Value: src"]);
     assert_tree_check_state(view, "CheckBox", "util.ts", "True");
     assert_tree_check_state(view, "CheckBox", "README.md", "False");
+}
+
+#[gpui::test]
+fn tree_check_access_keeps_required_permission_when_a_group_is_cleared(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-check-access", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|group| group["label"] == "Editor permissions")
+    );
+    assert_eq!(nodes("CheckBox", view).len(), 13);
+    assert!(tree_demo_has_label(view, "4 of 9 permissions"));
+    assert_tree_check_state(view, "CheckBox", "Editor", "Mixed");
+    assert_tree_check_state(view, "CheckBox", "Pages", "Mixed");
+    for name in ["Editor", "Pages", "View pages"] {
+        press("tab", view);
+        assert_eq!(focused(view)["label"], name);
+    }
+    complete_key("space", view);
+    click("access-pages.view", view);
+    assert!(tree_demo_has_label(view, "4 of 9 permissions"));
+    assert_tree_check_state(view, "CheckBox", "View pages", "True");
+
+    click("access-pages", view);
+    assert!(tree_demo_has_label(view, "6 of 9 permissions"));
+    assert_tree_check_state(view, "CheckBox", "Pages", "True");
+    assert_eq!(focused(view)["label"], "Pages");
+    complete_key("space", view);
+    assert!(tree_demo_has_label(view, "3 of 9 permissions"));
+    assert_tree_check_state(view, "CheckBox", "Pages", "Mixed");
+    assert_tree_check_state(view, "CheckBox", "View pages", "True");
+    assert_tree_check_state(view, "CheckBox", "Edit pages", "False");
+
+    click("access-editor", view);
+    assert!(tree_demo_has_label(view, "9 of 9 permissions"));
+    complete_key("enter", view);
+    assert!(tree_demo_has_label(view, "1 of 9 permissions"));
+    assert_tree_check_state(view, "CheckBox", "Editor", "Mixed");
+    assert_tree_check_state(view, "CheckBox", "View pages", "True");
+}
+
+#[gpui::test]
+fn tree_check_backup_navigates_and_checks_without_expanding_and_reports_trunk_paths(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-check-backup", cx);
+    assert!(
+        nodes("Tree", view)
+            .iter()
+            .any(|tree| tree["label"] == "Folders to back up")
+    );
+    assert!(tree_demo_has_label(view, "35.6 GB"));
+    assert!(tree_demo_has_label(view, "In 2 folders"));
+    assert_tree_check_state(view, "TreeItem", "Photos", "Mixed");
+    assert_tree_check_state(view, "TreeItem", "2024", "True");
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Documents");
+    assert_eq!(focused(view)["expanded"], false);
+    press("right right", view);
+    assert_eq!(focused(view)["label"], "Work");
+    assert_eq!(focused(view)["toggled"], "True");
+    assert_eq!(focused(view)["expanded"], false);
+    press("space", view);
+    assert_eq!(focused(view)["expanded"], false);
+    assert_eq!(focused(view)["toggled"], "False");
+    assert_tree_check_state(view, "TreeItem", "Documents", "Mixed");
+    assert!(tree_demo_has_label(view, "31.6 GB"));
+    assert!(tree_demo_has_label(view, "In 3 folders"));
+    press("enter", view);
+    assert!(tree_demo_has_label(view, "35.6 GB"));
+
+    click("back-up-now", view);
+    assert_eq!(LOGGED.take(), ["Backing up documents, photos/2024"]);
+    click("arrow-documents", view);
+    assert!(view.debug_bounds("backup-documents/work").is_none());
+    assert_tree_check_state(view, "TreeItem", "Documents", "True");
+    click("backup-documents", view);
+    assert_tree_check_state(view, "TreeItem", "Documents", "False");
+    assert!(view.debug_bounds("backup-documents/work").is_none());
+    assert!(tree_demo_has_label(view, "31.2 GB"));
+    assert!(tree_demo_has_label(view, "In 1 folder"));
+
+    click("backup-photos/2024", view);
+    assert!(tree_demo_has_label(view, "0.0 GB"));
+    assert!(tree_demo_has_label(view, "Nothing selected"));
+    click("back-up-now", view);
+    assert!(LOGGED.take().is_empty());
+}
+
+#[gpui::test]
+fn tree_check_backup_returns_to_the_parent_and_counts_an_entire_checked_branch(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-check-backup", cx);
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Photos");
+    assert!(tree_demo_has_label(view, "57.9 GB"));
+    press("right", view);
+    assert_eq!(focused(view)["label"], "2023");
+    press("left left", view);
+    assert_eq!(focused(view)["label"], "Photos");
+    assert_eq!(focused(view)["expanded"], false);
+    assert_eq!(focused(view)["toggled"], "Mixed");
+    complete_key("space", view);
+    assert_eq!(focused(view)["expanded"], false);
+    assert_eq!(focused(view)["toggled"], "True");
+    assert!(tree_demo_has_label(view, "62.3 GB"));
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Back Up Now");
+    complete_key("enter", view);
+    assert_eq!(LOGGED.take(), ["Backing up documents, photos"]);
 }
