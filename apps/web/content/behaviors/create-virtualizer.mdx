@@ -54,7 +54,9 @@ Call `measure(index, key, size, cx)` after laying out a row. Stable keys keep me
 
 ## Jump to a Row
 
-Use `scroll_to_index` with a VirtualAlign for the destination.
+Pass a `VirtualAlign` to `scroll_to_index` to position a row. For example, `list.scroll_to_index(49, VirtualAlign::Center, cx)` centers the 50th row.
+
+For a single animated jump, pass `VirtualScrollOptions { align: VirtualAlign::Center, behavior: VirtualScrollBehavior::Smooth }` in place of the alignment. Use `Instant` to skip animation. The default `Auto` uses `VirtualizerOptions::scroll_behavior`, which supplies the viewport preference in GPUI. Reduced motion makes every jump immediate.
 
 <Demo
   name="behaviors/virtualizer-jump"

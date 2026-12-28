@@ -3724,19 +3724,44 @@
       "reason": "Typed callback supplying native find text fragments"
     },
     {
-      "path": "lists::Virtualizer::with_default_scroll_duration",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+      "path": "lists::VirtualScrollBehavior",
+      "kind": "enum",
+      "reason": "GPUI supplies no DOM ScrollBehavior type for virtualizer.ts scrollToIndex. Rust represents auto, instant and smooth as variants."
     },
     {
-      "path": "lists::Virtualizer::scroll_to_row_default",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+      "path": "lists::VirtualScrollOptions",
+      "kind": "struct",
+      "reason": "Rust requires a named type for the anonymous align and behavior options of virtualizer.ts scrollToIndex."
     },
     {
-      "path": "lists::Virtualizer::scroll_to_row",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+      "path": "lists::VirtualScrollBehavior::Auto",
+      "kind": "variant",
+      "reason": "The DOM auto behavior in virtualizer.ts scrollToIndex consults the viewport preference."
+    },
+    {
+      "path": "lists::VirtualScrollBehavior::Instant",
+      "kind": "variant",
+      "reason": "The DOM instant behavior in virtualizer.ts scrollToIndex overrides a smooth viewport."
+    },
+    {
+      "path": "lists::VirtualScrollBehavior::Smooth",
+      "kind": "variant",
+      "reason": "The DOM smooth behavior in virtualizer.ts scrollToIndex requests animation."
+    },
+    {
+      "path": "lists::VirtualScrollOptions::align",
+      "kind": "field",
+      "reason": "Alignment in the anonymous options object of virtualizer.ts scrollToIndex."
+    },
+    {
+      "path": "lists::VirtualScrollOptions::behavior",
+      "kind": "field",
+      "reason": "DOM ScrollBehavior in the anonymous options object of virtualizer.ts scrollToIndex."
+    },
+    {
+      "path": "lists::VirtualizerOptions::scroll_behavior",
+      "kind": "field",
+      "reason": "GPUI has no computed CSS scroll-behavior on ScrollHandle. This provides the viewport default read by virtualizer.ts scrollToIndex."
     },
     {
       "path": "lists::Virtualizer::follow_bottom",

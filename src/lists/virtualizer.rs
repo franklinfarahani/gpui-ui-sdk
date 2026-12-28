@@ -23,6 +23,36 @@ pub enum VirtualAlign {
     End,
 }
 
+/// How a virtualizer moves to a requested row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VirtualScrollBehavior {
+    /// Use the viewport preference, falling back to immediate scrolling.
+    #[default]
+    Auto,
+    /// Move immediately, even when the viewport uses smooth scrolling.
+    Instant,
+    /// Animate unless the user prefers reduced motion.
+    Smooth,
+}
+
+/// Alignment and motion for [`Virtualizer::scroll_to_index`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VirtualScrollOptions {
+    /// Where the row should appear in the viewport.
+    pub align: VirtualAlign,
+    /// Whether to animate this request.
+    pub behavior: VirtualScrollBehavior,
+}
+
+impl From<VirtualAlign> for VirtualScrollOptions {
+    fn from(align: VirtualAlign) -> Self {
+        Self {
+            align,
+            ..Self::default()
+        }
+    }
+}
+
 /// Dynamic row data and layout options for a virtualizer.
 pub struct VirtualizerOptions {
     /// Returns the number of rows.
@@ -35,6 +65,8 @@ pub struct VirtualizerOptions {
     pub overscan: usize,
     /// Lay out rows along the horizontal axis.
     pub horizontal: bool,
+    /// Viewport preference for automatic jumps. GPUI has no CSS scroll-behavior.
+    pub scroll_behavior: VirtualScrollBehavior,
     /// Offset between the start of the viewport content and the row list.
     #[doc(alias = "scrollMargin")]
     pub scroll_margin: f64,
@@ -61,6 +93,7 @@ impl Default for VirtualizerOptions {
             key: None,
             overscan: 4,
             horizontal: false,
+            scroll_behavior: VirtualScrollBehavior::Auto,
             scroll_margin: 0.0,
             keep: None,
             on_end: None,
@@ -75,6 +108,7 @@ impl std::fmt::Debug for VirtualizerOptions {
         f.debug_struct("VirtualizerOptions")
             .field("overscan", &self.overscan)
             .field("horizontal", &self.horizontal)
+            .field("scroll_behavior", &self.scroll_behavior)
             .field("scroll_margin", &self.scroll_margin)
             .field("end_threshold", &self.end_threshold)
             .finish_non_exhaustive()
@@ -107,10 +141,17 @@ pub fn create_virtualizer(
 }
 
 impl Virtualizer {
-    /// Replaces the native handle for the viewport, preserving scroll position.
+    /// Adopts the native handle and its current scroll position.
     pub fn connect(&mut self, handle: ScrollHandle, cx: &mut Context<Self>) {
+        self.cancel_scroll();
         self.handle = handle;
-        self.axis.write(&self.handle, self.model.offset());
+        self.model.set_offset(self.axis.offset(&self.handle));
+        self.hide_offscreen_match();
+        if let Some(tracker) = &mut self.following {
+            tracker.scrolled(self.model.offset());
+        }
+        self.write_position();
+        self.publish_snapshot(cx);
         cx.notify();
     }
 
@@ -137,12 +178,14 @@ impl Virtualizer {
 
     /// Applies a measurement to the current row with this stable key.
     pub fn measure(&mut self, index: usize, key: &SharedString, size: f64, cx: &mut Context<Self>) {
-        self.update_model(
-            |model| {
-                model.measure(index, key, size);
-            },
-            cx,
-        );
+        self.observe_native_scroll();
+        let before = self.model.offset();
+        if self.model.measure(index, key, size) {
+            self.apply_following(self.model.offset() - before);
+            self.write_position();
+            cx.notify();
+        }
+        self.publish_snapshot(cx);
     }
 
     /// Drops measurements and rereads dynamic row data.
@@ -165,10 +208,21 @@ impl Virtualizer {
         );
     }
 
-    /// Scrolls to a row using the requested alignment.
+    /// Scrolls to a row. Pass [`VirtualAlign`] alone for the viewport's default motion.
     #[doc(alias = "scrollToIndex")]
-    pub fn scroll_to_index(&mut self, index: usize, align: VirtualAlign, cx: &mut Context<Self>) {
-        self.scroll_to_row_default(index, align, cx);
+    pub fn scroll_to_index(
+        &mut self,
+        index: usize,
+        options: impl Into<VirtualScrollOptions>,
+        cx: &mut Context<Self>,
+    ) {
+        let VirtualScrollOptions { align, behavior } = options.into();
+        let behavior = match behavior {
+            VirtualScrollBehavior::Auto => self.options.scroll_behavior,
+            explicit => explicit,
+        };
+        self.start_row_scroll(index, align, behavior, cx);
+        self.publish_snapshot(cx);
     }
 
     /// Returns the text fragments supplied for a row.
@@ -461,7 +515,10 @@ impl MeasuredVirtualizer {
             VirtualAlign::Start => start,
             VirtualAlign::Center => (start + end) / 2.0,
             VirtualAlign::End => end,
-            VirtualAlign::Auto => previous.clamp(start.min(end), start.max(end)),
+            // The start edge wins when a tall row crosses both edges.
+            VirtualAlign::Auto if start < previous => start,
+            VirtualAlign::Auto if end > previous => end,
+            VirtualAlign::Auto => previous,
         };
         target.clamp(0., (self.size() + self.margin - self.viewport).max(0.))
     }
@@ -511,7 +568,6 @@ pub struct Virtualizer {
     following: Option<StickToBottom>,
     find: Option<ListFind>,
     motion: Option<RowMotion>,
-    default_scroll_duration: Duration,
     snapshot: Arc<VirtualListSnapshot>,
     align_after_layout: Option<(usize, VirtualAlign, f64)>,
 }
@@ -526,7 +582,6 @@ impl std::fmt::Debug for Virtualizer {
             .field("following", &self.following)
             .field("find", &self.find)
             .field("motion", &self.motion)
-            .field("default_scroll_duration", &self.default_scroll_duration)
             .field("snapshot", &self.snapshot)
             .field("align_after_layout", &self.align_after_layout)
             .finish_non_exhaustive()
@@ -564,7 +619,6 @@ impl Virtualizer {
             handle,
             focus: cx.focus_handle().tab_stop(true),
             motion: None,
-            default_scroll_duration: Duration::ZERO,
             snapshot,
             align_after_layout: None,
             row: Box::new(row),
@@ -629,7 +683,12 @@ impl Virtualizer {
         let Some(find) = &mut self.find else { return };
         find.current = Some(current);
         let row = find.matches[current];
-        self.start_row_scroll(row, VirtualAlign::Center, Duration::ZERO, cx);
+        self.start_row_scroll(
+            row,
+            VirtualAlign::Center,
+            VirtualScrollBehavior::Instant,
+            cx,
+        );
         if let Some(find) = &mut self.find {
             find.highlighted = true;
         }
@@ -732,23 +791,6 @@ impl Virtualizer {
         }
     }
 
-    /// Sets the duration used by row scrolls without an explicit duration.
-    #[must_use]
-    pub fn with_default_scroll_duration(mut self, duration: Duration) -> Self {
-        self.default_scroll_duration = duration;
-        self
-    }
-
-    /// Scrolls to a row using the list's default duration.
-    pub fn scroll_to_row_default(
-        &mut self,
-        index: usize,
-        align: VirtualAlign,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.scroll_to_row(index, align, self.default_scroll_duration, cx)
-    }
-
     /// Changes row data or scroll position and schedules native layout.
     fn update_model(
         &mut self,
@@ -781,56 +823,37 @@ impl Virtualizer {
         cx.notify();
     }
 
-    /// Scroll to a row, following its measured position as layout changes.
-    /// Zero duration and reduced motion jump immediately. Wheel and keyboard
-    /// input, a new request or an explicit model update interrupt the animation.
-    pub fn scroll_to_row(
-        &mut self,
-        index: usize,
-        align: VirtualAlign,
-        duration: Duration,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let started = self.start_row_scroll(index, align, duration, cx);
-        self.publish_snapshot(cx);
-        started
-    }
-
     fn start_row_scroll(
         &mut self,
         index: usize,
         align: VirtualAlign,
-        duration: Duration,
+        behavior: VirtualScrollBehavior,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         if index >= self.model.rows.len() {
-            return false;
+            return;
         }
-        self.cancel_scroll();
         self.observe_native_scroll();
         let start = self.model.offset();
-        if duration.is_zero() || cx.reduce_motion() {
-            if !self.model.scroll_to_row(index, align) {
-                return false;
-            }
-            self.release_bottom(cx);
-            self.align_after_layout = Some((index, align, start));
-            self.write_position();
-        } else {
-            if self.model.target(index, align, start) == start {
-                return false;
-            }
-            self.release_bottom(cx);
+        if self.model.target(index, align, start) == start {
+            return;
+        }
+        self.cancel_scroll();
+        self.release_bottom(cx);
+        if behavior == VirtualScrollBehavior::Smooth && !cx.reduce_motion() {
             self.motion = Some(RowMotion {
                 index,
                 align,
                 start,
                 started: cx.background_executor().now(),
-                duration,
+                duration: Duration::from_millis(200),
             });
+        } else {
+            self.model.scroll_to_row(index, align);
+            self.align_after_layout = Some((index, align, start));
+            self.write_position();
         }
         cx.notify();
-        true
     }
 
     fn observe_native_scroll(&mut self) {
@@ -1018,24 +1041,40 @@ impl Render for Virtualizer {
             });
         });
 
+        // GPUI's on_scroll runs in bubble order. Observe the wheel in capture
+        // so a nested scroller can consume it or start a new jump of its own.
+        let handle = self.handle.clone();
+        let list = cx.entity().downgrade();
+        let capture_wheel = gpui::canvas(
+            move |_, window, _| window.insert_hitbox(handle.bounds(), gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |_: &gpui::ScrollEvent, phase, window, cx| {
+                    if phase.capture() && hitbox.should_handle_scroll(window) {
+                        let _ = list.update(cx, |list, _| list.cancel_scroll());
+                    }
+                });
+            },
+        )
+        .absolute();
+
         let viewport = div()
             .id("virtual-scroll")
             .size_full()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if let Some(find) = &mut this.find
-                        && find.highlighted
-                    {
-                        find.highlighted = false;
-                        this.publish_snapshot(cx);
-                        cx.notify();
-                    }
-                }),
-            )
+            // End the old jump before a row handler can start a new one.
+            .capture_key_down(cx.listener(|this, _, _, _| this.cancel_scroll()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.cancel_scroll()))
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if let Some(find) = &mut this.find
+                    && find.highlighted
+                {
+                    find.highlighted = false;
+                    this.publish_snapshot(cx);
+                    cx.notify();
+                }
+            }))
             .track_focus(&self.focus)
             .tab_stop(true)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -1076,16 +1115,13 @@ impl Render for Virtualizer {
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
                 let delta = event.delta.pixel_delta(window.line_height());
                 let movement = this.axis.component(delta);
-                if movement == px(0.0) {
-                    return;
-                }
-                this.cancel_scroll();
                 if movement > px(0.0) && this.model.size() + this.model.margin > this.model.viewport
                 {
                     this.release_bottom(cx);
                 }
             }))
             .track_scroll(&self.handle)
+            .child(capture_wheel)
             .child(content);
         let viewport = match axis {
             ScrollAxis::Vertical => viewport.overflow_y_scroll().restrict_scroll_to_axis(),
@@ -1118,6 +1154,13 @@ mod geometry_tests;
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    fn smooth_start() -> VirtualScrollOptions {
+        VirtualScrollOptions {
+            align: VirtualAlign::Start,
+            behavior: VirtualScrollBehavior::Smooth,
+        }
+    }
 
     fn options(count: usize, overscan: usize) -> VirtualizerOptions {
         VirtualizerOptions {
@@ -1201,15 +1244,17 @@ mod tests {
     fn default_smooth_scroll_retains_alignment_as_prior_rows_measure(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
             Virtualizer::new(
-                options(1000, 2),
+                VirtualizerOptions {
+                    scroll_behavior: VirtualScrollBehavior::Smooth,
+                    ..options(1000, 2)
+                },
                 |_, _, _| div().h(px(32.)).into_any_element(),
                 cx,
             )
-            .with_default_scroll_duration(Duration::from_millis(200))
         });
         visual.run_until_parked();
         let start = view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row_default(500, VirtualAlign::Start, cx));
+            list.scroll_to_index(500, VirtualAlign::Start, cx);
             assert!(list.motion.is_some());
             list.model.offset()
         });
@@ -1228,6 +1273,18 @@ mod tests {
             assert_eq!(list.model.offset(), list.model.starts[500]);
             assert_eq!(list.axis.offset(&list.handle), list.model.starts[500]);
         });
+        view.update(visual, |list, cx| {
+            list.scroll_to_index(
+                0,
+                VirtualScrollOptions {
+                    align: VirtualAlign::Start,
+                    behavior: VirtualScrollBehavior::Instant,
+                },
+                cx,
+            );
+            assert_eq!(list.axis.offset(&list.handle), 0.);
+            assert!(list.motion.is_none());
+        });
     }
 
     #[gpui::test]
@@ -1243,7 +1300,7 @@ mod tests {
         view.update(visual, |list, cx| {
             assert_eq!(list.model.offset(), 0.);
             list.axis.write(&list.handle, 150.);
-            assert!(list.scroll_to_row(5, VirtualAlign::Auto, Duration::ZERO, cx));
+            list.scroll_to_index(5, VirtualAlign::Auto, cx);
             assert_eq!(list.axis.offset(&list.handle), 100.);
         });
         visual.run_until_parked();
@@ -1257,6 +1314,95 @@ mod tests {
     impl Render for View {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size_full().child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn connect_keeps_a_restored_position_through_first_measurement(cx: &mut TestAppContext) {
+        let handle = ScrollHandle::new();
+        ScrollAxis::Vertical.write(&handle, 2500.);
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            let list = create_virtualizer(
+                VirtualizerOptions {
+                    estimate: Box::new(|_| 64.),
+                    ..options(1000, 4)
+                },
+                |_, _, _| div().h(px(32.)).into_any_element(),
+                cx,
+            );
+            list.update(cx, |list, cx| list.connect(handle.clone(), cx));
+            View(list)
+        });
+        visual.run_until_parked();
+        assert_eq!(ScrollAxis::Vertical.offset(&handle), 2500.);
+        view.read_with(visual, |view, cx| {
+            let list = view.0.read(cx);
+            assert!(list.items().iter().any(|item| item.start <= 2500.
+                && item.start + item.size > 2500.
+                && item.size == 32.));
+        });
+    }
+
+    #[gpui::test]
+    fn interrupted_motion_leaves_a_later_reader_jump_in_place(cx: &mut TestAppContext) {
+        use gpui::{InteractiveElement, VisualContext};
+        for interrupt in ["pointer", "key", "wheel"] {
+            let (view, visual) = cx.add_window_view(|_, cx| {
+                Virtualizer::new(
+                    VirtualizerOptions {
+                        estimate: Box::new(|_| 64.),
+                        ..options(1000, 4)
+                    },
+                    |_, _, _| {
+                        div()
+                            .h(px(32.))
+                            .on_scroll(|_, _, cx| cx.stop_propagation())
+                            .into_any_element()
+                    },
+                    cx,
+                )
+            });
+            visual.run_until_parked();
+            visual.focus(&view);
+            view.update(visual, |list, cx| {
+                list.scroll_to_index(500, smooth_start(), cx);
+            });
+            visual.executor().advance_clock(Duration::from_millis(100));
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+            let (position, half) = view.read_with(visual, |list, _| {
+                let offset = list.axis.offset(&list.handle);
+                assert!((1.0..list.model.starts[500]).contains(&offset));
+                (list.handle.bounds().center(), offset)
+            });
+            match interrupt {
+                "pointer" => visual.simulate_mouse_down(
+                    position,
+                    gpui::MouseButton::Left,
+                    Default::default(),
+                ),
+                "key" => visual.simulate_keystrokes("a"),
+                _ => visual.simulate_event(gpui::ScrollEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(8.), px(0.))),
+                    ..Default::default()
+                }),
+            }
+            visual.executor().advance_clock(Duration::from_millis(200));
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+            view.update(visual, |list, cx| {
+                assert_eq!(list.axis.offset(&list.handle), half);
+                list.axis.write(&list.handle, 2500.);
+                cx.notify();
+            });
+            visual.run_until_parked();
+            view.read_with(visual, |list, _| {
+                assert_eq!(list.axis.offset(&list.handle), 2500.);
+                assert!(list.items().iter().any(|item| item.start <= 2500.
+                    && item.start + item.size > 2500.
+                    && item.size == 32.));
+            });
         }
     }
 
@@ -1525,7 +1671,9 @@ mod tests {
         });
         visual.run_until_parked();
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(250, VirtualAlign::Start, Duration::from_millis(200), cx));
+            list.scroll_to_index(250, smooth_start(), cx);
+            // An explicit measurement must adjust the destination, not end the jump.
+            list.measure(200, &"200".into(), 48., cx);
         });
         visual.executor().advance_clock(Duration::from_millis(100));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1542,13 +1690,16 @@ mod tests {
     }
 
     #[test]
-    fn auto_alignment_is_stable_inside_an_oversized_row() {
+    fn auto_alignment_respects_the_margin_on_an_oversized_row() {
         let mut list = MeasuredVirtualizer::new(0);
         list.set_rows(rows(0..4));
         list.set_viewport(10.);
+        list.set_scroll_margin(3.);
         list.set_offset(24.);
-        assert!(!list.scroll_to_row(1, VirtualAlign::Auto));
-        assert_eq!(list.offset(), 24.);
+        assert!(list.scroll_to_row(1, VirtualAlign::Auto));
+        assert_eq!(list.offset(), 20.);
+        assert!(list.scroll_to_row(1, VirtualAlign::Auto));
+        assert_eq!(list.offset(), 33.);
     }
 
     #[gpui::test]
@@ -1564,7 +1715,7 @@ mod tests {
         visual.run_until_parked();
         visual.focus(&view);
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(80, VirtualAlign::Start, Duration::from_millis(200), cx))
+            list.scroll_to_index(80, smooth_start(), cx)
         });
         visual.executor().advance_clock(Duration::from_millis(100));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1584,7 +1735,7 @@ mod tests {
             assert_eq!(list.axis.offset(&list.handle), 2500.)
         });
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(80, VirtualAlign::Start, Duration::ZERO, cx))
+            list.scroll_to_index(80, VirtualAlign::Start, cx)
         });
         view.read_with(visual, |list, _| assert_eq!(list.model.offset(), 1600.));
     }
@@ -1644,7 +1795,7 @@ mod tests {
         });
         visual.run_until_parked();
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(120, VirtualAlign::End, Duration::ZERO, cx))
+            list.scroll_to_index(120, VirtualAlign::End, cx)
         });
         visual.run_until_parked();
         view.read_with(visual, |list, _| {
@@ -1825,7 +1976,7 @@ mod tests {
             view.update(visual, |list, cx| {
                 let bottom = list.axis.offset(&list.handle);
                 assert_eq!(bottom, list.model.size() - list.model.viewport);
-                assert!(!list.scroll_to_row(999, VirtualAlign::Start, Duration::ZERO, cx));
+                list.scroll_to_index(999, VirtualAlign::Start, cx);
                 assert_eq!(list.axis.offset(&list.handle), bottom);
                 list.axis.write(&list.handle, 2500.);
                 cx.notify();
@@ -1959,19 +2110,13 @@ mod tests {
                     let entity = entity.clone();
                     row.id("row-key")
                         .track_focus(&child)
-                        .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                        .on_key_down(move |event: &gpui::KeyDownEvent, _, cx| {
                             if event.keystroke.key == "end" {
                                 entity
                                     .update(cx, |list, cx| {
-                                        assert!(list.scroll_to_row(
-                                            250,
-                                            VirtualAlign::Start,
-                                            Duration::from_millis(200),
-                                            cx
-                                        ));
+                                        list.scroll_to_index(250, smooth_start(), cx);
                                     })
                                     .unwrap();
-                                window.prevent_default();
                             }
                         })
                         .into_any_element()

@@ -45,15 +45,18 @@ fn fixed_rows_render_with_overscan_and_scroll_alignment() {
 }
 
 #[test]
-fn auto_scroll_stops_when_a_tall_row_covers_the_viewport() {
+fn auto_scroll_checks_the_start_before_the_end_for_tall_rows() {
     let mut rows = fixed_rows(4, 40., 20., 0).unwrap();
     assert!(rows.scroll_to_row(1, VirtualAlign::Auto));
-    assert!(!rows.scroll_to_row(1, VirtualAlign::Auto));
+    assert_eq!(rows.offset(), 60.);
     rows.set_offset(50.);
-    assert!(!rows.scroll_to_row(1, VirtualAlign::Auto));
+    assert!(rows.scroll_to_row(1, VirtualAlign::Auto));
+    assert_eq!(rows.offset(), 40.);
+    assert!(rows.scroll_to_row(1, VirtualAlign::Auto));
+    assert_eq!(rows.offset(), 60.);
     rows.set_offset(110.);
     assert!(rows.scroll_to_row(1, VirtualAlign::Auto));
-    assert!(!rows.scroll_to_row(1, VirtualAlign::Auto));
+    assert_eq!(rows.offset(), 40.);
 }
 
 #[test]
