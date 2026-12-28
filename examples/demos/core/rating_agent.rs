@@ -59,19 +59,27 @@ impl Example {
         }
     }
 
-    fn run(&mut self, read: bool, cx: &mut Context<Self>) {
-        let call = register_tools(&self.page, |action| action.action == "rate");
-        let result = if read {
-            call("snapshot", &json!({}), cx)
+    fn run(&mut self, read: bool, window: &Window, cx: &mut Context<Self>) {
+        let call = register_tools(&self.page, |action| {
+            gpui::Task::ready(action.action == "rate")
+        });
+        let (name, input) = if read {
+            ("snapshot", json!({}))
         } else {
-            call(
+            (
                 "act",
-                &json!({"steps":[{"ref":"Your rating","action":"rate","args":[4]}]}),
-                cx,
+                json!({"steps":[{"ref":"Your rating","action":"rate","args":[4]}]}),
             )
         };
-        self.output = serde_json::to_string_pretty(&result).unwrap();
-        cx.notify();
+        let result = call(name, &input, Default::default(), window, cx);
+        cx.spawn(async move |view, cx| {
+            let output = serde_json::to_string_pretty(&result.await).unwrap();
+            let _ = view.update(cx, |view, cx| {
+                view.output = output;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -105,8 +113,8 @@ impl Render for Example {
                 let example = cx.weak_entity();
                 styles::button(Button::new(), i == 1)
                     .child(label)
-                    .on_click(move |_, _, cx| {
-                        let _ = example.update(cx, |example, cx| example.run(i == 0, cx));
+                    .on_click(move |_, window, cx| {
+                        let _ = example.update(cx, |example, cx| example.run(i == 0, window, cx));
                     })
             });
         styles::stack()
@@ -138,13 +146,18 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
 #[gpui::test]
 fn registered_rating_reads_and_updates_the_mounted_stars(cx: &mut gpui::TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| Example::new(cx));
-    view.update(cx, |view, cx| {
-        view.run(true, cx);
-        assert!(view.output.contains("Your rating"));
-        assert_eq!(view.rating.read(cx).0, 0);
-        view.run(false, cx);
-        assert_eq!(view.rating.read(cx).0, 4, "{}", view.output);
-        view.run(true, cx);
-        assert!(view.output.contains("\"value\": 4"));
-    });
+    for (read, value) in [(true, 0), (false, 4), (true, 4)] {
+        cx.update(|window, cx| view.update(cx, |view, cx| view.run(read, window, cx)));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.rating.read(cx).0, value, "{}", view.output);
+            let result: Value = serde_json::from_str(&view.output).unwrap();
+            if read {
+                assert_eq!(result[0]["label"], "Your rating");
+                assert_eq!(result[0]["value"], value);
+            } else {
+                assert_eq!(result["ok"], true);
+            }
+        });
+    }
 }

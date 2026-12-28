@@ -331,7 +331,13 @@ impl PageAgent {
                 "act",
                 &input,
                 (agent.approval_timeout(), options.signal),
-                move |info, step| std::future::ready(allow(&info, &step)),
+                move |info, step| {
+                    std::future::ready(
+                        allow(&info, &step)
+                            .then_some(())
+                            .ok_or_else(|| "Needs a person".into()),
+                    )
+                },
                 window,
                 cx,
             )
@@ -358,26 +364,35 @@ impl PageAgent {
 }
 
 /// Register the three tool handlers with a per-write approval policy.
-/// The page's creation policy must approve before the host is asked. Both
-/// checks must answer immediately. Dropping the dispatcher releases its registration.
+/// The page checks each action first. Both decisions share one deadline.
+/// Dropping the returned task cancels a pending call. Dropping the dispatcher
+/// releases the registration. Snapshot reads the current page immediately.
 #[doc(alias = "registerTools")]
-pub fn register_tools<F: Fn(&AgentAction) -> bool + 'static>(
+pub fn register_tools<F: Fn(AgentAction) -> gpui::Task<bool> + 'static>(
     agent: &PageAgent,
     allow: F,
-) -> impl Fn(&str, &Value, &mut App) -> Value + use<F> {
+) -> impl Fn(&str, &Value, AgentActOptions, &gpui::Window, &mut App) -> gpui::Task<Value> + use<F> {
     let entity = agent.0.clone();
-    move |name, input, cx| {
-        entity.update(cx, |a, cx| {
-            a.call_guarded(
+    let allow = std::rc::Rc::new(allow);
+    move |name, input, options, window, cx| {
+        entity.update(cx, |agent, cx| {
+            if name == "snapshot" {
+                return gpui::Task::ready(agent.call(name, input, cx));
+            }
+            let allow = allow.clone();
+            agent.call_in_with_signal(
                 name,
                 input,
-                |c, s| {
-                    if allow(&AgentAction::resolved(c, s)) {
-                        Ok(())
-                    } else {
-                        Err(format!("The app refused {} on {}.", s.action, c.id))
+                (agent.approval_timeout(), options.signal),
+                move |info, goal| {
+                    let answer = allow(AgentAction::resolved(&info, &goal));
+                    async move {
+                        answer.await.then_some(()).ok_or_else(|| {
+                            format!("The app refused {} on {}.", goal.action, info.id)
+                        })
                     }
                 },
+                window,
                 cx,
             )
         })

@@ -167,25 +167,6 @@ impl Agent {
         allow: impl Fn(&Component, &Step) -> bool,
         cx: &mut Context<Self>,
     ) -> Value {
-        self.call_guarded(
-            name,
-            input,
-            |info, step| {
-                allow(info, step)
-                    .then_some(())
-                    .ok_or_else(|| "Needs a person".into())
-            },
-            cx,
-        )
-    }
-
-    pub(crate) fn call_guarded(
-        &mut self,
-        name: &str,
-        input: &Value,
-        allow: impl Fn(&Component, &Step) -> Result<(), String>,
-        cx: &mut Context<Self>,
-    ) -> Value {
         match name {
             "snapshot" => self.describe_controls(None, cx),
             "query" => {
@@ -344,7 +325,7 @@ impl Agent {
     fn act_json(
         &mut self,
         input: &Value,
-        allow: impl Fn(&Component, &Step) -> Result<(), String>,
+        allow: impl Fn(&Component, &Step) -> bool,
         cx: &mut Context<Self>,
     ) -> Value {
         let policy = self.policy.clone().unwrap_or_default();
@@ -358,6 +339,8 @@ impl Agent {
                         &|_, info, goal| {
                             policy.check_now(info, goal)?;
                             allow(info, goal)
+                                .then_some(())
+                                .ok_or_else(|| "Needs a person".into())
                         },
                         None,
                         &mut batch.warning,
@@ -424,10 +407,25 @@ impl Agent {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
-        self.call_in_with_signal(name, input, (timeout, None), allow, window, cx)
+        self.call_in_with_signal(
+            name,
+            input,
+            (timeout, None),
+            move |info, goal| {
+                let decision = allow(info, goal);
+                async move {
+                    decision
+                        .await
+                        .then_some(())
+                        .ok_or_else(|| "Needs a person".into())
+                }
+            },
+            window,
+            cx,
+        )
     }
 
-    pub(crate) fn call_in_with_signal<F: Future<Output = bool> + 'static>(
+    pub(crate) fn call_in_with_signal<F: Future<Output = Result<(), String>> + 'static>(
         &mut self,
         name: &str,
         input: &Value,
@@ -453,11 +451,7 @@ impl Agent {
         let steps = match parse_steps(input) {
             Ok(steps) => steps,
             Err(_) => {
-                return gpui::Task::ready(self.act_json(
-                    input,
-                    |_, _| Err("Invalid steps".into()),
-                    cx,
-                ));
+                return gpui::Task::ready(self.act_json(input, |_, _| false, cx));
             }
         };
         let cancelled = |steps: &[Step], step: usize| {
@@ -484,6 +478,7 @@ impl Agent {
         let ticket = self.calls.reserve();
         cx.spawn_in(window, async move |agent, cx| {
             let step_index = std::cell::Cell::new(0);
+            let awaiting = std::cell::Cell::new(None::<String>);
             let signal = std::cell::RefCell::new(signal);
             let report = std::cell::RefCell::new(None::<Batch>);
             let mut cancellation_cx = cx.clone();
@@ -605,22 +600,29 @@ impl Agent {
                             continue;
                         }
                         if let Some(prompt) = decision.take() {
+                            awaiting.set(Some(format!(
+                                "{} on {} was cancelled.",
+                                prompt.goal.action, prompt.component.id
+                            )));
+                            let checked = |answer| {
+                                if check_signal() {
+                                    Err(awaiting.take().expect("approval is active"))
+                                } else {
+                                    answer
+                                }
+                            };
                             let answer = approval_before_deadline(
                                 async {
-                                    policy.check(&prompt.component, &prompt.goal).await?;
-                                    if check_signal() {
-                                        return Err(super::cancelled_step(step, request).message);
-                                    }
-                                    if allow(prompt.component.clone(), prompt.goal.clone()).await {
-                                        Ok(())
-                                    } else {
-                                        Err("Needs a person".into())
-                                    }
+                                    checked(policy.check(&prompt.component, &prompt.goal).await)?;
+                                    checked(
+                                        allow(prompt.component.clone(), prompt.goal.clone()).await,
+                                    )
                                 },
                                 cx.background_executor().timer(timeout),
                                 || prompt.timeout_message(timeout),
                             )
                             .await;
+                            awaiting.set(None);
                             if let Err(message) = answer {
                                 if let Some(mut inspection) = inspection.take() {
                                     inspection.close(cx);
@@ -736,7 +738,10 @@ impl Agent {
                             return Poll::Ready(if let Some(batch) = report.take() {
                                 finish(
                                     batch,
-                                    Err(super::cancelled_step(step, &steps[step])),
+                                    Err(awaiting.take().map_or_else(
+                                        || super::cancelled_step(step, &steps[step]),
+                                        |message| Failure { step, message },
+                                    )),
                                     &mut cancellation_cx,
                                 )
                             } else {

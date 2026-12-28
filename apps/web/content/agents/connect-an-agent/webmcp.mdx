@@ -10,13 +10,13 @@ Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/webm
 
 ## Register the Tools
 
-GPUI has no browser `navigator.modelContext`. The native `register_tools` returns an in-process function. Your host passes it a tool name, JSON input and the app context.
+GPUI has no browser `navigator.modelContext`. The native `register_tools` returns an in-process function. Your host passes it a tool name, JSON input, `AgentActOptions`, the window and the app context. Await the resulting task to get the JSON response. Return `gpui::Task::ready(true)` for an immediate approval or return a task that waits for the person to decide.
 
 <Snippet file="src/page.rs" item="fn register_tools" />
 
 ## Remove the Tools
 
-Drop the dispatcher and remove its transport handlers from your host. A separately held page can still be used locally.
+Drop the dispatcher and remove its transport handlers from your host. Drop pending call tasks to cancel them. A separately held page can still be used locally.
 
 ## Tool Annotations
 

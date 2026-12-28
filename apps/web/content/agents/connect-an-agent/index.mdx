@@ -38,7 +38,7 @@ Use `page.query` to filter by label or kind. A component with additional choices
 
 ## Connect the Tools
 
-Pass the page and an approval callback to `register_tools`. Your application owns the transport and invokes the returned dispatcher on the GPUI thread.
+Pass the page and an approval callback to `register_tools`. Your application owns the transport. Call the dispatcher on the GPUI thread with the window and app context, then await the returned task.
 
 ## Your Own Components
 

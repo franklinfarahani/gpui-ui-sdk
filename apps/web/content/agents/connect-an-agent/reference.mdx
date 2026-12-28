@@ -58,7 +58,9 @@ Use `page.query(&query, cx)` to search by text, scope and kind or to page throug
 
 ## registerTools(agent, \{ allow \})
 
-`page::register_tools(&page, allow)` returns a callable dispatcher. Pass it the requested name, arguments and app context. This dispatcher requires immediate answers. The page policy runs first. If it refuses, the dispatcher skips the host callback and the action.
+`page::register_tools(&page, allow)` returns a callable dispatcher. Call it as `dispatch(name, &input, options, window, cx)` and await the returned task. The page policy runs first. If it refuses, the dispatcher skips the host callback and the action. Otherwise the host receives the resolved `AgentAction` and returns a `gpui::Task<bool>`. Both checks share the page’s timeout.
+
+Pass `AgentActOptions::default()` for a call without a cancellation signal. Send the signal to cancel a queued or pending action and read its failure report. Dropping the task cancels pending work without returning a report.
 
 ## Custom Primitives
 
