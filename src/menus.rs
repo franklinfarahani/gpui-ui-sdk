@@ -111,6 +111,7 @@ fn suggestion_popup(trigger: Bounds<Pixels>, content: impl IntoElement) -> impl 
 }
 
 mod external_trigger;
+mod outside_press;
 mod trigger;
 mod trigger_release;
 mod trigger_shortcuts;
@@ -604,6 +605,7 @@ pub(crate) struct MenuState {
     external: Rc<external_trigger::Triggers>,
     item_keys: RefCell<Vec<(usize, SharedString)>>,
     press: RefCell<Option<Rc<TriggerPress>>>,
+    outside_return: RefCell<Option<outside_press::OutsideReturn>>,
     geometry: Geometry,
     trigger_id: Cell<usize>,
 }
@@ -830,11 +832,18 @@ struct RootOpen {
     event: Option<InputEvent>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusReturn {
+    Skip,
+    Now,
+    OutsidePress { return_on_release: bool },
+}
+
 // The return-focus request travels with the result until the owner closes.
 // A controller can supply the same reason without requesting focus: false.
 struct PendingClose {
     result: MenuResult,
-    restore_focus: bool,
+    restore_focus: FocusReturn,
 }
 
 // Value compares text by content and opaque items by identity. A payload
@@ -1805,10 +1814,11 @@ impl Menu {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.state.cancel_press();
+                this.state.outside_return.take();
                 // GPUI reports activation without an input event. A real blur
                 // inherits the window's modality and opts out of focus return.
                 crate::kernel::with_source(crate::kernel::source_of(None, window), || {
-                    this.propose_close(ChangeReason::WindowBlur, None, None, false, cx)
+                    this.propose_close(ChangeReason::WindowBlur, None, None, FocusReturn::Skip, cx)
                 });
             }
         })
@@ -1832,6 +1842,7 @@ impl Menu {
                 external: Rc::default(),
                 item_keys: RefCell::default(),
                 press: RefCell::default(),
+                outside_return: RefCell::default(),
                 geometry: Rc::default(),
                 trigger_id: Cell::new(rows.len() + root),
             }),
@@ -2144,7 +2155,7 @@ impl Menu {
         return_value: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.propose_close(reason, event, return_value, true, cx)
+        self.propose_close(reason, event, return_value, FocusReturn::Now, cx)
     }
 
     fn propose_close(
@@ -2152,7 +2163,7 @@ impl Menu {
         reason: ChangeReason,
         event: Option<InputEvent>,
         return_value: Option<SharedString>,
-        restore_focus: bool,
+        restore_focus: FocusReturn,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.is_open() {
@@ -2317,12 +2328,12 @@ impl Menu {
         self.submenu_aim.take();
         self.submenu_rest.take();
         if self.is_open() {
-            if self
+            let mode = self
                 .pending_close
                 .as_ref()
-                .is_none_or(|close| close.restore_focus)
-            {
-                self.restore_focus(cx);
+                .map_or(FocusReturn::Now, |close| close.restore_focus);
+            if mode != FocusReturn::Skip {
+                self.restore_focus(mode, cx);
             }
             self.begin_exit(cx);
             self.state.open.set(false);
@@ -2347,24 +2358,29 @@ impl Menu {
         }
     }
 
-    fn restore_focus(&self, cx: &mut Context<Self>) {
+    fn restore_focus(&self, mode: FocusReturn, cx: &mut Context<Self>) {
         let trigger_focus = self.state.external.focus().or_else(|| {
             self.context_area
                 .as_ref()
                 .filter(|_| self.has_panel(self.root))
                 .map(|area| area.focus(cx))
         });
-        let focus_target = self
+        let setting = self
             .content_props
             .as_ref()
-            .and_then(|props| props.final_focus.clone())
-            .filter(|target| !matches!(target, crate::popups::PopupFocusTarget::Trigger))
-            .or_else(|| trigger_focus.map(crate::popups::PopupFocusTarget::Handle));
-        let skip_disabled_trigger = focus_target.is_none()
-            && !self.external_triggers
+            .and_then(|props| props.final_focus.clone());
+        let disabled = !self.external_triggers
             && self.menubar.upgrade().is_none()
             && self.sections[self.root].disabled
             && !self.trigger_props.focusable_when_disabled;
+        if let FocusReturn::OutsidePress { return_on_release } = mode {
+            self.defer_outside_return(return_on_release, setting, trigger_focus, disabled, cx);
+            return;
+        }
+        let focus_target = setting
+            .filter(|target| !matches!(target, crate::popups::PopupFocusTarget::Trigger))
+            .or_else(|| trigger_focus.map(crate::popups::PopupFocusTarget::Handle));
+        let skip_disabled_trigger = focus_target.is_none() && disabled;
         if let Some(crate::popups::PopupFocusTarget::Handle(final_focus)) = focus_target {
             let initial = self.focus.clone();
             let window = self.window;
@@ -3335,7 +3351,7 @@ impl Menu {
                     ChangeReason::FocusOut,
                     Some(InputEvent::Key(event.clone())),
                     None,
-                    false,
+                    FocusReturn::Skip,
                     cx,
                 );
                 // If a full modal remains open, the page around its
@@ -3716,17 +3732,21 @@ impl Menu {
         } else {
             InputEvent::MouseDown(event.clone())
         };
-        // A context area has its own focus handle. As with a press on
-        // a disabled sibling button, leave focus to the pressed target.
-        let on_trigger = self.on_inline_trigger(event.position)
-            || self.state.external.contains(event.position, None);
-        self.propose_close(
-            ChangeReason::OutsidePress,
-            Some(input),
-            None,
-            !on_trigger,
-            cx,
-        );
+        let mode = if self.on_inline_trigger(event.position)
+            || self.state.external.contains(event.position, None)
+            || crate::parts::hits_focusable_part(event.position, window, cx)
+        {
+            FocusReturn::OutsidePress {
+                return_on_release: false,
+            }
+        } else if window.last_input_was_touch() {
+            FocusReturn::Now
+        } else {
+            FocusReturn::OutsidePress {
+                return_on_release: true,
+            }
+        };
+        self.propose_close(ChangeReason::OutsidePress, Some(input), None, mode, cx);
         if modal != Some(MenubarModal::None) {
             window.prevent_default();
             // Core delivers contextmenu after pointerdown. GPUI delivers
@@ -4248,6 +4268,9 @@ impl Render for Menu {
                         div()
                             .on_children_prepainted(move |children, window, cx| {
                                 if let Some(&bounds) = children.first() {
+                                    window.with_global_id(("menu-focus-hit", index).into(), |id, window| {
+                                        crate::parts::track_focus_hit(id, bounds, window, cx);
+                                    });
                                     if expanded {
                                         state.measure_button(None,bounds,window);
                                     }

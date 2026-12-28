@@ -1266,6 +1266,12 @@ impl Element for TextSurface {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        window.with_global_id(
+            ("editor-focus-hit", self.0.entity_id()).into(),
+            |id, window| {
+                crate::parts::track_focus_hit(id, bounds, window, cx);
+            },
+        );
         let input = self.0.read(cx);
         let mut layout = EditorLayout::new(input, bounds, window);
         if input.reveal_caret && !layout.placeholder {

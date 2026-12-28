@@ -123,6 +123,10 @@ Use arrows to change the highlight. Home and End reach the available ends, Enter
 
 Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.
 
+Pressing empty space closes the menu on mouse-down. Focus returns to the trigger or `final_focus` after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
+
+Pressing an SDK button, input, or menu trigger skips the return even when the menu consumes the press. GPUI reports the pointer position without identifying the control underneath. For custom GPUI controls outside the SDK, the menu can detect a focus change but may treat a blocked press as empty space.
+
 When the window loses focus, the menu requests a `WindowBlur` close without returning focus to the trigger or the `final_focus` target. Moving focus programmatically within the window leaves the menu open.
 
 ## Disabled Items

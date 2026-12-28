@@ -122,6 +122,7 @@ impl MenuState {
             cx.on_release(move |_, _| {
                 if let Some(state) = state.upgrade() {
                     state.cancel_press();
+                    state.outside_return.take();
                 }
             })
             .detach();
@@ -154,7 +155,11 @@ impl MenuState {
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if !phase.capture() || event.button != MouseButton::Left {
+                    if !phase.capture() {
+                        return;
+                    }
+                    state.finish_outside_press(window, cx);
+                    if event.button != MouseButton::Left {
                         return;
                     }
                     let current = state.press.borrow();
@@ -242,7 +247,7 @@ impl Menu {
                     ChangeReason::TriggerRelease,
                     Some(InputEvent::MouseUp(event)),
                     None,
-                    false,
+                    FocusReturn::Skip,
                     cx,
                 );
             }

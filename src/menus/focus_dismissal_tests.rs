@@ -8,6 +8,9 @@ use crate::testing::{Mounted, mount};
 use futures_util::FutureExt;
 use gpui::TestAppContext;
 
+#[path = "outside_press_tests.rs"]
+mod outside_press;
+
 struct Fixture {
     menu: Entity<Menu>,
     controller: MenuController,
@@ -16,6 +19,9 @@ struct Fixture {
     after: FocusHandle,
     before_panel: FocusHandle,
     after_panel: FocusHandle,
+    other: Option<Entity<Menu>>,
+    clicks: Rc<Cell<usize>>,
+    fields: bool,
 }
 
 impl Render for Fixture {
@@ -32,6 +38,9 @@ impl Render for Fixture {
                 .bind("anchor", "Open menu", &self.controller, window, cx)
                 .into_any_element()
         };
+        let clicks = self.clicks.clone();
+        let release = self.before.clone();
+
         div()
             .child(div().track_focus(&self.before).child("Before trigger"))
             .child(anchor)
@@ -39,6 +48,38 @@ impl Render for Fixture {
             .child(div().track_focus(&self.before_panel).child("Before panel"))
             .child(self.menu.clone())
             .child(div().track_focus(&self.after_panel).child("After panel"))
+            .child(
+                crate::button::Button::new()
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                    .render(move |props, _, _, _| {
+                        props.apply(
+                            div().occlude().size(px(60.)).child(
+                                div().size_full().debug_selector(|| "outside-button".into()),
+                            ),
+                        )
+                    }),
+            )
+            .when(self.fields, |page| {
+                page.child(
+                    div()
+                        .w(px(180.))
+                        .debug_selector(|| "single".into())
+                        .child(crate::input::Input::new()),
+                )
+                .child(
+                    div()
+                        .w(px(180.))
+                        .debug_selector(|| "multi".into())
+                        .child(crate::input::Textarea::new()),
+                )
+            })
+            .child(
+                div()
+                    .size(px(30.))
+                    .debug_selector(|| "take-focus-on-up".into())
+                    .on_mouse_up(MouseButton::Left, move |_, w, cx| release.focus(w, cx)),
+            )
+            .children(self.other.clone())
     }
 }
 
@@ -87,6 +128,9 @@ fn fixture_with_target(
         after: target.unwrap_or_else(|| cx.focus_handle().tab_stop(true)),
         before_panel: cx.focus_handle().tab_stop(true),
         after_panel: cx.focus_handle().tab_stop(true),
+        other: None,
+        clicks: Default::default(),
+        fields: false,
     });
     view.context().simulate_accessibility_activation();
     view.context().update(|window, _| window.activate_window());

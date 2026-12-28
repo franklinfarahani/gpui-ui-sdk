@@ -413,7 +413,7 @@ struct ReturnRoute {
 
 // A handle can still be registered while its popup is leaving. Returning
 // focus to that subtree would strand it when the panel unmounts.
-fn first_return_target(
+pub(crate) fn first_return_target(
     candidates: impl IntoIterator<Item = FocusHandle>,
     panel: Option<&FocusHandle>,
     window: &Window,

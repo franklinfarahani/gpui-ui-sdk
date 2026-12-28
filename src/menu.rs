@@ -879,7 +879,9 @@ pub struct MenuContentProps {
     /// Overrides the trigger's measured bounds.
     pub anchor: Option<crate::platform::Anchor>,
     /// Where to return focus when the menu closes with focus inside it.
-    /// Tab and window deactivation skip this return.
+    /// An outside mouse press waits for release. Focus that moves elsewhere
+    /// takes precedence. Pressing a recognized focusable control, tabbing
+    /// out, or deactivating the window skips the return.
     #[doc(alias = "finalFocus")]
     pub final_focus: Option<MenuFinalFocus>,
     /// Retains content while closed, hidden from interaction.

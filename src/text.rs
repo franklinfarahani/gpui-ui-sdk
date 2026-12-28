@@ -1295,6 +1295,12 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Geometry> {
+        window.with_global_id(
+            ("editor-focus-hit", self.0.entity_id()).into(),
+            |id, window| {
+                crate::parts::track_focus_hit(id, bounds, window, cx);
+            },
+        );
         let input = self.0.read(cx);
         let style = window.text_style();
         let boundaries_including_end: Vec<_> = input

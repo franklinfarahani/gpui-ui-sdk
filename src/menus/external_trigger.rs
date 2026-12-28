@@ -115,6 +115,9 @@ impl Trigger {
     fn measure(self: Rc<Self>, target: Weak<MenuState>) -> impl IntoElement {
         canvas(
             move |bounds, window, cx| {
+                window.with_global_id("menu-focus-hit".into(), |id, window| {
+                    crate::parts::track_focus_hit(id, bounds, window, cx);
+                });
                 let changed = self.bounds.replace(bounds) != bounds;
                 let Some(state) = target.upgrade() else {
                     return;

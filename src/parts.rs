@@ -15,8 +15,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
 use std::{
-    cell::{Cell, OnceCell},
-    rc::Rc,
+    cell::{Cell, OnceCell, RefCell},
+    rc::{Rc, Weak},
     sync::Arc,
 };
 
@@ -115,6 +115,56 @@ pub(crate) fn paint_tab_stop(window: &mut Window, cx: &mut App) {
     });
 }
 
+// GPUI exposes no target on a captured mouse event. Record the hitboxes
+// of focusable parts so a layer can recognize a control even when it
+// prevents the default focus transfer. Element state follows cached views
+// and drops when the part leaves the painted tree.
+struct FocusHit {
+    window: gpui::WindowId,
+    hit: RefCell<gpui::Hitbox>,
+}
+
+#[derive(Default)]
+struct FocusHits(Vec<Weak<FocusHit>>);
+impl gpui::Global for FocusHits {}
+
+pub(crate) fn track_focus_hit(
+    id: &GlobalElementId,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.with_element_state(id, |old: Option<Rc<FocusHit>>, window| {
+        let hit = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+        if let Some(old) = old {
+            old.hit.replace(hit);
+            return ((), old);
+        }
+        let current = Rc::new(FocusHit {
+            window: window.window_handle().window_id(),
+            hit: RefCell::new(hit),
+        });
+        let hits = &mut cx.default_global::<FocusHits>().0;
+        if hits.len() == hits.capacity() {
+            hits.retain(|hit| hit.strong_count() != 0);
+        }
+        hits.push(Rc::downgrade(&current));
+        ((), current)
+    });
+}
+
+pub(crate) fn hits_focusable_part(at: gpui::Point<Pixels>, window: &Window, cx: &App) -> bool {
+    let Some(hits) = cx.try_global::<FocusHits>() else {
+        return false;
+    };
+    hits.0.iter().filter_map(Weak::upgrade).any(|part| {
+        let hit = part.hit.borrow();
+        part.window == window.window_handle().window_id()
+            && hit.bounds.contains(&at)
+            && hit.is_hovered_at(at, window)
+    })
+}
+
 /// Wraps a root or a part. `handles` are measured, and stay mounted for as long
 /// as GPUI keeps the element's state, which needs an ID.
 pub(crate) fn wrap(
@@ -123,7 +173,7 @@ pub(crate) fn wrap(
     id: Option<ElementId>,
     handles: Vec<Rc<PartHandle>>,
 ) -> AnyElement {
-    wrap_at(scope, child, id, handles, (0., 0.), false).into_any_element()
+    wrap_at(scope, child, id, handles, (0., 0.), None).into_any_element()
 }
 
 /// Controls implemented by native views have no `PartHandle`. Record their
@@ -131,7 +181,7 @@ pub(crate) fn wrap(
 pub(crate) type Placement = Rc<Cell<(u64, usize)>>;
 
 pub(crate) fn placed(child: impl IntoElement, placement: Placement) -> AnyElement {
-    let mut element = wrap_at(Scope::current(), child, None, Vec::new(), (0., 0.), false);
+    let mut element = wrap_at(Scope::current(), child, None, Vec::new(), (0., 0.), None);
     element.placement = Some(placement);
     element.into_any_element()
 }
@@ -142,7 +192,7 @@ fn wrap_at(
     id: Option<ElementId>,
     handles: Vec<Rc<PartHandle>>,
     translation: (f32, f32),
-    tab_stop: bool,
+    tab_stop: Option<bool>,
 ) -> Scoped {
     Scoped {
         placement: None,
@@ -159,7 +209,7 @@ fn wrap_at(
 struct Scoped {
     placement: Option<Placement>,
     translation: (f32, f32),
-    tab_stop: bool,
+    tab_stop: Option<bool>,
     scope: Scope,
     child: AnyElement,
     id: Option<ElementId>,
@@ -283,6 +333,13 @@ impl Element for Scoped {
         window.with_element_offset(offset, |window| {
             self.scope.enter(|| child.prepaint(window, cx))
         });
+        // A custom button can occlude whatever is behind it. Register
+        // after its own hitbox so only a covering element hides this one.
+        if self.tab_stop.is_some()
+            && let Some(id) = id
+        {
+            track_focus_hit(id, bounds, window, cx);
+        }
     }
 
     fn paint(
@@ -299,7 +356,7 @@ impl Element for Scoped {
         // All roots have been laid out by paint. GPUI can draw again in
         // the same input dispatch, before deferred app effects run.
         finish_draw();
-        if self.tab_stop {
+        if self.tab_stop == Some(true) {
             paint_tab_stop(window, cx);
         }
         self.scope.enter(|| child.paint(window, cx));
@@ -735,7 +792,11 @@ impl<S: PartSpec> Mount<S> {
         if element.attrs.description.is_some() {
             props.attrs_mut().description = element.attrs.description;
         }
-        if (props.focus.is_some() || (slot.has_focus_policy() && props.attrs_mut().disabled))
+        let tab_stop =
+            props.focus.as_ref().map(|(_, tab)| *tab).or_else(|| {
+                (slot.has_focus_policy() && props.attrs_mut().disabled).then_some(false)
+            });
+        if tab_stop.is_some()
             && let Some(children) = context.around.find::<FocusChildren>()
         {
             children.0.join(&context.handle);
@@ -744,7 +805,6 @@ impl<S: PartSpec> Mount<S> {
             scope = scope.with(children.clone());
         }
         let id = props.id().clone();
-        let tab_stop = matches!(props.focus, Some((_, true)));
         if fallback && let Some((_, stop @ true)) = &mut props.focus {
             let region = window.use_keyed_state(id.clone(), cx, |_, _| TabRegion::default());
             *stop = region.read(cx).stops == 0;
