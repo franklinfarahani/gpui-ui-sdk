@@ -705,6 +705,8 @@ impl Agent {
 
     /// Register a view without keeping it alive. Callbacks must read the current
     /// state and route writes through the same validation as user input.
+    /// The kinds `password`, `password-input` and `otp-input` are always
+    /// private, regardless of ASCII case. Use a public label.
     pub fn bind<T: 'static>(
         &mut self,
         view: &Entity<T>,
@@ -739,6 +741,28 @@ impl Agent {
         apply: impl Fn(&mut T, Write<'_>, &mut Context<T>) -> Result<(), String> + 'static,
         cx: &mut Context<Self>,
     ) -> String {
+        // Credential protection applies before the first read or ref lookup.
+        // Keep confirmation and read-only restrictions when masking state.
+        let credential = ["password", "password-input", "otp-input"]
+            .iter()
+            .any(|kind| name.0.eq_ignore_ascii_case(kind));
+        let confirm = match &access {
+            Access::Confirm(prompt) => Some(prompt.clone()),
+            _ => None,
+        };
+        let read_only = credential && access == Access::ReadOnly;
+        let access = if credential && access != Access::Secret {
+            Access::Redacted
+        } else {
+            access
+        };
+        let read = move |view: &T| {
+            let mut state = read(view);
+            if read_only {
+                state.actions.clear();
+            }
+            state
+        };
         self.next += 1;
         let key = self.next;
         let id = if access == Access::Interactive {
@@ -761,10 +785,7 @@ impl Agent {
             label: name.1.to_owned(),
             section: String::new(),
             off_page: false,
-            confirm: match &access {
-                Access::Confirm(s) => Some(s.clone()),
-                _ => None,
-            },
+            confirm,
             more: 0,
             state,
         };
@@ -1917,30 +1938,11 @@ impl Agent {
     ) -> String {
         let (kind, label) = view.read(cx).name();
         let name = (kind.to_owned(), label.to_owned());
-        // Credential controls stay private even when the host enables writes.
-        // Preserve stricter host permissions and confirmation independently.
-        let credential = matches!(kind, "password-input" | "otp-input");
-        let read_only = credential && access == Access::ReadOnly;
-        let confirmation = match &access {
-            Access::Confirm(prompt) if credential => Some(prompt.clone()),
-            _ => None,
-        };
-        let access = if credential && access != Access::Secret {
-            Access::Redacted
-        } else {
-            access
-        };
         let id = self.register(
             view,
             (&name.0, &name.1, row),
             access,
-            move |view| {
-                let mut state = view.inspect();
-                if read_only {
-                    state.actions.clear();
-                }
-                state
-            },
+            T::inspect,
             |view, write, cx| match write {
                 Write::Action(action, args) => view.apply(action, args, cx),
                 Write::InWindow(step, window, pending) => {
@@ -1955,9 +1957,6 @@ impl Agent {
             },
             cx,
         );
-        if confirmation.is_some() {
-            self.entries.get_mut(&self.next).unwrap().info.confirm = confirmation;
-        }
         let requests = Self::observe_control(view, self.next, cx);
         self.entries.get_mut(&self.next).unwrap().requests = requests;
         let owner = view.downgrade();
@@ -2030,10 +2029,7 @@ pub(crate) fn item_index(items: &[crate::navigation::Item], arg: &Value) -> Resu
 impl Agent {
     pub(crate) fn registration(&self, id: &str) -> Option<(gpui::EntityId, bool)> {
         let entry = self.entries.values().find(|entry| entry.info.id == id)?;
-        Some((
-            entry.entity_id,
-            entry.access.private() || entry.info.component == "password-input",
-        ))
+        Some((entry.entity_id, entry.access.private()))
     }
 
     pub(crate) fn observation_target(

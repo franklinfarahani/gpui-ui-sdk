@@ -196,7 +196,9 @@ Use `place` to identify a collapsed section. A closed query can still find
 its controls. Call `remove` to revoke the reference and forget the saved
 field before placing sensitive data in a previously public control.
 
-Choose access per view. Use `Access::Secret` or `track_password` for observation
+Choose access per view. Both `bind` and `track` redact the kinds `password`,
+`password-input` and `otp-input` regardless of ASCII case. For a custom kind,
+set the access policy explicitly. Use `Access::Secret` or `track_password` for observation
 without actions. Use `Access::Redacted` or `track_editable_password` to let an
 agent edit a private field. An agent can see whether the field is filled and
 whether a password is visible. It cannot compare guesses with `expect`, read

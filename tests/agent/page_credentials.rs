@@ -163,3 +163,93 @@ fn mounted_password_and_code_keyboard_requests_stay_private(app: &mut TestAppCon
         }
     });
 }
+
+#[gpui::test]
+fn custom_credential_bindings_redact_mixed_case_kinds_and_keep_host_restrictions(
+    cx: &mut TestAppContext,
+) {
+    const HELD: &str = "credential-sentinel";
+    for (kind, access) in [
+        ("PassWord", Access::Interactive),
+        ("password-input", Access::Interactive),
+        ("OTP-Input", Access::Confirm("Approve code".into())),
+        ("PASSWORD-INPUT", Access::ReadOnly),
+        ("otp-input", Access::Secret),
+    ] {
+        let secret = access == Access::Secret;
+        let writable = !matches!(access, Access::Secret | Access::ReadOnly);
+        let confirmed = matches!(access, Access::Confirm(_));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let (page, field, history, id, _watch) = cx.update(|cx| {
+            let page = create_agent(Default::default(), cx);
+            let field = cx.new(|_| json!(""));
+            let id = page.entity().update(cx, |a, cx| {
+                a.bind(
+                    &field,
+                    (kind, "Sign in"),
+                    access,
+                    move |value| {
+                        assert!(!secret);
+                        let mut state = State::writable(value.clone());
+                        state.properties.insert("hint".into(), json!(HELD));
+                        state.items = vec![HELD.into()];
+                        state
+                    },
+                    |value, _, args, cx| {
+                        if args[0] == "reject" {
+                            return Err(HELD.into());
+                        }
+                        *value = args[0].clone();
+                        cx.notify();
+                        Ok(())
+                    },
+                    cx,
+                )
+            });
+            let history = create_history(&page, Default::default(), cx);
+            let watch = page.subscribe(move |event, _| seen.borrow_mut().push(event.clone()), cx);
+            (page, field, history, id, watch)
+        });
+        field.update(cx, |value, cx| {
+            *value = json!(HELD);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let screen = page.snapshot(cx);
+            assert_eq!(screen.len(), 1);
+            assert_eq!(screen[0].state["value"], "[redacted]", "{kind}");
+            assert_eq!(screen[0].component, kind);
+            assert_eq!(screen[0].actions.contains(&"setValue"), writable);
+            assert_eq!(screen[0].confirm.is_some(), confirmed);
+            assert!(!format!("{screen:?}").contains(HELD));
+            let history = history.read(cx);
+            if !secret {
+                assert_eq!(events.borrow().len(), 1);
+                assert_eq!(events.borrow()[0].value, "[redacted]");
+                assert_eq!(history.entries().len(), 1);
+                assert!(history.entries()[0].redacted);
+            }
+            assert!(!format!("{:?}{:?}", events.borrow(), history.entries()).contains(HELD));
+        });
+        page.entity().update(cx, |a, cx| {
+            assert!(a.act(&[step(&id, "expect", json!(HELD))], cx).is_err());
+            let query = a.call("query", &json!({}), cx);
+            assert!(!query.to_string().contains(HELD));
+            let rejected = a
+                .act_with(&[step(&id, "setValue", json!("reject"))], |_, _| true, cx)
+                .unwrap_err();
+            assert!(!rejected.message.contains(HELD));
+            let edit = step(&id, "setValue", json!("replacement"));
+            if confirmed {
+                assert!(a.act(std::slice::from_ref(&edit), cx).is_err());
+            }
+            assert_eq!(a.act_with(&[edit], |_, _| true, cx).is_ok(), writable);
+            assert_eq!(field.read(cx), if writable { "replacement" } else { HELD });
+        });
+        cx.update(|_| drop(field));
+        cx.run_until_parked();
+        cx.update(|cx| assert!(page.snapshot(cx).is_empty()));
+    }
+}

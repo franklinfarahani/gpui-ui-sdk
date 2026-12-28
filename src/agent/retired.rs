@@ -39,13 +39,7 @@ impl Retired {
     }
 
     pub(super) fn remember(&mut self, key: u64, entry: Entry, generation: u64) {
-        if !entry.shown.get()
-            || entry.access.private()
-            || matches!(
-                entry.info.component.as_str(),
-                "password" | "password-input" | "otp-input"
-            )
-        {
+        if !entry.shown.get() || entry.access.private() {
             return;
         }
         let mut info = entry.info;
