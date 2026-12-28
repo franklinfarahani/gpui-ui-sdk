@@ -43,8 +43,14 @@ Code tabs, the caption, the Rust file shown whole through the lookup below, a li
 to it and the desktop command. A demo name such as `select/search-groups` means
 the file `examples/demos/select/search_groups.rs` and the command
 `cargo run --locked --example demos -- select/search-groups`. Older examples pass
-`file`, `item` and `command` instead. A console
-panel appears when the file calls `log(...)`. The Rust side reaches it through the
+`file`, `item` and `command` instead.
+
+When several demos share an implementation, list its Rust files in
+[`demo-sources.ts`](src/lib/demo-sources.ts). Readers can switch files in the
+Code tab. Copy uses the selected file. The Markdown page and the page without
+JavaScript show all listed files.
+
+A console panel appears when the file calls `log(...)`. The Rust side reaches it through the
 JavaScript global `previewLog(string)`, which [preview.astro](src/pages/preview.astro)
 forwards to the page.
 

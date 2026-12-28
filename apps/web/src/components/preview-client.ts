@@ -325,6 +325,18 @@ class Page {
     const { root } = demo;
     const tabs = [...root.querySelectorAll<HTMLButtonElement>("[role=tab]")];
     const copy = root.querySelector<HTMLButtonElement>("[data-copy]")!;
+    const picker = root.querySelector<HTMLElement>("[data-source-picker]");
+    if (picker) {
+      const select = picker.querySelector("select")!;
+      const sources = root.querySelectorAll<HTMLElement>("[data-panel=code] [data-source]");
+      const choose = () => {
+        for (const source of sources) source.hidden = source.dataset.source !== select.value;
+        copy.textContent = "Copy";
+      };
+      choose();
+      picker.hidden = false;
+      select.addEventListener("change", choose, { signal });
+    }
     const show = (name: string, focus = false) => {
       root.dataset.tab = name;
       for (const tab of tabs) {
@@ -359,7 +371,9 @@ class Page {
     copy.addEventListener(
       "click",
       async () => {
-        const text = root.querySelector("[data-panel=code] pre")?.textContent ?? "";
+        const text =
+          root.querySelector("[data-panel=code] [data-source]:not([hidden]) pre")?.textContent ??
+          "";
         try {
           await navigator.clipboard.writeText(text);
           copy.textContent = "Copied";

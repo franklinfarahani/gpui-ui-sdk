@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "bun:test";
+import { sharedSources } from "../../src/lib/demo-sources";
 import { demoCommand, demoFile, demoTitle, logsOutput } from "../../src/lib/demos";
 import { demoScrolled, isBlank, sameFrame } from "../../src/lib/canvas-probe";
 import { demoReferences } from "../../src/lib/demo-refs";
@@ -78,4 +79,21 @@ test("the Select page asks for every upstream demo, in order", () => {
     "form",
     "presentation",
   ]);
+});
+
+test("shared demo modules are real source files behind the same example", () => {
+  expect(sharedSources("behaviors/stick-comments")).toContain(
+    "examples/demos/behaviors/stick_stream_examples/video.rs",
+  );
+  expect(sharedSources("combobox/infinite")).toContain("examples/demos/combobox/async.rs");
+  expect(sharedSources("behaviors/listbox")).toEqual([]);
+  for (const page of mdxPages()) {
+    const text = readFileSync(new URL(page, content), "utf8");
+    for (const { name, file } of demoReferences(page, text)) {
+      const sources = sharedSources(name);
+      if (!sources.length) continue;
+      expect(new Set([file, ...sources]).size).toBe(sources.length + 1);
+      for (const path of sources) expect(existsSync(resolve(repo, path)), path).toBe(true);
+    }
+  }
 });

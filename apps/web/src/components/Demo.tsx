@@ -2,6 +2,7 @@ import { asMarkdown } from "fumadocs-core/server";
 import { CodeBlock, Pre } from "fumadocs-ui/components/codeblock";
 import type { CSSProperties, ReactNode } from "react";
 import { demoCommand, demoFile, demoHeight, demoTitle, logsOutput } from "@/lib/demos";
+import { sharedSources } from "@/lib/demo-sources";
 import { exists, locate } from "@/lib/evidence";
 import { highlightRust } from "@/lib/highlight";
 
@@ -60,6 +61,7 @@ export default function Demo({
       </figure>
     );
   const found = locate(file, item);
+  const sources = [found, ...sharedSources(name).map((path) => locate(path))];
   if (asMarkdown())
     return (
       <>
@@ -68,9 +70,18 @@ export default function Demo({
         <p>
           <a href={found.url}>{found.label}</a>. Run it on the desktop with <code>{command}</code>.
         </p>
-        <pre>
-          <code className="language-rust">{found.text}</code>
-        </pre>
+        {sources.map((source, index) => (
+          <div key={source.file}>
+            {index > 0 && (
+              <p>
+                <a href={source.url}>{source.label}</a>
+              </p>
+            )}
+            <pre>
+              <code className="language-rust">{source.text}</code>
+            </pre>
+          </div>
+        ))}
       </>
     );
   const id = name.replace(/\W+/g, "-");
@@ -105,9 +116,11 @@ export default function Demo({
               </button>
             ))}
           </div>
-          <span className="demo-tabs-off font-mono text-xs text-fd-muted-foreground">
-            {found.label}
-          </span>
+          {sources.length === 1 && (
+            <span className="demo-tabs-off font-mono text-xs text-fd-muted-foreground">
+              {found.label}
+            </span>
+          )}
           <span className="ms-auto flex items-center gap-1">
             <button
               type="button"
@@ -192,23 +205,57 @@ export default function Demo({
           data-panel="code"
           className="demo-code"
         >
-          {highlightRust(found.text, (props) => (
-            <CodeBlock
-              {...props}
-              allowCopy={false}
-              className="my-0 rounded-none border-0"
-              viewportProps={{ className: "max-h-[560px]" }}
+          {sources.length > 1 && (
+            <label
+              hidden
+              data-source-picker
+              className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs text-fd-muted-foreground"
             >
-              <Pre>{props.children}</Pre>
-            </CodeBlock>
+              Rust source file
+              <select className="min-w-0 max-w-full rounded-md border bg-fd-card px-2 py-1 font-mono text-fd-foreground">
+                {sources.map((source) => (
+                  <option key={source.file} value={source.file}>
+                    {source.file.split("/").pop()}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {sources.map((source, index) => (
+            <div key={source.file} data-source={source.file}>
+              {/* A module may appear in many examples on the same page. Keep shared files
+                  as text so their syntax tokens do not multiply the page's DOM size. */}
+              {index > 0 ? (
+                <CodeBlock
+                  allowCopy={false}
+                  className="my-0 rounded-none border-0"
+                  viewportProps={{ className: "max-h-[560px]" }}
+                >
+                  <Pre className="px-4">
+                    <code>{source.text}</code>
+                  </Pre>
+                </CodeBlock>
+              ) : (
+                highlightRust(source.text, (props) => (
+                  <CodeBlock
+                    {...props}
+                    allowCopy={false}
+                    className="my-0 rounded-none border-0"
+                    viewportProps={{ className: "max-h-[560px]" }}
+                  >
+                    <Pre>{props.children}</Pre>
+                  </CodeBlock>
+                ))
+              )}
+              <p className="border-t px-3 py-1.5 text-xs wrap-anywhere text-fd-muted-foreground">
+                <a href={source.url} className="text-fd-primary hover:underline">
+                  <span className="font-mono">{source.label}</span>
+                </a>
+                {" · Desktop "}
+                <code>{command}</code>
+              </p>
+            </div>
           ))}
-          <p className="border-t px-3 py-1.5 text-xs text-fd-muted-foreground">
-            <a href={found.url} className="text-fd-primary hover:underline">
-              <span className="font-mono">{found.label}</span>
-            </a>
-            {" · Desktop: "}
-            <code>{command}</code>
-          </p>
         </div>
       </div>
       {caption && (
