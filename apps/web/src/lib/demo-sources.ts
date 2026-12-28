@@ -49,7 +49,19 @@ examples(
   "behaviors/check_tree",
   "behaviors/tree_list",
 );
-examples(["combobox/async"], "combobox/variant");
+examples(
+  [
+    "combobox/async",
+    "combobox/auto-highlight",
+    "combobox/chips-overflow",
+    "combobox/controlled",
+    "combobox/controller",
+    "combobox/filter",
+    "combobox/highlight",
+    "combobox/recent",
+  ],
+  "combobox/variant",
+);
 examples(["combobox/infinite"], "combobox/async", "combobox/variant");
 
 export function sharedSources(name: string): readonly string[] {

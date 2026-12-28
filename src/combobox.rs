@@ -3597,7 +3597,7 @@ impl Render for Combobox {
             move |bounds_now, window, _| {
                 let old = bounds.replace(bounds_now);
                 if tracks_width && old.size.width != bounds_now.size.width {
-                    window.refresh();
+                    window.request_animation_frame();
                 }
             },
             move |_, _, window, _| release.watch_release(window),

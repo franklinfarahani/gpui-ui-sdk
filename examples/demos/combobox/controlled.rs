@@ -1,9 +1,8 @@
-use super::variant::{action, countries, parts};
+// Adapted from UI SDK's controlled example (Apache-2.0).
+use super::variant::{action, countries, country_parts};
 use crate::shared::log;
 use gpui::{App, Window, div, prelude::*};
-use gpui_ui_sdk::combobox::{
-    Combobox, ComboboxOptions, ComboboxSelection, create_combobox_controller,
-};
+use gpui_ui_sdk::combobox::{Combobox, ComboboxOptions, ComboboxSelection};
 use std::{cell::RefCell, rc::Rc};
 
 #[derive(Default)]
@@ -17,7 +16,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let combo = window
         .use_state(cx, |window, cx| {
             let pending = Rc::new(RefCell::new(Pending::default()));
-            let controller = create_combobox_controller();
+
             let owner = Rc::new(RefCell::new(None::<gpui::WeakEntity<Combobox>>));
             let async_window = window.to_async(cx);
             let mut options = ComboboxOptions::default()
@@ -25,18 +24,21 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .on_value_change({
                     let pending = pending.clone();
                     move |value, details| {
-                        log(format!(
-                            "Selection {:?} ({})",
-                            value,
-                            details.reason.as_str()
-                        ));
+                        let key = match value {
+                            ComboboxSelection::Single(Some(key)) => key
+                                .get::<gpui::SharedString>()
+                                .map(AsRef::as_ref)
+                                .unwrap_or("null"),
+                            _ => "null",
+                        };
+                        log(format!("value: {key} ({})", details.reason.as_str()));
                         pending.borrow_mut().value = Some(value.clone());
                     }
                 })
                 .on_query_change({
                     let pending = pending.clone();
                     move |query, details| {
-                        log(format!("Query {query:?} ({})", details.reason.as_str()));
+                        log(format!("query: “{query}” ({})", details.reason.as_str()));
                         pending.borrow_mut().query = Some(query.clone());
                     }
                 })
@@ -44,7 +46,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     let pending = pending.clone();
                     let owner = owner.clone();
                     move |open, details| {
-                        log(format!("Open {open} ({})", details.reason.as_str()));
+                        log(format!("open: {open} ({})", details.reason.as_str()));
                         pending.borrow_mut().open = Some(*open);
                         if let Some(combo) = owner.borrow().clone() {
                             async_window
@@ -59,14 +61,16 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         }
                     }
                 });
-            options.controller = Some(controller.clone());
+
             options.label = Some("Country".into());
-            options.value = Some(ComboboxSelection::Single(None));
-            options.query = Some("".into());
+            options.value = Some(ComboboxSelection::Single(Some("fr".into())));
+            options.query = Some("France".into());
             options.open = Some(false);
+            options.placeholder = Some("Search countries…".into());
+            options.debug = true;
             let combo = cx.new(|cx| {
                 let mut combo = Combobox::new(options, cx);
-                combo.set_parts(parts("Country", controller), cx);
+                combo.set_parts(country_parts(), cx);
                 combo
             });
             owner.replace(Some(combo.downgrade()));
@@ -92,30 +96,40 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap_3()
-        .child(combo.clone())
-        .child(action("Choose Germany").on_click({
-            let combo = combo.clone();
-            move |_, window, cx| {
-                combo.update(cx, |combo, cx| {
-                    combo.sync(
-                        Some(ComboboxSelection::Single(Some("de".into()))),
-                        Some("Germany".into()),
-                        Some(false),
-                        window,
-                        cx,
-                    );
-                })
-            }
-        }))
-        .child(action("Reset").on_click(move |_, window, cx| {
-            combo.update(cx, |combo, cx| {
-                combo.sync(
-                    Some(ComboboxSelection::Single(None)),
-                    Some("".into()),
-                    Some(false),
-                    window,
-                    cx,
-                );
-            })
-        }))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(action("Choose Japan").on_click({
+                    let combo = combo.clone();
+                    move |_, window, cx| {
+                        combo.update(cx, |combo, cx| {
+                            // Keep all three owner inputs controlled. This button changes only value.
+                            combo.sync(
+                                Some(ComboboxSelection::Single(Some("jp".into()))),
+                                Some(combo.get_query()),
+                                Some(combo.is_open()),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                }))
+                .child(action("Open").on_click({
+                    let combo = combo.clone();
+                    move |_, window, cx| {
+                        combo.update(cx, |combo, cx| {
+                            combo.sync(
+                                Some(combo.get_value().clone()),
+                                Some(combo.get_query()),
+                                Some(true),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                })),
+        )
+        .child(combo)
 }

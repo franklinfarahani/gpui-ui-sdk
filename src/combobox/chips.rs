@@ -44,13 +44,15 @@ impl ChipMeasurements {
     ) -> AnyElement {
         let measurements = self.clone();
         let measured_key = key.clone();
+        // GPUI ignores refresh during prepaint. Schedule another layout
+        // when a measurement changes the prefix that fits.
         let observer = canvas(
             move |bounds, window, _| {
                 let width = bounds.size.width;
                 let previous = measurements.widths.borrow().get(&measured_key).copied();
                 if width > px(0.) && previous != Some(width) {
                     measurements.widths.borrow_mut().insert(measured_key, width);
-                    window.refresh();
+                    window.request_animation_frame();
                 }
             },
             |_, _, _, _| {},
@@ -74,7 +76,7 @@ impl ChipMeasurements {
             move |bounds, window, _| {
                 let width = bounds.size.width;
                 if width > px(0.) && measurements.overflow.replace(width) != width {
-                    window.refresh();
+                    window.request_animation_frame();
                 }
             },
             |_, _, _, _| {},

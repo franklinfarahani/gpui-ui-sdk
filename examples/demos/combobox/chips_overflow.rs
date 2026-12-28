@@ -1,43 +1,54 @@
+use super::variant::{SearchPopup, keyword_countries};
 use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{
-    combobox::{
-        Combobox, ComboboxChipsOverflowProps, ComboboxOptions, ComboboxParts, ComboboxSelection,
-        create_combobox_controller,
-    },
-    lists::ListItem,
+use gpui::{App, Context, Entity, Render, Role, Window, div, prelude::*, px};
+use gpui_ui_sdk::combobox::{
+    Combobox, ComboboxChipsOverflowProps, ComboboxOptions, ComboboxParts, ComboboxSelection,
+    ComboboxValue, ComboboxValueProps,
 };
 use std::rc::Rc;
 
+struct CountryChips {
+    combo: Entity<Combobox>,
+    summary: ComboboxValueProps,
+    popup: SearchPopup,
+}
+
+impl Render for CountryChips {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let summary = ComboboxValue::bind(self.combo.read(cx), &self.summary, |state| {
+            styles::hint().when_some(state.label, |hint, label| {
+                hint.child(
+                    div()
+                        .id("country-summary")
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .child(label),
+                )
+            })
+        });
+        let popup = self.popup.clone();
+        div()
+            .on_children_prepainted(move |children, window, _| {
+                if let Some(field) = children.get(1) {
+                    popup.measure(field, window);
+                }
+            })
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w(px(320.))
+            .max_w_full()
+            .child("Countries")
+            .child(self.combo.clone())
+            .child(summary)
+    }
+}
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, |_, cx| {
-        let controller = create_combobox_controller();
-        let mut options = ComboboxOptions::default();
-        options.controller = Some(controller.clone());
+        let mut options = ComboboxOptions::default().items(keyword_countries());
         options.label = Some("Countries".into());
         options.placeholder = Some("Add…".into());
-        options.items = [
-            ("ar", "Argentina"),
-            ("au", "Australia"),
-            ("at", "Austria"),
-            ("be", "Belgium"),
-            ("br", "Brazil"),
-            ("ca", "Canada"),
-            ("cl", "Chile"),
-            ("dk", "Denmark"),
-            ("fi", "Finland"),
-            ("fr", "France"),
-            ("de", "Germany"),
-            ("gr", "Greece"),
-            ("jp", "Japan"),
-            ("nl", "Netherlands"),
-            ("es", "Spain"),
-            ("se", "Sweden"),
-        ]
-        .into_iter()
-        .map(|(value, label)| ListItem::new(value, label).into())
-        .collect::<Vec<_>>()
-        .into();
         options.multiple = true;
         options.default_value = Some(ComboboxSelection::Multiple(
             ["fr", "jp", "se", "de", "ch"]
@@ -45,92 +56,95 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .map(Into::into)
                 .collect(),
         ));
-
-        let mut combo = Combobox::new(options, cx);
-        combo.set_parts(
-            ComboboxParts {
-                chips: Rc::new(move || {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .rounded_md()
-                }),
-                chip: Some(Rc::new(move |state, remove| {
-                    let name = format!("Remove {}", state.label);
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(styles::colors().surface_2)
-                        .child(state.label)
-                        .child(remove.bind(div().child("×"), name))
-                })),
-                chips_overflow: Some(ComboboxChipsOverflowProps {
-                    reserve: px(64.),
-                    gap: px(4.),
-                    render: Rc::new(move |state| {
-                        div()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .bg(styles::colors().surface_2)
-                            .child(format!("+{}", state.count))
-                    }),
-                }),
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    let controller = controller.clone();
-                    div().flex().flex_col().gap_2().child("Countries").child(
+        let popup = SearchPopup::default();
+        let content = popup.clone();
+        let combo = cx.new(|cx| {
+            let mut combo = Combobox::new(options, cx);
+            combo.set_parts(
+                ComboboxParts {
+                    chips: Rc::new(|| {
                         div()
                             .flex()
                             .items_center()
+                            .w_full()
+                            .gap_1()
+                            .p_1()
                             .border_1()
-                            .rounded_md()
                             .border_color(styles::colors().input_edge)
-                            .child(input.flex_1().min_w(px(60.)).px_2().py_2())
-                            .child(
-                                gpui_ui_sdk::button::Button::new()
-                                    .aria_label("Show options")
-                                    .px_2()
-                                    .child("⌄")
-                                    .on_click(move |_, window, cx| {
-                                        controller.toggle(Default::default(), window, cx);
-                                    }),
-                            ),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(320.))
-                        .p_1()
-                        .bg(styles::colors().paper)
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .rounded_md()
-                }),
-                empty: Rc::new(|| div().px_2().child("No countries found.")),
-                item: Rc::new(move |item| {
-                    div()
-                        .h(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_2()
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                        .when(item.selected, |item| item.child("✓"))
-                }),
-                ..Default::default()
+                            .rounded_md()
+                    }),
+                    chip: Some(Rc::new(|state, remove| {
+                        let name = format!("Remove {}", state.label);
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .whitespace_nowrap()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(styles::colors().option_fill)
+                            .text_sm()
+                            .child(state.label)
+                            .child(remove.bind(div().child(styles::x_icon()), name))
+                    })),
+                    chips_overflow: Some(ComboboxChipsOverflowProps {
+                        reserve: px(76.),
+                        gap: px(4.),
+                        render: Rc::new(|state| {
+                            let count = format!("+{}", state.count);
+                            let title = state
+                                .labels
+                                .iter()
+                                .map(|label| label.as_ref())
+                                .collect::<Vec<&str>>()
+                                .join(", ");
+                            div()
+                                .flex_none()
+                                .px_1()
+                                .text_xs()
+                                .text_color(styles::colors().muted)
+                                .child(
+                                    div()
+                                        .id("country-overflow")
+                                        .role(Role::Label)
+                                        .aria_label(count.clone())
+                                        .aria_description(title)
+                                        .child(count),
+                                )
+                        }),
+                    }),
+                    input: Rc::new(|input| {
+                        div().flex().flex_1().min_w(px(64.)).child(
+                            input
+                                .w_full()
+                                .h(px(24.))
+                                .px_1()
+                                .focus_visible(styles::search_focus),
+                        )
+                    }),
+                    content: Rc::new(move || content.content()),
+                    empty: Rc::new(|| div().px_2().child("No countries found.")),
+                    item: Rc::new(|item| {
+                        super::variant::row(&item)
+                            .child(item.label)
+                            .when(item.selected, |item| item.child(styles::check_icon()))
+                    }),
+                    ..Default::default()
+                },
+                cx,
+            );
+            combo
+        });
+        cx.observe(&combo, |_, _, cx| cx.notify()).detach();
+        CountryChips {
+            combo,
+            popup,
+            summary: ComboboxValueProps {
+                max_labels: Some(2),
+                get_more_label: Some(Rc::new(|count| format!("{count} more").into())),
             },
-            cx,
-        );
-        combo
+        }
     })
 }

@@ -6822,6 +6822,147 @@ fn carousel_rtl_demo_advances_to_the_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn combobox_country_recent_switches_between_recent_and_keyword_results(cx: &mut TestAppContext) {
+    let view = mount("combobox/recent", cx);
+    press("tab down", view);
+    assert_eq!(labels(view), ["France", "Japan", "Sweden"]);
+    view.simulate_input("suisse");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Switzerland"]);
+    press("ctrl-a backspace", view);
+    assert_eq!(labels(view), ["France", "Japan", "Sweden"]);
+}
+
+#[gpui::test]
+fn combobox_country_search_keeps_aliases_separate_from_plain_labels(cx: &mut TestAppContext) {
+    let highlight = mount("combobox/highlight", cx);
+    press("tab down", highlight);
+    assert_eq!(labels(highlight).len(), 17);
+    highlight.simulate_input("belgique");
+    highlight.run_until_parked();
+    assert_eq!(labels(highlight), ["Belgium"]);
+    press("down enter", highlight);
+    assert_eq!(focused(highlight)["value"], "Belgium");
+
+    let auto = mount("combobox/auto-highlight", cx);
+    press("tab", auto);
+    auto.simulate_input("sw");
+    auto.run_until_parked();
+    assert_eq!(labels(auto), ["Sweden", "Switzerland"]);
+    press("enter", auto);
+    assert_eq!(focused(auto)["value"], "Sweden");
+    press("ctrl-a", auto);
+    auto.simulate_input("belgique");
+    auto.run_until_parked();
+    assert!(labels(auto).is_empty());
+}
+
+#[gpui::test]
+fn combobox_country_modes_apply_to_the_same_editor(cx: &mut TestAppContext) {
+    let view = mount("combobox/filter", cx);
+    press("tab tab", view);
+    view.simulate_input("deutschland");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Germany"]);
+    // Escape restores the empty selection label before changing modes.
+    press("escape shift-tab enter down enter tab", view);
+    assert_eq!(focused(view)["value"], "");
+    view.simulate_input("an");
+    view.run_until_parked();
+    assert!(is_open(view));
+    assert!(labels(view).is_empty());
+    press("escape shift-tab enter end enter tab", view);
+    view.simulate_input("swd");
+    view.run_until_parked();
+    // The final d in Switzerland also matches the label subsequence.
+    assert_eq!(labels(view), ["Sweden", "Switzerland"]);
+    press("ctrl-a", view);
+    view.simulate_input("deutschland");
+    view.run_until_parked();
+    assert!(labels(view).is_empty());
+}
+
+#[gpui::test]
+fn combobox_country_controlled_search_logs_and_accepts_the_chosen_country(cx: &mut TestAppContext) {
+    let view = mount("combobox/controlled", cx);
+    press("tab tab tab", view);
+    assert_eq!(focused(view)["value"], "France");
+    press("ctrl-a", view);
+    view.simulate_input("sw");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Sweden", "Switzerland"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Sweden");
+    assert!(!is_open(view));
+    let log = LOGGED.take();
+    for prefix in ["query: “sw”", "open: true", "value: se", "open: false"] {
+        assert!(log.iter().any(|line| line.starts_with(prefix)), "{log:?}");
+    }
+    view.update(|window, _| window.refresh());
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "Sweden");
+}
+
+#[gpui::test]
+fn combobox_country_controller_opens_a_search_and_toggles_from_the_field(cx: &mut TestAppContext) {
+    let view = mount("combobox/controller", cx);
+    press("tab tab", view);
+    complete_key("space", view);
+    assert_eq!(focused(view)["value"], "sw");
+    assert_eq!(labels(view), ["Sweden", "Switzerland"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Sweden");
+    click("search-trigger", view);
+    assert!(is_open(view));
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|button| button["label"] == "Show countries")
+    );
+}
+
+#[gpui::test]
+fn combobox_country_overflow_exposes_hidden_names_and_updates_the_summary(cx: &mut TestAppContext) {
+    let view = mount("combobox/chips-overflow", cx);
+    // Drive only requested frames. Forcing a redraw would hide a missing
+    // invalidation after the chip widths become known.
+    for _ in 0..8 {
+        if view.update(|window, cx| window.simulate_next_frame(cx)) == 0 {
+            break;
+        }
+        view.run_until_parked();
+    }
+    let before = nodes("Label", view);
+    assert!(
+        before
+            .iter()
+            .any(|label| label["label"] == "France, Japan, and 3 more"),
+        "{before:?}"
+    );
+    assert!(
+        before.iter().any(|label| label["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("Switzerland"))),
+        "{before:?}"
+    );
+    let hidden_names = |labels: &[Value]| {
+        labels
+            .iter()
+            .find_map(|label| label["description"].as_str().map(str::to_owned))
+    };
+    press("tab", view);
+    assert_eq!(hidden_names(&before), hidden_names(&nodes("Label", view)));
+    press("backspace", view);
+    let after = nodes("Label", view);
+    assert!(
+        after
+            .iter()
+            .any(|label| label["label"] == "France, Japan, and 2 more"),
+        "{after:?}"
+    );
+}
+
+#[gpui::test]
 fn combobox_status_icons_leave_search_and_selection_labels_intact(cx: &mut TestAppContext) {
     let view = mount("combobox/icons", cx);
     press("tab down", view);
