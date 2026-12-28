@@ -49,7 +49,6 @@ behaviors(
     "tree-expand",
     "tree-paths",
     "tree-flat",
-    "tree-nav",
     "tree-replies",
     "tree-check-access",
     "tree-check-strategies",

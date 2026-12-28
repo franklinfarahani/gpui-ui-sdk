@@ -6594,7 +6594,8 @@ fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppCon
     ] {
         let view = mount(&format!("behaviors/tree-{name}"), cx);
         assert!(view.debug_bounds("tree-behavior-demo").is_some(), "{name}");
-        assert!(!nodes("TreeItem", view).is_empty(), "{name}");
+        let role = if name == "nav" { "Link" } else { "TreeItem" };
+        assert!(!nodes(role, view).is_empty(), "{name}");
     }
 }
 
@@ -8125,4 +8126,126 @@ fn virtualizer_jump_keeps_a_clicked_row_mounted_without_extra_tab_stops(cx: &mut
         view.debug_bounds("jump-row-1").unwrap().top(),
         view.debug_bounds("jump-count").unwrap().bottom()
     );
+}
+
+fn tree_nav_page(view: &mut VisualTestContext, title: &str) {
+    assert!(
+        nodes("Heading", view)
+            .iter()
+            .any(|heading| heading["label"] == title)
+    );
+}
+
+#[gpui::test]
+fn tree_nav_pager_reopens_collapsed_ancestors_without_losing_the_current_page(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-nav", cx);
+    assert!(
+        nodes("Navigation", view)
+            .iter()
+            .any(|nav| nav["label"] == "Docs")
+    );
+    assert!(
+        nodes("Article", view)
+            .iter()
+            .any(|page| page["label"] == "Page")
+    );
+    tree_nav_page(view, "Installation");
+    assert!(
+        nodes("Paragraph", view)
+            .iter()
+            .any(|p| p["label"] == "Install the tools and check that everything runs.")
+    );
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|pager| pager["label"] == "Next Your First Site")
+    );
+
+    click("doc-guides", view);
+    click("doc-content", view);
+    click("doc-images", view);
+    tree_nav_page(view, "Images");
+    click("doc-guides", view);
+    tree_nav_page(view, "Images");
+    assert!(view.debug_bounds("doc-images").is_none());
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|section| { section["label"] == "Guides" && section["expanded"] == false })
+    );
+
+    click("doc-previous", view);
+    tree_nav_page(view, "Pages");
+    assert!(view.debug_bounds("doc-content").is_some());
+    assert!(
+        nodes("Link", view)
+            .iter()
+            .any(|link| link["label"] == "Images")
+    );
+    assert!(
+        nodes("Button", view).iter().any(|section| {
+            section["label"] == "Writing Content" && section["expanded"] == true
+        })
+    );
+}
+
+#[gpui::test]
+fn tree_nav_keyboard_links_and_pager_skip_disabled_pages(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-nav", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Getting Started");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Introduction");
+    complete_key("enter", view);
+    tree_nav_page(view, "Introduction");
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|pager| pager["label"] == "Previous")
+    );
+    click("doc-previous", view);
+    tree_nav_page(view, "Introduction");
+
+    click("doc-reference", view);
+    click("doc-commands", view);
+    tree_nav_page(view, "Commands");
+    click("doc-plugins", view);
+    tree_nav_page(view, "Commands");
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|pager| pager["label"] == "Next Help")
+    );
+    click("doc-next", view);
+    tree_nav_page(view, "Help");
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|pager| pager["label"] == "Next")
+    );
+    click("doc-next", view);
+    tree_nav_page(view, "Help");
+    assert_eq!(focused(view)["label"], "Next");
+    complete_key("enter", view);
+    tree_nav_page(view, "Help");
+    press("shift-tab", view);
+    for title in [
+        "Commands",
+        "Settings",
+        "Publishing",
+        "Themes",
+        "Images",
+        "Pages",
+        "Your First Site",
+        "Installation",
+        "Introduction",
+    ] {
+        complete_key("enter", view);
+        tree_nav_page(view, title);
+    }
+    assert_eq!(focused(view)["label"], "Previous");
+    complete_key("enter", view);
+    tree_nav_page(view, "Introduction");
 }

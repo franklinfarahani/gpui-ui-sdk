@@ -45,7 +45,7 @@ main :not(pre) > code {
 [data-demo] .demo-stage {
   height: var(--demo-narrow, var(--demo-h));
 }
-@container (min-width: 680px) {
+@container (min-width: 448px) {
   [data-demo] .demo-stage {
     height: var(--demo-h);
   }

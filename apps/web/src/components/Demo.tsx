@@ -13,7 +13,7 @@ export interface DemoProps {
   caption?: string;
   /** Height of the live frame in pixels. Fixed, so nothing shifts when the demo starts. */
   height?: number;
-  /** Height below 680 pixels of width, when the demo needs more room there. */
+  /** Height below 448 pixels of width, when the demo needs more room there. */
   narrowHeight?: number;
   /** For examples outside `examples/demos`: the Rust file, such as `examples/demos/shared.rs`. */
   file?: string;

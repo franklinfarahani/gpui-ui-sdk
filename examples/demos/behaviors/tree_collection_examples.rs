@@ -21,7 +21,6 @@ pub(crate) enum Example {
     Expand,
     Paths,
     Flat,
-    Nav,
     Replies,
     Access,
     Backup,
@@ -66,23 +65,6 @@ impl Example {
                 ("guides", None, "Guides"),
                 ("theming", Some("guides"), "Theming"),
                 ("faq", None, "FAQ"),
-            ],
-            Self::Nav => &[
-                ("start", None, "Getting Started"),
-                ("intro", Some("start"), "Introduction"),
-                ("install", Some("start"), "Installation"),
-                ("site", Some("start"), "Your First Site"),
-                ("guides", None, "Guides"),
-                ("writing", Some("guides"), "Writing Content"),
-                ("pages", Some("writing"), "Pages"),
-                ("images", Some("writing"), "Images"),
-                ("themes", Some("guides"), "Themes"),
-                ("publishing", Some("guides"), "Publishing"),
-                ("reference", None, "Reference"),
-                ("settings", Some("reference"), "Settings"),
-                ("commands", Some("reference"), "Commands"),
-                ("plugins", Some("reference"), "Plugins"),
-                ("help", None, "Help"),
             ],
             Self::Replies => &[
                 (
@@ -235,10 +217,7 @@ impl Browser {
     fn locked(&self, key: &str) -> bool {
         matches!(
             (self.mode, key),
-            (Example::Access, "view")
-                | (Example::Strategies, "locked")
-                | (Example::Flat, "old")
-                | (Example::Nav, "plugins")
+            (Example::Access, "view") | (Example::Strategies, "locked") | (Example::Flat, "old")
         )
     }
 
@@ -270,33 +249,6 @@ impl Browser {
         } else {
             self.selected = Some(key.clone());
             log(format!("Picked {key}"));
-        }
-    }
-
-    fn move_page(&mut self, direction: isize) {
-        let pages = self
-            .tree
-            .keys()
-            .into_iter()
-            .filter(|key| !self.tree.is_branch(key) && !self.locked(key.as_ref()))
-            .collect::<Vec<_>>();
-        let start = self
-            .selected
-            .as_ref()
-            .and_then(|selected| pages.iter().position(|key| key == selected))
-            .unwrap_or(0);
-        if let Some(next) = pages.get(
-            start
-                .saturating_add_signed(direction)
-                .min(pages.len().saturating_sub(1)),
-        ) {
-            for parent in self.tree.ancestors(next) {
-                if !self.expanded.contains(&parent) {
-                    self.expanded.push(parent);
-                }
-            }
-            self.selected = Some(next.clone());
-            self.stop = Some(next.clone());
         }
     }
 
@@ -557,22 +509,6 @@ impl Render for Browser {
             tree = tree.child(row);
         }
         shell = shell.child(tree);
-        if mode == Example::Nav {
-            shell = shell.child(styles::row().children([(-1, "Previous"), (1, "Next")].map(
-                |(direction, label)| {
-                    styles::button(Button::new(), false)
-                        .aria_label(label)
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.move_page(direction);
-                            cx.notify();
-                        }))
-                },
-            )));
-            if let Some(selected) = &self.selected {
-                shell = shell.child(format!("Current page: {}", self.label(selected)));
-            }
-        }
         if mode == Example::Backup {
             shell = shell.child(
                 styles::button(Button::new(), false)
@@ -611,7 +547,7 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
             | Example::Filters
             | Example::Strategies => tree.keys(),
             Example::Expand | Example::Explorer => vec!["src".into()],
-            Example::Flat | Example::Nav => vec!["start".into()],
+            Example::Flat => vec!["start".into()],
             _ => Vec::new(),
         };
         let checked = match mode {
@@ -627,7 +563,7 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
             focus: HashMap::new(),
             expanded,
             checked,
-            selected: (mode == Example::Nav).then(|| "intro".into()),
+            selected: None,
             stop: None,
             strategy: if mode == Example::Filters {
                 TreeCheckStrategy::Trunk
