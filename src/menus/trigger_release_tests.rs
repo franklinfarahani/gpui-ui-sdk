@@ -73,6 +73,13 @@ fn menu_release_over_a_covering_item_uses_the_painted_target(cx: &mut TestAppCon
             }
         }
     }
+    // Keyboard input suppresses hover, but the item still covers the button.
+    let at = press(cx);
+    cx.simulate_keystrokes("down");
+    crate::testing::settle(cx);
+    release(cx, at, 200);
+    assert_eq!(actions.take(), [at]);
+    assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
 }
 
 #[gpui::test]

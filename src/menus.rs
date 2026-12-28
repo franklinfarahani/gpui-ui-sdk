@@ -718,7 +718,7 @@ impl ContextGesture {
                     hold.cancel();
                     _ = menu.update(cx, |menu, cx| {
                         if !menu.focus.contains_focused(window, cx)
-                            && !menu.state.external.context_focused(window, cx)
+                            && !menu.state.external.contains_focus(window, cx)
                         {
                             menu.close(cx);
                         }
@@ -958,7 +958,7 @@ pub struct Menu {
     pending_announcement: SharedString,
     presentation: crate::popups::Presentation,
     resolved_sheet: bool,
-    presentation_session: Option<u64>,
+    pending_presentation: Option<crate::popups::Presentation>,
     content_props: Option<crate::menu::MenuContentProps>,
     content_arrow: Option<crate::menu::MenuArrow>,
     viewport: Option<crate::menu::MenuViewport>,
@@ -1077,6 +1077,8 @@ impl Menu {
         menu.state
             .open
             .set(options.open.unwrap_or(options.default_open));
+        // An initially open session starts before the first trigger binds.
+        menu.prepare_presentation();
         menu.on_open_change = options.on_open_change;
         menu.on_open_change_complete = options.on_open_change_complete;
         menu.on_dismiss_attempt = options.on_dismiss_attempt;
@@ -1800,13 +1802,7 @@ impl Menu {
             {
                 return;
             }
-            if this.state.external.context_focused(window, cx)
-                || this
-                    .state
-                    .external
-                    .native_part()
-                    .is_some_and(|trigger| trigger.focus.is_focused(window))
-            {
+            if this.state.external.contains_focus(window, cx) {
                 return;
             }
             if let Some(bar) = this.menubar.upgrade() {
@@ -1916,7 +1912,7 @@ impl Menu {
             pending_announcement: "In progress".into(),
             presentation: crate::popups::Presentation::Popover,
             resolved_sheet: false,
-            presentation_session: None,
+            pending_presentation: None,
             content_props: None,
             content_arrow: None,
             viewport: None,
@@ -2656,11 +2652,26 @@ impl Menu {
         true
     }
 
+    // Snapshot the opener now. A takeover before the first paint changes
+    // the anchor but keeps this session's presentation. Rendering supplies
+    // the live Menubar scope and the viewport for automatic sheets.
+    fn prepare_presentation(&mut self) {
+        use crate::popups::Presentation;
+        let setting = if self.is_context_menu() || self.state.point().is_some() {
+            Presentation::Popover
+        } else {
+            self.presentation
+        };
+        self.resolved_sheet = setting == Presentation::Sheet && self.menubar.upgrade().is_none();
+        self.pending_presentation = Some(setting);
+    }
+
     fn show_root(&mut self, index: usize, focus: MenuInitialFocus, cx: &mut Context<Self>) {
         self.submenu_hover = None;
         let was_open = self.is_open();
         let changed = !was_open || self.root != index;
         if !was_open {
+            self.prepare_presentation();
             self.exit.take();
             if !self.exit_duration.is_zero() {
                 let panel_start = self.rows.len() + self.sections.len();
@@ -3551,7 +3562,7 @@ impl Menu {
         let key = ActionKey::Row(id);
         let pending = self.pending_actions.contains_key(&key);
         let error = self.action_errors.get(&key);
-        let geometry = self.state.geometry.clone();
+        let state = self.state.clone();
         let entity = cx.entity_id();
         let element = self.parts.as_ref().map_or_else(
             || {
@@ -3575,13 +3586,12 @@ impl Menu {
             },
         );
         div()
-            .on_children_prepainted(move |children, _, cx| {
-                if !inert
-                    && let Some(&bounds) = children.first()
-                    && geometry.borrow_mut().insert(id, bounds) != Some(bounds)
-                    && expanded
-                {
-                    cx.defer(move |cx| cx.notify(entity));
+            .on_children_prepainted(move |children, window, cx| {
+                if !inert && let Some(&bounds) = children.first() {
+                    state.measure_release(ReleaseTarget::Item { depth, id }, bounds, window);
+                    if state.geometry.borrow_mut().insert(id, bounds) != Some(bounds) && expanded {
+                        cx.defer(move |cx| cx.notify(entity));
+                    }
                 }
             })
             .child(
@@ -3803,7 +3813,7 @@ impl Menu {
             self.state.geometry.borrow().get(&bounds_id).copied()
         }
         .unwrap_or_default();
-        let geometry = self.state.geometry.clone();
+        let state = self.state.clone();
         let panel_id = self.rows.len() + self.sections.len() + depth;
         let pointer = self.state.point().filter(|_| depth == 0);
         let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
@@ -3811,7 +3821,7 @@ impl Menu {
         let full = (depth == 0 || self.resolved_sheet)
             && self.effective_modal() == Some(MenubarModal::Full);
         let menu = cx.weak_entity();
-        let state = self.state.clone();
+        let release = self.state.clone();
         let content = self
             .parts
             .as_ref()
@@ -3828,7 +3838,7 @@ impl Menu {
                 self.rows[self.trail[depth - 1]].item.label.clone()
             })
             .occlude()
-            .capture_any_mouse_up(move |event, _, _| state.hit(event, ReleaseTarget::Panel))
+            .capture_any_mouse_up(move |event, _, _| release.hit(event, ReleaseTarget::Panel))
             .when(full, |d| {
                 d.a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             })
@@ -3898,7 +3908,8 @@ impl Menu {
             .on_children_prepainted(move |children, window, cx| {
                 if let Some(&bounds) = children.first() {
                     crate::overlays::register_panel(owner, bounds, None, window, cx);
-                    geometry.borrow_mut().insert(panel_id, bounds);
+                    state.measure_release(ReleaseTarget::Panel, bounds, window);
+                    state.geometry.borrow_mut().insert(panel_id, bounds);
                     if let Some(panel) = &bar_panel {
                         panel.set(Some(bounds));
                     }
@@ -4082,13 +4093,12 @@ impl Render for Menu {
         } else {
             self.focus.clone()
         };
-        if self.is_open() && self.presentation_session != Some(self.open_session) {
-            self.presentation_session = Some(self.open_session);
-            self.resolved_sheet = self.menubar.upgrade().is_none()
-                && !self.is_context_menu()
-                && self.state.point().is_none()
-                && (self.presentation == crate::popups::Presentation::Sheet
-                    || (self.presentation == crate::popups::Presentation::Auto
+        if self.is_open()
+            && let Some(presentation) = self.pending_presentation.take()
+        {
+            self.resolved_sheet = bar.is_none()
+                && (presentation == crate::popups::Presentation::Sheet
+                    || (presentation == crate::popups::Presentation::Auto
                         && crate::popups::matches_sheet(
                             window.viewport_size().width,
                             window.last_input_was_touch(),
@@ -4204,7 +4214,7 @@ impl Render for Menu {
                     .enumerate()
                     .filter(|_| !self.external_triggers)
                     .map(|(index, section)| {
-                        let geometry = self.state.geometry.clone();
+                        let state = self.state.clone();
                         let trigger_id = self.rows.len() + index;
                         let expanded = self.is_open() && self.root == index;
                         let disabled = section.disabled || bar_disabled;
@@ -4222,12 +4232,15 @@ impl Render for Menu {
                             },
                         );
                         div()
-                            .on_children_prepainted(move |children, _, cx| {
+                            .on_children_prepainted(move |children, window, cx| {
                                 if let Some(&bounds) = children.first() {
+                                    if expanded {
+                                        state.measure_button(None,bounds,window);
+                                    }
                                     if let Some(trigger) = &bar_trigger {
                                         trigger.set(Some(bounds));
                                     }
-                                    if geometry.borrow_mut().insert(trigger_id, bounds)
+                                    if state.geometry.borrow_mut().insert(trigger_id, bounds)
                                         != Some(bounds)
                                         && expanded
                                     {
@@ -4487,6 +4500,9 @@ mod context_trigger_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod external_context_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod mixed_trigger_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;

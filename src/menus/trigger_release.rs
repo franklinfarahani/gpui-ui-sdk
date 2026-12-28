@@ -2,7 +2,7 @@
 //! current frame, which can contain newly opened or overlapping panels.
 
 use super::*;
-use gpui::{ElementId, MouseUpEvent};
+use gpui::{ElementId, Hitbox, HitboxBehavior, MouseUpEvent};
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum Target {
@@ -21,6 +21,8 @@ pub(super) struct TriggerPress {
     at: Instant,
     on_trigger: Cell<bool>,
     target: Cell<Target>,
+    button: RefCell<Option<Hitbox>>,
+    panel_hits: RefCell<Vec<(Hitbox, Target)>>,
 }
 
 impl TriggerPress {
@@ -40,6 +42,8 @@ impl TriggerPress {
             at: cx.background_executor().now(),
             on_trigger: Cell::new(false),
             target: Cell::new(Target::Outside),
+            button: RefCell::default(),
+            panel_hits: RefCell::default(),
         }))
     }
 }
@@ -57,6 +61,35 @@ impl MenuState {
         self.press
             .borrow_mut()
             .take_if(|press| press.opener.as_ref() == Some(key));
+    }
+
+    pub(super) fn measure_button(
+        &self,
+        key: Option<&ElementId>,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+    ) {
+        if let Some(press) = self.press.borrow().as_ref()
+            && press.opener.as_ref() == key
+        {
+            press
+                .button
+                .replace(Some(window.insert_hitbox(bounds, HitboxBehavior::Normal)));
+        }
+    }
+
+    pub(super) fn measure_release(
+        &self,
+        target: Target,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+    ) {
+        if let Some(press) = self.press.borrow().as_ref() {
+            press
+                .panel_hits
+                .borrow_mut()
+                .push((window.insert_hitbox(bounds, HitboxBehavior::Normal), target));
+        }
     }
 
     pub(super) fn hit_trigger(&self, event: &MouseUpEvent, key: Option<&ElementId>) {
@@ -94,8 +127,13 @@ impl MenuState {
             .detach();
         });
         let state = self.clone();
+        let frame = self.clone();
         gpui::canvas(
-            |_, _, _| (),
+            move |_, _, _| {
+                if let Some(press) = frame.press.borrow().as_ref() {
+                    press.panel_hits.borrow_mut().clear();
+                }
+            },
             move |_, (), window, _| {
                 let down = state.clone();
                 window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, _, _| {
@@ -115,13 +153,33 @@ impl MenuState {
                         exit.cancel_press();
                     }
                 });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if !phase.capture() || event.button != MouseButton::Left {
                         return;
                     }
-                    let Some(press) = state.press.borrow().as_ref().map(Rc::downgrade) else {
+                    let current = state.press.borrow();
+                    let Some(press) = current.as_ref() else {
                         return;
                     };
+                    // GPUI suppresses hover after keydown, including the
+                    // capture_any_mouse_up handlers, until the mouse moves.
+                    // A held press still releases against the painted frame.
+                    if window.last_input_was_keyboard() {
+                        let hit = |b: &Hitbox| {
+                            b.bounds.contains(&event.position)
+                                && b.is_hovered_at(event.position, window)
+                        };
+                        press
+                            .on_trigger
+                            .set(press.button.borrow().as_ref().is_some_and(hit));
+                        // Children prepaint before the containing panel.
+                        if let Some((_, target)) =
+                            press.panel_hits.borrow().iter().find(|(b, _)| hit(b))
+                        {
+                            press.target.set(*target);
+                        }
+                    }
+                    let press = Rc::downgrade(press);
                     let now = cx.background_executor().now();
                     let event = event.clone();
                     let menu = state.entity.clone();

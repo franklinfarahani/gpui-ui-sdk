@@ -477,7 +477,7 @@ fn disabled_context_counts_only_for_the_selected_secondary_area(cx: &mut TestApp
         assert_eq!(f.first_render.get(), Some(true));
         assert_eq!(
             controller.presentation(cx).unwrap(),
-            crate::popups::Presentation::Popover
+            crate::popups::Presentation::Sheet
         )
     });
     change(&mut view, |f| f.second_disabled = true);
@@ -485,6 +485,12 @@ fn disabled_context_counts_only_for_the_selected_secondary_area(cx: &mut TestApp
     assert!(!controller.is_open());
     change(&mut view, |f| f.second_disabled = false);
     press(&mut view, second, MouseButton::Right);
+    view.read(|_, _, cx| {
+        assert_eq!(
+            controller.presentation(cx),
+            Some(crate::popups::Presentation::Popover)
+        );
+    });
     change(&mut view, |f| f.second_disabled = true);
     let at = second - point(px(20.), px(20.));
     press(&mut view, at, MouseButton::Right);

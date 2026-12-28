@@ -5,7 +5,7 @@ use crate::menu::{MenuContextTrigger, MenuContextTriggerState, MenuController, M
 use gpui::{Div, ElementId, Subscription, canvas};
 
 // Selection belongs to the menu and can outlive a particular mounted button.
-// Keep registration order for a controller open with no selected key.
+// Preserve registration order within each kind for a controller open.
 #[derive(Default)]
 pub(super) struct Triggers {
     pub(super) selected: RefCell<Option<ElementId>>,
@@ -27,29 +27,49 @@ struct Trigger {
     bounds: Cell<Bounds<Pixels>>,
 }
 
+struct ActiveTrigger {
+    element: Option<Rc<Trigger>>,
+    context: bool,
+}
+
 impl Triggers {
-    fn active(&self) -> Option<Rc<Trigger>> {
+    fn active(&self) -> ActiveTrigger {
         let selected = self.selected.borrow();
-        self.mounted
-            .borrow()
-            .iter()
-            .find(|t| selected.as_ref().is_none_or(|key| key == &t.key))
-            .cloned()
+        let mounted = self.mounted.borrow();
+        if let Some(key) = selected.as_ref() {
+            let element = mounted.iter().find(|t| &t.key == key);
+            // A selected key with no button still names a context trigger,
+            // even if that area isn't mounted.
+            return ActiveTrigger {
+                context: element.is_none_or(|t| t.kind == Kind::Context),
+                element: element.cloned(),
+            };
+        }
+        // With no selection, even a fallback area acts as a button anchor.
+        ActiveTrigger {
+            element: mounted
+                .iter()
+                .find(|t| t.kind == Kind::Button)
+                .or_else(|| mounted.first())
+                .cloned(),
+            context: false,
+        }
     }
 
     pub(super) fn focus(&self) -> Option<FocusHandle> {
-        let trigger = self.active()?;
+        let trigger = self.active().element?;
         trigger.focusable.get().then(|| trigger.focus.clone())
     }
 
-    pub(super) fn context_focused(&self, window: &Window, cx: &App) -> bool {
-        self.mounted.borrow().iter().any(|trigger| {
-            trigger.kind == Kind::Context && trigger.focus.contains_focused(window, cx)
-        })
+    pub(super) fn contains_focus(&self, window: &Window, cx: &App) -> bool {
+        self.mounted
+            .borrow()
+            .iter()
+            .any(|trigger| trigger.focus.contains_focused(window, cx))
     }
 
     pub(super) fn native_part(&self) -> Option<crate::menu::MenuNativePart> {
-        let trigger = self.active()?;
+        let trigger = self.active().element?;
         Some(crate::menu::MenuNativePart {
             focus: trigger.focus.clone(),
             bounds: trigger.bounds.get(),
@@ -57,8 +77,7 @@ impl Triggers {
     }
 
     pub(super) fn is_context(&self) -> bool {
-        self.active()
-            .is_some_and(|trigger| trigger.kind == Kind::Context)
+        self.active().context
     }
 
     fn at(&self, point: Point<Pixels>, matches: impl Fn(&Trigger) -> bool) -> bool {
@@ -73,13 +92,15 @@ impl Triggers {
     }
 
     pub(super) fn contains(&self, point: Point<Pixels>, button: Option<MouseButton>) -> bool {
-        self.at(point, |t| match (button, t.kind) {
-            (None, _) => true,
-            (Some(_), Kind::Button) => !t.disabled.get() || self.expanded(&t.key),
-            (Some(button), Kind::Context) => {
-                button == MouseButton::Right && self.selected.borrow().as_ref() == Some(&t.key)
-            }
-        })
+        let Some(button) = button else {
+            return self.at(point, |_| true);
+        };
+        let active = self.active();
+        self.at(point, |t| t.kind == Kind::Button && !t.disabled.get())
+            || (!active.context || button == MouseButton::Right)
+                && active
+                    .element
+                    .is_some_and(|t| t.bounds.get().contains(&point))
     }
 
     fn expanded(&self, key: &ElementId) -> bool {
@@ -100,12 +121,15 @@ struct BoundTrigger {
 impl Trigger {
     fn measure(self: Rc<Self>, target: Weak<MenuState>) -> impl IntoElement {
         canvas(
-            move |bounds, _, cx| {
-                if self.bounds.replace(bounds) != bounds
-                    && let Some(state) = target.upgrade()
-                    && state.open.get()
-                    && state.external.expanded(&self.key)
-                {
+            move |bounds, window, cx| {
+                let changed = self.bounds.replace(bounds) != bounds;
+                let Some(state) = target.upgrade() else {
+                    return;
+                };
+                if self.kind == Kind::Button {
+                    state.measure_button(Some(&self.key), bounds, window);
+                }
+                if changed && state.open.get() && state.external.expanded(&self.key) {
                     cx.notify(state.entity.entity_id());
                 }
             },
@@ -183,7 +207,8 @@ impl BoundTrigger {
             return;
         }
         let key = self.trigger.key.clone();
-        if triggers.selected.borrow().as_ref() != Some(&key) || triggers.active().is_some() {
+        if triggers.selected.borrow().as_ref() != Some(&key) || triggers.active().element.is_some()
+        {
             return;
         }
         if !state.open.get() {
@@ -202,7 +227,7 @@ impl BoundTrigger {
                     if menu.is_open()
                         && menu.focus.is_rendered(window)
                         && triggers.selected.borrow().as_ref() == Some(&key)
-                        && triggers.active().is_none()
+                        && triggers.active().element.is_none()
                     {
                         menu.request_close(ChangeReason::Imperative, None, cx);
                     }
@@ -217,6 +242,10 @@ impl Menu {
     /// Places the menu content independently of its triggers. Render the
     /// triggers with [`MenuTrigger::bind`] or [`MenuContextTrigger::bind`] using
     /// the same controller. The first trigger bound is the initial anchor.
+    /// After the selected button leaves a closed menu, a controller open
+    /// uses the first remaining button, then the first context area. The
+    /// fallback area stays collapsed until activated. A takeover changes
+    /// the anchor and payload without restarting the open presentation.
     #[must_use]
     pub fn external_triggers(mut self) -> Self {
         self.external_triggers = true;
