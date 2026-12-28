@@ -45,7 +45,7 @@ fn composed_command_opens_the_named_page_and_keeps_its_local_handlers(cx: &mut T
     let api = CommandApi::new(&view);
     cx.update(|_, cx| {
         assert!(api.set_query("choose", Default::default(), cx));
-        assert!(api.run(Some("switch"), cx));
+        api.run(Some("switch"), cx);
         assert_eq!(api.get_pages(cx), ["theme"]);
         assert_eq!(api.get_query(cx), "");
     });
@@ -60,7 +60,7 @@ fn composed_command_opens_the_named_page_and_keeps_its_local_handlers(cx: &mut T
         )
     });
     cx.run_until_parked();
-    cx.update(|_, cx| assert!(api.run(None, cx)));
+    cx.update(|_, cx| api.run(None, cx));
     assert_eq!(*calls.borrow(), ["Choose theme", "Dark"]);
     {
         let rows = rows.borrow();
@@ -79,7 +79,7 @@ fn composed_command_opens_the_named_page_and_keeps_its_local_handlers(cx: &mut T
         assert_eq!(api.get_query(cx), "choose");
         assert!(api.push("unloaded", Default::default(), cx));
         assert!(api.push("theme", Default::default(), cx));
-        assert!(api.run(None, cx));
+        api.run(None, cx);
     });
     assert_eq!(*calls.borrow(), ["Choose theme", "Dark", "Dark"]);
 }

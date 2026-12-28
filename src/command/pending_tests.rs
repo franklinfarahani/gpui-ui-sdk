@@ -49,11 +49,11 @@ fn command_announces_one_continuous_pending_interval_without_hiding_results(
         assert!(cx.debug_bounds("command-results").is_some());
         statuses(message)
     };
-    cx.update(|_, cx| assert!(api.run(Some("Deploy"), cx)));
+    cx.update(|_, cx| api.run(Some("Deploy"), cx));
     cx.run_until_parked();
     advance(600, cx);
     assert_eq!(announces(cx, "Loading"), 0);
-    cx.update(|_, cx| assert!(api.run(Some("Sync"), cx)));
+    cx.update(|_, cx| api.run(Some("Sync"), cx));
     running.borrow_mut().remove(0).send(Ok(())).unwrap();
     cx.run_until_parked();
     advance(399, cx);
@@ -72,7 +72,7 @@ fn command_announces_one_continuous_pending_interval_without_hiding_results(
     cx.run_until_parked();
     assert_eq!(announces(cx, "Loading"), 0);
 
-    cx.update(|_, cx| assert!(api.run(Some("Refresh"), cx)));
+    cx.update(|_, cx| api.run(Some("Refresh"), cx));
     cx.run_until_parked();
     advance(400, cx);
     running.borrow_mut().remove(0).send(Ok(())).unwrap();
@@ -80,7 +80,7 @@ fn command_announces_one_continuous_pending_interval_without_hiding_results(
     advance(700, cx);
     assert_eq!(announces(cx, "Loading"), 0);
 
-    cx.update(|_, cx| assert!(api.run(Some("Refresh"), cx)));
+    cx.update(|_, cx| api.run(Some("Refresh"), cx));
     cx.run_until_parked();
     advance(500, cx);
     view.update(cx, |command, cx| {

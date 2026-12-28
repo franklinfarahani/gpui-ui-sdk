@@ -1944,14 +1944,19 @@ macro_rules! methods {
                     .is_some_and(|e| e.update(cx, Engine::pop_page))
             }
             /// Run a command even when filtered out. With no key, run the highlight.
-            pub fn run(&self, key: Option<&str>, cx: &mut App) -> bool {
-                self.write_target(CommandValueChangeReason::ItemPress, None, cx)
-                    .is_some_and(|e| {
-                        e.update(cx, |e, cx| {
-                            let key = key.map(str::to_owned).or_else(|| e.highlighted().cloned());
-                            key.is_some_and(|key| e.run(&key, cx))
-                        })
-                    })
+            pub fn run(&self, key: Option<&str>, cx: &mut App) {
+                if let Some(engine) =
+                    self.write_target(CommandValueChangeReason::ItemPress, None, cx)
+                {
+                    engine.update(cx, |engine, cx| {
+                        if let Some(key) = key
+                            .map(str::to_owned)
+                            .or_else(|| engine.highlighted().cloned())
+                        {
+                            engine.run(&key, cx);
+                        }
+                    });
+                }
             }
             /// Move focus to the editor.
             pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -2169,8 +2174,8 @@ mod tests {
             });
             let key = "profile".to_string();
             let engine = cx.update(|_, cx| {
-                assert_eq!(control.run(Some(&key), cx), !cancel);
-                assert!(!control.run(Some(&key), cx));
+                control.run(Some(&key), cx);
+                control.run(Some(&key), cx);
                 control.engine(cx).unwrap()
             });
             assert_eq!(actions.get(), usize::from(!cancel));
@@ -2542,7 +2547,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(controller.get_query(cx), "acc");
-            assert!(controller.run(Some("Account"), cx));
+            controller.run(Some("Account"), cx);
             assert_eq!(controller.get_pages(cx), ["Account"]);
             assert_eq!(controller.get_query(cx), "");
             assert!(controller.pop(Default::default(), cx));
@@ -2838,6 +2843,12 @@ mod tests {
         );
     }
 
+    #[test]
+    fn command_run_dispatches_without_reporting_an_action_result() {
+        let _: fn(&CommandController, Option<&str>, &mut App) = CommandController::run;
+        let _: fn(&CommandApi, Option<&str>, &mut App) = CommandApi::run;
+    }
+
     #[gpui::test]
     fn command_run_uses_the_highlight_and_refuses_a_pending_repeat(cx: &mut TestAppContext) {
         let control = create_command_controller();
@@ -2863,10 +2874,16 @@ mod tests {
         });
         cx.update(|_, cx| {
             assert_eq!(control.get_value(cx).as_deref(), Some("Run"));
-            assert!(control.run(None, cx));
+            assert!(control.set_value(None, Default::default(), cx));
+            control.run(None, cx);
+            control.run(Some("Missing"), cx);
+            assert_eq!(action_count.get(), 0);
+            assert!(control.set_value(Some("Run".into()), Default::default(), cx));
+            control.run(None, cx);
+            assert_eq!(action_count.get(), 1);
             assert_eq!(control.get_value(cx).as_deref(), Some("Run"));
-            assert!(!control.run(None, cx));
-            assert!(!control.run(Some("Run"), cx));
+            control.run(None, cx);
+            control.run(Some("Run"), cx);
         });
         assert_eq!(action_count.get(), 1);
     }

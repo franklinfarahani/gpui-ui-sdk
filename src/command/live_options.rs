@@ -115,7 +115,7 @@ fn live_command_options_replace_handlers_and_policy_on_the_focused_editor(cx: &m
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert_eq!(current.get_value(cx).as_deref(), Some("Color"));
-        assert!(current.run(None, cx));
+        current.run(None, cx);
     });
     cx.run_until_parked();
     assert_eq!(

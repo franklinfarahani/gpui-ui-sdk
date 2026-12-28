@@ -127,8 +127,8 @@ fn mounted_command_projects_pending_settlement_and_late_items(app: &mut TestAppC
     assert_rows(cx, &rows, &[ACTIVE_APPLE, BANANA, GRAPE]);
 
     cx.update(|_, cx| {
-        assert!(controller.run(Some("banana"), cx));
-        assert!(!controller.run(Some("banana"), cx));
+        controller.run(Some("banana"), cx);
+        controller.run(Some("banana"), cx);
     });
     assert_rows(cx, &rows, &[ACTIVE_APPLE, ("banana", false, true), GRAPE]);
     completion
