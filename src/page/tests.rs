@@ -179,12 +179,13 @@ async fn active_agent_cancellation_reports_completed_steps_and_current_values(
 }
 
 #[gpui::test]
-fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppContext) {
-    cx.update(|cx| {
+async fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let (agent, city, other, private, staged) = cx.update(|window, cx| {
         let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let other = field(&agent, "Other", Access::Interactive, cx);
-        let private = field(&agent, "Address", Access::Redacted, cx);
+        let private = field(&agent, "Address", Access::Secret, cx);
         let changes = [
             ("Address", "Secret street"),
             ("City", "Rome"),
@@ -196,17 +197,31 @@ fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppConte
             key: None,
             value: json!(value),
         });
-        let mut staged = stage_changes(&agent, &changes, cx);
-        assert_eq!(staged.applied.len(), 1);
+        let staged = stage_changes(&agent, &changes, window, cx);
+        (agent, city, other, private, staged)
+    });
+    let mut staged = staged.await;
+    assert_eq!(staged.applied.len(), 1);
+    cx.update(|_, cx| {
         assert_eq!(private.read(cx), "Paris");
         assert_eq!(city.read(cx), "Rome");
         assert_eq!(other.read(cx), "Paris");
-        assert!(staged.revert(cx).is_empty());
+    });
+    assert!(
+        cx.update(|window, cx| staged.revert(window, cx))
+            .await
+            .is_empty()
+    );
+    cx.update(|_, cx| {
         assert_eq!(city.read(cx), "Paris");
         agent.act(&[set("City", "Oslo")], cx).unwrap();
-        assert!(staged.revert(cx).is_empty());
-        assert_eq!(city.read(cx), "Oslo");
     });
+    assert!(
+        cx.update(|window, cx| staged.revert(window, cx))
+            .await
+            .is_empty()
+    );
+    cx.update(|_, cx| assert_eq!(city.read(cx), "Oslo"));
 }
 
 #[gpui::test]
@@ -1732,4 +1747,220 @@ async fn typed_queries_match_tool_words_rows_kinds_and_original_item_keys(cx: &m
         });
         assert_eq!(tool["error"], error);
     }
+}
+
+#[gpui::test]
+async fn staged_password_reports_its_redacted_prior_value_and_restores_the_public_field(
+    cx: &mut TestAppContext,
+) {
+    use crate::text::{PasswordEditor, TextInput};
+    let (pin, cx) = cx.add_window_view(|window, cx| PasswordEditor::new("PIN", window, cx));
+    let (name, page, task) = cx.update(|window, cx| {
+        pin.update(cx, |pin, cx| pin.set_value("1234".to_owned(), cx));
+        let name = cx.new(|cx| TextInput::new("Name", window, cx));
+        let page = create_agent(Default::default(), cx);
+        page.entity().update(cx, |agent, cx| {
+            agent.track_editable_password(&pin, "PIN", cx);
+            agent.track(&name, Access::Interactive, cx);
+        });
+        let changes = [("PIN", "9999"), ("Name", "Ada")].map(|(target, value)| StagedChange {
+            r#ref: target.into(),
+            key: None,
+            value: json!(value),
+        });
+        assert!(!format!("{changes:?}").contains("9999"));
+        let task = stage_changes(&page, &changes, window, cx);
+        (name, page, task)
+    });
+    let mut staged = task.await;
+    assert_eq!(
+        staged
+            .applied
+            .iter()
+            .map(|item| item.before.clone())
+            .collect::<Vec<_>>(),
+        [json!("[redacted]"), json!("")]
+    );
+    assert!(!format!("{staged:?}").contains("9999"));
+    cx.update(|_, cx| {
+        assert_eq!(pin.read(cx).value(), "9999");
+        assert_eq!(name.read(cx).value(), "Ada");
+        assert_eq!(page.snapshot(cx)[0].state["value"], "[redacted]");
+    });
+    let failed = cx.update(|window, cx| staged.revert(window, cx)).await;
+    assert_eq!(failed, [staged.applied[0].clone()]);
+    assert_eq!(failed[0].key, "value");
+    assert_eq!(failed[0].value, "9999");
+    cx.update(|_, cx| {
+        assert_eq!(pin.read(cx).value(), "9999");
+        assert_eq!(name.read(cx).value(), "");
+    });
+}
+
+#[gpui::test]
+async fn stage_finds_a_registered_ref_beyond_the_snapshot_limit(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let (fields, id, task) = cx.update(|window, cx| {
+        let page = create_agent(Default::default(), cx);
+        let fields = (0..120)
+            .map(|i| field(&page, &format!("Field {i}"), Access::Interactive, cx))
+            .collect::<Vec<_>>();
+        let id = page.entity().update(cx, |agent, cx| {
+            let snapshot = agent.call("snapshot", &json!({}), cx);
+            assert_eq!(snapshot[100]["more"], 20);
+            assert!(!snapshot.to_string().contains("Field 119"));
+            let found = agent.call("query", &json!({"text":"Field 119"}), cx);
+            found[0]["ref"].as_str().unwrap().to_owned()
+        });
+        let task = stage_changes(
+            &page,
+            &[StagedChange {
+                r#ref: id.clone(),
+                key: None,
+                value: json!("Ada"),
+            }],
+            window,
+            cx,
+        );
+        (fields, id, task)
+    });
+    let mut staged = task.await;
+    assert_eq!(staged.applied.len(), 1);
+    assert_eq!(staged.applied[0].r#ref, id);
+    cx.update(|_, cx| {
+        assert_eq!(fields[119].read(cx), "Ada");
+        assert_eq!(fields[118].read(cx), "Paris");
+    });
+    assert!(
+        cx.update(|window, cx| staged.revert(window, cx))
+            .await
+            .is_empty()
+    );
+    cx.update(|_, cx| assert_eq!(fields[119].read(cx), "Paris"));
+}
+
+#[gpui::test]
+async fn stage_waits_for_approval_and_restores_accepted_keys_in_reverse_order(
+    cx: &mut TestAppContext,
+) {
+    use crate::{agent::AgentCheckbox, forms::CheckedState};
+    let cx = cx.add_empty_window();
+    let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (send, wait) = oneshot::channel();
+    let (wifi, city, other, task) = cx.update(|window, cx| {
+        let app = cx.to_async();
+        let wait = std::cell::RefCell::new(Some(wait));
+        let seen = log.clone();
+        let page = create_agent(
+            AgentOptions {
+                allow: Some(std::rc::Rc::new(move |step| {
+                    seen.borrow_mut().push((step.action, step.args[0].clone()));
+                    if let Some(pending) = wait.take() {
+                        app.spawn(async move |_| pending.await.unwrap())
+                    } else {
+                        gpui::Task::ready(step.label != "Other")
+                    }
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        let wifi = cx.new(|cx| AgentCheckbox::new("Wi-Fi", Default::default(), cx));
+        page.entity().update(cx, |agent, cx| {
+            agent.track(&wifi, Access::Confirm("Enable?".into()), cx)
+        });
+        let city = field(&page, "City", Access::Interactive, cx);
+        let other = field(&page, "Other", Access::Interactive, cx);
+        let proposals = [
+            ("Wi-Fi", Some("checked"), json!(true)),
+            ("Nothing here", None, json!(1)),
+            ("Other", None, json!("Rome")),
+            ("City", None, json!("Tokyo")),
+        ]
+        .map(|(target, key, value)| StagedChange {
+            r#ref: target.into(),
+            key: key.map(String::from),
+            value,
+        });
+        (
+            wifi,
+            city,
+            other,
+            stage_changes(&page, &proposals, window, cx),
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(log.borrow().len(), 1);
+    cx.update(|_, cx| assert_eq!(wifi.read(cx).checked(), CheckedState::Unchecked));
+    send.send(true).unwrap();
+    let mut staged = task.await;
+    assert_eq!(staged.applied.len(), 2);
+    assert_eq!(staged.applied[0].key, "checked");
+    assert_eq!(staged.applied[0].before, false);
+    cx.update(|_, cx| {
+        assert_eq!(wifi.read(cx).checked(), CheckedState::Checked);
+        assert_eq!(other.read(cx), "Paris");
+        assert_eq!(city.read(cx), "Tokyo");
+    });
+    // The report is public, but callers cannot redirect the approved undo.
+    staged.applied[0].before = json!(true);
+    assert!(
+        cx.update(|window, cx| staged.revert(window, cx))
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        log.take(),
+        [
+            ("setChecked".into(), json!(true)),
+            ("setValue".into(), json!("Rome")),
+            ("setValue".into(), json!("Tokyo")),
+            ("setValue".into(), json!("Paris")),
+            ("setChecked".into(), json!(false))
+        ]
+    );
+    cx.update(|_, cx| {
+        assert_eq!(wifi.read(cx).checked(), CheckedState::Unchecked);
+        assert_eq!(city.read(cx), "Paris");
+    });
+}
+
+#[gpui::test]
+async fn revert_distinguishes_hidden_values_from_public_text_that_spells_redacted(
+    cx: &mut TestAppContext,
+) {
+    let cx = cx.add_empty_window();
+    let (public, private, empty, task) = cx.update(|window, cx| {
+        let page = create_agent(Default::default(), cx);
+        let public = field(&page, "Public", Access::Interactive, cx);
+        let private = field(&page, "Private", Access::Redacted, cx);
+        let empty = field(&page, "Empty", Access::Redacted, cx);
+        page.act(&[set("Public", "[redacted]"), set("Empty", "")], cx)
+            .unwrap();
+        let changes = ["Public", "Private", "Empty"].map(|name| StagedChange {
+            r#ref: name.into(),
+            key: None,
+            value: json!("staged"),
+        });
+        (
+            public,
+            private,
+            empty,
+            stage_changes(&page, &changes, window, cx),
+        )
+    });
+    let mut staged = task.await;
+    assert_eq!(staged.applied.len(), 3);
+    let failed = cx.update(|window, cx| staged.revert(window, cx)).await;
+    assert_eq!(failed, [staged.applied[1].clone()]);
+    cx.update(|_, cx| {
+        assert_eq!(public.read(cx), "[redacted]");
+        assert_eq!(private.read(cx), "staged");
+        assert_eq!(empty.read(cx), "");
+    });
+    assert!(
+        cx.update(|window, cx| staged.revert(window, cx))
+            .await
+            .is_empty()
+    );
 }

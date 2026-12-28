@@ -30,4 +30,6 @@ Record committed changes when a drag should appear as one edit. Live observation
 
 ## Try a Suggestion
 
-Use `stage_changes` for a preview and keep the returned `StagedChanges`. On cancellation call `revert` and check the results.
+Call `stage_changes(&page, &changes, window, cx)` and await the task. The page checks each proposal in order. Keep the returned `StagedChanges` to see which writes succeeded.
+
+To cancel the preview, await `staged.revert(window, cx)` once. It restores accepted changes in reverse order and returns any it could not restore. An editable password with a hidden previous value keeps the staged password. Treat both reports as sensitive because they include the values you proposed.

@@ -100,7 +100,7 @@ pub fn describe_entry(entry: &HistoryEntry) -> String {
 }
 
 /// One proposal for a control, addressed by label or ref.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct StagedChange {
     /// Target label or ref.
     pub r#ref: String,
@@ -109,8 +109,17 @@ pub struct StagedChange {
     /// Proposed value.
     pub value: Value,
 }
+impl std::fmt::Debug for StagedChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedChange")
+            .field("ref", &self.r#ref)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A proposal accepted by its target.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct AppliedChange {
     /// Stable component ref.
     pub r#ref: String,
@@ -121,13 +130,24 @@ pub struct AppliedChange {
     /// Proposed value.
     pub value: Value,
 }
+// A proposal can contain a new password even though the prior value is hidden.
+impl std::fmt::Debug for AppliedChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppliedChange")
+            .field("ref", &self.r#ref)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A reversible preview on the real controls.
 #[derive(Debug)]
 pub struct StagedChanges {
     agent: PageAgent,
-    /// Only changes accepted by their owners.
+    /// Only changes accepted by their owners. Includes the proposed values,
+    /// which can be sensitive. Keep this list with the caller that supplied them.
     pub applied: Vec<AppliedChange>,
-    reverted: bool,
+    undo: Option<Vec<(AppliedChange, bool)>>,
 }
 fn setter(key: &str) -> String {
     let mut chars = key.chars();
@@ -146,74 +166,102 @@ fn secret(agent: &PageAgent, id: &str, cx: &App) -> bool {
         .registration(id)
         .is_some_and(|(_, _, secret)| secret)
 }
-/// Apply proposals independently, skipping missing controls, unavailable actions
-/// and private fields whose original values cannot be restored.
+async fn apply_proposal(
+    agent: &PageAgent,
+    change: &AppliedChange,
+    value: &Value,
+    cx: &mut gpui::AsyncWindowContext,
+) -> bool {
+    let step = AgentStep {
+        r#ref: change.r#ref.clone(),
+        action: setter(&change.key),
+        args: vec![value.clone()],
+    };
+    let Ok(action) = cx.update(|window, cx| agent.act_in(&[step], Default::default(), window, cx))
+    else {
+        return false;
+    };
+    action.await["ok"] == true
+}
+
+/// Apply proposals through the page policy in order. Missing controls,
+/// unavailable actions and refused changes are skipped independently.
 #[doc(alias = "stageChanges")]
-pub fn stage_changes(agent: &PageAgent, changes: &[StagedChange], cx: &mut App) -> StagedChanges {
-    let mut applied = Vec::new();
-    let components = agent.snapshot(cx);
+pub fn stage_changes(
+    agent: &PageAgent,
+    changes: &[StagedChange],
+    window: &gpui::Window,
+    cx: &mut App,
+) -> gpui::Task<StagedChanges> {
+    // The registry includes controls beyond the JSON snapshot's page limit.
+    let components = agent.0.read(cx).snapshot(cx);
+    let mut proposals = Vec::new();
     for change in changes {
         let Some(c) = components
             .iter()
-            .find(|c| c.r#ref == change.r#ref)
+            .find(|c| c.id == change.r#ref)
             .or_else(|| components.iter().find(|c| c.label == change.r#ref))
         else {
             continue;
         };
         let key = change.key.as_deref().unwrap_or("value");
         let action = setter(key);
-        if !secret(agent, &c.r#ref, cx)
-            && c.actions.contains(&action.as_str())
-            && agent
-                .act(
-                    &[AgentStep {
-                        r#ref: c.r#ref.clone(),
-                        action,
-                        args: vec![change.value.clone()],
-                    }],
-                    cx,
-                )
-                .is_ok()
-        {
-            applied.push(AppliedChange {
-                r#ref: c.r#ref.clone(),
+        if !c.state.actions.contains(&action.as_str()) {
+            continue;
+        }
+        let before = if key == c.state.field() {
+            c.state.value.clone()
+        } else {
+            c.state.properties.get(key).cloned().unwrap_or_default()
+        };
+        let hidden = before == "[redacted]" && secret(agent, &c.id, cx);
+        proposals.push((
+            AppliedChange {
+                r#ref: c.id.clone(),
                 key: key.into(),
-                before: c.state.get(key).cloned().unwrap_or_default(),
+                before,
                 value: change.value.clone(),
-            });
+            },
+            hidden,
+        ));
+    }
+    let agent = agent.clone();
+    window.spawn(cx, async move |cx| {
+        let mut undo = Vec::new();
+        for (change, hidden) in proposals {
+            if apply_proposal(&agent, &change, &change.value, cx).await {
+                undo.push((change, hidden));
+            }
         }
-    }
-    StagedChanges {
-        agent: agent.clone(),
-        applied,
-        reverted: false,
-    }
+        StagedChanges {
+            agent,
+            applied: undo.iter().map(|(change, _)| change.clone()).collect(),
+            undo: Some(undo),
+        }
+    })
 }
+
 impl StagedChanges {
-    /// Restore accepted changes once, newest first. Returns failed restorations.
-    pub fn revert(&mut self, cx: &mut App) -> Vec<AppliedChange> {
-        if std::mem::replace(&mut self.reverted, true) {
-            return Vec::new();
-        }
-        self.applied
-            .iter()
-            .rev()
-            .filter(|c| {
-                (c.before == "[redacted]" && secret(&self.agent, &c.r#ref, cx))
-                    || self
-                        .agent
-                        .act(
-                            &[AgentStep {
-                                r#ref: c.r#ref.clone(),
-                                action: setter(&c.key),
-                                args: vec![c.before.clone()],
-                            }],
-                            cx,
-                        )
-                        .is_err()
-            })
-            .cloned()
-            .collect()
+    /// Restore once, newest first. Returns failed changes, including fields
+    /// whose original value was hidden. These remain at their staged values.
+    pub fn revert(
+        &mut self,
+        window: &gpui::Window,
+        cx: &mut App,
+    ) -> gpui::Task<Vec<AppliedChange>> {
+        let Some(changes) = self.undo.take() else {
+            return gpui::Task::ready(Vec::new());
+        };
+        let agent = self.agent.clone();
+        window.spawn(cx, async move |cx| {
+            let mut failed = Vec::new();
+            for (change, hidden) in changes.into_iter().rev() {
+                if hidden || !apply_proposal(&agent, &change, &change.before, cx).await {
+                    failed.push(change);
+                }
+            }
+            failed
+        })
     }
 }
 
