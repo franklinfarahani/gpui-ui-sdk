@@ -1,14 +1,13 @@
 //! Autocomplete slots and the public schema of the native root.
 use super::*;
 use crate::{
+    button::Button,
     combobox::{ComboboxArrow, ComboboxContentProps, ComboboxModal},
     kernel::{PropKind, PropSchema, PropSpec},
     lists::{ListEntry, ListItem},
     platform::{Align, Anchor, Side},
 };
-use gpui::{
-    Div, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
-};
+use gpui::{Div, ParentElement, Pixels};
 
 crate::combobox::suggestion_reasons!(AutocompleteValueChangeReason, "Reasons accepted for changes to text.",
     ClearPress => "clear-press",
@@ -315,20 +314,37 @@ impl AutocompleteLabel {
 #[derive(Debug)]
 pub struct AutocompleteTrigger;
 impl AutocompleteTrigger {
-    /// Connect an application button to the popup.
+    /// Bind a native button outside the tab order. Open before returning
+    /// focus so open-on-focus cannot invert the requested state.
     #[must_use]
-    pub fn bind(host: Div, api: AutocompleteApi) -> impl IntoElement {
-        host.id(("autocomplete-trigger", api.id()))
-            .on_click(move |event, w, cx| {
-                api.toggle(
+    pub fn bind(button: Button, api: AutocompleteApi, cx: &App) -> Button {
+        let disabled = api
+            .0
+            .entity()
+            .is_none_or(|root| root.read(cx).is_disabled());
+        button
+            .disabled(disabled)
+            .popup_trigger(api.is_open(cx), true)
+            .keep_focus_on_press()
+            .on_native_press(move |_, press, window, cx| {
+                let open = api.is_open(cx);
+                if open {
+                    api.focus(window, cx);
+                }
+                api.set_open(
+                    !open,
                     AutocompleteChangeOptions {
-                        event: Some(InputEvent::Click(event.clone())),
+                        event: press
+                            .event
+                            .map(|event| InputEvent::from_click(event, press.source)),
                         reason: Some(AutocompleteOpenChangeReason::TriggerPress),
                     },
-                    w,
+                    window,
                     cx,
                 );
-                api.focus(w, cx);
+                if !open {
+                    api.focus(window, cx);
+                }
             })
     }
 }
@@ -336,20 +352,29 @@ impl AutocompleteTrigger {
 #[derive(Debug, Default)]
 pub struct AutocompleteClear(pub AutocompleteClearProps);
 impl AutocompleteClear {
-    /// Hide the control when there is nothing to clear unless kept mounted.
-    pub fn bind(&self, host: Div, api: AutocompleteApi, cx: &App) -> Option<impl IntoElement> {
-        (self.0.keep_mounted || api.get_value(cx).is_some_and(|v| !v.is_empty())).then(|| {
-            host.id(("autocomplete-clear", api.id()))
-                .on_click(move |event, w, cx| {
+    /// Hide the action for empty or locked editors unless kept mounted.
+    pub fn bind(&self, button: Button, api: AutocompleteApi, cx: &App) -> Option<Button> {
+        let disabled = api.0.entity().is_none_or(|root| {
+            let root = root.read(cx);
+            root.is_disabled() || root.read_only()
+        });
+        let present = !disabled && api.get_value(cx).is_some_and(|value| !value.is_empty());
+        (self.0.keep_mounted || present).then(|| {
+            button
+                .disabled(disabled)
+                .editor_accessory()
+                .on_native_press(move |_, press, window, cx| {
                     api.clear(
                         AutocompleteChangeOptions {
-                            event: Some(InputEvent::Click(event.clone())),
+                            event: press
+                                .event
+                                .map(|event| InputEvent::from_click(event, press.source)),
                             reason: Some(AutocompleteValueChangeReason::ClearPress),
                         },
-                        w,
+                        window,
                         cx,
                     );
-                    api.focus(w, cx);
+                    api.focus(window, cx);
                 })
         })
     }

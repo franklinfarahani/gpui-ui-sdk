@@ -468,6 +468,11 @@ impl Button {
             })
     }
 
+    pub(crate) fn editor_accessory(self) -> Self {
+        self.keep_focus_on_press()
+            .set(|options| options.skip_tab = true)
+    }
+
     pub(crate) fn popup_trigger(self, expanded: bool, skip_tab: bool) -> Self {
         self.set(|options| {
             options.expanded = Some(expanded);

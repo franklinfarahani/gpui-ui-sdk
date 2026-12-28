@@ -259,3 +259,36 @@ async fn read_only_autocomplete_rejects_controller_open_without_a_proposal(
     assert_eq!(result.reason, ChangeReason::TriggerPress);
     assert_eq!(result.source, crate::kernel::ChangeSource::Keyboard);
 }
+
+#[gpui::test]
+fn clear_visibility_tracks_locked_and_empty_editors(cx: &mut TestAppContext) {
+    for (disabled, read_only, text, visible) in [
+        (false, false, "Apple", true),
+        (false, false, "", false),
+        (true, false, "Apple", false),
+        (false, true, "Apple", false),
+    ] {
+        let (field, cx) = cx.add_window_view(|_, cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    disabled,
+                    read_only,
+                    default_value: Some(text.into()),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        field.read_with(cx, |field, cx| {
+            for keep_mounted in [false, true] {
+                let clear = AutocompleteClear(AutocompleteClearProps { keep_mounted });
+                assert_eq!(
+                    clear
+                        .bind(crate::button::Button::new(), field.api(), cx)
+                        .is_some(),
+                    visible || keep_mounted
+                );
+            }
+        });
+    }
+}

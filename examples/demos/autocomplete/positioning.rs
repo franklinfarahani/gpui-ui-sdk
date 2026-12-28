@@ -1,81 +1,86 @@
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{autocomplete::*, combobox::ComboboxParts, lists::ListItem};
-use std::rc::Rc;
+use super::variant::{FRUITS, fruit_parts};
+use crate::shared::{search_popup::SearchPopup, styles};
+use gpui::{App, Bounds, Window, canvas, div, prelude::*, px};
+use gpui_ui_sdk::{
+    autocomplete::{
+        Autocomplete, AutocompleteContent, AutocompleteContentProps, AutocompleteOptions,
+    },
+    combobox::ComboboxModal,
+    lists::ListItem,
+    platform::{Align, Anchor, Side, VirtualAnchor},
+};
+use std::{cell::Cell, rc::Rc};
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let (bounds, popup) = window
+        .use_state(cx, |_, _| {
+            (
+                Rc::new(Cell::new(Bounds::default())),
+                SearchPopup::default(),
+            )
+        })
+        .read(cx)
+        .clone();
     let field = window.use_state(cx, |_, cx| {
         let mut field = Autocomplete::new(
             AutocompleteOptions {
-                items: [
-                    "Apple",
-                    "Apricot",
-                    "Avocado",
-                    "Banana",
-                    "Blackberry",
-                    "Blueberry",
-                    "Cherry",
-                    "Grape",
-                    "Lemon",
-                    "Mango",
-                    "Orange",
-                    "Peach",
-                    "Pear",
-                    "Pineapple",
-                    "Strawberry",
-                ]
-                .into_iter()
-                .map(|fruit| ListItem::new(fruit, fruit).into())
-                .collect::<Vec<_>>()
-                .into(),
                 label: Some("Fruit".into()),
-                placeholder: Some("e.g. Mango".into()),
-                open_on_focus: true,
+                items: FRUITS
+                    .into_iter()
+                    .take(6)
+                    .map(|fruit| ListItem::new(fruit, fruit).into())
+                    .collect(),
+                modal: Some(ComboboxModal::Pointer),
                 ..Default::default()
             },
             cx,
         );
-
-        field.set_parts(
-            ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    div().flex().flex_col().gap_2().child("Fruit").child(
-                        input
-                            .border_1()
-                            .border_color(styles::colors().input_edge)
-                            .rounded_md()
-                            .px_3()
-                            .py_2(),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(230.))
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .bg(styles::colors().paper)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().p_2().child("No fruits found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                }),
-                content_props: gpui_ui_sdk::combobox::ComboboxContentProps {
-                    side: Some(gpui_ui_sdk::platform::Side::Top),
-                    align: Some(gpui_ui_sdk::platform::Align::End),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            cx,
-        );
+        let mut parts = fruit_parts("Fruit");
+        let card = bounds.clone();
+        parts.content_props = AutocompleteContent(AutocompleteContentProps {
+            side: Some(Side::Top),
+            align: Some(Align::End),
+            side_offset: Some(px(10.)),
+            align_offset: Some(px(-4.)),
+            collision_padding: Some(px(8.)),
+            anchor: Some(Anchor::Virtual(VirtualAnchor::Rect(Rc::new(move || {
+                card.get()
+            })))),
+            keep_mounted: true,
+            ..Default::default()
+        })
+        .into();
+        let popup = popup.clone();
+        AutocompleteContent::wrap(&mut parts, move || {
+            popup.content().debug_selector(|| "fruit-popup".into())
+        });
+        field.set_parts(parts, cx);
         field
     });
-    div().w(px(330.)).max_w_full().child(field)
+
+    div()
+        .pt((window.viewport_size().height - px(144.)).clamp(px(0.), px(268.)))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .p_3()
+                .rounded_lg()
+                .shadow_sm()
+                .bg(styles::colors().surface_1)
+                .debug_selector(|| "fruit-card".into())
+                .child(field)
+                .child(
+                    canvas(
+                        move |card, window, _| {
+                            bounds.set(card);
+                            popup.measure_with_clearance(&card, window, px(18.));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                ),
+        )
 }

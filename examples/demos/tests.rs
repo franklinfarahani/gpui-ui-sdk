@@ -7739,6 +7739,114 @@ fn autocomplete_recent_switches_from_saved_searches_to_all_topics(cx: &mut TestA
 }
 
 #[gpui::test]
+fn autocomplete_positions_against_the_card_and_keeps_hidden_rows_inert(cx: &mut TestAppContext) {
+    for width in [326., 662.] {
+        let view = mount("autocomplete/positioning", cx);
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(416.)));
+        view.run_until_parked();
+        press("tab", view);
+        assert!(!is_open(view));
+        press("down", view);
+        assert_eq!(labels(view).len(), 6);
+        let card = view.debug_bounds("fruit-card").unwrap();
+        let popup = view.debug_bounds("fruit-popup").unwrap();
+        assert_eq!(card.size.width, gpui::px((width - 24.).min(352.)));
+        assert_eq!(popup.size.width, card.size.width);
+        assert_eq!(card.top() - popup.bottom(), gpui::px(10.));
+        assert_eq!(popup.right() - card.right(), gpui::px(4.));
+        press("escape", view);
+        assert!(labels(view).is_empty());
+    }
+}
+
+#[gpui::test]
+fn autocomplete_sheet_reuses_the_text_after_returning_focus(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/presentation", cx);
+    press("tab", view);
+    assert!(!is_open(view));
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "Favorite fruit");
+    view.simulate_input("mang");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Mango"]);
+    press("down enter", view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["label"], "Favorite fruit");
+    press("enter", view);
+    assert_eq!(focused(view)["value"], "Mango");
+    press("escape", view);
+    assert!(!is_open(view));
+}
+
+#[gpui::test]
+fn autocomplete_clear_and_trigger_restore_editor_focus(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/clear", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["value"], "Mango");
+    click("autocomplete-fruit-clear", view);
+    assert_eq!(focused(view)["value"], "");
+    assert!(view.debug_bounds("autocomplete-fruit-clear").is_none());
+    click("autocomplete-fruit-trigger", view);
+    assert_eq!(labels(view).len(), 15);
+    assert_eq!(focused(view)["label"], "Fruit");
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|node| { node["label"] == "Show fruits" && node["expanded"] == true }),
+        "{:?}",
+        nodes("Button", view)
+    );
+    click("autocomplete-fruit-trigger", view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["label"], "Fruit");
+    click("autocomplete-fruit-trigger", view);
+    view.simulate_input("Pea");
+    view.run_until_parked();
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Peach");
+    assert!(view.debug_bounds("autocomplete-fruit-clear").is_some());
+}
+
+#[gpui::test]
+fn autocomplete_icon_and_link_suggestions_keep_their_labels(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/icons", cx);
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Search mail");
+    assert_eq!(labels(view).len(), 6);
+    view.simulate_input("repl");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Replies"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Replies");
+
+    let view = mount("autocomplete/custom-rendering", cx);
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Jump to");
+    assert_eq!(labels(view).len(), 6);
+    view.simulate_input("access");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Accessibility"]);
+    press("down enter", view);
+    assert_eq!(LOGGED.take(), ["#accessibility"]);
+}
+
+#[gpui::test]
+fn autocomplete_animation_keeps_exiting_results_inert_until_unmount(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/animation", cx);
+    press("tab", view);
+    view.simulate_input("Pea");
+    view.run_until_parked();
+    wait(200, view);
+    assert_eq!(labels(view), ["Peach", "Pear"]);
+    press("escape", view);
+    wait(100, view);
+    assert!(labels(view).is_empty());
+    assert!(view.debug_bounds("autocomplete-popup").is_some());
+    wait(50, view);
+    assert!(view.debug_bounds("autocomplete-popup").is_none());
+}
+
+#[gpui::test]
 fn autocomplete_and_combobox_keep_the_editor_and_query_on_stage_refresh(cx: &mut TestAppContext) {
     for demo in ["autocomplete/demo", "combobox/demo"] {
         let view = mount(demo, cx);

@@ -132,7 +132,15 @@ impl Render for Stage {
             "combobox/positioning" => {
                 (f32::from(window.viewport_size().width) - 32.).clamp(0., 320.)
             }
-            "autocomplete/demo"
+            "autocomplete/positioning" => {
+                (f32::from(window.viewport_size().width) - 24.).clamp(0., 352.)
+            }
+            "autocomplete/animation"
+            | "autocomplete/presentation"
+            | "autocomplete/icons"
+            | "autocomplete/clear"
+            | "autocomplete/custom-rendering"
+            | "autocomplete/demo"
             | "autocomplete/auto-highlight"
             | "autocomplete/inline"
             | "autocomplete/data"

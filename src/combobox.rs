@@ -3159,7 +3159,7 @@ pub fn create_combobox_controller() -> ComboboxController {
 }
 
 impl ComboboxController {
-    fn entity(&self) -> Option<Entity<Combobox>> {
+    pub(crate) fn entity(&self) -> Option<Entity<Combobox>> {
         self.0.borrow().as_ref()?.upgrade()
     }
 
