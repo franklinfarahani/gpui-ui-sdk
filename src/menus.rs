@@ -587,6 +587,28 @@ enum Placement {
     Anchor(crate::platform::Anchor),
 }
 
+// GPUI only produces a mouse click for a matching down. That down already
+// handled the press, even for a controlled menu or a veto. A completed tap
+// generates a synthetic mouse pair with the window still in touch modality.
+fn trigger_click(event: &ClickEvent, window: &Window) -> Option<InputEvent> {
+    if matches!(event, ClickEvent::Mouse(_)) {
+        return window
+            .last_input_was_touch()
+            .then(|| InputEvent::from_click(event, crate::kernel::ChangeSource::Touch));
+    }
+    (!window.default_prevented()).then(|| InputEvent::Click(event.clone()))
+}
+
+fn trigger_focus(event: Option<&InputEvent>) -> MenuInitialFocus {
+    match event {
+        Some(InputEvent::MouseDown(_) | InputEvent::Click(ClickEvent::Touch(_))) => {
+            MenuInitialFocus::Popup
+        }
+        Some(InputEvent::Key(event)) if event.keystroke.key == "up" => MenuInitialFocus::Last,
+        _ => MenuInitialFocus::First,
+    }
+}
+
 struct RootOpen {
     placement: Placement,
     opener: Option<gpui::ElementId>,
@@ -760,7 +782,7 @@ impl Focusable for Menu {
 }
 
 impl Menu {
-    /// Creates a button-triggered menu. The same area accepts context invocation.
+    /// Creates a button-triggered menu. Use [`Self::context_trigger`] for a context area.
     pub fn new(
         label: impl Into<SharedString>,
         items: Vec<MenuEntry>,
@@ -2085,6 +2107,7 @@ impl Menu {
             }
             self.begin_exit(cx);
             self.state.open.set(false);
+            self.opened_by_hover = false;
             self.reset_panel_input(0, false);
             self.finish_controller_close();
             if let Some(bar) = self.menubar.upgrade() {
@@ -2226,6 +2249,7 @@ impl Menu {
             {
                 return false;
             }
+            self.opened_by_hover = reason == ChangeReason::TriggerHover;
             // Core records the latest request after sibling arbitration
             // but before onOpenChange, even when the owner vetoes it.
             if self.controlled_open {
@@ -2324,7 +2348,6 @@ impl Menu {
 
     fn show_root(&mut self, index: usize, focus: MenuInitialFocus, cx: &mut Context<Self>) {
         self.submenu_hover = None;
-        self.opened_by_hover = false;
         let was_open = self.is_open();
         let changed = !was_open || self.root != index;
         if !was_open {
@@ -2428,46 +2451,43 @@ impl Menu {
         }
     }
 
+    // The first pointer press after hover keeps the menu open. Taking
+    // over from another trigger also consumes that first press.
+    fn consume_hover_press(&mut self, event: Option<&InputEvent>) -> bool {
+        matches!(event, Some(InputEvent::MouseDown(_))) && std::mem::take(&mut self.opened_by_hover)
+    }
+
     fn press_root(
         &mut self,
         index: usize,
-        source: MenuSource,
         event: Option<InputEvent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sections[index].disabled
-            || self
-                .menubar
-                .upgrade()
-                .is_some_and(|bar| bar.state().disabled)
-        {
+        let bar = self.menubar.upgrade();
+        if self.sections[index].disabled || bar.as_ref().is_some_and(|bar| bar.state().disabled) {
             return;
         }
-        let in_menubar = self.menubar.upgrade().is_some();
-        if !in_menubar || self.is_open() && self.root == index {
+        if let Some(bar) = &bar {
+            bar.stop_aim();
+        }
+        if bar.is_none() || self.is_open() && self.root == index {
             self.focus.focus(window, cx);
         }
         if self.is_open() && self.root == index {
-            if self.opened_by_hover && source == MenuSource::Pointer {
-                self.opened_by_hover = false;
-            } else {
+            if !self.consume_hover_press(event.as_ref()) {
                 self.close_with_reason(ChangeReason::TriggerPress, event, cx);
             }
         } else if self.has_panel(index) {
             self.open_root_with_event(
                 index,
-                if source == MenuSource::Pointer {
-                    MenuInitialFocus::Popup
-                } else {
-                    MenuInitialFocus::First
-                },
+                trigger_focus(event.as_ref()),
                 None,
                 ChangeReason::TriggerPress,
                 event,
                 cx,
             );
-            if in_menubar && self.is_open() && self.root == index {
+            if bar.is_some() && self.is_open() && self.root == index {
                 self.focus.focus(window, cx);
             }
         }
@@ -2868,7 +2888,6 @@ impl Menu {
             return;
         }
         self.submenu_hover = None;
-        self.opened_by_hover = false;
         let menubar = self.menubar.upgrade();
         let rtl = menubar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
         let key = match (stroke.key.as_str(), rtl) {
@@ -2952,13 +2971,9 @@ impl Menu {
         }
         if !self.is_open() {
             match key {
-                "enter" | "space" if !self.context_only => self.press_root(
-                    self.root,
-                    MenuSource::Keyboard,
-                    Some(InputEvent::Key(event.clone())),
-                    window,
-                    cx,
-                ),
+                "enter" | "space" if !self.context_only => {
+                    self.press_root(self.root, Some(InputEvent::Key(event.clone())), window, cx)
+                }
                 "menu" | "f10" if key == "menu" || modifiers.shift => {
                     self.open_root_with_event(
                         0,
@@ -3625,7 +3640,6 @@ impl MenubarMember for MenuBarMember {
             let reason = options.reason.into();
             menu.open_root_with_event(0, focus, None, reason, options.event, cx);
             if menu.is_open() {
-                menu.opened_by_hover = options.reason == MenuPayloadChangeReason::TriggerHover;
                 menu.focus.focus(window, cx);
             }
         });
@@ -3884,7 +3898,11 @@ impl Render for Menu {
                                         d.aria_keyshortcuts(shortcut.aria_keyshortcuts)
                                     })
                                     .when(disabled, |d| d.aria_description("Unavailable"))
-                                    .when(!disabled && bar.is_none(), |d| {
+                                    .when(disabled && bar.is_none() && !self.trigger_props.focusable_when_disabled, |d| {
+                                        // A GPUI handle outside the tab order still takes mouse focus.
+                                        d.on_any_mouse_down(|_, window, _| window.prevent_default())
+                                    })
+                                    .when(!disabled && self.context_only, |d| {
                                         d.on_mouse_down(
                                             MouseButton::Right,
                                             cx.listener(
@@ -3905,16 +3923,23 @@ impl Render for Menu {
                                     })
                                     .when(!disabled && !self.context_only, |d| {
                                         d.cursor_pointer()
+                                            .on_mouse_down(MouseButton::Left, cx.listener(
+                                                move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                                    if window.default_prevented() {
+                                                        return;
+                                                    }
+                                                    // Keep GPUI's automatic focus transfer from
+                                                    // blurring a sibling that vetoes the switch.
+                                                    window.prevent_default();
+                                                    if !window.last_input_was_touch() {
+                                                        this.press_root(index, Some(InputEvent::MouseDown(event.clone())), window, cx);
+                                                    }
+                                                },
+                                            ))
                                             .on_click(cx.listener(
                                                 move |this, event: &ClickEvent, window, cx| {
-                                                    if !window.default_prevented() {
-                                                        this.press_root(
-                                                            index,
-                                                            MenuSource::Pointer,
-                                                            Some(InputEvent::Click(event.clone())),
-                                                            window,
-                                                            cx,
-                                                        );
+                                                    if let Some(input) = trigger_click(event, window) {
+                                                        this.press_root(index, Some(input), window, cx);
                                                     }
                                                 },
                                             ))
@@ -3924,7 +3949,6 @@ impl Render for Menu {
                                                     _ = view.update(cx, |this, cx| {
                                                         this.press_root(
                                                             index,
-                                                            MenuSource::Accessibility,
                                                             None,
                                                             window,
                                                             cx,
@@ -3936,35 +3960,16 @@ impl Render for Menu {
                                     .when(bar.is_some(), |trigger| {
                                         trigger
                                             .on_hover(cx.listener(
-                                                move |this, hovered: &bool, window, cx| {
-                                                    if let Some(bar) = this.menubar.upgrade() {
-                                                        if *hovered {
-                                                            MenubarApi::hover(
-                                                                &bar,
-                                                                cx.entity_id(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        } else {
-                                                            bar.leave_trigger(
-                                                                cx.entity_id(),
-                                                                window.mouse_position(),
-                                                            );
-                                                        }
+                                                |this, hovered: &bool, window, cx| {
+                                                    if !hovered && let Some(bar) = this.menubar.upgrade() {
+                                                        bar.leave_trigger(cx.entity_id(), window.mouse_position());
                                                     }
                                                 },
                                             ))
                                             .on_mouse_move(cx.listener(
-                                                |this, _: &gpui::MouseMoveEvent, window, cx| {
-                                                    if let Some(bar) = this.menubar.upgrade()
-                                                        && bar.aim_active()
-                                                    {
-                                                        MenubarApi::hover(
-                                                            &bar,
-                                                            cx.entity_id(),
-                                                            window,
-                                                            cx,
-                                                        );
+                                                |this, event: &gpui::MouseMoveEvent, window, cx| {
+                                                    if let Some(bar) = this.menubar.upgrade() {
+                                                        MenubarApi::hover(&bar, cx.entity_id(), event, window, cx);
                                                     }
                                                 },
                                             ))
@@ -4112,6 +4117,9 @@ mod lease_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod open_focus_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod trigger_press_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;
@@ -6060,6 +6068,19 @@ mod tests {
         menus[0].read_with(cx, |menu, _| assert!(menu.value().is_some()));
         menus[1].read_with(cx, |menu, _| assert!(menu.value().is_none()));
         assert_eq!(*reasons.borrow(), [MenuOpenChangeReason::SubmenuSwitch]);
+
+        reasons.borrow_mut().clear();
+        let edit = menus[1].read_with(cx, |menu, _| menu.menubar_trigger.get().unwrap().center());
+        cx.simulate_mouse_down(edit, MouseButton::Left, Modifiers::default());
+        assert_eq!(*reasons.borrow(), [MenuOpenChangeReason::SubmenuSwitch]);
+        cx.simulate_mouse_up(edit, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*reasons.borrow(), [MenuOpenChangeReason::SubmenuSwitch]);
+        cx.update(|window, cx| {
+            assert!(menus[0].read(cx).is_open());
+            assert!(menus[0].read(cx).focus.is_focused(window));
+            assert!(!menus[1].read(cx).is_open());
+        });
     }
 
     #[gpui::test]
@@ -6293,10 +6314,93 @@ mod tests {
         cx.run_until_parked();
         assert!(!controller.is_open());
         cx.update(|window, cx| assert!(menus[1].read(cx).focus_handle(cx).is_focused(window)));
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let target = points[2];
+        menus[2].update(cx, |menu, _| {
+            let changes = changes.clone();
+            menu.on_open_change = Some(Rc::new(move |open, details| {
+                if open {
+                    assert!(matches!(&details.event, Some(InputEvent::MouseMove(event)) if event.position == target));
+                } else {
+                    assert!(matches!(details.event, Some(InputEvent::MouseDown(_))));
+                }
+                changes.borrow_mut().push(details.reason);
+            }));
+        });
         cx.simulate_mouse_move(points[2], None, Modifiers::default());
         cx.run_until_parked();
         assert!(controller.is_open());
         assert!(menus[2].read_with(cx, |menu, _| menu.value().is_some()));
+
+        // The first press keeps a hover-opened menu. A second press closes it.
+        cx.simulate_mouse_down(points[2], MouseButton::Left, Modifiers::default());
+        assert!(controller.is_open());
+        cx.simulate_mouse_up(points[2], MouseButton::Left, Modifiers::default());
+        assert!(controller.is_open());
+        cx.update(|window, cx| assert!(menus[2].read(cx).focus.is_focused(window)));
+        cx.simulate_mouse_down(points[2], MouseButton::Left, Modifiers::default());
+        assert!(!controller.is_open());
+        cx.simulate_mouse_up(points[2], MouseButton::Left, Modifiers::default());
+        assert!(!controller.is_open());
+        assert_eq!(
+            *changes.borrow(),
+            [
+                MenuOpenChangeReason::TriggerHover,
+                MenuOpenChangeReason::TriggerPress
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn menubar_hover_press_waits_for_the_controlled_owner(cx: &mut TestAppContext) {
+        let (view, cx) = bar_fixture(
+            Default::default(),
+            &[("File", "Save"), ("Edit", "Copy")],
+            cx,
+        );
+        let menus = view.read_with(cx, |view, _| view.menus.clone());
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let second = menus[1].update(cx, |menu, _| {
+            menu.controlled_open = true;
+            let changes = changes.clone();
+            menu.on_open_change = Some(Rc::new(move |open, details| {
+                changes.borrow_mut().push((open, details.reason));
+            }));
+            menu.menubar_trigger.get().unwrap().center()
+        });
+        menus[0].update_in(cx, |menu, window, cx| {
+            assert!(menu.open("File", window, cx))
+        });
+        cx.simulate_mouse_move(second, None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            *changes.borrow(),
+            [(true, MenuOpenChangeReason::TriggerHover)]
+        );
+        menus[1].update(cx, |menu, cx| {
+            assert!(!menu.is_open());
+            menu.set_controlled_open(true, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down");
+        cx.simulate_click(second, Modifiers::default());
+        assert_eq!(
+            *changes.borrow(),
+            [(true, MenuOpenChangeReason::TriggerHover)]
+        );
+        cx.update(|window, cx| {
+            let edit = menus[1].read(cx);
+            assert!(edit.focus.is_focused(window));
+            assert_eq!(edit.highlighted().unwrap().value, "Copy");
+        });
+        cx.simulate_click(second, Modifiers::default());
+        assert_eq!(
+            *changes.borrow(),
+            [
+                (true, MenuOpenChangeReason::TriggerHover),
+                (false, MenuOpenChangeReason::TriggerPress)
+            ]
+        );
     }
 
     #[gpui::test]

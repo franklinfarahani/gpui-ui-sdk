@@ -156,6 +156,7 @@ fn redraw(cx: &mut VisualTestContext) {
         not(sdk_focus),
         sdk_focus = "input",
         sdk_focus = "listbox",
+        sdk_focus = "menus",
         sdk_focus = "overlays",
         sdk_focus = "select"
     )

@@ -228,6 +228,7 @@ pub struct MenubarApi {
     search: RefCell<Typeahead>,
     epoch: Instant,
     generation: Cell<u64>,
+    pointer_on: Cell<Option<EntityId>>,
     aim: RefCell<Option<Aim>>,
     hover_timer: RefCell<Option<Task<()>>>,
     bindings: RefCell<Vec<gpui::WeakEntity<MenubarBinding>>>,
@@ -263,6 +264,7 @@ impl Primitive for MenubarApi {
             search: RefCell::default(),
             epoch: Instant::now(),
             generation: Cell::default(),
+            pointer_on: Cell::default(),
             aim: RefCell::default(),
             hover_timer: RefCell::default(),
             bindings: RefCell::default(),
@@ -346,10 +348,6 @@ impl MenubarApi {
                 cx,
             )
         })
-    }
-
-    pub(crate) fn aim_active(&self) -> bool {
-        self.aim.borrow().is_some()
     }
 
     pub(crate) fn rtl(&self) -> bool {
@@ -636,17 +634,25 @@ impl MenubarApi {
     pub(crate) fn hover(
         instance: &Rc<MenubarInstance>,
         id: EntityId,
+        event: &gpui::MouseMoveEvent,
         window: &mut Window,
         cx: &mut App,
     ) {
-        if window.last_input_was_touch()
+        // GPUI can report hover on redraw after mouse-up. Only actual
+        // movement enters a trigger or updates the safe area.
+        if window.last_input_was_touch() {
+            return;
+        }
+        let entered = instance.pointer_on.replace(Some(id)) != Some(id);
+        if (!entered && instance.aim.borrow().is_none())
             || instance.state().disabled
             || (!instance.is_open() && instance.held.get().is_none())
             || instance.open.get() == Some(id)
         {
             return;
         }
-        let position = window.mouse_position();
+        let position = event.position;
+        let event = InputEvent::MouseMove(event.clone());
         let axis = instance.state().orientation;
         if instance
             .aim
@@ -670,7 +676,7 @@ impl MenubarApi {
                                     .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
                         });
                         if hovered {
-                            instance.hover_rest(id, window, cx);
+                            instance.hover_rest(id, event, window, cx);
                         }
                     }
                 });
@@ -681,12 +687,15 @@ impl MenubarApi {
         let instance = Rc::downgrade(instance);
         window.defer(cx, move |window, cx| {
             if let Some(instance) = instance.upgrade() {
-                instance.hover_rest(id, window, cx);
+                instance.hover_rest(id, event, window, cx);
             }
         });
     }
 
-    fn hover_rest(&self, id: EntityId, window: &mut Window, cx: &mut App) {
+    fn hover_rest(&self, id: EntityId, event: InputEvent, window: &mut Window, cx: &mut App) {
+        if self.pointer_on.get() != Some(id) {
+            return;
+        }
         let member = self
             .members
             .borrow()
@@ -695,7 +704,7 @@ impl MenubarApi {
             .map(|(_, _, member)| member.api.clone());
         if let Some(member) = member {
             if member.disabled(cx) {
-                self.move_to(id, false, None, window, cx);
+                self.move_to(id, false, Some(event), window, cx);
                 if !self.is_open() {
                     self.held.set(Some(id));
                 }
@@ -704,7 +713,7 @@ impl MenubarApi {
                     MenubarMemberOpen {
                         focus: MenubarMemberFocus::Popup,
                         reason: MenuPayloadChangeReason::TriggerHover,
-                        event: None,
+                        event: Some(event),
                         by: Some(ChangeSource::Mouse),
                     },
                     window,
@@ -715,6 +724,9 @@ impl MenubarApi {
     }
 
     pub(crate) fn leave_trigger(&self, id: EntityId, position: Point<Pixels>) {
+        if self.pointer_on.get() == Some(id) {
+            self.pointer_on.set(None);
+        }
         if self.open.get() == Some(id)
             && let Some(bounds) = self
                 .members
