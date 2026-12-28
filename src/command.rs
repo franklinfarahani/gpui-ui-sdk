@@ -374,6 +374,22 @@ impl CommandValueChangeReason {
     }
 }
 
+impl From<CommandValueChangeReason> for ChangeReason {
+    fn from(reason: CommandValueChangeReason) -> Self {
+        match reason {
+            CommandValueChangeReason::Back => ChangeReason::Back,
+            CommandValueChangeReason::EscapeKey => ChangeReason::EscapeKey,
+            CommandValueChangeReason::Imperative => ChangeReason::Imperative,
+            CommandValueChangeReason::InputChange => ChangeReason::InputChange,
+            CommandValueChangeReason::ItemHover => ChangeReason::ItemHover,
+            CommandValueChangeReason::ItemPress => ChangeReason::ItemPress,
+            CommandValueChangeReason::ItemRemoved => ChangeReason::ItemRemoved,
+            CommandValueChangeReason::ListNavigation => ChangeReason::ListNavigation,
+            CommandValueChangeReason::Shortcut => ChangeReason::Shortcut,
+        }
+    }
+}
+
 impl From<CommandQueryChangeReason> for CommandValueChangeReason {
     fn from(reason: CommandQueryChangeReason) -> Self {
         use CommandQueryChangeReason as Query;
@@ -773,6 +789,14 @@ impl CommandInput {
     }
 }
 
+struct PageRequest {
+    path: Vec<String>,
+    reason: CommandPagesChangeReason,
+    details: CommandActionDetails,
+}
+
+type PendingPage = Rc<std::cell::Cell<Option<PageRequest>>>;
+
 /// Command root and native interaction owner.
 pub struct Command {
     #[cfg(debug_assertions)]
@@ -794,6 +818,7 @@ pub struct Command {
     item: Option<RowSlot>,
     details: Rc<RefCell<CommandActionDetails>>,
     cause: Rc<std::cell::Cell<CommandValueChangeReason>>,
+    pending_page: PendingPage,
     modality: Option<ChangeSource>,
     pointer_position: Option<Point<Pixels>>,
     requested_more: bool,
@@ -898,6 +923,7 @@ impl CommandOptions {
         engine: &mut Engine,
         details: &Rc<RefCell<CommandActionDetails>>,
         cause: &Rc<std::cell::Cell<CommandValueChangeReason>>,
+        pending_page: &PendingPage,
         #[cfg(debug_assertions)] id: &SharedString,
     ) {
         if let Some(action) = self.on_action.clone() {
@@ -952,6 +978,8 @@ impl CommandOptions {
                 let cause = cause.clone();
                 let details = details.clone();
                 let notify = self.on_pages_change.clone();
+                let pending = pending_page.clone();
+                let controlled = self.pages.is_some();
                 #[cfg(debug_assertions)]
                 let diagnostic = field("pages", self.pages.is_some());
                 move |pages| {
@@ -973,6 +1001,13 @@ impl CommandOptions {
                     });
                     #[cfg(debug_assertions)]
                     report(canceled);
+                    if controlled && !canceled {
+                        pending.set(Some(PageRequest {
+                            path: pages.to_vec(),
+                            reason,
+                            details: details.borrow().clone(),
+                        }));
+                    }
                     !canceled
                 }
             }),
@@ -1026,6 +1061,7 @@ impl Command {
             source: ChangeSource::Programmatic,
         }));
         let cause = Rc::new(std::cell::Cell::new(CommandValueChangeReason::InputChange));
+        let pending_page = PendingPage::default();
         let engine = cx.new(|cx| {
             let mut engine = Engine::new(
                 label.clone(),
@@ -1059,6 +1095,7 @@ impl Command {
                 &mut engine,
                 &details,
                 &cause,
+                &pending_page,
                 #[cfg(debug_assertions)]
                 &id,
             );
@@ -1125,6 +1162,7 @@ impl Command {
             item: None,
             details,
             cause,
+            pending_page,
             modality: None,
             pointer_position: None,
             requested_more: false,
@@ -1289,6 +1327,7 @@ impl Command {
         {
             self.cause.set(CommandValueChangeReason::ItemRemoved);
         }
+        self.page_cause(options.pages.as_deref(), cx);
         self.options = options;
         self.engine.update(cx, |engine, cx| {
             engine.configure(
@@ -1301,6 +1340,7 @@ impl Command {
                 engine,
                 &self.details,
                 &self.cause,
+                &self.pending_page,
                 #[cfg(debug_assertions)]
                 &self.id,
             );
@@ -1314,7 +1354,30 @@ impl Command {
         });
     }
 
-    /// Apply owner values to a controlled palette without repeating its change requests.
+    // An owner may acknowledge a page after another action has changed the
+    // current input event. Keep the reason attached to the requested path.
+    fn page_cause(&self, pages: Option<&[String]>, cx: &App) {
+        let Some(pages) = pages else {
+            self.pending_page.take();
+            return;
+        };
+        if pages == self.engine.read(cx).pages() {
+            return;
+        }
+        if let Some(request) = self
+            .pending_page
+            .take()
+            .filter(|request| request.path == pages)
+        {
+            self.cause.set(request.reason.into());
+            self.details.replace(request.details);
+        } else {
+            self.input_event(None);
+        }
+    }
+
+    /// Apply owner values without replaying their proposals. A newly accepted
+    /// page can request its own best match.
     pub fn sync(
         &mut self,
         value: Option<String>,
@@ -1322,6 +1385,7 @@ impl Command {
         pages: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        self.page_cause(self.options.pages.as_ref().map(|_| pages.as_slice()), cx);
         if let Some(owner) = &mut self.options.pages {
             *owner = pages;
         }
@@ -2744,6 +2808,8 @@ mod tests {
         cx.update(|_, cx| {
             assert_eq!(control.get_value(cx).as_deref(), Some("Run"));
             assert!(control.run(None, cx));
+            assert_eq!(control.get_value(cx).as_deref(), Some("Run"));
+            assert!(!control.run(None, cx));
             assert!(!control.run(Some("Run"), cx));
         });
         assert_eq!(action_count.get(), 1);

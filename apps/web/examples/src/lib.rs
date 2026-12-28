@@ -118,6 +118,9 @@ pub fn start(
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Caveat.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Symbols.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Arabic.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese2.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese3.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese7.ttf")),
             ])
             .expect("load preview fonts");
         open(cx, move |window, cx| {

@@ -261,7 +261,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
                     return;
                 }
                 if let Some(query) = this.composing_query.take() {
-                    this.change_query(query, cx);
+                    this.change_query(query, true, cx);
                 }
                 let was_marked = this.marked_query.take().is_some();
                 if text != this.query {
@@ -376,6 +376,10 @@ impl<K: Clone + Eq + 'static> Command<K> {
         }
         if let Some(key) = value {
             self.set_controlled_highlight(key, cx);
+            if page_changed {
+                // Only the accepted page can propose its first visible command.
+                self.reconcile(cx);
+            }
         } else {
             self.proposed_highlight = None;
             if page_changed || (query_changed && self.filters_command()) {
@@ -467,7 +471,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
     pub(crate) fn set_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
         let query = query.into().replace(['\r', '\n'], " ");
         self.write_input(&query, cx);
-        self.change_query(query, cx);
+        self.change_query(query, true, cx);
     }
 
     fn typed(&mut self, query: String, composition_ended: bool, cx: &mut Context<Self>) {
@@ -477,17 +481,23 @@ impl<K: Clone + Eq + 'static> Command<K> {
         }
         if self.controlled_query {
             self.write_input(&self.query.clone(), cx);
-            self.propose_controlled_query(query, cx);
+            self.propose_controlled_query(query, true, cx);
         } else {
-            self.change_query(query, cx);
+            self.change_query(query, true, cx);
         }
     }
 
-    fn propose_controlled_query(&mut self, query: String, cx: &mut Context<Self>) {
-        self.proposed_query = Some(query.clone());
+    fn propose_controlled_query(
+        &mut self,
+        query: String,
+        settle_search: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.proposed_query = settle_search.then(|| query.clone());
         cx.emit(SearchEvent::QueryChanged(query.clone()));
         cx.notify();
-        if self.controlled_highlight
+        if settle_search
+            && self.controlled_highlight
             && self.filters_command()
             && self.auto_highlight != AutoHighlight::None
         {
@@ -502,7 +512,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
         }
     }
 
-    fn change_query(&mut self, query: String, cx: &mut Context<Self>) {
+    fn change_query(&mut self, query: String, settle_search: bool, cx: &mut Context<Self>) {
         if self.query == query {
             return;
         }
@@ -513,7 +523,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
         if !self.controlled_query {
             cx.emit(SearchEvent::QueryChanged(self.query.clone()));
         }
-        if !self.controlled_query || self.filters_command() {
+        if settle_search && (!self.controlled_query || self.filters_command()) {
             self.reconcile(cx);
         }
         cx.notify();
@@ -771,15 +781,20 @@ impl<K: Clone + Eq + 'static> Command<K> {
     }
 
     pub(crate) fn request_query(&mut self, query: String, cx: &mut Context<Self>) -> bool {
+        self.update_query(query, true, cx)
+    }
+
+    fn update_query(&mut self, query: String, settle_search: bool, cx: &mut Context<Self>) -> bool {
         let query = query.replace(['\r', '\n'], " ");
         if self.query() == query || !self.accepts_query(&query, false, false) {
             return false;
         }
         if self.controlled_query {
-            self.propose_controlled_query(query, cx);
+            self.propose_controlled_query(query, settle_search, cx);
         } else {
             self.marked_query = None;
-            self.set_query(query, cx);
+            self.write_input(&query, cx);
+            self.change_query(query, settle_search, cx);
         }
         true
     }
@@ -1055,8 +1070,12 @@ impl<K: Clone + Eq + 'static> Command<K> {
 
     fn apply_page_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.highlight_moved = false;
-        self.request_query(query, cx);
-        self.reconcile(cx);
+        // A restored query belongs to the destination, so it must not
+        // produce a provisional highlight against the page being left.
+        self.update_query(query, false, cx);
+        if !self.controlled_pages {
+            self.reconcile(cx);
+        }
     }
 
     fn run_item(&mut self, item: SearchItem<K>, cx: &mut Context<Self>) -> bool {
@@ -1123,7 +1142,6 @@ impl<K: Clone + Eq + 'static> Command<K> {
                     if let Err(error) = result {
                         state.action_error = Some((running, error));
                     }
-                    state.reconcile(cx);
                     cx.notify();
                 });
             });
@@ -1142,7 +1160,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             }
             self.pending.push((key, task));
         }
-        self.reconcile(cx);
+        // Pending state guards repeat activation without moving the highlight.
         cx.notify();
         accepted
     }

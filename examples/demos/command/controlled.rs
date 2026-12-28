@@ -1,44 +1,74 @@
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::command::*;
+use super::variant;
+use crate::shared::log;
+use gpui::{App, Window, prelude::*};
+use gpui_ui_sdk::{command::*, kernel::ChangeReason};
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Default)]
+struct Changes {
+    value: Option<Option<String>>,
+    query: Option<String>,
+    pages: Option<Vec<String>>,
+}
+
+fn reason(reason: impl Into<CommandValueChangeReason>) -> &'static str {
+    ChangeReason::from(reason.into()).as_str()
+}
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
     let command = window.use_state(cx, |window, cx| {
-        let items = vec![
-            CommandDataItem {
-                value: "theme".into(),
-                label: "Change theme…".into(),
-                items: Some(vec!["Light".into(), "Dark".into(), "System".into()]),
-                ..Default::default()
-            }
-            .into(),
-            CommandDataItem {
-                value: "teams".into(),
-                label: "Switch team…".into(),
-                items: Some(vec![
-                    "Design".into(),
-                    "Engineering".into(),
-                    "Marketing".into(),
-                ]),
-                ..Default::default()
-            }
-            .into(),
-        ];
-        Command::new(
-            "Search commands…",
+        // A single input can request a new query and highlight together.
+        // Apply them once the callbacks have returned to the GPUI owner.
+        let changes = Rc::new(RefCell::new(Changes::default()));
+        let pending = changes.clone();
+        window
+            .observe(&cx.entity(), cx, move |view, _, cx| {
+                let Changes {
+                    value,
+                    query,
+                    pages,
+                } = pending.take();
+                if value.is_none() && query.is_none() && pages.is_none() {
+                    return;
+                }
+                let api = CommandApi::new(&view);
+                let value = value.unwrap_or_else(|| api.get_value(cx));
+                let query = query.unwrap_or_else(|| api.get_query(cx));
+                let pages = pages.unwrap_or_else(|| api.get_pages(cx));
+                view.update(cx, |command, cx| command.sync(value, query, pages, cx));
+            })
+            .detach();
+
+        let highlight = changes.clone();
+        let search = changes.clone();
+        let command = Command::new(
+            "Search themes",
             CommandOptions {
-                items,
-                on_query_change: Some(std::rc::Rc::new(|value, details| {
-                    crate::shared::log(format!("Query {value} ({:?})", details.reason))
+                value: Some(Some("dark".into())),
+                query: Some(String::new()),
+                pages: Some(vec!["theme".into()]),
+                on_value_change: Some(Rc::new(move |next, details| {
+                    highlight.borrow_mut().value = Some(next.map(str::to_owned));
+                    log(format!(
+                        "Highlighted {} ({})",
+                        next.unwrap_or("nothing"),
+                        reason(details.reason)
+                    ));
                 })),
-                on_pages_change: Some(std::rc::Rc::new(|value, details| {
-                    crate::shared::log(format!("Page {value:?} ({:?})", details.reason))
+                on_query_change: Some(Rc::new(move |next, details| {
+                    search.borrow_mut().query = Some(next.to_owned());
+                    log(format!("Query “{next}” ({})", reason(details.reason)));
                 })),
-                on_value_change: Some(std::rc::Rc::new(|key, details| {
-                    crate::shared::log(format!("Highlight {key:?} ({:?})", details.reason))
+                on_pages_change: Some(Rc::new(move |next, details| {
+                    changes.borrow_mut().pages = Some(next.to_vec());
+                    log(format!(
+                        "Pages [{}] ({})",
+                        next.join(", "),
+                        reason(details.reason)
+                    ));
                 })),
-                on_action: Some(std::rc::Rc::new(|key, _| {
-                    crate::shared::log(format!("Ran {key}"));
+                on_action: Some(Rc::new(|key, _| {
+                    log(format!("Ran {key}"));
                     Box::pin(async { Ok(()) })
                 })),
                 ..Default::default()
@@ -46,34 +76,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             window,
             cx,
         )
-        .input(CommandInput::new(move |_, editor| {
-            div()
-                .p_3()
-                .border_b_1()
-                .border_color(colors.line)
-                .child(editor)
-        }))
-        .empty(CommandEmpty::new(|_| {
-            div().p_4().child("No results found.")
-        }))
-        .item(move |props, state| {
-            div()
-                .px_2()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .rounded_sm()
-                .when(state.highlighted, |row| row.bg(colors.surface_2))
-                .when(state.disabled, |row| row.opacity(0.5))
-                .child(props.label.clone())
-        })
+        .compose(variant::theme_pages(), cx)
+        .input(variant::input("Search themes…"));
+        variant::plain_rows(command, cx)
     });
-    div()
-        .w(px(360.))
-        .max_w_full()
-        .bg(colors.paper)
-        .border_1()
-        .border_color(colors.line)
-        .rounded_lg()
-        .child(command)
+    variant::frame(command)
 }

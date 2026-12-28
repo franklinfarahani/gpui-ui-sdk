@@ -100,7 +100,16 @@ test("shared demo modules are real source files behind the same example", () => 
     "examples/demos/search_popup.rs",
   ]);
   expect(sharedSources("autocomplete/rtl")).toEqual(sharedSources("autocomplete/inline"));
-  for (const name of ["demo", "dialog", "popover", "shortcuts"]) {
+  for (const name of [
+    "demo",
+    "dialog",
+    "popover",
+    "shortcuts",
+    "controlled",
+    "controller",
+    "data",
+    "pages",
+  ]) {
     expect(sharedSources(`command/${name}`)).toEqual([
       "examples/demos/command/variant.rs",
       "examples/demos/command/icons.rs",

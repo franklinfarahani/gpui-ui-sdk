@@ -716,6 +716,107 @@ fn command_filter_switches_live_between_fuzzy_words_and_keyword_search(cx: &mut 
 }
 
 #[gpui::test]
+fn command_controlled_accepts_keyboard_changes_and_reports_reasons(cx: &mut TestAppContext) {
+    let view = mount("command/controlled", cx);
+    press("tab", view);
+    assert_eq!(selected_options(view), ["Dark"]);
+    assert_eq!(focused(view)["label"], "Search themes");
+    assert_eq!(focused(view)["placeholder"], "Search themes…");
+    assert!(LOGGED.take().is_empty());
+    press("down enter", view);
+    assert_eq!(
+        LOGGED.take(),
+        ["Highlighted system (list-navigation)", "Ran system"]
+    );
+    press("l i", view);
+    assert_eq!(selected_options(view), ["Light"]);
+    assert_eq!(focused(view)["value"], "li");
+    assert_eq!(
+        LOGGED.take(),
+        [
+            "Query “l” (input-change)",
+            "Highlighted light (input-change)",
+            "Query “li” (input-change)"
+        ]
+    );
+    press("escape backspace", view);
+    assert_eq!(selected_options(view), ["Change theme…"]);
+    assert_eq!(
+        LOGGED.take(),
+        [
+            "Query “” (escape-key)",
+            "Pages [] (back)",
+            "Highlighted theme (back)"
+        ]
+    );
+    press("enter", view);
+    assert_eq!(selected_options(view), ["Light"]);
+    assert_eq!(
+        LOGGED.take(),
+        [
+            "Pages [theme] (item-press)",
+            "Highlighted light (item-press)"
+        ]
+    );
+    press("backspace t h enter", view);
+    assert_eq!(selected_options(view), ["Light"]);
+    LOGGED.take();
+    press("backspace", view);
+    assert_eq!(focused(view)["value"], "th");
+    assert_eq!(selected_options(view), ["Change theme…"]);
+    assert_eq!(
+        LOGGED.take(),
+        [
+            "Pages [] (back)",
+            "Query “th” (back)",
+            "Highlighted theme (back)"
+        ]
+    );
+}
+
+#[gpui::test]
+fn command_pages_restore_queries_and_offer_a_back_action(cx: &mut TestAppContext) {
+    let view = mount("command/pages", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["placeholder"], "What do you need?");
+    assert_eq!(labels(view), ["Change theme…", "Switch team…"]);
+    press("t e a m enter", view);
+    assert_eq!(
+        focused(view)["placeholder"],
+        "Search… (Backspace to go back)"
+    );
+    assert_eq!(
+        labels(view),
+        ["Design", "Engineering", "Marketing", "Go back"]
+    );
+    press("end enter", view);
+    assert_eq!(focused(view)["value"], "team");
+    assert_eq!(labels(view), ["Switch team…"]);
+    press("escape enter", view);
+    assert_eq!(labels(view), ["Light", "Dark", "System", "Go back"]);
+    press("backspace", view);
+    assert_eq!(focused(view)["placeholder"], "What do you need?");
+    assert!(LOGGED.take().is_empty());
+}
+
+#[gpui::test]
+fn command_data_preserves_language_keys_and_hidden_shortcuts(cx: &mut TestAppContext) {
+    let view = mount("command/data", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["placeholder"], "Type a command…");
+    assert_eq!(nodes("Splitter", view).len(), 1);
+    press("s t a r t", view);
+    assert_eq!(labels(view), ["Go home"]);
+    assert!(nodes("Splitter", view).is_empty());
+    press("escape l a n g enter", view);
+    assert_eq!(labels(view), ["English", "Français", "Deutsch", "日本語"]);
+    press("end enter", view);
+    let inbox = command_demo_shortcut(view, "cmd-i", "ctrl-i");
+    press(inbox, view);
+    assert_eq!(LOGGED.take(), ["Ran 日本語", "Ran inbox"]);
+}
+
+#[gpui::test]
 fn command_demo_filters_and_restores_the_groups(cx: &mut TestAppContext) {
     let view = mount("command/demo", cx);
     press("tab", view);

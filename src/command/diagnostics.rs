@@ -44,17 +44,7 @@ impl Field {
             component: "command",
             id: &self.id,
             key: self.key,
-            reason: match reason {
-                CommandValueChangeReason::Back => ChangeReason::Back,
-                CommandValueChangeReason::EscapeKey => ChangeReason::EscapeKey,
-                CommandValueChangeReason::Imperative => ChangeReason::Imperative,
-                CommandValueChangeReason::InputChange => ChangeReason::InputChange,
-                CommandValueChangeReason::ItemHover => ChangeReason::ItemHover,
-                CommandValueChangeReason::ItemPress => ChangeReason::ItemPress,
-                CommandValueChangeReason::ItemRemoved => ChangeReason::ItemRemoved,
-                CommandValueChangeReason::ListNavigation => ChangeReason::ListNavigation,
-                CommandValueChangeReason::Shortcut => ChangeReason::Shortcut,
-            },
+            reason: reason.into(),
             source,
         };
         let change = dev::enabled().then(value);

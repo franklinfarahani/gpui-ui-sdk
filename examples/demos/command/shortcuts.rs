@@ -1,11 +1,9 @@
 use super::variant;
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*};
+use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::command::*;
 use std::rc::Rc;
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
     let command = window.use_state(cx, |window, cx| {
         let command = Command::new(
             "Search settings",
@@ -20,17 +18,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             window,
             cx,
         )
-        .input(
-            CommandInput::new(move |_, editor| {
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(colors.line)
-                    .child(editor)
-            })
-            .placeholder(|_| "Search settings…".into()),
-        );
+        .input(variant::input("Search settings…"));
         variant::rows(command, cx)
     });
     variant::frame(command)

@@ -194,3 +194,60 @@ fn page_prompt_changes_without_renaming_or_replacing_the_focused_editor(cx: &mut
     cx.update(|_, cx| assert!(api.pop(Default::default(), cx)));
     assert_eq!(prompt(cx, "Choose a command…"), field);
 }
+
+#[gpui::test]
+fn accepted_page_reports_its_own_cause_after_a_later_write(cx: &mut TestAppContext) {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let capture = changes.clone();
+    let options = CommandOptions {
+        pages: Some(vec![]),
+        value: Some(Some("Theme".into())),
+        items: vec![
+            "Home".into(),
+            CommandDataItem {
+                items: Some(vec!["Dark".into()]),
+                ..CommandDataItem::new("Theme")
+            }
+            .into(),
+        ],
+        default_query: "th".into(),
+        on_value_change: Some(Rc::new(move |next, details| {
+            capture
+                .borrow_mut()
+                .push((next.map(str::to_owned), details.reason, details.source));
+        })),
+        ..Default::default()
+    };
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Command::new("Search", options.clone(), window, cx));
+    let api = CommandApi::new(&view);
+    cx.update(|window, cx| api.focus(window, cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(
+        changes.borrow().is_empty(),
+        "the previous page should not propose Home while clearing its query"
+    );
+    cx.update(|_, cx| {
+        assert!(api.get_pages(cx).is_empty());
+        assert_eq!(api.get_query(cx), "");
+        assert!(!api.set_value(Some("Theme".into()), Default::default(), cx));
+    });
+    view.update(cx, |command, cx| {
+        command.set_options(
+            CommandOptions {
+                pages: Some(vec!["Theme".into()]),
+                ..options
+            },
+            cx,
+        )
+    });
+    assert_eq!(
+        *changes.borrow(),
+        [(
+            Some("Dark".into()),
+            CommandValueChangeReason::ItemPress,
+            ChangeSource::Keyboard
+        )]
+    );
+}

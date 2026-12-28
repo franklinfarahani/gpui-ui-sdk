@@ -75,7 +75,54 @@ pub(super) fn search(prompt: &'static str) -> CommandInput {
     .placeholder(move |_| prompt.into())
 }
 
+pub(super) fn input(prompt: &'static str) -> CommandInput {
+    let colors = styles::colors();
+    CommandInput::new(move |_, editor| {
+        div()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(colors.line)
+            .child(editor)
+    })
+    .placeholder(move |_| prompt.into())
+}
+
+pub(super) fn page_item(value: &'static str, label: &'static str) -> CommandItem {
+    CommandItem(CommandItemProps {
+        value: value.into(),
+        label: label.into(),
+        ..Default::default()
+    })
+}
+
+pub(super) fn theme_pages() -> Vec<CommandPage> {
+    let mut choose = page_item("theme", "Change theme…");
+    choose.0.page = Some("theme".into());
+    vec![
+        CommandPage(Default::default(), vec![choose]),
+        CommandPage(
+            CommandPageProps {
+                value: Some("theme".into()),
+            },
+            vec![
+                page_item("light", "Light"),
+                page_item("dark", "Dark"),
+                page_item("system", "System"),
+            ],
+        ),
+    ]
+}
+
 pub(super) fn rows(command: Command, cx: &App) -> Command {
+    render_rows(command, cx, true)
+}
+
+pub(super) fn plain_rows(command: Command, cx: &App) -> Command {
+    render_rows(command, cx, false)
+}
+
+fn render_rows(command: Command, cx: &App, icons: bool) -> Command {
     let colors = styles::colors();
     let platform = if is_apple(cx) {
         ShortcutPlatform::Apple
@@ -99,7 +146,9 @@ pub(super) fn rows(command: Command, cx: &App) -> Command {
                     row.bg(colors.option_fill).text_color(colors.ink)
                 })
                 .when(state.disabled, |row| row.opacity(0.45))
-                .child(CommandItemIcon::default().bind(|_| icon(&props.value)))
+                .when(icons, |row| {
+                    row.child(CommandItemIcon::default().bind(|_| icon(&props.value)))
+                })
                 .child(div().flex_1().child(props.label.clone()))
                 .when(!shortcut.text.is_empty(), |row| {
                     row.child(

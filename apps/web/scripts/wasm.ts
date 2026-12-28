@@ -24,6 +24,7 @@ await copyFile("../../LICENSE", `${out}/LICENSE.txt`);
 await copyFile("../../NOTICE", `${out}/NOTICE.txt`);
 
 // GPUI shapes its own text. Reuse the site's WOFF2 subset as a TrueType font.
+const licensed = new Set<string>();
 for (const [name, pkg, file] of [
   ["Geist", "@fontsource-variable/geist", "geist-latin-wght-normal"],
   ["GeistMono", "@fontsource-variable/geist-mono", "geist-mono-latin-wght-normal"],
@@ -31,6 +32,10 @@ for (const [name, pkg, file] of [
   ["Caveat", "@fontsource/caveat", "caveat-latin-400-normal"],
   ["Symbols", "@fontsource/noto-sans-symbols-2", "noto-sans-symbols-2-symbols-400-normal"],
   ["Arabic", "@fontsource/noto-sans-arabic", "noto-sans-arabic-arabic-400-normal"],
+  // The three unicode ranges for 日本語 in Noto Sans JP's 400.css.
+  ["Japanese2", "@fontsource/noto-sans-jp", "noto-sans-jp-japanese-400-normal-2"],
+  ["Japanese3", "@fontsource/noto-sans-jp", "noto-sans-jp-japanese-400-normal-3"],
+  ["Japanese7", "@fontsource/noto-sans-jp", "noto-sans-jp-japanese-400-normal-7"],
 ] as const) {
   const dir = `node_modules/${pkg}`;
   const font = (
@@ -40,7 +45,10 @@ for (const [name, pkg, file] of [
   if (!font.length) throw new Error(`Failed to decode ${file}`);
   if (!(await dest.exists()) || !Buffer.from(await dest.bytes()).equals(font))
     await Bun.write(dest, font);
-  await copyFile(`${dir}/LICENSE`, `${out}/${name}-LICENSE.txt`);
+  if (!licensed.has(pkg)) {
+    await copyFile(`${dir}/LICENSE`, `${out}/${name.replace(/\d+$/, "")}-LICENSE.txt`);
+    licensed.add(pkg);
+  }
 }
 
 const flags = [
