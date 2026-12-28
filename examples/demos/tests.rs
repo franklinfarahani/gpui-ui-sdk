@@ -8052,3 +8052,77 @@ fn virtualizer_contacts_initial_focus_uses_the_viewport_then_keeps_the_active_ro
     press("down enter", view);
     contacts_status(view, "Bea Ashby");
 }
+
+#[gpui::test]
+fn virtualizer_jump_reserves_header_space_and_pages_to_the_loaded_limit(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-jump", cx);
+    let header = view
+        .debug_bounds("jump-count")
+        .expect("pinned contact count");
+    let viewport = view.debug_bounds("jump-viewport").unwrap();
+    assert_eq!(header.top(), viewport.top());
+    assert_eq!(header.size.height, gpui::px(32.));
+    assert_eq!(
+        view.debug_bounds("jump-row-1").unwrap().top(),
+        header.bottom()
+    );
+    press("tab tab", view);
+    complete_key("enter", view);
+    next_frame(view);
+    let middle = view.debug_bounds("jump-row-50").expect("centered row");
+    click("jump-count", view);
+    assert_eq!(focused(view)["label"], "Center 50");
+    assert_eq!(
+        middle.center().y,
+        (header.bottom() + viewport.bottom()) / 2.
+    );
+    press("tab", view);
+    complete_key("enter", view);
+    next_frame(view);
+    assert_eq!(
+        view.debug_bounds("jump-row-80").unwrap().bottom(),
+        viewport.bottom()
+    );
+    press("tab", view);
+    for (last, total) in [(100, 200), (200, 300), (300, 300)] {
+        complete_key("enter", view);
+        next_frame(view);
+        let label = format!("Tomasz {last}");
+        let rows = nodes("ListItem", view);
+        let row = rows
+            .iter()
+            .find(|item| item["label"] == label)
+            .expect("last loaded contact");
+        assert_eq!(row["size_of_set"], total);
+        assert_eq!(row["position_in_set"], last);
+        assert_eq!(view.debug_bounds("jump-count").unwrap(), header);
+    }
+}
+
+#[gpui::test]
+fn virtualizer_jump_keeps_a_clicked_row_mounted_without_extra_tab_stops(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-jump", cx);
+    click("jump-row-2", view);
+    assert_eq!(focused(view)["label"], "Inès 2");
+    let list = view.debug_bounds("jump-viewport").unwrap();
+    let position = view.debug_bounds("jump-count").unwrap().center();
+    view.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-1500.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    next_frame(view);
+    assert!(view.debug_bounds("jump-row-1").is_none());
+    assert_eq!(focused(view)["label"], "Inès 2");
+    assert!(view.debug_bounds("jump-row-2").unwrap().bottom() < list.top());
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "First");
+    complete_key("enter", view);
+    next_frame(view);
+    assert_eq!(
+        view.debug_bounds("jump-row-1").unwrap().top(),
+        view.debug_bounds("jump-count").unwrap().bottom()
+    );
+}

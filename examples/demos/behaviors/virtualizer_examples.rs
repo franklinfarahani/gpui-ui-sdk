@@ -1,11 +1,9 @@
 // Adapted from UI SDK's Create Virtualizer examples (Apache-2.0).
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, Entity, Render, Role, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, Refineable, Render, Role, Window, div, prelude::*,
+    px,
 };
 use gpui_ui_sdk::{
     button::Button,
@@ -254,15 +252,22 @@ pub(super) fn notes(window: &mut Window, cx: &mut App) -> impl IntoElement {
     })
 }
 
+const HEADER_HEIGHT: f32 = 32.;
+
 struct Jump {
     count: Rc<Cell<usize>>,
     list: Entity<Virtualizer>,
 }
 
 impl Render for Jump {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::shared::styles;
         let count = self.count.get();
+        let colors = styles::colors();
+        let focused = window.last_input_was_keyboard()
+            && self.list.read(cx).focus_handle(cx).is_focused(window);
         div()
+            .px_1()
             .flex()
             .flex_col()
             .gap_2()
@@ -275,15 +280,58 @@ impl Render for Jump {
                         ("Last", count - 1, VirtualAlign::End),
                     ]
                     .map(|(label, index, align)| {
-                        button(label).on_click(cx.listener(move |view, _, _, cx| {
-                            view.list
-                                .update(cx, |list, cx| list.scroll_to_index(index, align, cx));
-                        }))
+                        button(label)
+                            .aria_label(label)
+                            .focus_visible(styles::search_focus)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.list
+                                    .update(cx, |list, cx| list.scroll_to_index(index, align, cx));
+                            }))
                     }),
                 ),
             )
-            .child(div().text_sm().child(format!("Contacts · {count} loaded")))
-            .child(viewport("Contacts", 220., self.list.clone()))
+            .child(
+                div()
+                    .id("jump-viewport")
+                    .debug_selector(|| "jump-viewport".into())
+                    .role(Role::List)
+                    .aria_label("Contacts")
+                    .aria_size_of_set(count)
+                    .relative()
+                    .w_full()
+                    .h(px(224.))
+                    .overflow_hidden()
+                    .rounded_md()
+                    .shadow_sm()
+                    .when(focused, |mut viewport| {
+                        viewport
+                            .style()
+                            .refine(&styles::search_focus(Default::default()));
+                        viewport
+                    })
+                    .bg(colors.surface_1)
+                    .child(self.list.clone())
+                    .child(
+                        div()
+                            .id("count")
+                            .debug_selector(|| "jump-count".into())
+                            .block_mouse_except_scroll()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(HEADER_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .px_3()
+                            .bg(colors.surface_1)
+                            .border_b_1()
+                            .border_color(colors.line)
+                            .text_sm()
+                            .text_color(colors.muted)
+                            .child(format!("{count} contacts")),
+                    ),
+            )
     }
 }
 
@@ -291,21 +339,19 @@ pub(super) fn jump(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("demo-contact-jump", cx, |_, cx| {
         let count = Rc::new(Cell::new(100));
         let kept = Rc::new(Cell::new(None));
-        let list_handle = Rc::new(RefCell::new(None::<WeakEntity<Virtualizer>>));
+        let row_count = count.clone();
         let count_for_options = count.clone();
         let count_for_end = count.clone();
         let keep_row = kept.clone();
-        let row_handle = list_handle.clone();
-        let focuses = (0..300)
-            .map(|_| cx.focus_handle().tab_stop(true))
-            .collect::<Vec<_>>();
         let owner = cx.weak_entity();
+        let row_owner = owner.clone();
         let app = cx.to_async();
         let list = create_virtualizer(
             VirtualizerOptions {
                 count: Box::new(move || count_for_options.get()),
                 estimate: Box::new(|_| 32.),
                 keep: Some(Box::new(move || keep_row.get().into_iter().collect())),
+                scroll_margin: f64::from(HEADER_HEIGHT),
                 end_threshold: 5,
                 on_end: Some(Rc::new(move || {
                     if count_for_end.get() == 300 {
@@ -323,37 +369,47 @@ pub(super) fn jump(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 })),
                 ..Default::default()
             },
-            move |item, _, _| {
+            move |item, window, cx| {
                 let index = item.index;
-                let kept = kept.clone();
-                let list = row_handle.clone();
-                let focus = focuses[index].clone();
+                let state = window.use_keyed_state(("jump-focus", index), cx, |window, cx| {
+                    // Only the scrollport participates in Tab order. Any route to
+                    // focusing a row, including accessibility, should keep it mounted.
+                    let focus = cx.focus_handle();
+                    let kept = kept.clone();
+                    let owner = row_owner.clone();
+                    let subscription = window.on_focus_in(&focus, cx, move |_, cx| {
+                        if kept.replace(Some(index)) != Some(index) {
+                            let _ = owner.update(cx, |view: &mut Jump, cx| {
+                                view.list.update(cx, |list, cx| list.refresh(cx));
+                            });
+                        }
+                    });
+                    (focus, subscription)
+                });
                 let colors = crate::shared::styles::colors();
                 let name = format!("{} {}", CONTACTS[index % CONTACTS.len()], index + 1);
                 div()
                     .id(("contact", index))
+                    .debug_selector(move || format!("jump-row-{}", index + 1))
                     .role(Role::ListItem)
-                    .track_focus(&focus)
+                    .aria_label(name.clone())
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(row_count.get())
+                    .track_focus(&state.read(cx).0)
                     .h(px(32.))
-                    .px_2()
+                    .pl(px(10.))
+                    .pr_3()
                     .flex()
                     .items_center()
                     .text_sm()
-                    .border_b_1()
-                    .border_color(colors.line)
+                    .border_l_2()
+                    .border_color(gpui::transparent_black())
+                    .focus(move |row| row.bg(colors.tint).border_color(colors.ink))
                     .child(name)
-                    .on_click(move |_, window, cx| {
-                        focus.focus(window, cx);
-                        kept.set(Some(index));
-                        if let Some(list) = list.borrow().as_ref().and_then(WeakEntity::upgrade) {
-                            list.update(cx, |list, cx| list.refresh(cx));
-                        }
-                    })
                     .into_any_element()
             },
             cx,
         );
-        list_handle.replace(Some(list.downgrade()));
         Jump { count, list }
     })
 }
