@@ -5974,8 +5974,8 @@ mod tests {
             agent.update(cx, |agent, cx| {
                 agent
                     .act(
-                        &[crate::agent::Step {
-                            target: "Application".into(),
+                        &[crate::page::AgentStep {
+                            r#ref: "Application".into(),
                             action: "close".into(),
                             args: Vec::new(),
                         }],

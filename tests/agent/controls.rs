@@ -1237,8 +1237,8 @@ fn private_input_agents_follow_root_and_fieldset_disabling(app: &mut TestAppCont
                 code.get_value()
             }
         };
-        let step = |action: &str, args| Step {
-            target: "Credential".into(),
+        let step = |action: &str, args| AgentStep {
+            r#ref: "Credential".into(),
             action: action.into(),
             args,
         };

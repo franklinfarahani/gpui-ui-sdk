@@ -623,8 +623,9 @@ mod tests {
         app: &mut TestAppContext,
     ) {
         use crate::{
-            agent::{Access, Agent, Step},
+            agent::{Access, Agent},
             field::FieldSet,
+            page::AgentStep,
         };
         use gpui::{AppContext, Focusable, Styled, div, px};
         use serde_json::json;
@@ -741,8 +742,8 @@ mod tests {
                     assert_eq!(state.properties.get("disabled"), Some(&json!(disabled)));
                     assert_eq!(state.actions.is_empty(), disabled);
                     let result = agent.act(
-                        &[Step {
-                            target: snapshot[0].id.clone(),
+                        &[AgentStep {
+                            r#ref: snapshot[0].id.clone(),
                             action: action.into(),
                             args: vec![],
                         }],

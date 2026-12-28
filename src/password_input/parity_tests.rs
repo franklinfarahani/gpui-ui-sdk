@@ -1,7 +1,10 @@
 use super::*;
-use crate::agent::{Agent, Observation, Step, observe};
 use crate::form::{Form, FormController};
 use crate::input::Input;
+use crate::{
+    agent::{Agent, Observation, observe},
+    page::AgentStep,
+};
 use gpui::{
     Context, KeyDownEvent, Keystroke, ParentElement, Render, Styled, TestAppContext,
     WindowVisibility, div, px,
@@ -411,8 +414,8 @@ fn tracked_password_rejects_agent_writes_and_revocation_stops_redacted_notificat
     }
     let attempts = Cell::new(0);
     agent.update(page.context(), |agent, cx| {
-        let step = Step {
-            target: id.clone(),
+        let step = AgentStep {
+            r#ref: id.clone(),
             action: "setValue".into(),
             args: vec![serde_json::json!("replacement")],
         };

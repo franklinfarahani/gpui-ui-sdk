@@ -2739,8 +2739,8 @@ mod tests {
                     } else {
                         json!(value)
                     };
-                    let step = crate::agent::Step {
-                        target: target.clone(),
+                    let step = crate::page::AgentStep {
+                        r#ref: target.clone(),
                         action: action.into(),
                         args: vec![arg],
                     };
@@ -2757,8 +2757,8 @@ mod tests {
             agent
                 .confirm_item(&target, json!("src"), Some("Allow Source?".into()), cx)
                 .unwrap();
-            let set = |action: &str, arg| crate::agent::Step {
-                target: target.clone(),
+            let set = |action: &str, arg| crate::page::AgentStep {
+                r#ref: target.clone(),
                 action: action.into(),
                 args: vec![arg],
             };

@@ -371,8 +371,9 @@ fn disclosure_space_activation_follows_the_authored_role(cx: &mut TestAppContext
 #[gpui::test]
 fn collapsible_disabling_guards_the_trigger_and_agent_and_recovers(app: &mut TestAppContext) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use serde_json::json;
     struct Details {
@@ -421,8 +422,8 @@ fn collapsible_disabling_guards_the_trigger_and_agent_and_recovers(app: &mut Tes
             agent.track(&binding, Access::Interactive, cx);
             agent
         });
-        let step = |action: &str, arg| Step {
-            target: "collapsible".into(),
+        let step = |action: &str, arg| AgentStep {
+            r#ref: "collapsible".into(),
             action: action.into(),
             args: vec![arg],
         };
@@ -463,8 +464,8 @@ fn collapsible_disabling_guards_the_trigger_and_agent_and_recovers(app: &mut Tes
                     assert!(!controller.is_open());
                     let closed = agent.snapshot(cx);
                     assert!(!closed[0].state.properties.contains_key("buttons"));
-                    let sole = Step {
-                        target: "collapsible".into(),
+                    let sole = AgentStep {
+                        r#ref: "collapsible".into(),
                         action: "press".into(),
                         args: vec![],
                     };

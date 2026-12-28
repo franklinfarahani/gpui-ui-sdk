@@ -712,8 +712,8 @@ async fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut Te
     agent.0.update(cx, |registry, cx| {
         registry
             .act(
-                &[Step {
-                    target: "Weekly digest".into(),
+                &[AgentStep {
+                    r#ref: "Weekly digest".into(),
                     action: "setChecked".into(),
                     args: vec![json!(false)],
                 }],

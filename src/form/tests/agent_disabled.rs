@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    agent::{Access, Agent, AgentCheckbox, AgentSwitch, Step, ToggleOptions},
+    agent::{Access, Agent, AgentCheckbox, AgentSwitch, ToggleOptions},
     button::{AgentButton, Pressed},
+    page::AgentStep,
 };
 use gpui::{AppContext, Entity, Focusable, prelude::*};
 use std::cell::Cell;
@@ -146,8 +147,8 @@ fn native_button_and_checked_agent_views_follow_live_fieldset_disabling(app: &mu
                 ("Wireless", "setChecked", vec![disabled.into()]),
             ] {
                 let result = agent.act(
-                    &[Step {
-                        target: target.into(),
+                    &[AgentStep {
+                        r#ref: target.into(),
                         action: action.into(),
                         args,
                     }],

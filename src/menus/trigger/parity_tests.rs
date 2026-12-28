@@ -794,7 +794,10 @@ fn trigger_virtual_list_reveals_last_of_ten_thousand_without_mounting_all_rows(
 
 #[gpui::test]
 fn trigger_menu_agent_edits_without_focus_and_chooses_only_an_open_item(cx: &mut TestAppContext) {
-    use crate::agent::{Access, Agent, Step};
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use serde_json::json;
     let (editor, cx) =
         cx.add_window_view(|window, cx| TokenInput::new("Message", vec![], window, cx));
@@ -803,8 +806,8 @@ fn trigger_menu_agent_edits_without_focus_and_chooses_only_an_open_item(cx: &mut
     let agent = cx.new(|_| Agent::new(20));
     agent.update(cx, |agent, cx| {
         let target = agent.track(&menu, Access::Interactive, cx);
-        let step = |action: &str, args| Step {
-            target: target.clone(),
+        let step = |action: &str, args| AgentStep {
+            r#ref: target.clone(),
             action: action.into(),
             args,
         };
@@ -822,7 +825,10 @@ fn trigger_menu_agent_edits_without_focus_and_chooses_only_an_open_item(cx: &mut
 
 #[gpui::test]
 fn trigger_menu_agent_checks_each_named_argument_before_choosing(cx: &mut TestAppContext) {
-    use crate::agent::{Access, Agent, Step};
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use serde_json::json;
     let mut rule = people("/");
     let mut name = TriggerArgument::new("name");
@@ -850,8 +856,8 @@ fn trigger_menu_agent_checks_each_named_argument_before_choosing(cx: &mut TestAp
     let agent = cx.new(|_| Agent::new(20));
     agent.update(cx, |agent, cx| {
         let target = agent.track(&menu, Access::Interactive, cx);
-        let choose = |value: &str| Step {
-            target: target.clone(),
+        let choose = |value: &str| AgentStep {
+            r#ref: target.clone(),
             action: "choose".into(),
             args: vec![json!(value)],
         };

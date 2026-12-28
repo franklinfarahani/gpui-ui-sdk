@@ -1770,7 +1770,10 @@ mod tests {
 
     #[gpui::test]
     fn input_agent_queries_placeholder_and_clears_by_label(cx: &mut TestAppContext) {
-        use crate::agent::{Access, Agent, Step};
+        use crate::{
+            agent::{Access, Agent},
+            page::AgentStep,
+        };
 
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut input = TextInput::new("Website", window, cx);
@@ -1803,8 +1806,8 @@ mod tests {
         assert_eq!(field.state.actions, ["setValue", "clear"]);
         assert!(!field.state.properties.contains_key("placeholder"));
 
-        let clear = Step {
-            target: "Website".into(),
+        let clear = AgentStep {
+            r#ref: "Website".into(),
             action: "clear".into(),
             args: vec![],
         };

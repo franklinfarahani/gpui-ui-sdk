@@ -2,7 +2,8 @@
 
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
-    agent::{Access, Agent, Query, Source, State, Step},
+    agent::{Access, Agent, Query, Source, State},
+    page::AgentStep,
     select::{
         Select, SelectBinding, SelectContent, SelectController, SelectItem, SelectTrigger,
         SelectValue,
@@ -111,9 +112,9 @@ fn picker<'a>(
     )
 }
 
-fn step(target: &str, action: &str, value: Value) -> Step {
-    Step {
-        target: target.into(),
+fn step(target: &str, action: &str, value: Value) -> AgentStep {
+    AgentStep {
+        r#ref: target.into(),
         action: action.into(),
         args: vec![value],
     }
@@ -163,8 +164,8 @@ fn agent_chooses_keyed_select_values_and_rejects_disabled_options(cx: &mut TestA
             json!(["unavailable"])
         );
     });
-    let step = |action: &str, value| Step {
-        target: "Shipping".into(),
+    let step = |action: &str, value| AgentStep {
+        r#ref: "Shipping".into(),
         action: action.into(),
         args: vec![value],
     };
@@ -1619,8 +1620,8 @@ fn marked_choices_cover_selection_removal_and_bulk_actions(cx: &mut TestAppConte
     cx.update(|_, cx| {
         registry.update(cx, |a, cx| {
             let assign = |value| step("recipients", "setValue", value);
-            let all = Step {
-                target: "Mail".into(),
+            let all = AgentStep {
+                r#ref: "Mail".into(),
                 action: "selectAll".into(),
                 args: vec![],
             };
@@ -1640,8 +1641,8 @@ fn marked_choices_cover_selection_removal_and_bulk_actions(cx: &mut TestAppConte
             assert!(a.act(&[assign(json!(["Ada"]))], cx).is_err());
             assert!(
                 a.act(
-                    &[Step {
-                        target: "Mail".into(),
+                    &[AgentStep {
+                        r#ref: "Mail".into(),
                         action: "clear".into(),
                         args: vec![]
                     }],
@@ -2674,8 +2675,8 @@ fn native_section_metadata_disambiguates_equal_button_labels(cx: &mut TestAppCon
         assert!(
             agent
                 .act(
-                    &[Step {
-                        target: "Delete".into(),
+                    &[AgentStep {
+                        r#ref: "Delete".into(),
                         action: "press".into(),
                         args: vec![]
                     }],
@@ -2685,8 +2686,8 @@ fn native_section_metadata_disambiguates_equal_button_labels(cx: &mut TestAppCon
         );
         agent
             .act(
-                &[Step {
-                    target: "Account > Delete".into(),
+                &[AgentStep {
+                    r#ref: "Account > Delete".into(),
                     action: "press".into(),
                     args: vec![],
                 }],

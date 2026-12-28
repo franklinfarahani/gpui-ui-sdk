@@ -556,8 +556,8 @@ fn refused_and_revoked_controls_never_dispatch_any_advertised_action(cx: &mut Te
                             vec![json!("a")],
                             vec![json!("Apple")],
                         ] {
-                            let request = Step {
-                                target: target.into(),
+                            let request = AgentStep {
+                                r#ref: target.into(),
                                 action: action.into(),
                                 args,
                             };

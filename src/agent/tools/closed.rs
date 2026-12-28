@@ -1,7 +1,7 @@
 //! A native host registers a closed section's controls ahead of time. Authorize
 //! the route that would expose them without switching tabs or firing setters.
 use super::{
-    Agent, App, Approval, Component, Context, Query, Step, Value, approval_before_deadline,
+    Agent, AgentStep, App, Approval, Component, Context, Query, Value, approval_before_deadline,
 };
 use std::time::Duration;
 
@@ -83,8 +83,8 @@ impl ClosedRead {
             return None;
         }
         let action = owner.state.reveal_action()?;
-        let goal = Step {
-            target: owner.id.clone(),
+        let goal = AgentStep {
+            r#ref: owner.id.clone(),
             action: action.into(),
             args: vec![value.clone()],
         };
@@ -140,7 +140,7 @@ impl ClosedRead {
     pub(in crate::agent) fn immediate(
         agent: &Agent,
         query: &Query,
-        allow: impl Fn(&Component, &Step) -> bool,
+        allow: impl Fn(&Component, &AgentStep) -> bool,
         cx: &App,
     ) -> Self {
         Self::authorize(
@@ -160,7 +160,7 @@ impl ClosedRead {
     pub(in crate::agent) fn authorize(
         agent: &Agent,
         query: &Query,
-        allow: impl Fn(u64, &Component, &Step) -> bool,
+        allow: impl Fn(u64, &Component, &AgentStep) -> bool,
         cx: &App,
     ) -> Self {
         let mut read = Self::default();
@@ -186,7 +186,7 @@ impl ClosedRead {
         agent: &gpui::WeakEntity<Agent>,
         query: &Query,
         (timeout, cancelled): (Duration, impl Future<Output = ()> + Clone + Unpin),
-        allow: &impl Fn(Component, Step) -> F,
+        allow: &impl Fn(Component, AgentStep) -> F,
         cx: &mut gpui::AsyncWindowContext,
     ) -> Result<Self, String> {
         use futures_util::{
@@ -269,7 +269,7 @@ impl Agent {
         &mut self,
         query: Query,
         (timeout, signal): (Duration, Option<futures_channel::oneshot::Receiver<()>>),
-        allow: impl Fn(Component, Step) -> F + 'static,
+        allow: impl Fn(Component, AgentStep) -> F + 'static,
         window: &gpui::Window,
         cx: &mut Context<Self>,
         describe: impl FnOnce(&Agent, &Query, &ClosedRead, &App) -> Result<T, String> + 'static,

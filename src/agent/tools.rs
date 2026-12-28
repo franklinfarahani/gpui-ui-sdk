@@ -1,7 +1,7 @@
 mod closed;
 pub(super) use closed::ClosedRead;
 
-use super::{Agent, Component, Failure, Query, Step};
+use super::{Agent, AgentStep, Component, Failure, Query};
 use crate::page::AgentComponent;
 use gpui::{App, Context};
 use serde_json::{Value, json};
@@ -51,7 +51,7 @@ impl Failure {
     }
 }
 
-fn parse_steps(input: &Value) -> Result<Vec<Step>, Failure> {
+fn parse_steps(input: &Value) -> Result<Vec<AgentStep>, Failure> {
     let invalid = |step, message: &str| Failure {
         step,
         message: format!("{message}. No step ran."),
@@ -72,7 +72,7 @@ fn parse_steps(input: &Value) -> Result<Vec<Step>, Failure> {
             serde_json::from_value(value.clone()).map_err(|e| invalid(i, &e.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Step::validate(&steps)?;
+    AgentStep::validate(&steps)?;
     Ok(steps)
 }
 
@@ -254,7 +254,7 @@ impl Agent {
         &mut self,
         name: &str,
         input: &Value,
-        allow: impl Fn(&Component, &Step) -> bool,
+        allow: impl Fn(&Component, &AgentStep) -> bool,
         cx: &mut Context<Self>,
     ) -> Value {
         match name {
@@ -450,7 +450,7 @@ impl Agent {
     fn act_json(
         &mut self,
         input: &Value,
-        allow: impl Fn(&Component, &Step) -> bool,
+        allow: impl Fn(&Component, &AgentStep) -> bool,
         cx: &mut Context<Self>,
     ) -> Value {
         let policy = self.policy.clone().unwrap_or_default();
@@ -502,7 +502,7 @@ impl Agent {
         &mut self,
         name: &str,
         input: &Value,
-        allow: impl Fn(&Component, &Step) -> bool + 'static,
+        allow: impl Fn(&Component, &AgentStep) -> bool + 'static,
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
@@ -526,7 +526,7 @@ impl Agent {
         name: &str,
         input: &Value,
         timeout: std::time::Duration,
-        allow: impl Fn(Component, Step) -> F + 'static,
+        allow: impl Fn(Component, AgentStep) -> F + 'static,
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
@@ -556,7 +556,7 @@ impl Agent {
             std::time::Duration,
             Option<futures_channel::oneshot::Receiver<()>>,
         ),
-        allow: impl Fn(Component, Step) -> F + 'static,
+        allow: impl Fn(Component, AgentStep) -> F + 'static,
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
@@ -599,7 +599,7 @@ impl Agent {
                 return gpui::Task::ready(self.act_json(input, |_, _| false, cx));
             }
         };
-        let cancelled = |steps: &[Step], step: usize| {
+        let cancelled = |steps: &[AgentStep], step: usize| {
             json!({
                 "ok": false,
                 "error": super::cancelled_step(step, &steps[step]),
@@ -661,7 +661,7 @@ impl Agent {
                             break 'steps;
                         }
                         let decision = std::cell::Cell::new(None);
-                        let authorize = |key: u64, info: &Component, goal: &Step| {
+                        let authorize = |key: u64, info: &Component, goal: &AgentStep| {
                             if let Some(prior) = &approved {
                                 if prior.matches(key, info, goal)
                                     || inspection.is_some()
@@ -1066,7 +1066,7 @@ pub(crate) struct ApprovedRestore {
 /// Dropping the write also releases the weak attribution token on the registry.
 pub(crate) struct HistoryWrite {
     registration: u64,
-    goal: std::rc::Rc<Step>,
+    goal: std::rc::Rc<AgentStep>,
     pub(crate) reveal: bool,
     before: Component,
 }
@@ -1088,13 +1088,13 @@ impl Agent {
     pub(crate) fn approve_restore(
         &mut self,
         registration: u64,
-        step: &Step,
+        step: &AgentStep,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Option<ApprovedRestore>> + use<>> {
         let entry = self.entries.get(&registration)?;
         if entry.access.private()
             || entry.access == super::Access::ReadOnly
-            || entry.info.id != step.target
+            || entry.info.id != step.r#ref
             || entry.info.off_page
         {
             return None;
@@ -1143,11 +1143,11 @@ impl Agent {
 
     pub(crate) fn restore_page(
         &mut self,
-        step: &Step,
+        step: &AgentStep,
         ApprovedRestore { target, approval }: ApprovedRestore,
         cx: &mut Context<Self>,
     ) -> Option<HistoryWrite> {
-        if self.restore_registration(&step.target) != Some(target)
+        if self.restore_registration(&step.r#ref) != Some(target)
             || self.entries.get(&target)?.info.off_page
         {
             return None;
@@ -1216,7 +1216,7 @@ impl Agent {
 struct Approval {
     registration: u64,
     component: Component,
-    goal: Step,
+    goal: AgentStep,
 }
 
 impl Approval {
@@ -1232,11 +1232,11 @@ impl Approval {
         )
     }
 
-    fn matches(&self, key: u64, info: &Component, goal: &Step) -> bool {
+    fn matches(&self, key: u64, info: &Component, goal: &AgentStep) -> bool {
         self.registration == key && &self.component == info && &self.goal == goal
     }
 
-    fn matches_numeric_discovery(&self, key: u64, info: &Component, goal: &Step) -> bool {
+    fn matches_numeric_discovery(&self, key: u64, info: &Component, goal: &AgentStep) -> bool {
         self.registration == key
             && &self.goal == goal
             && matches!(goal.args.as_slice(), [arg] if arg.is_number())
@@ -1278,7 +1278,7 @@ impl Batch {
         }
     }
 
-    fn record(&mut self, info: &Component, goal: &Step, after: Snapshot) {
+    fn record(&mut self, info: &Component, goal: &AgentStep, after: Snapshot) {
         let id = info.id.clone();
         let mut row = json!({"step":self.log.len(),"ref":id});
         if info.component == "number-input"

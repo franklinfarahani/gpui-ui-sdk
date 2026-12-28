@@ -618,8 +618,11 @@ fn tree_view_field_disable_preserves_owner_state(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tree_root_and_fieldset_disable_pointer_and_agent_actions(app: &mut TestAppContext) {
-    use crate::agent::{Access, Agent, Step};
     use crate::field::FieldSet;
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use gpui::{Styled, div, px};
     use std::cell::Cell;
 
@@ -682,8 +685,8 @@ fn tree_root_and_fieldset_disable_pointer_and_agent_actions(app: &mut TestAppCon
         agent.track(&binding, Access::Interactive, cx);
         agent
     });
-    let select = |value| Step {
-        target: "Files".into(),
+    let select = |value| AgentStep {
+        r#ref: "Files".into(),
         action: "setValue".into(),
         args: vec![value],
     };

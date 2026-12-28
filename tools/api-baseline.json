@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2392
+  "extra": 2386
  },
  "present": [
   "accordion",
@@ -7660,10 +7660,6 @@
   "agent::State::properties [field]",
   "agent::State::value [field]",
   "agent::State::writable [method]",
-  "agent::Step [struct]",
-  "agent::Step::action [field]",
-  "agent::Step::args [field]",
-  "agent::Step::target [field]",
   "agent::Toggle [struct]",
   "agent::Toggle::checked [method]",
   "agent::Toggle::disabled [method]",

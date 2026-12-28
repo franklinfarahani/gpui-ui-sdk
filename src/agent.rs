@@ -16,24 +16,11 @@ pub(crate) use tools::agent_tools;
 pub(crate) use tools::{CallQueue, Ticket};
 
 use crate::overlays::{LayerId, OverlayHost};
+use crate::page::AgentStep;
 use gpui::{App, Context, Entity, EventEmitter, Subscription};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-
-/// Input accepted by the native action dispatcher.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Step {
-    /// Stable ref, exact label, qualified label or unique component kind.
-    #[serde(rename = "ref")]
-    pub target: String,
-    /// An advertised action or `expect`.
-    pub action: String,
-    /// Positional arguments.
-    #[serde(default)]
-    pub args: Vec<Value>,
-}
 
 /// Exposure policy set by the application.
 #[derive(Default, Clone, Debug, Eq, PartialEq)]
@@ -78,7 +65,7 @@ fn mixed(value: &Value) -> bool {
 }
 
 impl State {
-    fn action_applied(&self, request: &Step, before: &Value) -> Option<bool> {
+    fn action_applied(&self, request: &AgentStep, before: &Value) -> Option<bool> {
         let action = request.action.as_str();
         let enabled = |key: &Value| {
             !self
@@ -298,10 +285,10 @@ pub struct Failure {
     pub message: String,
 }
 
-fn cancelled_step(step: usize, request: &Step) -> Failure {
+fn cancelled_step(step: usize, request: &AgentStep) -> Failure {
     Failure {
         step,
-        message: format!("{} on {} was cancelled.", request.action, request.target),
+        message: format!("{} on {} was cancelled.", request.action, request.r#ref),
     }
 }
 
@@ -360,13 +347,17 @@ struct Outcome {
     info: Component,
     changes: Vec<Change>,
     pending: Option<Completion>,
-    goal: Step,
+    goal: AgentStep,
     deferred: bool,
 }
 
 enum Write<'a> {
     Action(&'a str, &'a [Value]),
-    InWindow(&'a Step, &'a mut gpui::Window, &'a mut Option<Completion>),
+    InWindow(
+        &'a AgentStep,
+        &'a mut gpui::Window,
+        &'a mut Option<Completion>,
+    ),
     Restore(&'static str, &'a Value, bool),
 }
 type Apply = Box<dyn Fn(Write<'_>, &mut App) -> Result<(), String>>;
@@ -375,7 +366,7 @@ type CurrentLayer = Box<dyn Fn(&Entity<OverlayHost>, &App) -> Option<LayerId>>;
 type ResolveChoice = Box<dyn Fn(&Value, &App) -> Result<Value, String>>;
 type ChoiceMarks = Box<dyn Fn(&App) -> Vec<(Value, String)>>;
 type WantsDiscovery = Box<dyn Fn(&App) -> bool>;
-type NormalizeDiscovery = Box<dyn Fn(&Step, &App) -> Step>;
+type NormalizeDiscovery = Box<dyn Fn(&AgentStep, &App) -> AgentStep>;
 type BeginDiscovery = Box<dyn Fn(&mut gpui::Window, &mut App) -> Result<ChoiceDiscovery, String>>;
 
 type FinishDiscovery = Box<dyn FnOnce(&mut gpui::Window, &mut App)>;
@@ -532,7 +523,7 @@ pub(crate) const OWNER_POLL: std::time::Duration = std::time::Duration::from_mil
 #[derive(Debug)]
 struct PendingOwner {
     registration: u64,
-    goal: std::rc::Weak<Step>,
+    goal: std::rc::Weak<AgentStep>,
     restoring_for: Option<crate::kernel::ChangeSource>,
 }
 
@@ -555,7 +546,7 @@ pub struct Agent {
     awaiting_owner: Option<PendingOwner>,
 }
 
-impl Step {
+impl AgentStep {
     fn validate(steps: &[Self]) -> Result<(), Failure> {
         let invalid = |step, message: &str| Failure {
             step,
@@ -565,7 +556,7 @@ impl Step {
             return Err(invalid(0, "Expected at least one step"));
         }
         for (i, step) in steps.iter().enumerate() {
-            if step.target.trim().is_empty() || step.action.is_empty() {
+            if step.r#ref.trim().is_empty() || step.action.is_empty() {
                 return Err(invalid(i, "Each step needs a ref and an action"));
             }
             if step.args.is_empty()
@@ -586,7 +577,7 @@ impl Step {
                     &format!(
                         r#"{} on {} needs {need}, as "args": [value]"#,
                         step.action,
-                        json!(step.target)
+                        json!(step.r#ref)
                     ),
                 ));
             }
@@ -613,7 +604,7 @@ impl Agent {
     }
 
     // Without a caller check, marked writes still need a decision from the page.
-    pub(crate) fn default_allow(&self) -> impl Fn(&Component, &Step) -> bool + use<> {
+    pub(crate) fn default_allow(&self) -> impl Fn(&Component, &AgentStep) -> bool + use<> {
         let configured = self
             .policy
             .as_ref()
@@ -1114,7 +1105,11 @@ impl Agent {
     /// # Errors
     ///
     /// Same as [`Self::act_with`].
-    pub fn act(&mut self, steps: &[Step], cx: &mut Context<Self>) -> Result<Vec<Change>, Failure> {
+    pub fn act(
+        &mut self,
+        steps: &[AgentStep],
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Change>, Failure> {
         self.act_with(steps, self.default_allow(), cx)
     }
 
@@ -1129,8 +1124,8 @@ impl Agent {
     /// unavailable action, or a section that won't open. Earlier steps stay applied.
     pub fn act_with(
         &mut self,
-        steps: &[Step],
-        allow: impl Fn(&Component, &Step) -> bool,
+        steps: &[AgentStep],
+        allow: impl Fn(&Component, &AgentStep) -> bool,
         cx: &mut Context<Self>,
     ) -> Result<Vec<Change>, Failure> {
         self.act_until(steps, allow, || false, cx)
@@ -1138,12 +1133,12 @@ impl Agent {
 
     pub(crate) fn act_until(
         &mut self,
-        steps: &[Step],
-        allow: impl Fn(&Component, &Step) -> bool,
+        steps: &[AgentStep],
+        allow: impl Fn(&Component, &AgentStep) -> bool,
         aborted: impl Fn() -> bool,
         cx: &mut Context<Self>,
     ) -> Result<Vec<Change>, Failure> {
-        Step::validate(steps)?;
+        AgentStep::validate(steps)?;
         if aborted() {
             return Err(cancelled_step(0, &steps[0]));
         }
@@ -1187,8 +1182,8 @@ impl Agent {
 
     fn execute_now(
         &mut self,
-        request: &Step,
-        allow: &impl Fn(u64, &Component, &Step) -> Result<(), String>,
+        request: &AgentStep,
+        allow: &impl Fn(u64, &Component, &AgentStep) -> Result<(), String>,
         warning: &mut Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<Outcome, String> {
@@ -1213,8 +1208,8 @@ impl Agent {
 
     fn execute(
         &mut self,
-        request: &Step,
-        allow: &impl Fn(u64, &Component, &Step) -> Result<(), String>,
+        request: &AgentStep,
+        allow: &impl Fn(u64, &Component, &AgentStep) -> Result<(), String>,
         mut window: Option<&mut gpui::Window>,
         warning: &mut Option<String>,
         discovery: &mut Discovery,
@@ -1271,8 +1266,8 @@ impl Agent {
                 .state
                 .reveal_action()
                 .ok_or("Cannot open this section")?;
-            let open = Step {
-                target: owner.id.clone(),
+            let open = AgentStep {
+                r#ref: owner.id.clone(),
                 action: setter.into(),
                 args: vec![value.clone()],
             };
@@ -1411,7 +1406,7 @@ impl Agent {
         })
     }
 
-    fn applied(&self, before: &Component, request: &Step, cx: &App) -> Result<bool, String> {
+    fn applied(&self, before: &Component, request: &AgentStep, cx: &App) -> Result<bool, String> {
         let Some(after) = self
             .resolve(&before.id)
             .ok()
@@ -1498,8 +1493,8 @@ impl Agent {
         &mut self,
         key: u64,
         info: &Component,
-        request: &Step,
-        allow: &impl Fn(u64, &Component, &Step) -> Result<(), String>,
+        request: &AgentStep,
+        allow: &impl Fn(u64, &Component, &AgentStep) -> Result<(), String>,
         window: Option<&mut gpui::Window>,
         cx: &mut Context<Self>,
     ) -> Result<(Option<Change>, Option<Completion>), String> {
@@ -1733,8 +1728,8 @@ impl Agent {
         let info = self.current(key, cx).ok_or("Control was removed")?;
         let state = &info.state;
         let (action, _) = state.setter().ok_or("Cannot restore this change")?;
-        let restore = Step {
-            target: id.into(),
+        let restore = AgentStep {
+            r#ref: id.into(),
             action: action.into(),
             args: vec![after.clone()],
         };
@@ -1836,7 +1831,7 @@ pub trait Control: Sized + 'static {
 
     /// Canonicalize arguments whose types are known before inspecting the list.
     #[doc(hidden)]
-    fn normalize_choice_discovery(&self, step: &Step) -> Step {
+    fn normalize_choice_discovery(&self, step: &AgentStep) -> AgentStep {
         step.clone()
     }
 

@@ -2497,8 +2497,8 @@ mod tests {
                 ("expand", vec![json!("JavaScript")]),
                 ("expandAll", vec![]),
             ] {
-                let step = crate::agent::Step {
-                    target: target.clone(),
+                let step = crate::page::AgentStep {
+                    r#ref: target.clone(),
                     action: action.into(),
                     args,
                 };

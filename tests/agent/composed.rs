@@ -1,11 +1,12 @@
 //! Cross-control focus, controlled keys and selective agent undo in a single mounted form.
 use gpui::{App, Context, Entity, KeyDownEvent, TestAppContext, Window, div, prelude::*};
 use gpui_ui_sdk::{
-    agent::{Access, Agent, Source, Step},
+    agent::{Access, Agent, Source},
     checkbox::Checkbox,
     collapsible::{Collapsible, CollapsiblePanel, CollapsibleTrigger},
     forms::CheckedState,
     lists::ListItem,
+    page::AgentStep,
     segmented_control::{
         SegmentedControl, SegmentedControlController, SegmentedControlItem,
         create_segmented_control_controller,
@@ -137,8 +138,8 @@ impl Controls {
             ("Meeting format", serde_json::json!("Hybrid")),
             ("Duration in minutes", serde_json::json!(60)),
         ]
-        .map(|(target, value)| Step {
-            target: target.into(),
+        .map(|(target, value)| AgentStep {
+            r#ref: target.into(),
             action: "setValue".into(),
             args: vec![value],
         });

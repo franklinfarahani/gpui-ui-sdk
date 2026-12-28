@@ -2549,8 +2549,9 @@ mod tests {
     #[gpui::test]
     fn mounted_listbox_disabling_guards_root_items_and_agent(app: &mut TestAppContext) {
         use crate::{
-            agent::{Access, Agent, Step},
+            agent::{Access, Agent},
             field::FieldSet,
+            page::AgentStep,
         };
         use gpui::Modifiers;
         use serde_json::json;
@@ -2611,8 +2612,8 @@ mod tests {
             });
             (binding, agent)
         });
-        let select = |value| Step {
-            target: "Fruit".into(),
+        let select = |value| AgentStep {
+            r#ref: "Fruit".into(),
             action: "setValue".into(),
             args: vec![value],
         };

@@ -1,4 +1,4 @@
-use super::{Agent, Component, Entry, State, Step, tools::words};
+use super::{Agent, AgentStep, Component, Entry, State, tools::words};
 use gpui::{App, Context};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -205,11 +205,11 @@ impl Agent {
 
     pub(super) fn resolve_step(
         &self,
-        step: &Step,
+        step: &AgentStep,
         hint: &mut Option<ClosedHint>,
         cx: &App,
     ) -> Result<u64, String> {
-        let target = step.target.trim();
+        let target = step.r#ref.trim();
         if target.starts_with('@') {
             return self.resolve(target);
         }
@@ -374,11 +374,11 @@ impl State {
             .unwrap_or_else(|| json!(index))
     }
 
-    pub(super) fn choice_warning(&self, request: &Step, goal: &Step) -> Option<String> {
+    pub(super) fn choice_warning(&self, request: &AgentStep, goal: &AgentStep) -> Option<String> {
         if request.action != "setValue" || self.items.is_empty() {
             return None;
         }
-        fn values(step: &Step) -> &[Value] {
+        fn values(step: &AgentStep) -> &[Value] {
             step.args
                 .first()
                 .and_then(Value::as_array)
@@ -528,7 +528,7 @@ impl Component {
         ))
     }
 
-    pub(super) fn action_alias<'a>(&'a self, request: &'a Step) -> &'a str {
+    pub(super) fn action_alias<'a>(&'a self, request: &'a AgentStep) -> &'a str {
         match request.action.as_str() {
             "press" | "click" if self.component == "tabs" => "setValue",
             "press" | "click" if self.component == "accordion" => "open",
@@ -544,7 +544,7 @@ impl Component {
         }
     }
 
-    pub(super) fn prepare(&self, request: &Step) -> Result<Step, String> {
+    pub(super) fn prepare(&self, request: &AgentStep) -> Result<AgentStep, String> {
         let mut goal = request.clone();
         goal.action = self.action_alias(request).to_owned();
         if goal.action == "press"
@@ -557,9 +557,9 @@ impl Component {
             goal.args.clear();
         }
         let name = request
-            .target
+            .r#ref
             .rsplit_once('>')
-            .map_or(request.target.as_str(), |(_, name)| name.trim());
+            .map_or(request.r#ref.as_str(), |(_, name)| name.trim());
         if goal.action == "press" && self.is_dialog() && goal.args.len() > 1 {
             return Err("Expected a single dialog button name".into());
         }
@@ -587,7 +587,7 @@ impl Component {
             && self.is_popup()
             && ((self.is_dialog()
                 && self.state.properties.get("open") == Some(&Value::Bool(false)))
-                || (!self.matches(&request.target) && !self.matches(name)))
+                || (!self.matches(&request.r#ref) && !self.matches(name)))
             && self
                 .state
                 .items
@@ -801,7 +801,7 @@ impl Entry {
     pub(super) fn guarded<'a>(
         &self,
         info: &'a Component,
-        request: &Step,
+        request: &AgentStep,
         cx: &App,
     ) -> Cow<'a, Component> {
         let mut result = Cow::Borrowed(info);

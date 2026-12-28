@@ -2095,7 +2095,10 @@ mod tests {
 
     #[gpui::test]
     fn textarea_agent_checks_the_committed_owner_value(cx: &mut TestAppContext) {
-        use crate::agent::{Access, Agent, Step};
+        use crate::{
+            agent::{Access, Agent},
+            page::AgentStep,
+        };
 
         let (area, cx) = cx.add_window_view(|_, cx| {
             Textarea::new(
@@ -2121,8 +2124,8 @@ mod tests {
         area.update_in(cx, |area, window, cx| {
             area.set_controlled_value(Some(""), window, cx)
         });
-        let step = Step {
-            target: "Message".into(),
+        let step = AgentStep {
+            r#ref: "Message".into(),
             action: "setValue".into(),
             args: vec![serde_json::json!("line\nnext")],
         };

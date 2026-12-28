@@ -2167,7 +2167,10 @@ mod tests {
 
     #[gpui::test]
     fn form_reset_and_registered_actions_share_the_editor_value(cx: &mut TestAppContext) {
-        use crate::agent::{Access, Agent, Step};
+        use crate::{
+            agent::{Access, Agent},
+            page::AgentStep,
+        };
         let (view, cx) = cx.add_window_view(|window, cx| {
             NumberInputBinding::new(
                 "Quantity",
@@ -2185,8 +2188,8 @@ mod tests {
             let target = agent.update(cx, |agent, cx| agent.track(&view, Access::Interactive, cx));
             (agent, target)
         });
-        let step = Step {
-            target,
+        let step = AgentStep {
+            r#ref: target,
             action: "increment".into(),
             args: Vec::new(),
         };
@@ -2532,7 +2535,10 @@ mod tests {
 
     #[gpui::test]
     fn agent_increment_at_bound_fails_and_decrement_commits(cx: &mut TestAppContext) {
-        use crate::agent::{Access, Agent, Step};
+        use crate::{
+            agent::{Access, Agent},
+            page::AgentStep,
+        };
         let (view, cx) = cx.add_window_view(|window, cx| {
             NumberInputBinding::new(
                 "Price",
@@ -2555,8 +2561,8 @@ mod tests {
         });
         let agent = cx.update(|_, cx| cx.new(|_| Agent::new(4)));
         let target = agent.update(cx, |agent, cx| agent.track(&view, Access::Interactive, cx));
-        let step = |action: &str| Step {
-            target: target.clone(),
+        let step = |action: &str| AgentStep {
+            r#ref: target.clone(),
             action: action.into(),
             args: vec![],
         };

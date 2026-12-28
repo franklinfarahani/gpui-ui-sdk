@@ -1,6 +1,6 @@
 //! Native handling for the private controls in upstream core's page/agent.
 //! Use [`Access::Redacted`] for writes without exposing values or [`Access::Secret`] for no access.
-use super::{Access, Agent, Entry, State, Step};
+use super::{Access, Agent, AgentStep, Entry, State};
 use crate::text::PasswordEditor;
 use gpui::{App, Context, Entity};
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ impl Access {
 impl Entry {
     // Never use a secret group's prior selection to decide whether to allow
     // replacement. Check every member again after the host has approved it.
-    pub(super) fn check_replacement(&self, step: &Step, cx: &App) -> Result<(), String> {
+    pub(super) fn check_replacement(&self, step: &AgentStep, cx: &App) -> Result<(), String> {
         if step.action != "setValue"
             || !matches!(
                 self.info.component.as_str(),

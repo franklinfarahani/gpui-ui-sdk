@@ -566,7 +566,10 @@ fn calendar_keeps_extreme_month_counts_within_iso_boundaries(cx: &mut TestAppCon
 fn calendar_navigation_and_agent_actions_follow_root_and_fieldset_disabling(
     app: &mut TestAppContext,
 ) {
-    use crate::agent::{Access, Agent, Step};
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use gpui::AppContext;
     use serde_json::json;
 
@@ -655,8 +658,8 @@ fn calendar_navigation_and_agent_actions_follow_root_and_fieldset_disabling(
             assert_eq!(component.state.properties["disabled"], disabled);
             assert_eq!(component.state.properties["month"], "2026-10");
             assert_eq!(component.state.actions.is_empty(), disabled);
-            let step = |month: &str| Step {
-                target: "calendar".into(),
+            let step = |month: &str| AgentStep {
+                r#ref: "calendar".into(),
                 action: "setMonth".into(),
                 args: vec![json!(month)],
             };

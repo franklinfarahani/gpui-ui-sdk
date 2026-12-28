@@ -169,13 +169,13 @@ immediately. Inside a window update, use `call_in` with the active window.
 
 ```rust
 use gpui::{Context, Entity};
-use gpui_ui_sdk::{select::SelectBinding, agent::{Access, Agent, Failure, Step}};
+use gpui_ui_sdk::{select::SelectBinding, agent::{Access, Agent, Failure}, page::AgentStep};
 
 fn assign(host: &Entity<SelectBinding>, cx: &mut Context<Agent>) -> Result<Agent, Failure> {
     let mut agent = Agent::new(64);
     let target = agent.track(host, Access::Interactive, cx);
-    agent.act(&[Step {
-        target,
+    agent.act(&[AgentStep {
+        r#ref: target,
         action: "setValue".into(),
         args: vec!["Ada".into()],
     }], cx)?;

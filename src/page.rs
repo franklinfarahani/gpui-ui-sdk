@@ -9,7 +9,7 @@ pub use registry::{OVERLAYS, OverlayEntry, Overlays, create_overlays};
 
 mod history;
 use crate::{
-    agent::{self, Agent, Component, Observation, Query, Step},
+    agent::{self, Agent, Component, Observation, Query},
     kernel::ChangeSource,
 };
 use futures_channel::oneshot;
@@ -171,7 +171,7 @@ impl From<Component> for AgentComponent {
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentStep {
-    /// Target ref or label.
+    /// Stable ref, label, qualified label or unique component kind.
     pub r#ref: String,
     /// Method to invoke.
     pub action: String,
@@ -217,7 +217,7 @@ impl std::fmt::Debug for AgentOptions {
 }
 
 impl AgentOptions {
-    pub(crate) async fn check(&self, info: &Component, step: &Step) -> Result<(), String> {
+    pub(crate) async fn check(&self, info: &Component, step: &AgentStep) -> Result<(), String> {
         if let Some(allow) = &self.allow
             && !allow(AgentAction::resolved(info, step)).await
         {
@@ -229,7 +229,7 @@ impl AgentOptions {
         Ok(())
     }
 
-    pub(crate) fn check_now(&self, info: &Component, step: &Step) -> Result<(), String> {
+    pub(crate) fn check_now(&self, info: &Component, step: &AgentStep) -> Result<(), String> {
         use futures_util::FutureExt;
         self.check(info, step).now_or_never().unwrap_or_else(|| {
             Err("Approval is pending. Use a window call to wait for the answer.".into())
@@ -238,7 +238,7 @@ impl AgentOptions {
 }
 
 impl AgentAction {
-    pub(crate) fn resolved(c: &Component, s: &Step) -> Self {
+    pub(crate) fn resolved(c: &Component, s: &AgentStep) -> Self {
         Self {
             r#ref: c.id.clone(),
             component: c.component.clone(),
@@ -306,14 +306,6 @@ impl PageAgent {
         options: AgentActOptions,
         cx: &mut App,
     ) -> Result<Vec<AgentChange>, agent::Failure> {
-        let steps: Vec<_> = steps
-            .iter()
-            .map(|s| Step {
-                target: s.r#ref.clone(),
-                action: s.action.clone(),
-                args: s.args.clone(),
-            })
-            .collect();
         let signal = std::cell::RefCell::new(options.signal);
         let cancelled = std::cell::Cell::new(false);
         let aborted = || {
@@ -329,7 +321,7 @@ impl PageAgent {
         };
         self.0
             .update(cx, |agent, cx| {
-                agent.act_until(&steps, agent.default_allow(), aborted, cx)
+                agent.act_until(steps, agent.default_allow(), aborted, cx)
             })
             .map(|changes| {
                 changes

@@ -402,8 +402,8 @@ fn native_page_lists_only_useful_controls_and_preserves_custom_arguments(cx: &mu
         let args = vec![json!("Annual"), json!({"include":[true,null,42]})];
         agent
             .act(
-                &[Step {
-                    target: "Revenue".into(),
+                &[AgentStep {
+                    r#ref: "Revenue".into(),
                     action: "plot".into(),
                     args: args.clone(),
                 }],
@@ -476,8 +476,8 @@ fn agent_autocomplete_edits_free_text_even_when_the_suggestion_is_disabled(
         agent
     });
     registry.update(cx, |agent, cx| {
-        let clear = Step {
-            target: "Fruit".into(),
+        let clear = AgentStep {
+            r#ref: "Fruit".into(),
             action: "clear".into(),
             args: vec![],
         };
@@ -840,4 +840,38 @@ fn native_host_agent_tools_advertise_the_act_schema() {
     let step = &schema["properties"]["steps"]["items"];
     assert_eq!(step["required"], json!(["ref", "action"]));
     assert_eq!(step["properties"]["args"]["type"], "array");
+}
+
+#[gpui::test]
+fn page_and_registry_accept_the_same_step_and_keep_the_wire_ref(cx: &mut TestAppContext) {
+    use gpui_ui_sdk::{
+        agent::AgentSwitch,
+        page::{AgentStep, create_agent},
+    };
+    let page = cx.update(|cx| create_agent(Default::default(), cx));
+    let field = cx.new(|cx| AgentSwitch::new("Updates", Default::default(), cx));
+    let id = page
+        .entity()
+        .update(cx, |a, cx| a.track(&field, Access::Interactive, cx));
+    let wire = json!({"ref":id,"action":"setChecked","args":[true]});
+    let input: AgentStep = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&input).unwrap(), wire);
+    let steps = [input];
+    page.entity().update(cx, |a, cx| {
+        let changes = a.act(&steps, cx).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].id, id);
+        assert_eq!(changes[0].value, true);
+    });
+    cx.update(|cx| {
+        assert!(page.act(&steps, cx).unwrap().is_empty());
+        assert!(field.read(cx).checked());
+    });
+    let without_args: AgentStep =
+        serde_json::from_value(json!({"ref":id,"action":"toggle"})).unwrap();
+    assert!(without_args.args.is_empty());
+    assert!(
+        serde_json::from_value::<AgentStep>(json!({"ref":id,"target":"Other","action":"toggle"}))
+            .is_err()
+    );
 }

@@ -544,7 +544,10 @@ fn toolbar_rebinds_a_focused_input_key_to_its_replacement(cx: &mut TestAppContex
 
 #[gpui::test]
 fn toolbar_agent_presses_buttons_by_text(cx: &mut TestAppContext) {
-    use crate::agent::{Access, Agent, Step};
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use serde_json::json;
 
     let controller = create_toolbar_controller();
@@ -559,8 +562,8 @@ fn toolbar_agent_presses_buttons_by_text(cx: &mut TestAppContext) {
         cx.new(|_| ToolbarAgent::new("Editor commands", controller.clone(), window))
     });
     let agent = cx.update(|cx| cx.new(|_| Agent::new(16)));
-    let press = |text| Step {
-        target: "Editor commands".into(),
+    let press = |text| AgentStep {
+        r#ref: "Editor commands".into(),
         action: "press".into(),
         args: vec![json!(text)],
     };
@@ -592,8 +595,9 @@ fn toolbar_agent_presses_buttons_by_text(cx: &mut TestAppContext) {
 #[gpui::test]
 fn toolbar_root_and_fieldset_disable_pointer_and_agent_actions(cx: &mut TestAppContext) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use serde_json::json;
 
@@ -708,8 +712,8 @@ fn toolbar_root_and_fieldset_disable_pointer_and_agent_actions(cx: &mut TestAppC
                 assert_eq!(snapshot[0].state.actions, ["press"]);
             }
             let result = agent.act(
-                &[Step {
-                    target: "Document tools".into(),
+                &[AgentStep {
+                    r#ref: "Document tools".into(),
                     action: "press".into(),
                     args: vec![json!("Bold")],
                 }],

@@ -1381,8 +1381,9 @@ fn explicit_and_inherited_disabling_block_resizable_drag_and_agent_layout(
     app: &mut TestAppContext,
 ) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use serde_json::json;
 
@@ -1462,8 +1463,8 @@ fn explicit_and_inherited_disabling_block_resizable_drag_and_agent_layout(
             agent.track(&binding, Access::Interactive, cx);
             agent
         });
-        let step = |action: &str, arg| Step {
-            target: "resizable".into(),
+        let step = |action: &str, arg| AgentStep {
+            r#ref: "resizable".into(),
             action: action.into(),
             args: vec![arg],
         };

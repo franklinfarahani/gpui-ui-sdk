@@ -1,6 +1,6 @@
 use super::{
-    AgentStep, App, AppContext, ChangeSource, Entity, Observation, PageAgent, Step, Subscription,
-    Value, observe_changes,
+    AgentStep, App, AppContext, ChangeSource, Entity, Observation, PageAgent, Subscription, Value,
+    observe_changes,
 };
 use crate::agent;
 use gpui::Context;
@@ -681,9 +681,9 @@ impl Restore {
         }
     }
 
-    fn step(&self) -> Step {
-        Step {
-            target: self.target.clone(),
+    fn step(&self) -> AgentStep {
+        AgentStep {
+            r#ref: self.target.clone(),
             action: setter(&self.key),
             args: vec![self.value.clone()],
         }

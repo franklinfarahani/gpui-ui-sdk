@@ -533,8 +533,9 @@ fn form_data_matches_the_browser_number_string_for_either_value_shape(cx: &mut T
 #[gpui::test]
 fn mounted_slider_guards_parts_and_agent_when_disabled(app: &mut TestAppContext) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use gpui::{AppContext as _, Entity, Focusable as _, div};
     use serde_json::json;
@@ -672,8 +673,8 @@ fn mounted_slider_guards_parts_and_agent_when_disabled(app: &mut TestAppContext)
             assert_eq!(state.actions.is_empty(), locked);
             assert_eq!(state.value, json!(expected));
             let result = agent.act(
-                &[Step {
-                    target: snapshot[0].id.clone(),
+                &[AgentStep {
+                    r#ref: snapshot[0].id.clone(),
                     action: "setValue".into(),
                     args: vec![json!(if locked { 25. } else { 10. })],
                 }],

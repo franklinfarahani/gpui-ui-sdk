@@ -660,8 +660,9 @@ mod tests {
     #[gpui::test]
     fn toggle_root_and_fieldset_disable_pointer_and_agent_actions(app: &mut TestAppContext) {
         use crate::{
-            agent::{Access, Agent, Step},
+            agent::{Access, Agent},
             field::FieldSet,
+            page::AgentStep,
         };
         use gpui::{AppContext, Context, IntoElement, Modifiers, Render, Styled};
         use serde_json::json;
@@ -738,8 +739,8 @@ mod tests {
                 let state = &snapshot[0].state;
                 assert_eq!(state.properties["disabled"], disabled);
                 assert_eq!(state.properties["pressed"], !disabled);
-                let set_pressed = |pressed: bool| Step {
-                    target: "Bold".into(),
+                let set_pressed = |pressed: bool| AgentStep {
+                    r#ref: "Bold".into(),
                     action: "setPressed".into(),
                     args: vec![json!(pressed)],
                 };

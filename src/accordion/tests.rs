@@ -448,8 +448,9 @@ fn accordion_activates_a_custom_button_on_space_release(cx: &mut TestAppContext)
 #[gpui::test]
 fn accordion_root_and_fieldset_disable_the_trigger_and_agent(cx: &mut TestAppContext) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use gpui::{Modifiers, px};
     use std::cell::Cell;
@@ -502,8 +503,8 @@ fn accordion_root_and_fieldset_disable_the_trigger_and_agent(cx: &mut TestAppCon
         agent.track(&binding, Access::Interactive, cx);
         agent
     });
-    let step = |action: &str| Step {
-        target: "Questions".into(),
+    let step = |action: &str| AgentStep {
+        r#ref: "Questions".into(),
         action: action.into(),
         args: vec![serde_json::json!("a")],
     };

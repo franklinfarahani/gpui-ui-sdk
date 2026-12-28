@@ -485,8 +485,9 @@ fn file_paste_validates_paths_and_ignores_plain_text(cx: &mut TestAppContext) {
 #[gpui::test]
 fn mounted_file_input_disabling_guards_picker_drop_and_agent(cx: &mut TestAppContext) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use gpui::{AppContext, Styled, div, px};
     use serde_json::json;
@@ -592,8 +593,8 @@ fn mounted_file_input_disabling_guards_picker_drop_and_agent(cx: &mut TestAppCon
                 }
             );
             let result = agent.act(
-                &[Step {
-                    target: "Attachments".into(),
+                &[AgentStep {
+                    r#ref: "Attachments".into(),
                     action: "clear".into(),
                     args: vec![],
                 }],
@@ -1262,7 +1263,10 @@ fn controlled_removal_restores_a_tab_stop_to_the_remaining_file(cx: &mut TestApp
 
 #[gpui::test]
 fn page_file_actions_use_public_keys_and_respect_labels_marks_and_vetoes(cx: &mut TestAppContext) {
-    use crate::agent::{Access, Agent, Step};
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use gpui::AppContext as _;
     use serde_json::json;
     let controller = create_file_input_controller();
@@ -1293,8 +1297,8 @@ fn page_file_actions_use_public_keys_and_respect_labels_marks_and_vetoes(cx: &mu
         assert!(!snapshot.to_string().contains("private"));
         let items = &snapshot[0]["items"];
         assert_eq!(items[0]["label"], "a.txt");
-        let run = |action: &str, args| Step {
-            target: "Attachments".into(),
+        let run = |action: &str, args| AgentStep {
+            r#ref: "Attachments".into(),
             action: action.into(),
             args,
         };
@@ -1344,7 +1348,10 @@ fn page_file_actions_use_public_keys_and_respect_labels_marks_and_vetoes(cx: &mu
 fn agent_keys_stay_distinct_for_controlled_duplicates_and_removal_retires_only_its_key(
     cx: &mut TestAppContext,
 ) {
-    use crate::agent::{Access, Agent, Step};
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use gpui::AppContext as _;
     use serde_json::{Value, json};
 
@@ -1394,8 +1401,8 @@ fn agent_keys_stay_distinct_for_controlled_duplicates_and_removal_retires_only_i
         agent.track(&binding, Access::Interactive, cx);
         agent
     });
-    let remove = |id: Value| Step {
-        target: "Attachments".into(),
+    let remove = |id: Value| AgentStep {
+        r#ref: "Attachments".into(),
         action: "removeFile".into(),
         args: vec![id],
     };

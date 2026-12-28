@@ -1980,7 +1980,10 @@ mod tests {
                 cx,
             )
         });
-        use crate::agent::{Access, Agent, Step};
+        use crate::{
+            agent::{Access, Agent},
+            page::AgentStep,
+        };
         use serde_json::json;
         let agent = cx.new(|_| Agent::new(10));
         agent.update(cx, |agent, cx| {
@@ -1997,8 +2000,8 @@ mod tests {
                 vec![json!([["open"]])],
                 vec![json!({"value":"open"})],
             ] {
-                let step = Step {
-                    target: target.clone(),
+                let step = AgentStep {
+                    r#ref: target.clone(),
                     action: "run".into(),
                     args,
                 };

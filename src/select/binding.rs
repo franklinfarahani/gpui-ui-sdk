@@ -234,7 +234,7 @@ impl Control for SelectBinding {
                 }
         })
     }
-    fn normalize_choice_discovery(&self, step: &crate::agent::Step) -> crate::agent::Step {
+    fn normalize_choice_discovery(&self, step: &crate::page::AgentStep) -> crate::page::AgentStep {
         let mut step = step.clone();
         if self.numeric_values
             && let [arg @ Json::String(_)] = step.args.as_mut_slice()

@@ -1,9 +1,10 @@
 use super::*;
 use crate::{
-    agent::{Access, Agent, Step},
+    agent::{Access, Agent},
     combobox::ComboboxPresentation,
     field::FieldSet,
     lists::ListItem,
+    page::AgentStep,
 };
 use gpui::{IntoElement, Modifiers, TestAppContext, div, prelude::*, px};
 use std::cell::Cell;
@@ -172,8 +173,8 @@ fn editable_suggestions_guard_inline_trigger_editor_and_agent_under_both_disable
                     "free text={free_text}, field={inherited}, own={direct}"
                 );
                 assert_eq!(snapshot[0].state.actions.is_empty(), disabled);
-                let step = |action: &str, args| Step {
-                    target: "Fruit".into(),
+                let step = |action: &str, args| AgentStep {
+                    r#ref: "Fruit".into(),
                     action: action.into(),
                     args,
                 };

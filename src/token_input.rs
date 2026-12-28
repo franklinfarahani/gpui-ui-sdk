@@ -2089,8 +2089,9 @@ mod tests {
         app: &mut TestAppContext,
     ) {
         use crate::{
-            agent::{Access, Agent, Step},
+            agent::{Access, Agent},
             field::FieldSet,
+            page::AgentStep,
         };
         use serde_json::json;
 
@@ -2152,8 +2153,8 @@ mod tests {
                     assert_eq!(snapshot.len(), 1);
                     assert_eq!(snapshot[0].state.properties["disabled"], disabled);
                     assert_eq!(snapshot[0].state.actions.is_empty(), disabled);
-                    let set = |value| Step {
-                        target: "Tags".into(),
+                    let set = |value| AgentStep {
+                        r#ref: "Tags".into(),
                         action: "setValue".into(),
                         args: vec![json!(value)],
                     };
@@ -2416,7 +2417,10 @@ mod tests {
 
     #[gpui::test]
     fn agent_set_value_decodes_token_text(cx: &mut TestAppContext) {
-        use crate::agent::{Access, Agent, Step};
+        use crate::{
+            agent::{Access, Agent},
+            page::AgentStep,
+        };
         use serde_json::json;
 
         let (editor, cx) = cx.add_window_view(|window, cx| {
@@ -2431,17 +2435,17 @@ mod tests {
             agent.update(cx, |agent, cx| {
                 agent.track(&editor, Access::Interactive, cx);
                 for action in ["setValue","setValue","expect"] {
-                    agent.act(&[Step {target:"Prompt".into(),action:action.into(),args:vec![json!(["Hello"])]}],cx).unwrap();
+                    agent.act(&[AgentStep {r#ref:"Prompt".into(),action:action.into(),args:vec![json!(["Hello"])]}],cx).unwrap();
                 }
-                let set = Step {
-                    target: "Prompt".into(),
+                let set = AgentStep {
+                    r#ref: "Prompt".into(),
                     action: "setValue".into(),
                     args: vec![json!("Ask [@Ada](mention:ada)")],
                 };
                 assert!(agent.act(std::slice::from_ref(&set), cx).is_ok());
                 assert!(agent.act(&[set], cx).is_ok());
-                let clear = Step {
-                    target: "Prompt".into(),
+                let clear = AgentStep {
+                    r#ref: "Prompt".into(),
                     action: "clear".into(),
                     args: vec![],
                 };

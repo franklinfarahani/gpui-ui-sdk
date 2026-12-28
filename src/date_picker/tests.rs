@@ -963,8 +963,9 @@ fn date_picker_editor_trigger_and_agent_follow_root_and_fieldset_disabling(
     app: &mut TestAppContext,
 ) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use std::cell::Cell;
     struct Fixture {
@@ -1095,8 +1096,8 @@ fn date_picker_editor_trigger_and_agent_follow_root_and_fieldset_disabling(
             let state = &snapshot[0].state;
             assert_eq!(state.properties["disabled"], disabled);
             assert_eq!(state.actions.is_empty(), disabled);
-            let action = |name: &str, args| Step {
-                target: "Date".into(),
+            let action = |name: &str, args| AgentStep {
+                r#ref: "Date".into(),
                 action: name.into(),
                 args,
             };

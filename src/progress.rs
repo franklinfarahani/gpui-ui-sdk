@@ -416,7 +416,10 @@ mod tests {
 
     #[gpui::test]
     fn agent_progress_snapshot_and_expect_use_the_reading(cx: &mut TestAppContext) {
-        use crate::agent::{Access, Agent, Step};
+        use crate::{
+            agent::{Access, Agent},
+            page::AgentStep,
+        };
         use serde_json::json;
 
         let progress = cx.new(|_| AgentProgress {
@@ -435,8 +438,8 @@ mod tests {
             assert_eq!(snapshot[0].state.value, json!(2.));
             assert_eq!(snapshot[0].state.properties["max"], json!(4.));
             assert!(snapshot[0].state.actions.is_empty());
-            let mut step = Step {
-                target,
+            let mut step = AgentStep {
+                r#ref: target,
                 action: "expect".into(),
                 args: vec![json!(2.)],
             };

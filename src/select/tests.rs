@@ -2285,8 +2285,9 @@ fn select_and_custom_layer_share_escape_and_outside_order(cx: &mut TestAppContex
 #[gpui::test]
 fn select_trigger_and_agent_follow_direct_and_inherited_disabling(app: &mut TestAppContext) {
     use crate::{
-        agent::{Access, Agent, Step},
+        agent::{Access, Agent},
         field::FieldSet,
+        page::AgentStep,
     };
     use std::cell::Cell;
 
@@ -2376,8 +2377,8 @@ fn select_trigger_and_agent_follow_direct_and_inherited_disabling(app: &mut Test
             let state = &snapshot[0].state;
             assert_eq!(state.properties["disabled"], unavailable);
             let result = agent.act(
-                &[Step {
-                    target: "Fruit".into(),
+                &[AgentStep {
+                    r#ref: "Fruit".into(),
                     action: "setValue".into(),
                     args: vec![next.into()],
                 }],
@@ -2403,7 +2404,10 @@ fn select_trigger_and_agent_follow_direct_and_inherited_disabling(app: &mut Test
 
 #[gpui::test]
 fn composed_select_accepts_agent_keys_but_rejects_disabled_items(cx: &mut TestAppContext) {
-    use crate::agent::{Access, Agent, Step};
+    use crate::{
+        agent::{Access, Agent},
+        page::AgentStep,
+    };
     use serde_json::json;
     let page = mount(cx, |select| {
         roles(select.items([
@@ -2425,8 +2429,8 @@ fn composed_select_accepts_agent_keys_but_rejects_disabled_items(cx: &mut TestAp
         registry
     });
     registry.update(page.cx, |a, cx| {
-        let choose = |key: &str| Step {
-            target: "Role".into(),
+        let choose = |key: &str| AgentStep {
+            r#ref: "Role".into(),
             action: "setValue".into(),
             args: vec![json!(key)],
         };

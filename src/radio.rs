@@ -1098,8 +1098,9 @@ mod tests {
     #[gpui::test]
     fn mounted_radio_group_disabling_guards_both_radios_and_agent(app: &mut TestAppContext) {
         use crate::{
-            agent::{Access, Agent, Step},
+            agent::{Access, Agent},
             field::FieldSet,
+            page::AgentStep,
         };
         use gpui::{Modifiers, px};
         use serde_json::json;
@@ -1148,8 +1149,8 @@ mod tests {
                 agent.track(&binding, Access::Interactive, cx);
                 agent
             });
-            let select = |key: &str| Step {
-                target: "Size".into(),
+            let select = |key: &str| AgentStep {
+                r#ref: "Size".into(),
                 action: "setValue".into(),
                 args: vec![json!(key)],
             };

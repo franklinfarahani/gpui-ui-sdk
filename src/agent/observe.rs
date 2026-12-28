@@ -179,9 +179,10 @@ mod tests {
     use super::*;
     use crate::{
         agent::AgentCheckbox,
-        agent::{Access, Source, Step},
+        agent::{Access, Source},
         basic::Collapsible,
         forms::CheckedState,
+        page::AgentStep,
     };
     use gpui::{AppContext, Context, TestAppContext, VisualContext, div};
     use serde_json::json;
@@ -409,8 +410,8 @@ mod tests {
         agent.update(cx, |agent, cx| {
             agent
                 .act(
-                    &[Step {
-                        target: "Send a weekly digest".into(),
+                    &[AgentStep {
+                        r#ref: "Send a weekly digest".into(),
                         action: "setChecked".into(),
                         args: vec![json!(false)],
                     }],
