@@ -112,6 +112,7 @@ fn suggestion_popup(trigger: Bounds<Pixels>, content: impl IntoElement) -> impl 
 
 mod external_trigger;
 mod outside_press;
+mod submenu;
 mod trigger;
 mod trigger_release;
 mod trigger_shortcuts;
@@ -154,6 +155,7 @@ pub(crate) struct MenuItemHandlers {
     pub(crate) checked: Option<Rc<OnMenuCheckedChange>>,
     pub(crate) radio: Option<Rc<OnMenuValueChange>>,
     submenu_open: Option<Rc<OnMenuOpenChange>>,
+    submenu_payload: Option<Rc<crate::menu::OnMenuPayloadChange>>,
 }
 
 impl std::fmt::Debug for MenuItemHandlers {
@@ -178,6 +180,7 @@ impl PartialEq for MenuItemHandlers {
             && same(&self.checked, &other.checked)
             && same(&self.radio, &other.radio)
             && same(&self.submenu_open, &other.submenu_open)
+            && same(&self.submenu_payload, &other.submenu_payload)
     }
 }
 
@@ -309,6 +312,21 @@ impl MenuItem {
         self.handlers.submenu_open = Some(Rc::new(move |open, details| callback(open, details)));
         self
     }
+
+    /// Receives cancelable changes to the submenu controller's own payload.
+    /// Nested content and actions still use the root payload.
+    #[must_use]
+    #[doc(alias = "onPayloadChange")]
+    pub fn on_submenu_payload_change(
+        mut self,
+        callback: impl Fn(
+            Option<&crate::lists::Value>,
+            &mut crate::kernel::ChangeDetails<MenuPayloadChangeReason, InputEvent>,
+        ) + 'static,
+    ) -> Self {
+        self.handlers.submenu_payload = Some(Rc::new(callback));
+        self
+    }
 }
 
 impl From<MenuItem> for MenuEntry {
@@ -436,6 +454,7 @@ impl Default for MenuOptions {
 #[derive(Debug, Clone)]
 struct Row {
     parent: Option<usize>,
+    submenu: Option<Rc<submenu::Node>>,
     controlled_open: Option<bool>,
     pending_pointer_open: bool,
     item: MenuItem,
@@ -493,14 +512,25 @@ fn closed_arrow(
 
 type Geometry = Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>;
 
-fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
+fn build_panel(
+    entries: Vec<MenuEntry>,
+    rows: &mut Vec<Row>,
+    path: &mut Vec<SharedString>,
+    submenus: &mut submenu::Nodes,
+) -> Vec<PanelRow> {
     let mut result = Vec::new();
     for entry in entries {
         match entry {
             MenuEntry::Item(mut item) => {
-                let children = match &mut item.kind {
-                    MenuItemKind::Submenu(entries) => build_panel(std::mem::take(entries), rows),
-                    _ => Vec::new(),
+                let (children, submenu) = if let MenuItemKind::Submenu(entries) = &mut item.kind {
+                    path.push(item.value.clone());
+                    let children = build_panel(std::mem::take(entries), rows, path, submenus);
+                    let node = Rc::new(submenu::Node::new(rows.len()));
+                    submenus.entry(path.clone()).or_insert_with(|| node.clone());
+                    path.pop();
+                    (children, Some(node))
+                } else {
+                    (Vec::new(), None)
                 };
                 let id = rows.len();
                 for child in items(&children) {
@@ -509,6 +539,7 @@ fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
                 result.push(PanelRow::Item(id));
                 rows.push(Row {
                     parent: None,
+                    submenu,
                     item,
                     children,
                     controlled_open: None,
@@ -533,7 +564,7 @@ fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
                     }
                 }
                 result.push(PanelRow::GroupStart(label));
-                result.extend(build_panel(items, rows));
+                result.extend(build_panel(items, rows, path, submenus));
                 result.push(PanelRow::GroupEnd);
             }
             MenuEntry::Separator => result.push(PanelRow::Separator),
@@ -626,6 +657,7 @@ impl PanelInput {
 pub(crate) struct MenuState {
     pub(crate) entity: gpui::WeakEntity<Menu>,
     pub(crate) open: Cell<bool>,
+    submenus: submenu::Nodes,
     pub(crate) payload: RefCell<Option<crate::lists::Value>>,
     placement: RefCell<Placement>,
     content_anchor: RefCell<Option<crate::platform::Anchor>>,
@@ -985,9 +1017,8 @@ pub struct Menu {
     // Opening can adopt work that started while waiting for the owner.
     open_session: u64,
     external_triggers: bool,
-    close_waiters: Vec<futures_channel::oneshot::Sender<MenuResult>>,
+    results: HashMap<Option<usize>, submenu::Results>,
     pending_close: Option<PendingClose>,
-    abort_tasks: Vec<Task<()>>,
     menubar: Weak<MenubarInstance>,
     menubar_panel: Rc<Cell<Option<Bounds<Pixels>>>>,
     menubar_modal: Option<MenubarModal>,
@@ -1205,7 +1236,7 @@ impl Menu {
             if self.resolved_sheet {
                 self.focus_sheet_opener(row);
                 cx.notify();
-            } else if !self.refuses_submenu_close(depth + 1, ChangeReason::Imperative, None) {
+            } else if !self.refuses_submenu_close(depth + 1, ChangeReason::Imperative, None, cx) {
                 // Focusing a submenu's own trigger preserves that open panel.
                 self.trail.truncate(depth + 1);
                 self.active = Some(row);
@@ -1591,25 +1622,35 @@ impl Menu {
             let focus = std::mem::replace(&mut self.pending_focus, MenuInitialFocus::None);
             self.show_root(0, focus, cx);
             if focus == MenuInitialFocus::Popup || self.active.is_some() {
-                // The owner setter has no Window. A close in the same update
-                // must cancel the transfer, even if a new session has opened.
-                let window = self.window;
-                let session = self.open_session;
-                let menu = cx.weak_entity();
-                cx.defer(move |cx| {
-                    _ = window.update(cx, |_, window, cx| {
-                        if let Some(menu) = menu.upgrade() {
-                            let menu = menu.read(cx);
-                            if menu.is_open() && menu.open_session == session {
-                                menu.focus.clone().focus(window, cx);
-                            }
-                        }
-                    });
-                });
+                self.defer_panel_focus(None, cx);
             }
         } else {
             self.close_root(cx);
         }
+    }
+
+    // Owner setters have no Window. Only focus the session that requested
+    // this transfer, even if the owner closes and reopens in one update.
+    fn defer_panel_focus(&self, child: Option<usize>, cx: &mut Context<Self>) {
+        let window = self.window;
+        let session = self.open_session;
+        let menu = cx.weak_entity();
+        let opening = child.map(|id| self.node(id).session.get());
+        cx.defer(move |cx| {
+            _ = window.update(cx, |_, window, cx| {
+                if let Some(menu) = menu.upgrade() {
+                    let menu = menu.read(cx);
+                    if menu.is_open()
+                        && menu.open_session == session
+                        && child.is_none_or(|id| {
+                            menu.trail.contains(&id) && Some(menu.node(id).session.get()) == opening
+                        })
+                    {
+                        menu.focus.clone().focus(window, cx);
+                    }
+                }
+            });
+        });
     }
 
     /// Updates the mounted root trigger's disabled state.
@@ -1681,6 +1722,11 @@ impl Menu {
             return true;
         }
         row.controlled_open = Some(open);
+        if !open {
+            self.commit_child_close(id);
+        } else {
+            self.node(id).open.set(true);
+        }
         if self.is_open() {
             let depth = path.len() - 2;
             if depth <= self.trail.len()
@@ -1695,8 +1741,13 @@ impl Menu {
                     self.active = Some(id);
                 }
                 if open {
-                    self.push_controlled_submenu(id);
-                    self.show_controlled_children();
+                    self.push_owner_submenu(id);
+                    self.show_open_children();
+                    if let Some(focus) = self.node(id).pending_focus.take()
+                        && self.focus_panel(depth + 1, focus, cx)
+                    {
+                        self.defer_panel_focus(Some(id), cx);
+                    }
                 }
                 if self.resolved_sheet {
                     self.sheet_highlight = None;
@@ -1708,19 +1759,18 @@ impl Menu {
         true
     }
 
-    fn push_controlled_submenu(&mut self, id: usize) {
+    fn push_owner_submenu(&mut self, id: usize) {
         let pointer = std::mem::take(&mut self.rows[id].pending_pointer_open);
         self.push_submenu(id, pointer);
     }
 
-    fn show_controlled_children(&mut self) {
+    fn show_open_children(&mut self) {
         loop {
-            let Some(id) = items(self.panel(self.trail.len()))
-                .find(|&id| self.rows[id].controlled_open == Some(true))
+            let Some(id) = items(self.panel(self.trail.len())).find(|&id| self.child_open(id))
             else {
                 break;
             };
-            self.push_controlled_submenu(id);
+            self.push_owner_submenu(id);
         }
     }
 
@@ -1749,6 +1799,7 @@ impl Menu {
 
     pub(crate) fn open_for_result(
         &mut self,
+        path: &[SharedString],
         mut options: crate::menu::MenuOpenOptions,
         send: futures_channel::oneshot::Sender<MenuResult>,
         window: &mut Window,
@@ -1777,7 +1828,12 @@ impl Menu {
             return;
         }
         let signal = options.signal.take();
-        let accepted = if self.is_open() {
+        let id = self.state.submenus.get(path).map(|node| node.id);
+        let accepted = if let Some(id) = id {
+            self.open_child(id, options, reason, window, cx)
+        } else if !path.is_empty() {
+            return;
+        } else if self.is_open() {
             // An open menu keeps its trigger. Only an approved replacement
             // payload can move it, and the proposal has no input event.
             if let Some(payload) = options.payload
@@ -1799,22 +1855,26 @@ impl Menu {
             });
             return;
         }
-        self.close_waiters.retain(|waiter| !waiter.is_canceled());
+        let session = id.map_or(self.open_session, |id| self.node(id).session.get());
+        let results = self.results.entry(id).or_default();
+        results.waiters.retain(|waiter| !waiter.is_canceled());
         if !send.is_canceled() {
-            self.close_waiters.push(send);
+            results.waiters.push(send);
         }
         if let Some(signal) = signal {
-            let session = self.open_session;
-            self.abort_tasks
-                .push(cx.spawn_in(window, async move |menu, cx| {
-                    if signal.await.is_ok() {
-                        _ = menu.update_in(cx, |menu, _, cx| {
-                            if menu.open_session == session {
-                                menu.request_close(ChangeReason::Imperative, None, cx);
+            results.aborts.push(cx.spawn(async move |menu, cx| {
+                if signal.await.is_ok() {
+                    _ = menu.update(cx, |menu, cx| {
+                        if let Some(id) = id {
+                            if menu.node(id).session.get() == session {
+                                menu.close_child(id, ChangeReason::Imperative, None, None, cx);
                             }
-                        });
-                    }
-                }));
+                        } else if menu.open_session == session {
+                            menu.request_close(ChangeReason::Imperative, None, cx);
+                        }
+                    });
+                }
+            }));
         }
     }
 
@@ -1940,9 +2000,17 @@ impl Menu {
         })
         .detach();
         let mut rows = Vec::new();
+        let mut submenus = HashMap::new();
         let panels = sections
             .iter_mut()
-            .map(|section| build_panel(std::mem::take(&mut section.items), &mut rows))
+            .map(|section| {
+                build_panel(
+                    std::mem::take(&mut section.items),
+                    &mut rows,
+                    &mut vec![section.value.clone()],
+                    &mut submenus,
+                )
+            })
             .collect();
         let root = sections
             .iter()
@@ -1952,6 +2020,7 @@ impl Menu {
             state: Rc::new(MenuState {
                 entity: cx.weak_entity(),
                 open: Cell::new(false),
+                submenus,
                 payload: RefCell::default(),
                 placement: RefCell::default(),
                 content_anchor: RefCell::default(),
@@ -1997,9 +2066,8 @@ impl Menu {
             next_action: 0,
             open_session: 0,
             external_triggers: false,
-            close_waiters: Vec::new(),
+            results: HashMap::new(),
             pending_close: None,
-            abort_tasks: Vec::new(),
             menubar: Weak::new(),
             menubar_panel: Rc::default(),
             menubar_modal: None,
@@ -2205,6 +2273,9 @@ impl Menu {
                                 return;
                             }
                             this.focus.focus(window, cx);
+                            for &id in &trail {
+                                this.node(id).open.set(true);
+                            }
                             this.trail.clone_from(&trail);
                             this.panel_input
                                 .resize_with(trail.len() + 1, PanelInput::default);
@@ -2291,9 +2362,10 @@ impl Menu {
             return false;
         }
         let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        let Some(retained) = self.close_children(0, source, cx) else {
+        if !self.ask_child(None, source) {
+            self.prune_closed_panels(cx);
             return false;
-        };
+        }
         let veto = Self::open_change_veto(
             self.on_open_change.as_deref(),
             false,
@@ -2302,7 +2374,7 @@ impl Menu {
             return_value.as_ref(),
         );
         if veto || self.controlled_open {
-            self.retain_panels(retained, cx);
+            self.prune_closed_panels(cx);
         }
         if veto {
             self.pending_close = None;
@@ -2322,36 +2394,6 @@ impl Menu {
         true
     }
 
-    fn close_children(
-        &mut self,
-        from: usize,
-        source: crate::kernel::ChangeSource,
-        cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        // Each child closes before its parent. It inherits the original
-        // source, but the input event belongs to the closing menu alone.
-        let mut retained = self.trail.len();
-        for depth in (from..self.trail.len()).rev() {
-            let row = &self.rows[self.trail[depth]];
-            if crate::kernel::with_source(source, || {
-                Self::open_change_veto(
-                    row.item.handlers.submenu_open.as_deref(),
-                    false,
-                    ChangeReason::ParentClose,
-                    None,
-                    None,
-                )
-            }) {
-                self.retain_panels(retained, cx);
-                return None;
-            }
-            if row.controlled_open != Some(true) {
-                retained = depth;
-            }
-        }
-        Some(retained)
-    }
-
     fn back_in_sheet(
         &mut self,
         depth: usize,
@@ -2360,24 +2402,11 @@ impl Menu {
         cx: &mut Context<Self>,
     ) {
         let id = self.trail[depth];
-        let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        if let Some(retained) = self.close_children(depth + 1, source, cx) {
-            let row = &self.rows[id];
-            let accepted = !Self::open_change_veto(
-                row.item.handlers.submenu_open.as_deref(),
-                false,
-                reason,
-                event,
-                None,
-            );
-            if accepted && row.controlled_open != Some(true) {
-                self.retain_panels(depth, cx);
-            } else {
-                self.retain_panels(retained, cx);
-                if accepted && reason == ChangeReason::EscapeKey {
-                    self.escape_requested = Some(id);
-                }
-            }
+        if self.close_child(id, reason, event, None, cx)
+            && self.child_open(id)
+            && reason == ChangeReason::EscapeKey
+        {
+            self.escape_requested = Some(id);
         }
         // Core focuses the opener even when its owner declines or delays.
         self.focus_sheet_opener(id);
@@ -2398,8 +2427,9 @@ impl Menu {
 
     // When the root closes synchronously, begin_exit needs the whole
     // trail. Otherwise only children that accepted their close disappear.
-    fn retain_panels(&mut self, depth: usize, cx: &mut Context<Self>) {
-        if let Some(&trigger) = self.trail.get(depth) {
+    fn prune_closed_panels(&mut self, cx: &mut Context<Self>) {
+        if let Some(depth) = self.trail.iter().position(|&id| !self.child_open(id)) {
+            let trigger = self.trail[depth];
             self.trail.truncate(depth);
             self.panel_input.truncate(depth + 1);
             self.active = Some(trigger);
@@ -2437,30 +2467,16 @@ impl Menu {
     }
 
     fn refuses_submenu_close(
-        &self,
+        &mut self,
         depth: usize,
         reason: ChangeReason,
         event: Option<InputEvent>,
+        cx: &mut Context<Self>,
     ) -> bool {
-        self.trail
-            .iter()
-            .enumerate()
-            .skip(depth)
-            .rev()
-            .any(|(level, &id)| {
-                let reason = if level == depth {
-                    reason
-                } else {
-                    ChangeReason::ParentClose
-                };
-                Self::open_change_veto(
-                    self.rows[id].item.handlers.submenu_open.as_deref(),
-                    false,
-                    reason,
-                    event.clone(),
-                    None,
-                )
-            })
+        let Some(&id) = self.trail.get(depth) else {
+            return false;
+        };
+        !self.close_child(id, reason, event, None, cx)
     }
 
     fn close_submenu(
@@ -2479,7 +2495,7 @@ impl Menu {
                 self.back_in_sheet(depth, reason, event, cx);
                 return;
             }
-            if self.refuses_submenu_close(depth, reason, event) {
+            if self.refuses_submenu_close(depth, reason, event, cx) {
                 return;
             }
             if self.rows[id].controlled_open == Some(true) {
@@ -2488,7 +2504,6 @@ impl Menu {
                 }
                 return;
             }
-            self.active = self.trail.pop();
             self.panel_input[depth].pointer = false;
             self.search.reset();
             cx.notify();
@@ -2509,6 +2524,7 @@ impl Menu {
             }
             self.begin_exit(cx);
             self.state.open.set(false);
+            self.parent_closed(None);
             self.opened_by_hover = false;
             self.reset_panel_input(0, false);
             self.finish_controller_close();
@@ -2588,7 +2604,6 @@ impl Menu {
     }
 
     fn finish_controller_close(&mut self) {
-        self.abort_tasks.clear();
         self.open_session = self.open_session.wrapping_add(1);
         let result = self
             .pending_close
@@ -2599,8 +2614,8 @@ impl Menu {
                 source: crate::kernel::ChangeSource::Programmatic,
                 return_value: None,
             });
-        for waiter in self.close_waiters.drain(..) {
-            _ = waiter.send(result.clone());
+        if let Some(results) = self.results.remove(&None) {
+            results.finish(result);
         }
     }
 
@@ -2702,7 +2717,7 @@ impl Menu {
                 cx.notify();
                 return true;
             }
-            if self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, event.clone()) {
+            if self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, event.clone(), cx) {
                 return false;
             }
         } else {
@@ -2823,37 +2838,10 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.apply_root_focus(focus) {
+        if self.focus_panel(0, focus, cx) {
             self.focus.focus(window, cx);
             cx.notify();
         }
-    }
-
-    // The panels share a focus handle. The active row represents
-    // item focus within that handle, including for disabled menu items.
-    fn apply_root_focus(&mut self, focus: MenuInitialFocus) -> bool {
-        let target = match focus {
-            MenuInitialFocus::First => self.visible_items(0).next(),
-            MenuInitialFocus::Last => self.visible_items(0).next_back(),
-            MenuInitialFocus::Popup => return true,
-            MenuInitialFocus::None => return false,
-        };
-        let Some(id) = target else { return false };
-        if let Some(&child) = self.trail.first()
-            && child != id
-        {
-            if self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, None) {
-                return false;
-            }
-            if self.rows[child].controlled_open != Some(true) {
-                self.trail.clear();
-                self.panel_input.truncate(1);
-                self.escape_requested = None;
-            }
-        }
-        self.active = Some(id);
-        self.reveal_root = Some(id);
-        true
     }
 
     // Snapshot the opener now. A takeover before the first paint changes
@@ -2893,9 +2881,9 @@ impl Menu {
         }
         self.trail.clear();
         self.escape_requested = None;
-        self.show_controlled_children();
+        self.show_open_children();
         self.active = None;
-        self.apply_root_focus(focus);
+        self.focus_panel(0, focus, cx);
         self.state.trigger_id.set(self.panel_anchor(0));
         self.search.reset();
         if changed {
@@ -2917,6 +2905,7 @@ impl Menu {
 
     fn push_submenu(&mut self, id: usize, pointer: bool) {
         self.sheet_highlight = None;
+        self.node(id).open.set(true);
         self.trail.push(id);
         self.reset_panel_input(self.trail.len(), pointer);
     }
@@ -2949,10 +2938,28 @@ impl Menu {
         event: Option<InputEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if same_payload(&self.state.payload.borrow(), &payload) {
+        Self::change_payload(
+            &self.state.payload,
+            self.on_payload_change.as_deref(),
+            payload,
+            reason,
+            event,
+            cx,
+        )
+    }
+
+    fn change_payload(
+        current: &RefCell<Option<crate::lists::Value>>,
+        callback: Option<&crate::menu::OnMenuPayloadChange>,
+        payload: Option<crate::lists::Value>,
+        reason: ChangeReason,
+        event: Option<InputEvent>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if same_payload(&current.borrow(), &payload) {
             return false;
         }
-        if let Some(callback) = &self.on_payload_change {
+        if let Some(callback) = callback {
             let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
             if dispatch(
                 &payload,
@@ -2966,7 +2973,7 @@ impl Menu {
                 return false;
             }
         }
-        self.state.payload.replace(payload);
+        current.replace(payload);
         cx.notify();
         true
     }
@@ -3067,7 +3074,7 @@ impl Menu {
         }
         self.submenu_aim.take();
         self.submenu_rest.take();
-        if self.refuses_submenu_close(depth, ChangeReason::SubmenuSwitch, None) {
+        if self.refuses_submenu_close(depth, ChangeReason::SubmenuSwitch, None, cx) {
             return;
         }
         self.submenu_hover = None;
@@ -3086,12 +3093,14 @@ impl Menu {
                             && this.trail.len() == depth
                             && this.active == Some(id)
                             && !this.rows[id].item.disabled
-                            && !Self::open_change_veto(
-                                this.rows[id].item.handlers.submenu_open.as_deref(),
-                                true,
+                            && this.propose_child_open(
+                                id,
                                 ChangeReason::TriggerHover,
-                                None,
-                                None,
+                                crate::menu::MenuOpenOptions {
+                                    reason: Some(MenuPayloadChangeReason::TriggerHover),
+                                    ..Default::default()
+                                },
+                                cx,
                             )
                         {
                             if this.rows[id].controlled_open == Some(false) {
@@ -3099,7 +3108,7 @@ impl Menu {
                                 return;
                             }
                             this.push_submenu(id, true);
-                            this.show_controlled_children();
+                            this.show_open_children();
                             this.active = None;
                             cx.notify();
                         }
@@ -3143,16 +3152,23 @@ impl Menu {
             return;
         }
         let closing_depth = if already_open { depth + 1 } else { depth };
-        if self.refuses_submenu_close(closing_depth, ChangeReason::SubmenuSwitch, event.clone())
-            || submenu
-                && !already_open
-                && Self::open_change_veto(
-                    self.rows[id].item.handlers.submenu_open.as_deref(),
-                    true,
-                    ChangeReason::TriggerPress,
-                    event.clone(),
-                    None,
-                )
+        if self.refuses_submenu_close(
+            closing_depth,
+            ChangeReason::SubmenuSwitch,
+            event.clone(),
+            cx,
+        ) || submenu
+            && !already_open
+            && !self.propose_child_open(
+                id,
+                ChangeReason::TriggerPress,
+                crate::menu::MenuOpenOptions {
+                    event: event.clone(),
+                    reason: Some(MenuPayloadChangeReason::TriggerPress),
+                    ..Default::default()
+                },
+                cx,
+            )
         {
             return;
         }
@@ -3165,7 +3181,7 @@ impl Menu {
         self.active = Some(id);
         if submenu {
             self.push_submenu(id, source == MenuSource::Pointer);
-            self.show_controlled_children();
+            self.show_open_children();
             self.active = if self.resolved_sheet && source == MenuSource::Pointer {
                 Some(id)
             } else {
@@ -4358,7 +4374,12 @@ impl Menu {
         let bounds = if depth == 0 {
             self.state.registered_anchor()
         } else {
-            self.state.geometry.borrow().get(&bounds_id).copied()
+            self.node(bounds_id)
+                .anchor
+                .borrow()
+                .as_ref()
+                .and_then(crate::platform::Anchor::rect)
+                .or_else(|| self.state.geometry.borrow().get(&bounds_id).copied())
         }
         .unwrap_or_default();
         let state = self.state.clone();
@@ -4462,7 +4483,11 @@ impl Menu {
             let anchor = if depth == 0 {
                 self.state.anchor()
             } else {
-                props.anchor.clone()
+                self.node(bounds_id)
+                    .anchor
+                    .borrow()
+                    .clone()
+                    .or_else(|| props.anchor.clone())
             }
             .unwrap_or_else(|| {
                 crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
@@ -5085,6 +5110,12 @@ mod focus_dismissal_tests;
 mod controller_writes_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod submenu_controller_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod submenu_payload_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[path = "menus/alignment_tests.rs"]
 mod alignment_tests;
 
@@ -5269,19 +5300,30 @@ mod tests {
     fn menu_controller_opens_toggles_and_directs_actions_without_input(cx: &mut TestAppContext) {
         let controller = crate::menu::create_menu_controller();
         let actions = Rc::new(RefCell::new(Vec::new()));
+        let changes = Rc::new(RefCell::new(Vec::new()));
         let (_, cx) = cx.add_window_view(|window, cx| {
             let actions = actions.clone();
+            let changes = changes.clone();
             Menu::from_options(
                 "File",
                 crate::menu::MenuOptions {
                     controller: Some(controller.clone()),
+                    on_open_change: Some(Rc::new(move |open, _| changes.borrow_mut().push(open))),
                     on_action: Some(Rc::new(move |value, details| {
                         assert!(details.event.is_none());
                         assert_eq!(details.source, crate::kernel::ChangeSource::Programmatic);
                         actions.borrow_mut().push(value.clone());
                         None
                     })),
-                    items: vec![MenuItem::action("copy", "Copy").into()],
+                    items: vec![
+                        MenuItem::action("copy", "Copy").into(),
+                        MenuItem::submenu(
+                            "share",
+                            "Share",
+                            vec![MenuItem::action("move", "Move").into()],
+                        )
+                        .into(),
+                    ],
                     ..Default::default()
                 },
                 window,
@@ -5301,10 +5343,24 @@ mod tests {
             controller.action(Some("copy".into()), None, cx);
             assert!(!controller.is_open());
             controller.action(Some("closed".into()), None, cx);
+            let sub = controller.submenu(&["File", "share"], cx).unwrap();
+            drop(controller.open(Default::default(), window, cx));
+            drop(sub.open(Default::default(), window, cx));
+            assert!(sub.hide(cx));
+            sub.action(Some("move".into()), None, cx);
+            assert!(!controller.is_open());
         });
         assert_eq!(
+            changes.take(),
+            [true, false, true, false, true, false, true, false]
+        );
+        assert_eq!(
             actions.borrow().as_slice(),
-            [SharedString::from("copy"), SharedString::from("closed")]
+            [
+                SharedString::from("copy"),
+                SharedString::from("closed"),
+                SharedString::from("move")
+            ]
         );
     }
 

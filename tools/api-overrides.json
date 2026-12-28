@@ -5894,6 +5894,11 @@
       "reason": "components/menu/menu-api.ts:65 declares \"popup\" in the Focus union. The Rust variant represents that literal in MenuOpenOptions.focus."
     },
     {
+      "path": "menu::MenuItem::on_submenu_payload_change",
+      "kind": "method",
+      "reason": "popup-payload.test.ts:251 binds onPayloadChange on a separate child Menu primitive. GPUI builds the whole tree from MenuItem rows in one entity, so each submenu row needs its own listener, independent of MenuOptions.on_payload_change."
+    },
+    {
       "path": "menu::MenuOpenOptions::anchor",
       "kind": "field",
       "reason": "Menu controller open and close accept inline options, including anchor, abort signal and close result. Rust names those object types and fields."

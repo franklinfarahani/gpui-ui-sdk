@@ -42,6 +42,10 @@ Render `platform::prepare_announcements(window, cx)` once in the window. After a
 
 Supply child entries with `MenuItem::submenu`. The arrow toward the submenu opens it. The opposite arrow or Escape returns to the original item.
 
+For a menu named File with a submenu whose value is `share`, call `controller.submenu(&["File", "share"], cx)`. The returned controller opens and closes just that submenu. Calling `action` still runs the root command and requests closing the whole tree.
+
+A child can cancel a parent close in `on_submenu_open_change`. If the child accepts but its owner keeps it open, the parent closes and hides both panels. The child's `is_open()` stays true until the owner applies `set_controlled_submenu_open` with `false`.
+
 <Demo
   name="menu/submenu"
   caption="Open Edit, then Find or Transform. Use the arrows to enter and leave each level; choosing an action closes the menu tree."
@@ -185,6 +189,8 @@ Set `MenuOptions::open` and apply an accepted update with `set_controlled_open`.
 Attach a `MenuController` to open or close a menu from elsewhere in the window. Both `focus()` and `focus_trigger()` move focus to the trigger, even while the menu is open. On the focused button, Enter or Space toggles the menu. Down and Up focus the first and last items respectively. In a nonmodal menu, Tab from the button moves on without closing the menu.
 
 To render a button separately, configure the menu with `Menu::external_triggers()`. Pass the same controller to `MenuTrigger::bind` and give each button a stable ID. If the menu is inside a [Menubar](/components/menubar/), its buttons share the bar’s Tab stop. When several buttons open the same menu, the most recently bound button represents it during arrow navigation.
+
+A submenu's `get_payload()` reads the value supplied to its own controller. Use `MenuItem::on_submenu_payload_change` to observe or cancel changes to that value. Nested content shows the root payload. In an action callback, read it with `controller.root().get_payload()`.
 
 Call `open` or `show` again with `MenuInitialFocus::Popup` to focus the popup without selecting an item. Set the content’s virtual anchor to position the same menu at different controls, and supply the active item through `MenuOpenOptions.payload`.
 

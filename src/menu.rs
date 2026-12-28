@@ -228,11 +228,12 @@ impl MenuController {
         self.show(options, window, cx)
     }
 
-    /// The last accepted payload, also readable during change callbacks.
+    /// The last payload accepted by this menu, also readable during callbacks.
+    /// For a submenu this is independent of the root payload rendered by its content.
     #[must_use]
     #[doc(alias = "getPayload")]
     pub fn get_payload(&self) -> Option<crate::lists::Value> {
-        self.0.borrow().upgrade()?.payload.borrow().clone()
+        self.0.borrow().upgrade()?.scoped_payload(&self.1)
     }
 
     /// Closes the menu.
@@ -240,6 +241,9 @@ impl MenuController {
         let menu = self.target();
         menu.is_some_and(|menu| {
             menu.update(cx, |menu, cx| {
+                if !self.1.is_empty() {
+                    return menu.close_scoped(&self.1, options, cx);
+                }
                 menu.request_close_with_result(
                     options
                         .reason
@@ -254,14 +258,15 @@ impl MenuController {
         })
     }
 
-    /// Whether the menu is open.
+    /// Whether this menu is logically open. A controlled submenu can remain
+    /// open while its parent is closed and no child panel is visible.
     #[must_use]
     #[doc(alias = "isOpen")]
     pub fn is_open(&self) -> bool {
         self.0
             .borrow()
             .upgrade()
-            .is_some_and(|state| state.open.get())
+            .is_some_and(|state| state.scoped_open(&self.1))
     }
 
     /// Focuses the current trigger, including an independently bound button.
@@ -287,6 +292,9 @@ impl MenuController {
             let menu = self.target();
             menu.is_some_and(|menu| {
                 menu.update(cx, |menu, cx| {
+                    if !self.1.is_empty() {
+                        return menu.open_scoped(&self.1, options, window, cx);
+                    }
                     menu.request_controller_open(
                         MenuOpenOptions {
                             event: options.event,
@@ -1401,7 +1409,7 @@ impl MenuController {
     #[must_use]
     pub fn anchor(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
         let state = self.0.borrow().upgrade()?;
-        state.registered_anchor()
+        state.scoped_anchor(&self.1)
     }
 
     /// Presentation resolved for this open session.
@@ -1468,7 +1476,7 @@ impl MenuController {
         let (send, receive) = futures_channel::oneshot::channel();
         if let Some(menu) = self.target() {
             _ = menu.update(cx, |menu, cx| {
-                menu.open_for_result(options, send, window, cx)
+                menu.open_for_result(&self.1, options, send, window, cx)
             });
         }
         MenuClosed(receive)
