@@ -999,6 +999,30 @@ fn clearing_a_controlled_combobox_query_clears_its_selection(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn sheet_keeps_the_query_when_the_editor_loses_focus_to_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default()
+            .items(frameworks())
+            .default_open(true);
+        options.presentation = Some(ComboboxPresentation::Sheet);
+        Combobox::new(options, cx)
+    });
+    cx.update(|window, _| window.activate_window());
+    crate::testing::settle(cx);
+    view.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+    crate::testing::settle(cx);
+    cx.simulate_keystrokes("a s");
+    crate::testing::settle(cx);
+    view.read_with(cx, |combo, _| assert_eq!(combo.get_query(), "as"));
+    cx.update(|window, cx| window.blur(cx));
+    crate::testing::settle(cx);
+    view.read_with(cx, |combo, _| {
+        assert!(combo.is_open());
+        assert_eq!(combo.get_query(), "as");
+    });
+}
+
+#[gpui::test]
 fn combobox_focus_out_emits_a_single_close(cx: &mut TestAppContext) {
     let closes = Rc::new(Cell::new(0));
     let attempts = closes.clone();
@@ -1532,9 +1556,10 @@ fn combobox_popup_editor_keeps_selection_but_sheet_editor_clears_it(cx: &mut Tes
         } else {
             "ctrl-a g e r ctrl-a backspace"
         });
+        let outside = cx.update(|_, cx| cx.focus_handle());
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            window.blur(cx);
+            outside.focus(window, cx);
             window.draw(cx).clear(cx);
         });
         crate::testing::settle(cx);

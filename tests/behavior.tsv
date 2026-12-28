@@ -1829,6 +1829,13 @@ list-reveal.test.ts	61	list_reveal_respects_padding_and_both_scroll_limits
 list-reveal.test.ts	70	list_reveal_respects_padding_and_both_scroll_limits
 list-reveal.test.ts	76	list_reveal_respects_padding_and_both_scroll_limits
 list-reveal.test.ts	102	filtered_list_reveals_the_highlight_at_its_new_layout_index
+list-touch-press-blur.test.ts	72	list_touch_tap_chooses_the_item_after_editor_blur
+list-touch-press-blur.test.ts	81	list_touch_cancel_closes_after_editor_blur_without_choosing
+list-touch-press-blur.test.ts	81	list_touch_scroll_resolves_the_held_blur_without_a_tap
+list-touch-press-blur.test.ts	93	list_touch_cancel_keeps_the_list_open_if_editor_focus_returns
+list-touch-press-blur.test.ts	103	list_touch_without_an_end_times_out_after_editor_blur
+list-touch-press-blur.test.ts	115	list_mouse_press_does_not_defer_editor_blur
+list-touch-press-blur.test.ts	123	list_editor_blur_without_a_press_closes_immediately
 listbox-keyboard.test.ts	45	arrows_wrap_enabled_rows_unless_looping_is_off_or_extending
 listbox-keyboard.test.ts	50	command_arrows_step_to_list_edges
 listbox-keyboard.test.ts	55	list_page_keys_start_at_an_enabled_edge_then_step_by_ten

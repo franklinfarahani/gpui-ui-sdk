@@ -11,6 +11,7 @@ mod chips;
 mod form;
 mod parts;
 mod reasons;
+mod touch;
 pub use chips::ComboboxChipsOverflowProps;
 pub use parts::*;
 pub use reasons::*;
@@ -783,6 +784,7 @@ pub struct ComboboxApi {
     focus_watch: Option<Subscription>,
     blur_watch: Option<Subscription>,
     editor_blur_watch: Option<Subscription>,
+    touch_press: Option<touch::Press>,
     window: Option<gpui::AnyWindowHandle>,
     announce_task: Option<Task<()>>,
     create_task: Option<Task<()>>,
@@ -964,6 +966,7 @@ impl ComboboxApi {
             focus_watch: None,
             blur_watch: None,
             editor_blur_watch: None,
+            touch_press: None,
             window: None,
             announce_task: None,
             create_task: None,
@@ -2039,25 +2042,45 @@ impl ComboboxApi {
     }
 
     fn focus_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_open() && !self.root_focus.contains_focused(window, cx) {
-            self.set_open(
-                false,
-                ComboboxChangeOptions {
-                    reason: Some(ChangeReason::FocusOut),
-                    event: None,
-                },
-                window,
-                cx,
-            );
-            self.reconcile_closed(window, cx);
-            cx.notify();
+        if window.focused(cx).is_none() && self.hold_touch_blur(window, cx) {
+            return;
         }
+        self.close_if_unfocused(window, cx);
+    }
+
+    fn close_if_unfocused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_open()
+            || self.root_focus.contains_focused(window, cx)
+            || self.content_focus.contains_focused(window, cx)
+        {
+            return;
+        }
+        if window.focused(cx).is_none()
+            && (self.popup.state().presentation == Presentation::Sheet
+                || !window.is_window_active())
+        {
+            return;
+        }
+        self.popup.hold_content_blur(false);
+        self.touch_press = None;
+        self.set_open(
+            false,
+            ComboboxChangeOptions {
+                reason: Some(ChangeReason::FocusOut),
+                event: None,
+            },
+            window,
+            cx,
+        );
+        self.reconcile_closed(window, cx);
+        cx.notify();
     }
 
     fn reconcile_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_open() {
             return;
         }
+        self.touch_press = None;
         let Some(details) = self.pending_close.take() else {
             return;
         };
@@ -3551,6 +3574,10 @@ impl Render for Combobox {
                             )),
                     };
                     div()
+                        .when(
+                            content_state.open && content_state.presentation != Presentation::Sheet,
+                            |popup| popup.relative().child(touch::watch(owner.clone())),
+                        )
                         .when(popup_editor && content_state.open, |popup| {
                             let editor = editor();
                             let header = if dedicated_popup_editor {

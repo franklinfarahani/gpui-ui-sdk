@@ -508,6 +508,7 @@ struct Popup<P, R> {
     content_focus: Option<FocusHandle>,
     content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     restore_preview_focus: bool,
+    content_blur_held: bool,
     initial_focus_pending: Option<ChangeSource>,
     opening_reason: ChangeReason,
     pointer_modality: bool,
@@ -742,6 +743,7 @@ pub fn create_popup<P, R>(
         content_focus: None,
         content_bounds: Rc::default(),
         restore_preview_focus: false,
+        content_blur_held: false,
         final_focus: PopupFocusTarget::Trigger,
         mounts: 0,
     })))
@@ -862,6 +864,11 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     #[doc(alias = "isOpen")]
     pub fn is_open(&self) -> bool {
         self.0.borrow().state.open
+    }
+
+    // A search editor inside the popup can be waiting for a touch click.
+    pub(crate) fn hold_content_blur(&self, held: bool) {
+        self.0.borrow_mut().content_blur_held = held;
     }
 
     pub(crate) fn session(&self) -> u64 {
@@ -1356,6 +1363,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 ChangeSource::Mouse | ChangeSource::Touch | ChangeSource::Pen
             );
         popup.session = popup.session.wrapping_add(1);
+        popup.content_blur_held = false;
         popup.state.mounted = open || exiting;
         popup.closing_reason = (!open).then_some(outcome.reason);
         if open || outcome.reason != ChangeReason::OutsidePress {

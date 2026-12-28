@@ -1144,6 +1144,7 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 let mut popup = controller.0.borrow_mut();
                 if popup.session != session
                     || !popup.state.open
+                    || (popup.content_blur_held && window.focused(cx).is_none())
                     || focus.contains_focused(window, cx)
                     || popup
                         .rules

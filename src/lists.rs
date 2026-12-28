@@ -12,6 +12,8 @@ mod inline_edit;
 mod name_tests;
 mod scroll_picker;
 mod stick_to_bottom;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+mod touch_tests;
 mod virtualizer;
 pub use crate::scroll::ScrollAxis;
 pub use inline_edit::*;
