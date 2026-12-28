@@ -2599,6 +2599,94 @@ fn controller_writes_distinguish_a_proposal_from_an_equal_value_or_query(cx: &mu
 }
 
 #[gpui::test]
+fn writing_the_displayed_label_starts_a_search_without_a_query_event(cx: &mut TestAppContext) {
+    for (reason, mode) in [
+        (None, ComboboxAutoHighlight::OnQuery),
+        (
+            Some(ChangeReason::ItemPress),
+            ComboboxAutoHighlight::Selected,
+        ),
+    ] {
+        let controller = create_combobox_controller();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .items(frameworks())
+                .on_query_change(|_, _| panic!("no text changed"));
+            options.default_value = Some(single("astro"));
+            options.auto_highlight = mode;
+            options.controller = Some(controller.clone());
+            Combobox::new(options, cx)
+        });
+        view.update_in(cx, |combo, window, cx| {
+            combo.set_open(true, Default::default(), window, cx);
+            assert_eq!(combo.list.read(cx).visible_rows().len(), 2);
+        });
+        cx.update(|window, cx| {
+            assert!(!controller.set_query(
+                "Astro",
+                ComboboxChangeOptions {
+                    reason,
+                    event: None
+                },
+                window,
+                cx
+            ));
+            assert_eq!(controller.get_highlighted(cx), Some("astro".into()));
+            assert!(controller.highlight(None, window, cx));
+            assert_eq!(controller.get_highlighted(cx), None);
+            assert!(!controller.set_query("Astro", Default::default(), window, cx));
+            assert_eq!(controller.get_highlighted(cx), Some("astro".into()));
+        });
+        view.update_in(cx, |combo, window, cx| {
+            assert_eq!(combo.list.read(cx).visible_rows().len(), 1);
+            combo.set_items(
+                Rc::from([ListItem::new("astro", "Renamed").into()]),
+                window,
+                cx,
+            );
+            assert_eq!(combo.get_query(), "Astro");
+            assert!(combo.list.read(cx).visible_rows().is_empty());
+            assert_eq!(combo.get_value(), &single("astro"));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_search_equal_to_the_label_survives_a_new_selection_until_close(cx: &mut TestAppContext) {
+    for owner in [false, true] {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let heard = changes.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .items(frameworks())
+                .on_query_change(move |text, _| heard.borrow_mut().push(text.clone()));
+            if owner {
+                options.value = Some(single("astro"));
+            } else {
+                options.default_value = Some(single("astro"));
+            }
+            Combobox::new(options, cx)
+        });
+        view.update_in(cx, |combo, window, cx| {
+            combo.set_open(true, Default::default(), window, cx);
+            assert!(!combo.set_query("Astro", Default::default(), window, cx));
+            if owner {
+                combo.sync(Some(single("next")), None, None, window, cx);
+            } else {
+                assert!(combo.set_value(single("next"), Default::default(), cx));
+            }
+            assert_eq!(combo.get_value(), &single("next"));
+            assert_eq!(combo.get_query(), "Astro");
+            assert!(changes.borrow().is_empty());
+            combo.close(Default::default(), window, cx);
+        });
+        crate::testing::settle(cx);
+        view.read_with(cx, |combo, _| assert_eq!(combo.get_query(), "Next.js"));
+        assert_eq!(*changes.borrow(), [SharedString::from("Next.js")]);
+    }
+}
+
+#[gpui::test]
 fn public_combobox_writes_distinguish_restore_reset_clear_and_query(cx: &mut TestAppContext) {
     for multiple in [false, true] {
         for guard in ["disabled", "read-only", "fieldset"] {

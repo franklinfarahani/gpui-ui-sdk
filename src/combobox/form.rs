@@ -123,7 +123,7 @@ impl Control for Member {
                     if combo.options.query.is_none() {
                         combo.change_query(
                             combo.options.default_query.clone().unwrap_or_default(),
-                            None,
+                            QueryWrite::Search,
                             ComboboxChangeOptions {
                                 reason: Some(ChangeReason::Reset),
                                 event: None,
@@ -158,7 +158,12 @@ impl Control for Member {
                                 .map(|value| value_label(&combo.options, value))
                         })
                         .unwrap_or_default();
-                    combo.change_query(query, None, how, window, cx);
+                    let write = if combo.options.default_query.is_some() {
+                        QueryWrite::Search
+                    } else {
+                        QueryWrite::Display
+                    };
+                    combo.change_query(query, write, how, window, cx);
                     self.refresh(combo, &combo.field);
                 }
             });

@@ -708,6 +708,14 @@ struct ComboboxData {
     empty_items: Option<ListData>,
 }
 
+// A public change reason describes the event, not whether the text is a
+// selection label or an active filter.
+enum QueryWrite {
+    Search,
+    Display,
+    Suggestion(crate::autocomplete::AutocompleteSuggestion),
+}
+
 /// A native combobox root. It owns the editable Input and the shared list engine.
 #[derive(Debug)]
 pub struct ComboboxApi {
@@ -1007,8 +1015,9 @@ impl ComboboxApi {
         } else {
             ChangeReason::Imperative
         };
-        let cleared_query = self.set_query(
+        let cleared_query = self.change_query(
             SharedString::default(),
+            QueryWrite::Display,
             ComboboxChangeOptions {
                 reason: Some(query_reason),
                 event: options.event,
@@ -1207,6 +1216,7 @@ impl ComboboxApi {
             let selected_changed = self.selected != *value;
             self.selected = value.clone();
             if selected_changed
+                && !self.dirty.get()
                 && query.is_none()
                 && !self.options.multiple
                 && !self.options.text_value
@@ -1249,10 +1259,12 @@ impl ComboboxApi {
         self.list.update(cx, |list, cx| {
             if query_changed
                 && self.is_open()
-                && matches!(
+                && (matches!(
                     self.options.auto_highlight,
                     ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
-                )
+                ) || (self.options.auto_highlight == ComboboxAutoHighlight::Selected
+                    && self.dirty.get()
+                    && !self.get_query().trim().is_empty()))
             {
                 list.r#move(ListMove::First, None, window, cx);
             } else {
@@ -1505,7 +1517,7 @@ impl ComboboxApi {
         }
         if self.options.value.is_none() {
             self.selected = value;
-            if !self.options.multiple {
+            if !self.options.multiple && !self.dirty.get() {
                 let selected = self.selected.values().first();
                 if interaction.reason == ChangeReason::Restore && self.options.query.is_none() {
                     let label = selected
@@ -1550,7 +1562,7 @@ impl ComboboxApi {
     ) -> bool {
         // The native editor enforces user input locks. A controller can still
         // update the search independently of the guarded selection.
-        self.change_query(value.into(), None, how, window, cx)
+        self.change_query(value.into(), QueryWrite::Search, how, window, cx)
     }
 
     fn defer_marked_text(&self, value: &str, window: &mut Window, cx: &mut App) -> bool {
@@ -1602,15 +1614,37 @@ impl ComboboxApi {
     fn change_query(
         &mut self,
         value: SharedString,
-        item: Option<crate::autocomplete::AutocompleteSuggestion>,
+        write: QueryWrite,
         how: ComboboxChangeOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let dirty = self.options.multiple
+            || self.options.text_value
+            || self.options.query.is_some()
+            || matches!(write, QueryWrite::Search);
         if value == self.get_query() {
+            // The same text can switch from an unfiltered label to a search
+            // (or back) without proposing a text change.
+            let filter_changed = self.dirty.replace(dirty) != dirty;
+            let settle = matches!(write, QueryWrite::Search)
+                && self.is_open()
+                && self.composition.borrow().is_none()
+                && !value.trim().is_empty()
+                && self.options.auto_highlight != ComboboxAutoHighlight::Off;
+            if filter_changed || settle {
+                self.refresh_query_list(settle, window, cx);
+            }
+            if filter_changed {
+                cx.notify();
+            }
             // Choosing an already displayed Autocomplete suggestion still closes its list.
-            return item.is_some();
+            return matches!(write, QueryWrite::Suggestion(_));
         }
+        let item = match write {
+            QueryWrite::Suggestion(item) => Some(item),
+            _ => None,
+        };
         let reason = how.reason;
         let event = how.event.clone();
         let composing = self.defer_marked_text(&value, window, cx);
@@ -1646,12 +1680,7 @@ impl ComboboxApi {
             }
         }
         if self.options.query.is_none() {
-            // Reset without an explicit query echoes the selected label. It
-            // must leave the other choices available just like a row press.
-            let selection_label = reason == Some(ChangeReason::ItemPress)
-                || (reason == Some(ChangeReason::Reset) && self.options.default_query.is_none());
-            self.dirty
-                .set(self.options.multiple || self.options.text_value || !selection_label);
+            self.dirty.set(dirty);
             self.query.replace(value);
             self.create_error = None;
             self.create_highlighted = false;
@@ -2071,7 +2100,7 @@ impl ComboboxApi {
         }
         if self.options.multiple {
             if !self.options.keep_query {
-                self.set_query("", details, window, cx);
+                self.change_query("".into(), QueryWrite::Display, details, window, cx);
                 self.sync_editor_query(cx);
             }
             return;
@@ -2105,7 +2134,7 @@ impl ComboboxApi {
             .first()
             .map(|value| value_label(&self.options, value))
             .unwrap_or_default();
-        self.set_query(label, details, window, cx);
+        self.change_query(label, QueryWrite::Display, details, window, cx);
         self.sync_editor_query(cx);
         self.dirty.set(self.options.query.is_some());
     }
@@ -2148,7 +2177,13 @@ impl ComboboxApi {
                 value: self.options.control.to_key(&value),
                 label: query.clone(),
             };
-            if self.change_query(query.clone(), Some(item), how.clone(), window, cx) {
+            if self.change_query(
+                query.clone(),
+                QueryWrite::Suggestion(item),
+                how.clone(),
+                window,
+                cx,
+            ) {
                 self.set_open(false, how.clone(), window, cx);
                 if self.options.submit_on_select {
                     if let Some(submit) = &self.options.submit {
@@ -2186,7 +2221,13 @@ impl ComboboxApi {
         let accepted = already_selected || self.set_value(next, how.clone(), cx);
         if self.options.multiple {
             if accepted && !self.options.keep_query {
-                self.set_query(SharedString::default(), how, window, cx);
+                self.change_query(
+                    SharedString::default(),
+                    QueryWrite::Display,
+                    how,
+                    window,
+                    cx,
+                );
             }
         } else {
             let label = if accepted {
@@ -2198,7 +2239,7 @@ impl ComboboxApi {
                     .map(|value| value_label(&self.options, value))
                     .unwrap_or_default()
             };
-            self.set_query(label, how.clone(), window, cx);
+            self.change_query(label, QueryWrite::Display, how.clone(), window, cx);
             self.set_open(false, how, window, cx);
         }
         if accepted {
@@ -2324,7 +2365,13 @@ impl ComboboxApi {
                             if !combo.options.keep_query
                                 && combo.get_query().trim() == query.as_ref()
                             {
-                                combo.set_query("", options, window, cx);
+                                combo.change_query(
+                                    "".into(),
+                                    QueryWrite::Display,
+                                    options,
+                                    window,
+                                    cx,
+                                );
                             }
                         } else if combo.popup.session() == started {
                             combo.set_open(false, options, window, cx);
