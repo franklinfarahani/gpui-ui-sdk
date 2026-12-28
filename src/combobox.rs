@@ -977,6 +977,15 @@ impl ComboboxApi {
     /// Requests opening the list and resolves on the next close.
     pub fn open(
         &self,
+        options: crate::lists::ListOpenOptions<ComboboxOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl std::future::Future<Output = crate::popups::PopupResult<()>> + use<> {
+        self.open_popup(options.into_popup(), window, cx)
+    }
+
+    fn open_popup(
+        &self,
         options: crate::popups::PopupOpenOptions,
         window: &mut Window,
         cx: &mut App,
@@ -3090,13 +3099,22 @@ impl ComboboxController {
     /// Requests opening and resolves when the popup next closes.
     pub fn open(
         &self,
+        options: crate::lists::ListOpenOptions<ComboboxOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl std::future::Future<Output = crate::popups::PopupResult<()>> + use<> {
+        self.open_popup(options.into_popup(), window, cx)
+    }
+
+    pub(crate) fn open_popup(
+        &self,
         options: crate::popups::PopupOpenOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> impl std::future::Future<Output = crate::popups::PopupResult<()>> + use<> {
         let future = self
             .entity()
-            .map(|combo| combo.update(cx, |combo, cx| combo.open(options, window, cx)));
+            .map(|combo| combo.update(cx, |combo, cx| combo.open_popup(options, window, cx)));
         async move {
             if let Some(future) = future {
                 future.await

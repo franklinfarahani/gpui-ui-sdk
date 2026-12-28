@@ -2648,7 +2648,7 @@ async fn refused_select_open_resolves_with_its_initiating_reason(cx: &mut TestAp
     });
     let result = page.cx.update(|window, cx| {
         page.select.open(
-            SelectOpenOptions {
+            ListOpenOptions {
                 signal: None,
                 reason: Some(SelectOpenChangeReason::TriggerPress),
                 event: None,
@@ -2869,7 +2869,7 @@ async fn select_abort_is_scoped_to_the_open_session_and_can_be_vetoed(cx: &mut T
     let open = |cx: &mut VisualTestContext, signal| {
         cx.update(|w, cx| {
             select.open(
-                SelectOpenOptions {
+                ListOpenOptions {
                     signal: Some(signal),
                     ..Default::default()
                 },

@@ -9,17 +9,6 @@ pub fn create_select_controller<T: 'static, M: 'static>() -> SelectController<T,
     SelectController::new()
 }
 
-/// Initiating input and optional cancellation for a single open request.
-#[derive(Debug, Default)]
-pub struct SelectOpenOptions {
-    /// Override the default imperative reason.
-    pub reason: Option<SelectOpenChangeReason>,
-    /// Input responsible for this request.
-    pub event: Option<InputEvent>,
-    /// Sending requests an imperative close. Dropping the sender does nothing.
-    pub signal: Option<futures_channel::oneshot::Receiver<()>>,
-}
-
 /// Overrides for an imperative write.
 #[derive(Clone, Debug)]
 pub struct SelectChangeOptions<R> {
@@ -288,7 +277,7 @@ impl SelectApi {
     /// Open now and resolve when the list closes or unmounts.
     pub fn open(
         &self,
-        options: SelectOpenOptions,
+        options: ListOpenOptions<SelectOpenChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<> {
@@ -297,11 +286,11 @@ impl SelectApi {
 
     pub(super) fn open_result(
         &self,
-        options: SelectOpenOptions,
+        options: ListOpenOptions<SelectOpenChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> SelectClosed {
-        let SelectOpenOptions {
+        let ListOpenOptions {
             reason,
             event,
             mut signal,

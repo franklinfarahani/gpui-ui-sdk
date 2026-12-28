@@ -1543,8 +1543,8 @@ async fn read_only_controller_refuses_new_opens_but_can_follow_and_close_an_open
         abort.send(()).unwrap();
         let canceled = cx.update(|window, cx| {
             controller.open(
-                crate::popups::PopupOpenOptions {
-                    reason: Some(ChangeReason::TriggerPress),
+                crate::lists::ListOpenOptions {
+                    reason: Some(crate::combobox::ComboboxOpenChangeReason::TriggerPress),
                     signal: Some(signal),
                     ..Default::default()
                 },
@@ -1556,8 +1556,8 @@ async fn read_only_controller_refuses_new_opens_but_can_follow_and_close_an_open
         assert_eq!(cx.update(|_, cx| controller.is_open(cx)), open);
         let result = cx.update(|window, cx| {
             controller.open(
-                crate::popups::PopupOpenOptions {
-                    reason: Some(ChangeReason::TriggerPress),
+                crate::lists::ListOpenOptions {
+                    reason: Some(crate::combobox::ComboboxOpenChangeReason::TriggerPress),
                     ..Default::default()
                 },
                 window,
@@ -1584,6 +1584,31 @@ async fn read_only_controller_refuses_new_opens_but_can_follow_and_close_an_open
 }
 
 #[gpui::test]
+async fn opening_requests_stay_with_their_original_combobox(app: &mut TestAppContext) {
+    let (_, cx) = app.add_window_view(|_, _| gpui::Empty);
+    let controller = create_combobox_controller();
+    let mount = |cx: &mut gpui::VisualTestContext| {
+        cx.new(|cx| {
+            Combobox::new(
+                ComboboxOptions::default().controller(Some(controller.clone())),
+                cx,
+            )
+        })
+    };
+    let first = mount(cx);
+    let request = cx.update(|window, cx| controller.open(Default::default(), window, cx));
+    assert!(first.read_with(cx, |combo, _| combo.is_open()));
+    let replacement = mount(cx);
+    // GPUI releases the last handle when it flushes the app update.
+    cx.update(|_, _| drop(first));
+    assert_eq!(request.await.reason, ChangeReason::Unmount);
+    assert!(!replacement.read_with(cx, |combo, _| combo.is_open()));
+    cx.update(|_, _| drop(replacement));
+    let detached = cx.update(|window, cx| controller.open(Default::default(), window, cx));
+    assert_eq!(detached.await.reason, ChangeReason::Unmount);
+}
+
+#[gpui::test]
 async fn aborting_a_combobox_open_request_closes_with_the_imperative_reason(
     cx: &mut TestAppContext,
 ) {
@@ -1591,7 +1616,7 @@ async fn aborting_a_combobox_open_request_closes_with_the_imperative_reason(
     let (abort, signal) = futures_channel::oneshot::channel();
     let result = root.update_in(cx, |combo, window, cx| {
         combo.open(
-            crate::popups::PopupOpenOptions {
+            crate::lists::ListOpenOptions {
                 signal: Some(signal),
                 ..Default::default()
             },
@@ -1613,7 +1638,7 @@ async fn a_preaborted_combobox_open_request_never_opens(cx: &mut TestAppContext)
     abort.send(()).unwrap();
     let result = root.update_in(cx, |combo, window, cx| {
         combo.open(
-            crate::popups::PopupOpenOptions {
+            crate::lists::ListOpenOptions {
                 signal: Some(signal),
                 ..Default::default()
             },

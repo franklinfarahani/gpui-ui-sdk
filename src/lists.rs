@@ -572,6 +572,50 @@ pub fn describe_list(change: &ListAnnouncement) -> Option<SharedString> {
     })
 }
 
+/// A request to open a Select, Combobox or Autocomplete list.
+///
+/// Use the open reason for the control receiving the request.
+///
+/// ```compile_fail,E0308
+/// use gpui_ui_sdk::{combobox::*, lists::ListOpenOptions};
+/// # fn change(window: &mut gpui::Window, cx: &mut gpui::App) {
+/// drop(create_combobox_controller().open(ListOpenOptions {
+///     reason: Some(ComboboxValueChangeReason::Reset),
+///     ..Default::default()
+/// }, window, cx));
+/// # }
+/// ```
+#[derive(Debug)]
+pub struct ListOpenOptions<Reason> {
+    /// Override the default imperative reason.
+    pub reason: Option<Reason>,
+    /// Input responsible for this request.
+    pub event: Option<InputEvent>,
+    /// Sending requests an imperative close. Dropping the sender does nothing.
+    pub signal: Option<futures_channel::oneshot::Receiver<()>>,
+}
+
+impl<Reason> Default for ListOpenOptions<Reason> {
+    fn default() -> Self {
+        Self {
+            reason: None,
+            event: None,
+            signal: None,
+        }
+    }
+}
+
+impl<Reason: Into<crate::kernel::ChangeReason>> ListOpenOptions<Reason> {
+    pub(crate) fn into_popup(self) -> crate::popups::PopupOpenOptions {
+        crate::popups::PopupOpenOptions {
+            reason: self.reason.map(Into::into),
+            event: self.event,
+            signal: self.signal,
+            ..Default::default()
+        }
+    }
+}
+
 /// Where the highlight is among the items, for a list that renders only some.
 #[derive(Clone, Debug)]
 pub struct ListHighlightDetails {

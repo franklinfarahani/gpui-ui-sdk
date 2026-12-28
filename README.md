@@ -127,7 +127,9 @@ takes precedence over the form.
   For controller writes, pass the reason type for that operation. For example,
   `set_query` takes `ComboboxQueryChangeReason` in its options, while
   `clear` takes `ComboboxValueChangeReason`. Use `Default::default()` for
-  an imperative write without an input event.
+  an imperative write without an input event. For `open` on Select, Combobox
+  or Autocomplete, pass `lists::ListOpenOptions` with an optional open reason,
+  input event and cancellation signal.
 - For commands that lead to another page, set `command::CommandDataItem::items`.
   The Command controller can push and pop pages and restore the previous query.
 - In a segmented date or time editor, cancel a proposed edit in `on_value_change`.

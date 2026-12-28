@@ -181,6 +181,24 @@ const _: WriterChecks = |event, window, cx| {
         window,
         cx,
     );
+    drop(create_combobox_controller().open(
+        gpui_ui_sdk::lists::ListOpenOptions {
+            reason: Some(ComboboxOpenChangeReason::TriggerPress),
+            event: Some(event.clone()),
+            signal: None,
+        },
+        window,
+        cx,
+    ));
+    drop(create_autocomplete_controller().open(
+        gpui_ui_sdk::lists::ListOpenOptions {
+            reason: Some(AutocompleteOpenChangeReason::TriggerFocus),
+            event: Some(event.clone()),
+            signal: None,
+        },
+        window,
+        cx,
+    ));
     let _: bool = create_command_controller().push(
         "a",
         CommandChangeOptions {

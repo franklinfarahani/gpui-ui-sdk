@@ -6036,24 +6036,24 @@
       "reason": "selects.test.ts selects on each mounted option entry. The public Primitive associated key type identifies this collection."
     },
     {
-      "path": "select::SelectOpenOptions",
+      "path": "lists::ListOpenOptions",
       "kind": "struct",
-      "reason": "Select.open receives optional reason, event and signal. A Rust struct preserves the typed fields of that inline object."
+      "reason": "Combobox.open (combobox.ts:169), Autocomplete.open (autocomplete.ts:141) and Select.open accept an inline change request with a signal. Rust needs a named type for these three fields."
     },
     {
-      "path": "select::SelectOpenOptions::event",
+      "path": "lists::ListOpenOptions::reason",
       "kind": "field",
-      "reason": "Select.open receives optional reason, event and signal. A Rust struct preserves the typed fields of that inline object."
+      "reason": "Combobox.open (combobox.ts:169), Autocomplete.open (autocomplete.ts:141) and Select.open accept an inline change request with a signal. Rust needs a named type for these three fields."
     },
     {
-      "path": "select::SelectOpenOptions::reason",
+      "path": "lists::ListOpenOptions::event",
       "kind": "field",
-      "reason": "Select.open receives optional reason, event and signal. A Rust struct preserves the typed fields of that inline object."
+      "reason": "Combobox.open (combobox.ts:169), Autocomplete.open (autocomplete.ts:141) and Select.open accept an inline change request with a signal. Rust needs a named type for these three fields."
     },
     {
-      "path": "select::SelectOpenOptions::signal",
+      "path": "lists::ListOpenOptions::signal",
       "kind": "field",
-      "reason": "Select.open receives optional reason, event and signal. A Rust struct preserves the typed fields of that inline object."
+      "reason": "Combobox.open (combobox.ts:169), Autocomplete.open (autocomplete.ts:141) and Select.open accept an inline change request with a signal. Rust needs a named type for these three fields."
     },
     {
       "path": "select::SelectSharedOptions::locale",

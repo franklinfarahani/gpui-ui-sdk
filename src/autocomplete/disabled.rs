@@ -137,8 +137,8 @@ async fn editable_suggestions_guard_inline_trigger_editor_and_agent_under_both_d
                 let result = combo.update_in(cx, |combo, window, cx| {
                     assert!(!combo.set_open(true, Default::default(), window, cx));
                     combo.open(
-                        crate::popups::PopupOpenOptions {
-                            reason: Some(ChangeReason::TriggerPress),
+                        crate::lists::ListOpenOptions {
+                            reason: Some(crate::combobox::ComboboxOpenChangeReason::TriggerPress),
                             ..Default::default()
                         },
                         window,
@@ -241,14 +241,21 @@ async fn read_only_autocomplete_rejects_controller_open_without_a_proposal(
     let result = cx.update(|window, cx| {
         assert!(!controller.set_open(true, Default::default(), window, cx));
         controller.open(
-            crate::popups::PopupOpenOptions {
-                reason: Some(ChangeReason::TriggerPress),
-                ..Default::default()
+            crate::lists::ListOpenOptions {
+                reason: Some(AutocompleteOpenChangeReason::TriggerPress),
+                event: Some(InputEvent::Key(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("down").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                })),
+                signal: None,
             },
             window,
             cx,
         )
     });
     assert!(!cx.update(|_, cx| controller.is_open(cx)));
-    assert_eq!(result.await.reason, ChangeReason::TriggerPress);
+    let result = result.await;
+    assert_eq!(result.reason, ChangeReason::TriggerPress);
+    assert_eq!(result.source, crate::kernel::ChangeSource::Keyboard);
 }

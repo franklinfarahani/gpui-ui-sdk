@@ -538,11 +538,11 @@ macro_rules! autocomplete_methods {
             /// Opens the popup and resolves on its next dismissal.
             pub fn open(
                 &self,
-                options: crate::popups::PopupOpenOptions,
+                options: crate::lists::ListOpenOptions<AutocompleteOpenChangeReason>,
                 window: &mut Window,
                 cx: &mut App,
             ) -> impl std::future::Future<Output = crate::popups::PopupResult<()>> + use<> {
-                self.0.open(options, window, cx)
+                self.0.open_popup(options.into_popup(), window, cx)
             }
 
             /// Dismisses suggestions.

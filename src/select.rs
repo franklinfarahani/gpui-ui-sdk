@@ -88,6 +88,7 @@ mod tests;
 
 use crate::lists::{
     AsyncOptionsStatus, ListAnnouncement, ListFilter, ListHighlightDetails, ListItem,
+    ListOpenOptions,
 };
 use crate::lists::{ListEntry, Value};
 pub use core::{
@@ -769,7 +770,7 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
     /// with the reason `Unmount` when the select leaves the page.
     pub fn open(
         &self,
-        options: SelectOpenOptions,
+        options: ListOpenOptions<SelectOpenChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<T, M> {
