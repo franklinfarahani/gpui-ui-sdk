@@ -817,7 +817,10 @@ fn public_select_restore_respects_owner_and_form_guards(cx: &mut TestAppContext)
 fn multiple_toggles_items_and_stays_open(cx: &mut TestAppContext) {
     let select = SelectController::<SharedString, Multiple>::new();
     let controller = select.clone();
+    let select_all = Rc::new(std::cell::Cell::new(None));
+    let select_all_probe = select_all.clone();
     let (cx, ..) = mount_any(cx, move |_| {
+        let select_all_probe = select_all_probe.clone();
         Select::new()
             .multiple()
             .default_value(["viewer"])
@@ -825,7 +828,10 @@ fn multiple_toggles_items_and_stays_open(cx: &mut TestAppContext) {
             .child(trigger())
             .child(
                 SelectContent::new()
-                    .child(SelectSelectAll::new().h(px(20.)).child("All"))
+                    .child(SelectSelectAll::new().render(move |props, state, _, _| {
+                        select_all_probe.set(Some((state.checked, state.indeterminate)));
+                        props.apply(div().h(px(20.)).child("All"))
+                    }))
                     .child(item("viewer", "Viewer"))
                     .child(item("commenter", "Commenter").disabled(true))
                     .child(item("editor", "Editor")),
@@ -834,13 +840,17 @@ fn multiple_toggles_items_and_stays_open(cx: &mut TestAppContext) {
     cx.update(|window, cx| select.focus(window, cx));
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
+    assert_eq!(select_all.get(), Some((false, true)));
     cx.simulate_keystrokes("down enter");
     assert_eq!(select.get_value(), ["viewer", "editor"]);
     cx.simulate_keystrokes("up space");
     assert_eq!(select.get_value(), ["editor"]);
     assert!(select.is_open());
+    assert_eq!(select_all.get(), Some((false, true)));
     cx.simulate_keystrokes("up enter");
     assert_eq!(select.get_value(), ["editor", "viewer"]);
+    cx.run_until_parked();
+    assert_eq!(select_all.get(), Some((true, false)));
     cx.simulate_keystrokes("enter");
     assert!(select.get_value().is_empty());
 }
@@ -1882,11 +1892,27 @@ fn empty_items_show_until_someone_searches(cx: &mut TestAppContext) {
     assert_eq!(instance.label_of(&"Japan".into()).as_deref(), Some("Japan"));
     page.focus_trigger();
     page.press("down");
+    assert!(Rc::ptr_eq(
+        &instance.shown_items().unwrap(),
+        instance.options().empty_items.as_ref().unwrap(),
+    ));
+    let keys = || {
+        instance
+            .rows()
+            .into_iter()
+            .map(|row| row.key)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(), ["Japan"]);
     assert!(page.shows("select-item-Japan") && page.shows("select-group-label"));
     assert!(!page.shows("select-item-Chile"));
     page.press("c h");
+    assert_eq!(keys(), ["Chile", "China"]);
     assert!(page.shows("select-item-Chile") && page.shows("select-item-China"));
     assert!(!page.shows("select-item-Japan"));
+    page.press("z");
+    assert!(keys().is_empty());
+    assert_eq!(instance.label_of(&"Japan".into()).as_deref(), Some("Japan"));
 }
 
 #[gpui::test]

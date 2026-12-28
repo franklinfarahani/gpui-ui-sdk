@@ -533,19 +533,49 @@ fn an_owner_veto_prevents_escape_from_restoring_a_deleted_value(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn opening_arrow_highlights_an_existing_selection_before_moving(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut options = ComboboxOptions::default().items(frameworks());
-        options.default_value = Some(single("astro"));
-        Combobox::new(options, cx)
-    });
-    view.update_in(cx, |combo, window, cx| combo.focus(window, cx));
-    cx.simulate_keystrokes("down");
-    view.read_with(cx, |combo, cx| {
-        assert!(combo.is_open());
-        assert_eq!(combo.get_highlighted(cx), Some("astro".into()));
-        assert_eq!(combo.get_value(), &single("astro"));
-    });
+fn opening_arrows_respect_the_configured_highlight_policy(cx: &mut TestAppContext) {
+    use ComboboxAutoHighlight::{Always, Off, Selected};
+    for (policy, selected, first, second) in [
+        (Off, Some("Todo"), "Backlog", "Todo"),
+        (Always, Some("Todo"), "Todo", "Done"),
+        (Always, None, "Backlog", "Todo"),
+        (Selected, Some("Todo"), "Todo", "Done"),
+        (Selected, None, "Backlog", "Todo"),
+    ] {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .items(Rc::from(["Backlog".into(), "Todo".into(), "Done".into()]))
+                .auto_highlight(policy);
+            options.default_value = selected.map(single);
+            Combobox::new(options, cx)
+        });
+        view.update_in(cx, |combo, window, cx| {
+            combo.focus(window, cx);
+            if policy == Selected {
+                combo.set_open(true, Default::default(), window, cx);
+                assert_eq!(combo.get_highlighted(cx), selected.map(Value::from));
+                if selected.is_none() {
+                    combo.set_open(false, Default::default(), window, cx);
+                }
+            }
+        });
+        crate::testing::settle(cx);
+        if policy != Selected || selected.is_none() {
+            cx.simulate_keystrokes("down");
+        }
+        view.read_with(cx, |combo, cx| {
+            assert!(combo.is_open());
+            assert_eq!(combo.get_highlighted(cx), Some(first.into()), "{policy:?}");
+        });
+        cx.simulate_keystrokes("down");
+        view.read_with(cx, |combo, cx| {
+            assert_eq!(combo.get_highlighted(cx), Some(second.into()), "{policy:?}");
+            assert_eq!(
+                combo.get_value(),
+                &ComboboxSelection::Single(selected.map(Value::from))
+            );
+        });
+    }
 }
 
 #[gpui::test]
@@ -655,22 +685,74 @@ fn escape_restores_only_the_most_recent_deleted_value(cx: &mut TestAppContext) {
     });
 }
 
+fn multiple_fruits() -> ComboboxOptions {
+    let mut options = ComboboxOptions::default().items(Rc::from([
+        ListItem::new("apple", "Apple").into(),
+        ListItem::new("banana", "Banana").into(),
+        ListItem::new("cherry", "Cherry").disabled(true).into(),
+        ListItem::new("orange", "Orange").into(),
+    ]));
+    options.multiple = true;
+    options
+}
+
 #[gpui::test]
-fn select_all_is_mixed_and_unavailable_when_over_the_limit(cx: &mut TestAppContext) {
-    let fruits: ListData = vec![
-        "apple".into(),
-        "banana".into(),
-        "orange".into(),
-        ListItem::new("pear", "Pear").disabled(true).into(),
-    ]
-    .into();
+fn combobox_select_all_toggles_enabled_matches_in_order(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut options = ComboboxOptions::default().items(fruits).max_selected(2);
-        options.multiple = true;
-        options.default_value = Some(ComboboxSelection::Multiple(vec!["banana".into()]));
-        Combobox::new(options, cx)
+        let mut combo = Combobox::new(multiple_fruits(), cx);
+        combo.set_parts(
+            ComboboxParts {
+                select_all: Some(Rc::new(|_| div().child("Select all"))),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
     });
+    view.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+    cx.simulate_keystrokes("down enter");
+    let enabled: [Value; 3] = ["apple".into(), "banana".into(), "orange".into()];
+    view.read_with(cx, |combo, cx| {
+        let state = ComboboxSelectAll::state(combo, cx);
+        assert!(state.checked && state.highlighted && !state.indeterminate);
+        assert_eq!(combo.get_value().values(), enabled);
+    });
+    cx.simulate_keystrokes("enter");
     view.update(cx, |combo, cx| {
+        assert!(combo.get_value().values().is_empty());
+        assert!(combo.set_value(
+            ComboboxSelection::Multiple(vec!["apple".into()]),
+            Default::default(),
+            cx
+        ));
+    });
+    cx.simulate_keystrokes("a n down enter");
+    view.read_with(cx, |combo, cx| {
+        assert_eq!(combo.get_query(), "an");
+        let state = ComboboxSelectAll::state(combo, cx);
+        assert!(state.checked && state.highlighted && !state.indeterminate);
+        assert_eq!(combo.get_value().values(), enabled);
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |combo, _| {
+        assert_eq!(combo.get_value().values(), &["apple".into()])
+    });
+}
+
+#[gpui::test]
+fn combobox_select_all_rejects_a_bulk_choice_over_the_limit(cx: &mut TestAppContext) {
+    let (view, cx) =
+        cx.add_window_view(|_, cx| Combobox::new(multiple_fruits().max_selected(2), cx));
+    view.update(cx, |combo, cx| {
+        let state = ComboboxSelectAll::state(combo, cx);
+        assert!(state.disabled && !state.indeterminate && !state.checked);
+        combo.toggle_scoped_all(&SelectAllScope::All, None, cx);
+        assert!(combo.get_value().values().is_empty());
+        assert!(combo.set_value(
+            ComboboxSelection::Multiple(vec!["banana".into()]),
+            Default::default(),
+            cx
+        ));
         let state = ComboboxSelectAll::state(combo, cx);
         assert!(state.indeterminate && state.disabled && !state.checked);
         combo.toggle_scoped_all(&SelectAllScope::All, None, cx);

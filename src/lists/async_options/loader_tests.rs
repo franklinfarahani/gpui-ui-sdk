@@ -102,17 +102,28 @@ fn async_options_short_queries_skip_immediate_reload_and_clear_loaded_items(
     source.update(cx, |s, cx| s.reload(cx));
     cx.run_until_parked();
     assert!(loads.borrow().is_empty());
-    source.update(cx, |s, cx| s.set_query("ab", false, cx));
+    source.update(cx, |s, cx| {
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
+        assert!(s.items().is_empty());
+        s.set_query("ab", false, cx);
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Loading);
+    });
     cx.run_until_parked();
     source.update(cx, |s, cx| {
         assert_eq!(s.items(), ["ab"]);
-        s.set_query(" ", false, cx);
+        s.set_query("a ", false, cx);
         assert!(s.items().is_empty());
         assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
         assert_eq!(*loads.borrow(), ["ab"]);
+        assert_eq!(s.get_state().query, "a ");
+    });
+    advance(cx, 100);
+    assert_eq!(*loads.borrow(), ["ab"]);
+    source.update(cx, |s, cx| {
         s.set_query("empty", false, cx);
     });
     cx.run_until_parked();
+    assert_eq!(*loads.borrow(), ["ab", "empty"]);
     source.read_with(cx, |s, _| {
         assert!(s.items().is_empty());
         assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
@@ -161,19 +172,22 @@ fn async_options_replace_stale_requests_and_append_pages(cx: &mut TestAppContext
 #[gpui::test]
 fn async_options_short_query_cancels_the_current_request(cx: &mut TestAppContext) {
     let executor = cx.executor();
+    let signals = Rc::new(RefCell::new(Vec::new()));
     let source = cx.new(|cx| {
-        async_options(
+        let signals = signals.clone();
+        AsyncOptions::new(
             AsyncOptionsOptions {
                 debounce: Duration::ZERO,
                 min_length: 2,
+                load: Box::new(move |query, context| {
+                    signals.borrow_mut().push(context.signal);
+                    let timer = executor.timer(Duration::from_millis(20));
+                    Box::pin(async move {
+                        timer.await;
+                        Ok(vec![query].into())
+                    })
+                }),
                 ..Default::default()
-            },
-            move |query: String, _| {
-                let timer = executor.timer(Duration::from_millis(20));
-                async move {
-                    timer.await;
-                    Ok(vec![query].into())
-                }
             },
             cx,
         )
@@ -185,11 +199,185 @@ fn async_options_short_query_cancels_the_current_request(cx: &mut TestAppContext
         s.set_query(" a ", false, cx);
         assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
     });
+    assert_eq!(signals.borrow().len(), 1);
+    assert!(signals.borrow()[0].aborted());
     cx.executor().advance_clock(Duration::from_millis(20));
     cx.run_until_parked();
     source.read_with(cx, |s, _| {
         assert_eq!(s.get_state().query, " a ");
         assert!(s.items().is_empty());
         assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
+    });
+}
+
+fn advance(cx: &mut TestAppContext, ms: u64) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn async_options_loads_idle_preedit_only_after_commit(cx: &mut TestAppContext) {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let source = cx.new(|cx| {
+        let asked = asked.clone();
+        async_options(
+            AsyncOptionsOptions {
+                debounce: Duration::ZERO,
+                ..Default::default()
+            },
+            move |query, _| {
+                asked.borrow_mut().push(query.clone());
+                async { Ok(vec![query].into()) }
+            },
+            cx,
+        )
+    });
+    source.update(cx, |s, cx| {
+        s.set_query("とうk", true, cx);
+        s.set_query("東京", true, cx);
+    });
+    advance(cx, 10);
+    assert!(asked.borrow().is_empty());
+    source.update(cx, |s, cx| {
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
+        s.set_query("東京", false, cx);
+    });
+    advance(cx, 10);
+    assert_eq!(*asked.borrow(), ["東京"]);
+}
+
+#[gpui::test]
+fn async_options_debounces_edits_and_aborts_the_inflight_answer(cx: &mut TestAppContext) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let executor = cx.executor();
+    let source = cx.new(|cx| {
+        let calls = calls.clone();
+        AsyncOptions::new(
+            AsyncOptionsOptions {
+                debounce: Duration::from_millis(200),
+                load: Box::new(move |query, context| {
+                    let timer =
+                        executor.timer(Duration::from_millis(if query == "a" { 500 } else { 100 }));
+                    calls.borrow_mut().push((query.clone(), context.signal));
+                    Box::pin(async move {
+                        timer.await;
+                        Ok(vec![format!("{query}-result")].into())
+                    })
+                }),
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    source.update(cx, |s, cx| s.set_query("a", false, cx));
+    advance(cx, 200);
+    advance(cx, 50);
+    assert_eq!(calls.borrow().len(), 1);
+    assert!(!calls.borrow()[0].1.aborted());
+    source.update(cx, |s, cx| {
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Loading);
+        s.set_query("ab", false, cx);
+    });
+    assert!(calls.borrow()[0].1.aborted());
+    advance(cx, 100);
+    source.update(cx, |s, cx| s.set_query("abc", false, cx));
+    advance(cx, 200);
+    advance(cx, 200);
+    let asked = calls.borrow();
+    assert_eq!(
+        asked
+            .iter()
+            .map(|(query, _)| query.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "abc"]
+    );
+    source.read_with(cx, |s, _| {
+        assert_eq!(s.get_state().query, "abc");
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
+        assert_eq!(s.items(), ["abc-result"]);
+    });
+}
+
+#[gpui::test]
+fn async_options_reports_debounce_loading_and_cancels_before_fetch(cx: &mut TestAppContext) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let source = cx.new(|cx| {
+        let calls = calls.clone();
+        async_options(
+            AsyncOptionsOptions {
+                debounce: Duration::from_millis(200),
+                ..Default::default()
+            },
+            move |query, _| {
+                calls.borrow_mut().push(query.clone());
+                async { Ok(vec![query].into()) }
+            },
+            cx,
+        )
+    });
+    source.update(cx, |s, cx| {
+        s.set_query("b", false, cx);
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Loading);
+    });
+    advance(cx, 199);
+    assert!(calls.borrow().is_empty());
+    advance(cx, 51);
+    source.update(cx, |s, cx| {
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
+        assert_eq!(s.items(), ["b"]);
+        s.set_query("ba", false, cx);
+        s.cancel(cx);
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
+    });
+    advance(cx, 250);
+    assert_eq!(*calls.borrow(), ["b"]);
+}
+
+#[gpui::test]
+fn async_options_retains_completed_pages_during_a_new_query_and_failure(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let source = cx.new(|cx| {
+        async_options(
+            AsyncOptionsOptions {
+                debounce: Duration::ZERO,
+                ..Default::default()
+            },
+            move |query, page| {
+                let timer = executor.timer(Duration::from_millis(1));
+                async move {
+                    timer.await;
+                    if query == "y" {
+                        return Err("offline".into());
+                    }
+                    Ok(OptionsPage {
+                        items: vec![format!("{query}-{page}")],
+                        has_more: page == 0,
+                    })
+                }
+            },
+            cx,
+        )
+    });
+    source.update(cx, |s, cx| s.set_query("x", false, cx));
+    advance(cx, 1);
+    source.update(cx, |s, cx| {
+        assert_eq!(s.items(), ["x-0"]);
+        s.load_more(cx);
+    });
+    advance(cx, 1);
+    source.update(cx, |s, cx| {
+        assert_eq!(s.items(), ["x-0", "x-1"]);
+        assert!(!s.get_state().has_more);
+        s.set_query("y", false, cx);
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Loading);
+        assert_eq!(s.items(), ["x-0", "x-1"]);
+    });
+    advance(cx, 1);
+    source.read_with(cx, |s, _| {
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Error);
+        assert_eq!(s.get_state().error.map(|e| e.as_ref()), Some("offline"));
+        assert_eq!(s.items(), ["x-0", "x-1"]);
+        assert!(!s.get_state().has_more);
     });
 }

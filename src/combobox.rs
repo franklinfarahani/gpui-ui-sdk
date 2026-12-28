@@ -2810,29 +2810,18 @@ impl ComboboxApi {
                 ) {
                     return;
                 }
-                let selected = self
-                    .selected
-                    .values()
-                    .first()
-                    .map(|value| self.options.control.to_key(value));
-                self.list.update(cx, |list, cx| {
-                    if let Some(key) = selected
-                        && list
-                            .visible_rows()
-                            .iter()
-                            .any(|row| row.key == key && !row.disabled)
-                    {
-                        list.highlight(Some(key), input, window, cx);
-                    } else {
-                        let direction = match step {
-                            crate::lists::Step::Previous | crate::lists::Step::Last => {
-                                ListMove::Last
-                            }
-                            _ => ListMove::First,
-                        };
+                // Opening may already have placed the automatic highlight.
+                // Otherwise a leading Select All precedes the first data row.
+                let placed = self.highlight.borrow().is_some();
+                if !placed && !self.navigate_select_all(event, window, cx) {
+                    let direction = match step {
+                        crate::lists::Step::Previous | crate::lists::Step::Last => ListMove::Last,
+                        _ => ListMove::First,
+                    };
+                    self.list.update(cx, |list, cx| {
                         list.r#move(direction, input, window, cx);
-                    }
-                });
+                    });
+                }
             }
             _ if self.is_open() && self.navigate_select_all(event, window, cx) => {}
             _ if self.is_open() && self.navigate_create(event, window, cx) => {}

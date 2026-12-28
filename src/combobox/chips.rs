@@ -212,8 +212,16 @@ impl ComboboxApi {
 mod tests {
     use super::*;
 
+    fn fit(widths: &[Option<f32>]) -> usize {
+        let widths: Vec<_> = widths.iter().map(|width| width.map(px)).collect();
+        chips_that_fit(px(300.), px(4.), &widths, px(40.), px(60.))
+    }
+
     #[test]
     fn reserves_the_overflow_width_only_when_some_chips_do_not_fit() {
+        assert_eq!(fit(&[Some(70.), Some(70.), Some(80.)]), 3);
+        assert_eq!(fit(&[Some(70.), Some(70.), Some(80.), Some(60.)]), 2);
+        assert_eq!(fit(&[Some(250.), Some(20.)]), 0);
         let widths = [Some(px(30.)), Some(px(30.)), Some(px(30.))];
         assert_eq!(
             chips_that_fit(px(110.), px(4.), &widths, px(24.), px(8.)),
@@ -227,6 +235,8 @@ mod tests {
 
     #[test]
     fn mounts_one_unmeasured_chip_after_a_prefix_that_fits() {
+        assert_eq!(fit(&[Some(70.), None]), 2);
+        assert_eq!(fit(&[Some(70.), Some(70.), Some(80.), None]), 2);
         let widths = [Some(px(30.)), None, None];
         assert_eq!(
             chips_that_fit(px(100.), px(4.), &widths, px(24.), px(8.)),
