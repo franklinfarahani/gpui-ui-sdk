@@ -1530,6 +1530,7 @@ impl Render for Command {
         });
         let mut reveal = None;
         let mut items = Vec::with_capacity(count);
+        let mut sections = Vec::new();
         let mut separator = false;
         for entry in state.items {
             let (group, single, children) = match entry {
@@ -1540,7 +1541,7 @@ impl Render for Command {
                 CommandEntry::Group(group) => (Some(group.label), None, group.items),
                 CommandEntry::Item(item) => (None, Some(item), Vec::new()),
             };
-            let mut heading = group.clone();
+            let start = items.len();
             for data in single.into_iter().chain(children) {
                 let index = items.len();
                 let key = &data.value;
@@ -1577,15 +1578,18 @@ impl Render for Command {
                         on_select: None,
                     }
                 };
-                items.push((props, state, heading.take(), std::mem::take(&mut separator)));
+                items.push((props, state));
+            }
+            if virtual_height.is_none() && items.len() > start {
+                sections.push((group, start..items.len(), std::mem::take(&mut separator)));
             }
         }
+        let requested = engine.reveal.take();
+        let scroll = engine.scroll.clone();
         let owner = cx.weak_entity();
         let renderer = self.item.clone();
-        let divider = self.separator.clone();
         let draw = move |index: usize| {
-            let (props, state, heading, separator) = &items[index];
-            let heading = heading.clone();
+            let (props, state) = &items[index];
             let key = props.value.clone();
             let owner = owner.clone();
             let click = owner.clone();
@@ -1595,11 +1599,22 @@ impl Render for Command {
             );
             let hover = key.clone();
             div()
+                .when(
+                    virtual_height.is_none() && requested && state.highlighted,
+                    |row| {
+                        let scroll = scroll.clone();
+                        row.on_children_prepainted(move |children, window, cx| {
+                            if let Some(bounds) = children.first() {
+                                let before = scroll.offset();
+                                crate::lists::reveal_scroll_row(&scroll, *bounds);
+                                if scroll.offset() != before {
+                                    window.defer(cx, |window, _| window.refresh());
+                                }
+                            }
+                        })
+                    },
+                )
                 .id(("command-row", index))
-                .when(*separator, |row| {
-                    row.child(CommandSeparator::bind(divider()))
-                })
-                .children(heading)
                 .child(
                     div()
                         .id(("command-item", index))
@@ -1673,10 +1688,25 @@ impl Render for Command {
                 .h(height),
             );
         } else {
-            list = list
-                .overflow_y_scroll()
-                .track_scroll(&engine.scroll)
-                .children((0..count).map(draw));
+            self.revealed = None;
+            list = list.overflow_y_scroll().track_scroll(&engine.scroll);
+            for (label, range, separator) in sections {
+                if separator {
+                    list = list.child(CommandSeparator::bind((self.separator)()));
+                }
+                if let Some(label) = label {
+                    let group = div()
+                        .id(("command-group", range.start))
+                        .role(Role::Group)
+                        .when(!label.is_empty(), |host| {
+                            host.aria_label(label.clone()).child(label)
+                        })
+                        .children(range.map(&draw));
+                    list = list.child(group);
+                } else {
+                    list = list.children(range.map(&draw));
+                }
+            }
         }
         let empty = self.empty.0.as_ref().map(|render| {
             live_region(

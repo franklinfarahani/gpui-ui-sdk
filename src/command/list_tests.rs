@@ -357,3 +357,92 @@ fn command_empty_tracks_loading_and_results_outside_the_listbox(cx: &mut TestApp
     });
     check(cx, false, false, "no");
 }
+
+#[gpui::test]
+fn command_names_distinct_groups_and_reveals_the_nested_option(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let section = |range: std::ops::Range<usize>| {
+            group(
+                "Actions",
+                range
+                    .map(|n| CommandDataItem::new(format!("Action {n}")))
+                    .collect(),
+            )
+        };
+        Command::new(
+            "Search",
+            CommandOptions {
+                default_value: Some(Some("Action 10".into())),
+                items: vec![
+                    section(0..8),
+                    CommandEntry::Separator,
+                    group("Empty", vec![]),
+                    section(8..16),
+                    "Exit".into(),
+                ],
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .list(CommandList::new(|_| {
+            div().max_h(px(96.)).debug_selector(|| "viewport".into())
+        }))
+        .item(|item, _| {
+            let label = item.label.to_string();
+            div()
+                .h(px(28.))
+                .debug_selector(move || label.clone())
+                .child(item.label.clone())
+        })
+    });
+    cx.simulate_accessibility_activation();
+    cx.focus(&view);
+    let check = |cx: &mut VisualTestContext, target: &'static str, expected: &[usize]| {
+        cx.run_until_parked();
+        let raw = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let list = nodes
+            .values()
+            .find(|n| n["aria"]["role"] == "ListBox")
+            .unwrap();
+        let groups = list["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| &nodes[key.as_str().unwrap()])
+            .filter(|node| node["aria"]["role"] == "Group" && node["aria"]["label"].is_string())
+            .map(|group| {
+                assert_eq!(group["aria"]["label"], "Actions");
+                group["children"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|key| nodes[key.as_str().unwrap()]["aria"]["role"] == "ListBoxOption")
+                    .count()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(groups, expected);
+        let row = cx.debug_bounds(target).unwrap();
+        let viewport = cx.debug_bounds("viewport").unwrap();
+        assert!(
+            row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
+            "{target} {row:?} outside {viewport:?}"
+        );
+    };
+    check(cx, "Action 10", &[8, 8]);
+    cx.simulate_keystrokes("end");
+    check(cx, "Exit", &[8, 8]);
+    cx.simulate_keystrokes("up");
+    check(cx, "Action 15", &[8, 8]);
+    cx.simulate_keystrokes("home");
+    check(cx, "Action 0", &[8, 8]);
+    cx.simulate_input("15");
+    check(cx, "Action 15", &[1]);
+    cx.simulate_keystrokes("escape");
+    check(cx, "Action 0", &[8, 8]);
+    let api = CommandApi::new(&view);
+    cx.update(|_, cx| assert!(api.set_value(Some("Action 12".into()), Default::default(), cx)));
+    check(cx, "Action 12", &[8, 8]);
+}

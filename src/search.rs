@@ -181,6 +181,8 @@ pub(crate) struct Command<K = String> {
     pub(crate) input: Entity<TextInput>,
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
+    // The renderer resolves a filtered row to its bounds after group layout.
+    pub(crate) reveal: std::cell::Cell<bool>,
     options: SearchOptions<K>,
     mode: MatchMode,
     auto_highlight: AutoHighlight,
@@ -292,6 +294,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             input,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            reveal: std::cell::Cell::new(true),
             mode: options.search.filter.unwrap_or(MatchMode::Fuzzy),
             auto_highlight: options
                 .search
@@ -583,10 +586,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
 
     fn reconcile(&mut self, cx: &mut Context<Self>) {
         let next = self.reconciled_highlight();
-        if !self.controlled_highlight
-            && let Some((index, _)) = &next
-        {
-            self.scroll.scroll_to_item(*index);
+        if !self.controlled_highlight {
+            self.reveal.set(true);
         }
         self.highlight(next.map(|(_, key)| key), cx);
     }
@@ -807,11 +808,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             .take()
             .is_some_and(|request| request == key);
         self.highlighted = key;
-        if let Some(key) = &self.highlighted
-            && let Some(row) = self.visible().iter().position(|item| &item.key == key)
-        {
-            self.scroll.scroll_to_item(row);
-        }
+        self.reveal.set(true);
         if accepted && self.proposed_query.is_some() {
             let entity = cx.entity();
             cx.defer(move |cx| {
@@ -953,6 +950,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             cx.emit(SearchEvent::HighlightChanged(key));
         } else {
             self.highlighted = key;
+            self.reveal.set(true);
             cx.emit(SearchEvent::HighlightChanged(self.highlighted.clone()));
         }
         cx.notify();
@@ -963,16 +961,15 @@ impl<K: Clone + Eq + 'static> Command<K> {
         let rows = self.visible();
         let enabled: Vec<_> = rows
             .iter()
-            .enumerate()
-            .filter(|(_, item)| self.can_highlight(item))
-            .map(|(index, item)| (index, &item.key))
+            .filter(|item| self.can_highlight(item))
+            .map(|item| &item.key)
             .collect();
         let Some(last) = enabled.len().checked_sub(1) else {
             return;
         };
         let current = enabled
             .iter()
-            .position(|(_, key)| self.highlighted.as_ref() == Some(*key));
+            .position(|key| self.highlighted.as_ref() == Some(*key));
         let next = match (key, current) {
             ("home", _) | ("down" | "pagedown", None) => 0,
             ("end", _) | ("up" | "pageup", None) => last,
@@ -984,10 +981,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
             (_, Some(index)) => index.saturating_sub(1),
             (_, None) => return,
         };
-        let (row, item_key) = enabled[next];
-        let item_key = item_key.clone();
+        let item_key = enabled[next].clone();
         if !self.controlled_highlight {
-            self.scroll.scroll_to_item(row);
             self.highlight_moved = true;
         } else {
             self.proposed_highlight = None;

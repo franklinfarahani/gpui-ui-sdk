@@ -8,6 +8,12 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 impl<K: Clone + Eq + 'static> Render for Command<K> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
+        if self.reveal.take()
+            && let Some(key) = self.highlighted()
+            && let Some(index) = self.visible().iter().position(|item| &item.key == key)
+        {
+            self.scroll.scroll_to_item(index);
+        }
         let list = div()
             .id("engine-list")
             .role(Role::ListBox)
