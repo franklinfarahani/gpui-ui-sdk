@@ -330,3 +330,52 @@ fn dragging_across_a_sheet_submenu_cannot_replace_it_with_an_action(cx: &mut Tes
     cx.simulate_click(submenu, Modifiers::default());
     assert!(cx.debug_bounds("menu-item-0").is_some());
 }
+
+#[gpui::test]
+fn held_sheet_press_releases_only_on_the_visible_child_action(cx: &mut TestAppContext) {
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        let actions = actions.clone();
+        Menu::from_options(
+            "Share",
+            MenuOptions {
+                presentation: crate::popups::Presentation::Sheet,
+                items: vec![
+                    MenuItem::submenu(
+                        "send",
+                        "Send",
+                        vec![MenuItem::action("mail", "Mail").into()],
+                    )
+                    .into(),
+                    MenuItem::action("copy", "Copy").into(),
+                ],
+                on_action: Some(Rc::new(move |value, details| {
+                    assert!(matches!(details.event, Some(InputEvent::MouseUp(_))));
+                    actions.borrow_mut().push(value.to_string());
+                    None
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    menu.update(cx, |menu, cx| {
+        assert!(menu.set_controlled_submenu_open(&["Share", "send"], true, cx));
+    });
+    for target in ["menu-item-1", "menu-item-0"] {
+        press(cx);
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("menu-item-2").is_none());
+        let at = cx.debug_bounds(target).unwrap().center();
+        release(cx, at, 200);
+        if target == "menu-item-1" {
+            assert!(actions.borrow().is_empty());
+            assert!(cx.debug_bounds("menu-item-0").is_some());
+            menu.update(cx, |menu, cx| menu.close(cx));
+            crate::testing::settle(cx);
+        }
+    }
+    assert_eq!(actions.take(), ["mail"]);
+    assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+}

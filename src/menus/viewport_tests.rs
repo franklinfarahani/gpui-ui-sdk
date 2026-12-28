@@ -52,7 +52,7 @@ fn sheet_viewport_stays_at_the_root_as_nested_content_follows_the_payload(cx: &m
                 let content = content.clone();
                 move |state| {
                     content.borrow_mut().push(state);
-                    div().h(px(100.))
+                    div().min_h(px(100.))
                 }
             }),
             ..Default::default()
@@ -89,17 +89,22 @@ fn sheet_viewport_stays_at_the_root_as_nested_content_follows_the_payload(cx: &m
             ))
         });
     };
-    let check = |cx: &mut gpui::VisualTestContext, depth, open, value: &'static str| {
+    let check = |cx: &mut gpui::VisualTestContext, depth, open: bool, value: &'static str| {
         settle(cx);
         // Inspect one render after the key dispatch and its focus updates.
         content.take();
         viewport.take();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let [panel]: [_; 1] = content.take().try_into().unwrap();
+        let mut panels = content.take();
+        panels.sort_by_key(|panel| panel.depth);
+        assert_eq!(panels.len(), depth + 1);
         let [root]: [_; 1] = viewport.take().try_into().unwrap();
-        assert_eq!((panel.depth, panel.nested), (depth, depth > 0));
+        for (depth, panel) in panels.iter().enumerate() {
+            assert_eq!((panel.depth, panel.nested), (depth, depth > 0));
+        }
         assert_eq!((root.depth, root.nested), (0, false));
-        for state in [root, panel] {
+        for state in std::iter::once(root).chain(panels) {
+            assert_eq!(state.modality, open.then_some("keyboard"));
             assert_eq!(state.open, open);
             assert_eq!(state.presentation, Presentation::Sheet);
             assert_eq!(state.payload, Some(value.into()));
@@ -143,13 +148,11 @@ fn sheet_viewport_stays_at_the_root_as_nested_content_follows_the_payload(cx: &m
         *payloads.borrow(),
         [Some("Ada".into()), Some("Grace".into())]
     );
+    let root_origin = cx.update(|_, cx| controller.popup_element(cx).unwrap().bounds.origin);
     cx.update(|_, cx| assert!(controller.hide(cx)));
     check(cx, 0, false, "Grace");
     assert!(cx.debug_bounds("menu-exit-1").is_none());
-    assert_eq!(
-        cx.debug_bounds("menu-exit-0").unwrap().origin,
-        point(px(0.), px(400.))
-    );
+    assert_eq!(cx.debug_bounds("menu-exit-0").unwrap().origin, root_origin);
     cx.simulate_click(point(px(230.), px(350.)), Modifiers::none());
     cx.executor().advance_clock(Duration::from_millis(200));
     settle(cx);
@@ -158,6 +161,371 @@ fn sheet_viewport_stays_at_the_root_as_nested_content_follows_the_payload(cx: &m
     content.take();
     settle(cx);
     assert!(viewport.borrow().is_empty() && content.borrow().is_empty());
+}
+
+#[gpui::test]
+fn sheet_ancestor_press_closes_the_child_and_restores_opener_focus(cx: &mut TestAppContext) {
+    for (controlled, modal) in [
+        (false, None),
+        (true, None),
+        (false, Some(MenubarModal::None)),
+    ] {
+        let controller = create_menu_controller();
+        let veto = Rc::new(Cell::new(true));
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let more = MenuItem::submenu(
+                "more",
+                "More",
+                vec![
+                    MenuItem::submenu(
+                        "move",
+                        "Move",
+                        vec![MenuItem::action("save", "Save").into()],
+                    )
+                    .on_submenu_open_change({
+                        let changes = changes.clone();
+                        move |open, details| {
+                            if !open {
+                                changes.borrow_mut().push(("move", details.reason));
+                            }
+                        }
+                    })
+                    .into(),
+                    // Keep the older opener at the same height across pointerdown and click.
+                    MenuItem::action("send", "Send").into(),
+                ],
+            )
+            .on_submenu_open_change({
+                let veto = veto.clone();
+                let changes = changes.clone();
+                move |open, details| {
+                    if !open {
+                        changes.borrow_mut().push(("more", details.reason));
+                        if veto.get() {
+                            details.cancel();
+                        }
+                    }
+                }
+            });
+
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    items: vec![more.into(), MenuItem::action("copy", "Copy").into()],
+                    modal,
+                    controller: Some(controller.clone()),
+                    presentation: Presentation::Sheet,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(size(px(560.), px(500.)));
+        if controlled {
+            menu.update(cx, |menu, cx| {
+                assert!(menu.set_controlled_submenu_open(&["File", "more"], true, cx));
+            });
+        }
+        let click_back = |cx: &mut gpui::VisualTestContext| {
+            let opener = cx
+                .debug_bounds("menu-item-3")
+                .expect("visible sheet opener");
+            cx.simulate_click(opener.center(), Modifiers::none());
+            settle(cx);
+        };
+        let check_focus = |cx: &mut gpui::VisualTestContext| {
+            menu.read_with(cx, |menu, _| {
+                assert_eq!(menu.highlighted().unwrap().value.as_ref(), "more");
+            });
+        };
+
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down right right");
+        settle(cx);
+        assert!(cx.debug_bounds("menu-item-0").is_some());
+        assert!(cx.debug_bounds("menu-item-4").is_none());
+
+        cx.update(|window, cx| {
+            controller
+                .submenu(&["File", "more"], cx)
+                .unwrap()
+                .focus_trigger_item(window, cx);
+        });
+        settle(cx);
+        check_focus(cx);
+        assert!(changes.borrow().is_empty());
+        assert!(cx.debug_bounds("menu-item-0").is_some());
+
+        if modal.is_some() {
+            // An activation without pointerdown goes straight to the
+            // trigger. Even a veto cannot undo the accepted descendant close.
+            cx.update(|window, cx| controller.focus(window, cx));
+            menu.update_in(cx, |menu, window, cx| {
+                let opener = menu.action_row(&["File", "more"]).unwrap();
+                menu.press_row(0, opener, None, window, cx);
+                assert!(menu.focus.is_focused(window));
+            });
+            settle(cx);
+            assert_eq!(
+                changes.take(),
+                [
+                    ("move", MenuOpenChangeReason::ParentClose),
+                    ("more", MenuOpenChangeReason::TriggerPress),
+                ]
+            );
+            assert!(cx.debug_bounds("menu-item-0").is_none());
+            assert!(cx.debug_bounds("menu-item-1").is_some());
+            check_focus(cx);
+            cx.simulate_keystrokes("right right");
+            settle(cx);
+            veto.set(false);
+            click_back(cx);
+            assert_eq!(
+                changes.take(),
+                [
+                    ("move", MenuOpenChangeReason::OutsidePress),
+                    ("more", MenuOpenChangeReason::TriggerPress)
+                ]
+            );
+            assert!(cx.debug_bounds("menu-item-4").is_some());
+            check_focus(cx);
+            continue;
+        }
+
+        // The higher opener is outside the innermost menu. Its modal
+        // dismissal consumes the press before it reaches the outer trigger.
+        click_back(cx);
+        assert_eq!(
+            changes.take(),
+            [("move", MenuOpenChangeReason::OutsidePress)]
+        );
+        assert!(cx.debug_bounds("menu-item-0").is_none());
+        assert!(cx.debug_bounds("menu-item-1").is_some());
+        check_focus(cx);
+
+        click_back(cx);
+        assert_eq!(
+            changes.take(),
+            [("more", MenuOpenChangeReason::TriggerPress)]
+        );
+        assert!(cx.debug_bounds("menu-item-1").is_some());
+        check_focus(cx);
+
+        veto.set(false);
+        click_back(cx);
+        assert_eq!(
+            changes.take(),
+            [("more", MenuOpenChangeReason::TriggerPress)]
+        );
+        if controlled {
+            assert!(cx.debug_bounds("menu-item-1").is_some());
+            menu.update(cx, |menu, cx| {
+                assert!(menu.set_controlled_submenu_open(&["File", "more"], false, cx));
+            });
+            settle(cx);
+        }
+        assert!(cx.debug_bounds("menu-item-1").is_none());
+        assert!(cx.debug_bounds("menu-item-4").is_some());
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        check_focus(cx);
+    }
+}
+
+#[gpui::test]
+fn sheet_isolates_groups_and_keeps_focus_distinct_from_highlights(cx: &mut TestAppContext) {
+    use crate::menu::{MenuGroup, MenuSeparator};
+    let modes = Rc::new(RefCell::new([None; 2]));
+    let back_source = Rc::new(Cell::new(None));
+    let highlights = Rc::new(RefCell::new(HashMap::new()));
+    let controller = create_menu_controller();
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        let more = MenuItem::submenu(
+            "more",
+            "More",
+            vec![MenuItem::action("save", "Save").into()],
+        )
+        .on_submenu_open_change({
+            let back_source = back_source.clone();
+            move |open, details| {
+                if !open && details.reason == MenuOpenChangeReason::EscapeKey {
+                    details.cancel();
+                } else if !open && details.reason == MenuOpenChangeReason::TriggerPress {
+                    back_source.set(Some(details.source));
+                }
+            }
+        });
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                items: vec![
+                    MenuGroup::entry(
+                        Some("Actions".into()),
+                        [
+                            more.into(),
+                            MenuSeparator::entry(),
+                            MenuItem::action("copy", "Copy").into(),
+                        ],
+                    ),
+                    MenuItem::submenu(
+                        "tools",
+                        "Tools",
+                        vec![MenuItem::action("undo", "Undo").into()],
+                    )
+                    .into(),
+                ],
+                controller: Some(controller.clone()),
+                presentation: Presentation::Sheet,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .parts(MenuParts {
+            content: Rc::new({
+                let modes = modes.clone();
+                move |state| {
+                    modes.borrow_mut()[state.depth] = state.modality;
+                    div()
+                }
+            }),
+            item: Rc::new({
+                let highlights = highlights.clone();
+                move |state| {
+                    highlights
+                        .borrow_mut()
+                        .insert(state.item.value.clone(), state.highlighted);
+                    div().h(px(32.)).child(state.item.label)
+                }
+            }),
+            group_label: Rc::new(|label| div().debug_selector(|| "heading".into()).child(label)),
+            separator: Rc::new(|| div().h(px(2.)).debug_selector(|| "divider".into())),
+            ..Default::default()
+        })
+    });
+    cx.focus(&menu);
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    let (child, sibling) = cx.update(|_, cx| {
+        (
+            controller.submenu(&["File", "more"], cx).unwrap(),
+            controller.submenu(&["File", "tools"], cx).unwrap(),
+        )
+    });
+    for touch in [false, true] {
+        for selector in ["heading", "divider", "menu-item-2", "menu-item-4"] {
+            assert!(cx.debug_bounds(selector).is_some());
+        }
+        let opener = cx.update(|_, cx| {
+            assert!(sibling.trigger_element(cx).is_some());
+            assert!(child.popup_element(cx).is_none());
+            child.trigger_element(cx).unwrap().bounds.center()
+        });
+        if touch {
+            tap(cx, opener);
+        } else {
+            cx.simulate_click(opener, Modifiers::none());
+        }
+        settle(cx);
+        for selector in ["heading", "divider", "menu-item-2", "menu-item-4"] {
+            assert!(cx.debug_bounds(selector).is_none());
+        }
+        assert_eq!(*modes.borrow(), [Some("pointer"), Some("pointer")]);
+        let opener = cx.update(|window, cx| {
+            assert!(sibling.trigger_element(cx).is_none());
+            let trigger = child.trigger_element(cx).unwrap();
+            assert!(trigger.focus.is_focused(window));
+            let nested = child.popup_element(cx).unwrap().bounds;
+            assert!(trigger.bounds.bottom() <= nested.top());
+            assert!(controller.tree_contains(trigger.bounds.center(), cx));
+            assert!(controller.tree_contains(nested.center(), cx));
+            trigger.bounds.center()
+        });
+        let active = |cx: &mut gpui::VisualTestContext| {
+            menu.read_with(cx, |menu, _| menu.highlighted().unwrap().value.clone())
+        };
+        assert_eq!(active(cx).as_ref(), "more");
+        cx.simulate_keystrokes("end enter");
+        settle(cx);
+        assert_eq!(*modes.borrow(), [Some("keyboard"), Some("keyboard")]);
+        assert_eq!(active(cx).as_ref(), "save");
+        // A pointer move over just the parent does not enter the child.
+        for offset in [0., 5.] {
+            cx.simulate_mouse_move(opener + point(px(offset), px(0.)), None, Modifiers::none());
+        }
+        settle(cx);
+        assert_eq!(*modes.borrow(), [Some("pointer"), Some("keyboard")]);
+        cx.simulate_keystrokes("left");
+        settle(cx);
+        assert_eq!(*modes.borrow(), [Some("keyboard"), Some("keyboard")]);
+        assert_eq!(active(cx).as_ref(), "more");
+        assert!(highlights.borrow()["more"]);
+        assert!(highlights.borrow()["save"]);
+        let source = if touch {
+            tap(cx, opener);
+            crate::kernel::ChangeSource::Touch
+        } else {
+            cx.simulate_click(opener, Modifiers::none());
+            crate::kernel::ChangeSource::Mouse
+        };
+        settle(cx);
+        assert_eq!(back_source.take(), Some(source));
+        assert_eq!(active(cx).as_ref(), "more");
+    }
+    cx.simulate_keystrokes("right");
+    settle(cx);
+    cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());
+    settle(cx);
+    assert!(!controller.is_open());
+}
+
+#[gpui::test]
+fn sheet_scroll_reveals_the_child_then_the_restored_parent_row(cx: &mut TestAppContext) {
+    let controller = create_menu_controller();
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        let actions = || {
+            (0..16)
+                .map(|n| {
+                    let label = format!("Item {n}");
+                    MenuItem::action(label.clone(), label).into()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut items = actions();
+        items.push(MenuItem::submenu("more", "More", actions()).into());
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                items,
+                controller: Some(controller.clone()),
+                presentation: Presentation::Sheet,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(420.), px(240.)));
+    cx.focus(&menu);
+    for (keys, id) in [
+        ("down end", "menu-item-32"),
+        ("right", "menu-item-16"),
+        ("end", "menu-item-31"),
+        ("left", "menu-item-32"),
+    ] {
+        cx.simulate_keystrokes(keys);
+        settle(cx);
+        let row = cx.debug_bounds(id).unwrap();
+        cx.update(|_, cx| {
+            let bounds = controller.popup_element(cx).unwrap().bounds;
+            assert!(
+                bounds.top() <= row.top() && row.bottom() <= bounds.bottom(),
+                "{keys} {bounds:?} {row:?}"
+            );
+            assert!(!controller.tree_contains(point(row.center().x, bounds.top() - px(1.)), cx));
+        });
+    }
 }
 
 #[gpui::test]

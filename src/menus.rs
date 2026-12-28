@@ -942,6 +942,9 @@ pub struct Menu {
     panel_input: Vec<PanelInput>,
     escape_requested: Option<usize>,
     active: Option<usize>,
+    // Returning focus to a still-expanded opener leaves the child's
+    // last highlight in place. Only the deepest panel has other rows.
+    sheet_highlight: Option<usize>,
     scroll: HashMap<usize, ScrollHandle>,
     submenu_hover: Option<(usize, Task<()>)>,
     submenu_aim: Option<(usize, Aim)>,
@@ -1177,12 +1180,16 @@ impl Menu {
     ) {
         if let Some(row) = self.action_row(path)
             && let Some(depth) = self.trail.iter().position(|candidate| *candidate == row)
-            && !self.refuses_submenu_close(depth + 1, ChangeReason::Imperative, None)
         {
-            // Focusing a submenu's own trigger preserves that open panel.
-            self.trail.truncate(depth + 1);
-            self.active = Some(row);
-            cx.notify();
+            if self.resolved_sheet {
+                self.focus_sheet_opener(row);
+                cx.notify();
+            } else if !self.refuses_submenu_close(depth + 1, ChangeReason::Imperative, None) {
+                // Focusing a submenu's own trigger preserves that open panel.
+                self.trail.truncate(depth + 1);
+                self.active = Some(row);
+                cx.notify();
+            }
         }
         self.focus.focus(window, cx);
     }
@@ -1229,6 +1236,13 @@ impl Menu {
                 .copied()
         } else {
             let row = self.action_row(path)?;
+            if self.resolved_sheet
+                && (!self.is_open()
+                    || !self.trail.contains(&row)
+                        && !items(self.panel(self.trail.len())).any(|id| id == row))
+            {
+                return None;
+            }
             self.state.geometry.borrow().get(&row).copied()
         }?;
         Some(crate::menu::MenuNativePart {
@@ -1251,9 +1265,6 @@ impl Menu {
             let row = self.action_row(path)?;
             self.trail.iter().position(|candidate| *candidate == row)? + 1
         };
-        if self.resolved_sheet && depth != self.trail.len() {
-            return None;
-        }
         let id = self.rows.len() + self.sections.len() + depth;
         let bounds = self.state.geometry.borrow().get(&id).copied()?;
         Some(crate::menu::MenuNativePart {
@@ -1666,6 +1677,10 @@ impl Menu {
                     self.push_controlled_submenu(id);
                     self.show_controlled_children();
                 }
+                if self.resolved_sheet {
+                    self.sheet_highlight = None;
+                    self.reveal_root = self.active;
+                }
                 cx.notify();
             }
         }
@@ -1942,6 +1957,7 @@ impl Menu {
             panel_input: vec![PanelInput::default()],
             escape_requested: None,
             active: None,
+            sheet_highlight: None,
             scroll: HashMap::new(),
             submenu_hover: None,
             submenu_aim: None,
@@ -2253,27 +2269,9 @@ impl Menu {
             return false;
         }
         let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        // Each child closes before its parent. It inherits the original
-        // source, but the input event belongs to the root alone.
-        let mut retained = self.trail.len();
-        for depth in (0..self.trail.len()).rev() {
-            let row = &self.rows[self.trail[depth]];
-            if crate::kernel::with_source(source, || {
-                Self::open_change_veto(
-                    row.item.handlers.submenu_open.as_deref(),
-                    false,
-                    ChangeReason::ParentClose,
-                    None,
-                    None,
-                )
-            }) {
-                self.retain_panels(retained, cx);
-                return false;
-            }
-            if row.controlled_open != Some(true) {
-                retained = depth;
-            }
-        }
+        let Some(retained) = self.close_children(0, source, cx) else {
+            return false;
+        };
         let veto = Self::open_change_veto(
             self.on_open_change.as_deref(),
             false,
@@ -2302,6 +2300,80 @@ impl Menu {
         true
     }
 
+    fn close_children(
+        &mut self,
+        from: usize,
+        source: crate::kernel::ChangeSource,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        // Each child closes before its parent. It inherits the original
+        // source, but the input event belongs to the closing menu alone.
+        let mut retained = self.trail.len();
+        for depth in (from..self.trail.len()).rev() {
+            let row = &self.rows[self.trail[depth]];
+            if crate::kernel::with_source(source, || {
+                Self::open_change_veto(
+                    row.item.handlers.submenu_open.as_deref(),
+                    false,
+                    ChangeReason::ParentClose,
+                    None,
+                    None,
+                )
+            }) {
+                self.retain_panels(retained, cx);
+                return None;
+            }
+            if row.controlled_open != Some(true) {
+                retained = depth;
+            }
+        }
+        Some(retained)
+    }
+
+    fn back_in_sheet(
+        &mut self,
+        depth: usize,
+        reason: ChangeReason,
+        event: Option<InputEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.trail[depth];
+        let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
+        if let Some(retained) = self.close_children(depth + 1, source, cx) {
+            let row = &self.rows[id];
+            let accepted = !Self::open_change_veto(
+                row.item.handlers.submenu_open.as_deref(),
+                false,
+                reason,
+                event,
+                None,
+            );
+            if accepted && row.controlled_open != Some(true) {
+                self.retain_panels(depth, cx);
+            } else {
+                self.retain_panels(retained, cx);
+                if accepted && reason == ChangeReason::EscapeKey {
+                    self.escape_requested = Some(id);
+                }
+            }
+        }
+        // Core focuses the opener even when its owner declines or delays.
+        self.focus_sheet_opener(id);
+        self.search.reset();
+        cx.notify();
+    }
+
+    fn focus_sheet_opener(&mut self, id: usize) {
+        if let Some(active) = self.active
+            && self.trail.contains(&id)
+            && !self.trail.contains(&active)
+        {
+            self.sheet_highlight = Some(active);
+        }
+        self.active = Some(id);
+        self.reveal_root = Some(id);
+    }
+
     // When the root closes synchronously, begin_exit needs the whole
     // trail. Otherwise only children that accepted their close disappear.
     fn retain_panels(&mut self, depth: usize, cx: &mut Context<Self>) {
@@ -2309,6 +2381,7 @@ impl Menu {
             self.trail.truncate(depth);
             self.panel_input.truncate(depth + 1);
             self.active = Some(trigger);
+            self.sheet_highlight = None;
             self.escape_requested = None;
             self.search.reset();
             cx.notify();
@@ -2380,6 +2453,10 @@ impl Menu {
                 self.close_with_reason(reason, event, cx);
                 return;
             }
+            if self.resolved_sheet {
+                self.back_in_sheet(depth, reason, event, cx);
+                return;
+            }
             if self.refuses_submenu_close(depth, reason, event) {
                 return;
             }
@@ -2419,6 +2496,7 @@ impl Menu {
             self.submenu_hover = None;
             self.trail.clear();
             self.active = None;
+            self.sheet_highlight = None;
             self.reveal_root = None;
             self.search.reset();
             cx.emit(MenuOpenChanged(None));
@@ -2508,20 +2586,14 @@ impl Menu {
         if self.exit_duration.is_zero() {
             return;
         }
-        let first_depth = if self.resolved_sheet {
-            self.trail.len()
-        } else {
-            0
-        };
         let panel_start = self.rows.len() + self.sections.len();
         let panels = {
             let geometry = self.state.geometry.borrow();
-            (first_depth..=self.trail.len())
+            (0..=self.last_surface_depth())
                 .filter_map(|depth| {
                     // A sheet's drill-in disappears immediately. The root
                     // exits in the last measured sheet rectangle.
                     let bounds = *geometry.get(&(panel_start + depth))?;
-                    let depth = if self.resolved_sheet { 0 } else { depth };
                     Some(MenuExitPanel {
                         depth,
                         bounds,
@@ -2738,10 +2810,9 @@ impl Menu {
     // The panels share a focus handle. The active row represents
     // item focus within that handle, including for disabled menu items.
     fn apply_root_focus(&mut self, focus: MenuInitialFocus) -> bool {
-        let mut rows = items(&self.panels[self.root]);
         let target = match focus {
-            MenuInitialFocus::First => rows.next(),
-            MenuInitialFocus::Last => rows.next_back(),
+            MenuInitialFocus::First => self.visible_items(0).next(),
+            MenuInitialFocus::Last => self.visible_items(0).next_back(),
             MenuInitialFocus::Popup => return true,
             MenuInitialFocus::None => return false,
         };
@@ -2822,6 +2893,7 @@ impl Menu {
     }
 
     fn push_submenu(&mut self, id: usize, pointer: bool) {
+        self.sheet_highlight = None;
         self.trail.push(id);
         self.reset_panel_input(self.trail.len(), pointer);
     }
@@ -2933,7 +3005,7 @@ impl Menu {
     fn hover_row(&mut self, depth: usize, id: usize, window: &Window, cx: &mut Context<Self>) {
         if !self.is_open()
             || depth > self.trail.len()
-            || !items(self.panel(depth)).any(|item| item == id)
+            || !self.visible_items(depth).any(|item| item == id)
         {
             return;
         }
@@ -2979,8 +3051,7 @@ impl Menu {
         self.trail.truncate(depth);
         self.active = Some(id);
         let item = &self.rows[id].item;
-        // In a sheet the next panel replaces this row under the pointer.
-        // Only an explicit press may open it.
+        // A sheet drills in only on an explicit press.
         if !self.resolved_sheet && matches!(item.kind, MenuItemKind::Submenu(_)) && !item.disabled {
             let delay = cx.background_executor().timer(self.submenu_delay);
             self.submenu_hover = Some((
@@ -3036,7 +3107,7 @@ impl Menu {
     ) {
         if !self.is_open()
             || depth > self.trail.len()
-            || !items(self.panel(depth)).any(|item| item == id)
+            || !self.visible_items(depth).any(|item| item == id)
             || self.rows[id].item.disabled
             || self.pending_actions.contains_key(&ActionKey::Row(id))
         {
@@ -3044,6 +3115,10 @@ impl Menu {
         }
         let submenu = matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_));
         let already_open = self.trail.get(depth) == Some(&id);
+        if self.resolved_sheet && already_open {
+            self.back_in_sheet(depth, ChangeReason::TriggerPress, event, cx);
+            return;
+        }
         let closing_depth = if already_open { depth + 1 } else { depth };
         if self.refuses_submenu_close(closing_depth, ChangeReason::SubmenuSwitch, event.clone())
             || submenu
@@ -3068,8 +3143,14 @@ impl Menu {
         if submenu {
             self.push_submenu(id, source == MenuSource::Pointer);
             self.show_controlled_children();
-            let first = items(self.panel(self.trail.len())).next();
-            self.active = first;
+            self.active = if self.resolved_sheet && source == MenuSource::Pointer {
+                Some(id)
+            } else {
+                items(self.panel(self.trail.len())).next()
+            };
+            if self.resolved_sheet {
+                self.reveal_root = self.active;
+            }
             self.search.reset();
             cx.notify();
             return;
@@ -3352,9 +3433,22 @@ impl Menu {
         }
     }
 
+    fn visible_items(&self, depth: usize) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        items(self.panel(depth)).filter(move |id| {
+            !self.resolved_sheet || self.trail.get(depth).is_none_or(|opener| opener == id)
+        })
+    }
+
     // A controlled child can stay visible after a controller refocuses
     // another root row. Navigation and scrolling follow that row.
     fn keyboard_depth(&self) -> usize {
+        if self.resolved_sheet {
+            return self
+                .trail
+                .iter()
+                .position(|&id| Some(id) == self.active)
+                .unwrap_or(self.trail.len());
+        }
         if let Some(&child) = self.trail.first()
             && self.rows[child].controlled_open == Some(true)
             && let Some(active) = self.active
@@ -3378,8 +3472,19 @@ impl Menu {
         }
         let stroke = &event.keystroke;
         let depth = self.keyboard_depth();
-        if !button && self.panel_input[depth].key(stroke) {
-            cx.notify();
+        if !button {
+            // Inline content sees keys in its descendants. Its own
+            // trigger also counts as keyboard use in the open child.
+            let levels = if self.resolved_sheet {
+                0..=self.trail.len().min(depth + 1)
+            } else {
+                depth..=depth
+            };
+            for panel in &mut self.panel_input[levels] {
+                if panel.key(stroke) {
+                    cx.notify();
+                }
+            }
         }
         let menubar = self.menubar_scope();
         // A standalone trigger handles vertical arrows even with modifiers.
@@ -3483,8 +3588,12 @@ impl Menu {
                 self.press_root(self.root, Some(enter_click(bounds)), window, cx);
             }
         } else {
-            let on_trigger = self.active.is_some() && self.active.as_ref() == self.trail.last();
-            if on_trigger && matches!(key, "up" | "down" | "home" | "end") {
+            let on_trigger = if self.resolved_sheet {
+                depth < self.trail.len()
+            } else {
+                self.active.is_some() && self.active.as_ref() == self.trail.last()
+            };
+            if !self.resolved_sheet && on_trigger && matches!(key, "up" | "down" | "home" | "end") {
                 let previous = self.trail.len();
                 self.close_submenu(
                     ChangeReason::SubmenuSwitch,
@@ -3502,12 +3611,17 @@ impl Menu {
             };
             match key {
                 "escape" | "left" if depth > 0 => {
-                    let reason = if key == "escape" {
+                    let reason = if key == "escape" || self.resolved_sheet {
                         ChangeReason::EscapeKey
                     } else {
                         ChangeReason::ClosePress
                     };
-                    self.close_submenu(reason, Some(InputEvent::Key(event.clone())), cx);
+                    let input = Some(InputEvent::Key(event.clone()));
+                    if self.resolved_sheet && depth < self.trail.len() {
+                        self.back_in_sheet(depth - 1, reason, input, cx);
+                    } else {
+                        self.close_submenu(reason, input, cx);
+                    }
                 }
                 "escape" => self.close_with_reason(
                     ChangeReason::EscapeKey,
@@ -3517,9 +3631,13 @@ impl Menu {
                 "right" | "enter" | "space"
                     if on_trigger || (key == "right" && depth > 0 && self.active.is_none()) =>
                 {
-                    // Hover already opened this panel. Enter it without
-                    // proposing another open or extending the submenu trail.
-                    let first = items(self.panel(depth)).next();
+                    // Enter an already open panel without proposing another open.
+                    let child = if self.resolved_sheet && on_trigger {
+                        depth + 1
+                    } else {
+                        depth
+                    };
+                    let first = self.visible_items(child).next();
                     self.active = first;
                     self.search.reset();
                 }
@@ -3539,7 +3657,7 @@ impl Menu {
                     }
                 }
                 "up" | "down" | "home" | "end" => {
-                    let indices = items(self.panel(depth)).collect::<Vec<_>>();
+                    let indices = self.visible_items(depth).collect::<Vec<_>>();
                     self.active = match key {
                         "home" => indices.first().copied(),
                         "end" => indices.last().copied(),
@@ -3564,7 +3682,7 @@ impl Menu {
                     let Some(ch) = crate::printable_key(stroke) else {
                         return;
                     };
-                    let ids = items(self.panel(depth)).collect::<Vec<_>>();
+                    let ids = self.visible_items(depth).collect::<Vec<_>>();
                     let labels = ids
                         .iter()
                         .map(|&id| {
@@ -3593,7 +3711,9 @@ impl Menu {
         }
         if let Some(active) = self.active {
             let depth = self.keyboard_depth();
-            if let Some(scroll) = self.scroll.get(&self.panel_anchor(depth))
+            if self.resolved_sheet {
+                self.reveal_root = Some(active);
+            } else if let Some(scroll) = self.scroll.get(&self.panel_anchor(depth))
                 && let Some(bounds) = self.state.geometry.borrow().get(&active)
             {
                 crate::lists::reveal_scroll_row(scroll, *bounds);
@@ -3611,8 +3731,10 @@ impl Menu {
         rows: &[PanelRow],
         depth: usize,
         inert: bool,
+        mut inline: Option<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
+        let opener = inline.as_ref().map(|_| self.trail[depth]);
         let hover = (!inert).then(crate::popups::HoverMove::default);
         let mut groups = vec![(0, None, Vec::new())];
         for (index, row) in rows.iter().enumerate() {
@@ -3626,10 +3748,13 @@ impl Menu {
                 }
                 PanelRow::GroupEnd => {
                     let (index, label, children) = groups.pop().expect("matching menu group start");
+                    if opener.is_some() && children.is_empty() {
+                        continue;
+                    }
                     let group = div()
                         .flex()
                         .flex_col()
-                        .when_some(label, |group, label| {
+                        .when_some(label.filter(|_| opener.is_none()), |group, label| {
                             let heading = self.parts.as_ref().map_or_else(
                                 || div().child(label.clone()),
                                 |parts| (parts.group_label)(label.clone()),
@@ -3648,11 +3773,18 @@ impl Menu {
                     };
                     groups.last_mut().expect("menu group parent").2.push(group);
                 }
-                row => groups
-                    .last_mut()
-                    .expect("menu row parent")
-                    .2
-                    .push(self.render_row(row, index, depth, hover.as_ref(), cx)),
+                row => {
+                    // Keep only the expanded trigger, its group ancestry and
+                    // the inline submenu. Siblings have no hit or focus targets.
+                    if let Some(id) = opener
+                        && !matches!(row, PanelRow::Item(row) if *row == id)
+                    {
+                        continue;
+                    }
+                    let children = &mut groups.last_mut().expect("menu row parent").2;
+                    children.push(self.render_row(row, index, depth, hover.as_ref(), cx));
+                    children.extend(inline.take());
+                }
             }
         }
         let mut content = groups.pop().expect("menu rows").2;
@@ -3719,7 +3851,11 @@ impl Menu {
             |parts| {
                 (parts.item)(MenuItemState {
                     item: item.clone(),
-                    highlighted: active,
+                    highlighted: active
+                        || (self.resolved_sheet
+                            && (expanded
+                                || self.sheet_highlight == Some(id)
+                                    && self.keyboard_depth() < self.trail.len())),
                     expanded,
                     disabled,
                     pending,
@@ -3769,9 +3905,12 @@ impl Menu {
                     .when_some(hover.cloned(), |d, hover| {
                         d.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                             if *hovered {
-                                // A context popup can appear beneath a stationary
-                                // pointer. Only a real move should highlight a row.
-                                if !this.is_context_menu() && !hover.canceled(window) {
+                                // A context popup or a sheet that just navigated
+                                // can put another row under a stationary pointer.
+                                if !this.is_context_menu()
+                                    && !this.resolved_sheet
+                                    && !hover.canceled(window)
+                                {
                                     this.hover_row(depth, id, window, cx);
                                 }
                             } else {
@@ -3789,7 +3928,7 @@ impl Menu {
                             move |this, event: &gpui::MouseMoveEvent, window, cx| {
                                 // The panel records the new point after this row.
                                 // Moving within a submenu trigger restarts its delay.
-                                let moved = this.is_context_menu()
+                                let moved = (this.is_context_menu() || this.resolved_sheet)
                                     && this.panel_input.get(depth).is_some_and(|panel| {
                                         panel.last != Some(event.position) || this.active.is_none()
                                     });
@@ -3805,25 +3944,91 @@ impl Menu {
                     .when(!inert && !disabled && !pending, |d| {
                         let view = cx.weak_entity();
                         d.cursor_pointer()
+                            .when(
+                                self.resolved_sheet && expanded && depth + 1 < self.trail.len(),
+                                |d| {
+                                    d.capture_any_mouse_down(cx.listener(
+                                        move |this, event, window, cx| {
+                                            this.press_sheet_ancestor(depth, id, event, window, cx);
+                                        },
+                                    ))
+                                },
+                            )
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if !window.default_prevented() {
-                                    this.activate(
-                                        depth,
-                                        id,
-                                        MenuSource::Pointer,
-                                        Some(InputEvent::Click(event.clone())),
-                                        cx,
-                                    );
+                                    this.press_row(depth, id, Some(event), window, cx);
                                 }
                             }))
-                            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
                                 _ = view.update(cx, |this, cx| {
-                                    this.activate(depth, id, MenuSource::Accessibility, None, cx)
+                                    this.press_row(depth, id, None, window, cx);
                                 });
                             })
                     }),
             )
             .into_any_element()
+    }
+
+    fn press_row(
+        &mut self,
+        depth: usize,
+        id: usize,
+        click: Option<&ClickEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.resolved_sheet && matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_)) {
+            self.focus.focus(window, cx);
+        }
+        if let Some(click) = click {
+            let event = if self.resolved_sheet && window.last_input_was_touch() {
+                InputEvent::from_click(click, crate::kernel::ChangeSource::Touch)
+            } else {
+                InputEvent::Click(click.clone())
+            };
+            self.activate(depth, id, MenuSource::Pointer, Some(event), cx);
+        } else {
+            self.activate(depth, id, MenuSource::Accessibility, None, cx);
+        }
+    }
+
+    // An older opener lies outside the innermost sheet submenu.
+    // A modal layer consumes the down before the opener gets a click.
+    fn press_sheet_ancestor(
+        &mut self,
+        depth: usize,
+        id: usize,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.trail.get(depth) != Some(&id) || depth + 1 >= self.trail.len() {
+            return;
+        }
+        self.close_submenu(
+            ChangeReason::OutsidePress,
+            Some(Self::outside_input(event, window)),
+            cx,
+        );
+        self.focus_sheet_opener(id);
+        self.focus.focus(window, cx);
+        if self.effective_modal() != Some(MenubarModal::None) {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    fn outside_input(event: &gpui::MouseDownEvent, window: &Window) -> InputEvent {
+        // GPUI dispatches a synthetic mouse pair only after recognizing a tap.
+        if window.last_input_was_touch() {
+            InputEvent::Click(ClickEvent::Touch(gpui::TouchClickEvent {
+                position: event.position,
+                tap_count: event.click_count,
+                long_press: false,
+            }))
+        } else {
+            InputEvent::MouseDown(event.clone())
+        }
     }
 
     fn outside_pointer(
@@ -3836,16 +4041,7 @@ impl Menu {
             return;
         }
         let modal = self.effective_modal();
-        // GPUI dispatches a synthetic mouse pair only after recognizing a tap.
-        let input = if window.last_input_was_touch() {
-            InputEvent::Click(ClickEvent::Touch(gpui::TouchClickEvent {
-                position: event.position,
-                tap_count: event.click_count,
-                long_press: false,
-            }))
-        } else {
-            InputEvent::MouseDown(event.clone())
-        };
+        let input = Self::outside_input(event, window);
         let mode = if self.on_inline_trigger(event.position)
             || self.state.external.contains(event.position, None)
             || crate::parts::hits_focusable_part(event.position, window, cx)
@@ -3878,10 +4074,9 @@ impl Menu {
             return false;
         }
         let first = self.rows.len() + self.sections.len();
-        let last = first + self.trail.len();
+        // Inline child bounds can extend beyond the sheet's scroll clip.
         let geometry = self.state.geometry.borrow();
-        let visible = if self.resolved_sheet { last } else { first };
-        (visible..=last)
+        (first..=first + self.last_surface_depth())
             .filter_map(|id| geometry.get(&id))
             .any(|bounds| bounds.contains(&position))
     }
@@ -3929,7 +4124,7 @@ impl Menu {
                 .as_ref()
                 .map_or_else(div, |parts| (parts.content)(self.content_state(depth))),
         )
-        .children(self.render_rows(&panel.rows, depth, true, cx));
+        .children(self.render_rows(&panel.rows, depth, true, None, cx));
         let id = format!("menu-exiting-{}-{depth}", self.open_session);
         let surface = surface
             .w(panel.bounds.size.width)
@@ -3965,27 +4160,23 @@ impl Menu {
         }
     }
 
-    fn render_panel(
+    // Popovers have independent surfaces. Inline submenus share the
+    // root sheet's scroll handle, dismissal layer and swipe gesture.
+    fn last_surface_depth(&self) -> usize {
+        if self.resolved_sheet {
+            0
+        } else {
+            self.trail.len()
+        }
+    }
+
+    fn render_content(
         &self,
         depth: usize,
-        dialog: Option<&DialogPanels>,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let bounds_id = self.panel_anchor(depth);
-        let bounds = if depth == 0 {
-            self.state.registered_anchor()
-        } else {
-            self.state.geometry.borrow().get(&bounds_id).copied()
-        }
-        .unwrap_or_default();
-        let state = self.state.clone();
-        let panel_id = self.rows.len() + self.sections.len() + depth;
-        let pointer = self.state.point().filter(|_| depth == 0);
-        let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
-        let bar_panel = (depth == 0).then(|| self.menubar_panel.clone());
-        let full = (depth == 0 || self.resolved_sheet)
-            && self.effective_modal() == Some(MenubarModal::Full);
+    ) -> gpui::Stateful<gpui::Div> {
+        let full = depth == 0 && self.effective_modal() == Some(MenubarModal::Full);
         let menu = cx.weak_entity();
         let release = self.state.clone();
         let content = self
@@ -4008,9 +4199,12 @@ impl Menu {
             .when(full, |d| {
                 d.a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             })
-            .max_h(window.viewport_size().height - px(12.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll[&bounds_id])
+            .when(depth == 0 || !self.resolved_sheet, |panel| {
+                panel
+                    .max_h(window.viewport_size().height - px(12.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll[&self.panel_anchor(depth)])
+            })
             .when(self.menubar_scope().is_some(), |panel| {
                 panel.on_hover(cx.listener(|this, hovered: &bool, _, _| {
                     if *hovered && let Some(bar) = this.menubar_scope() {
@@ -4018,7 +4212,16 @@ impl Menu {
                     }
                 }))
             })
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_mouse_down(MouseButton::Left, {
+                let sheet = self.resolved_sheet;
+                move |_, window, _| {
+                    // GPUI delivers a tap's synthetic down and click together.
+                    // Preventing that down would cancel the sheet row's click.
+                    if !sheet || !window.last_input_was_touch() {
+                        window.prevent_default();
+                    }
+                }
+            })
             .when(depth == 0 && self.parts.is_none(), |panel| {
                 panel.on_mouse_down_out(cx.listener(Self::outside_pointer))
             })
@@ -4046,8 +4249,42 @@ impl Menu {
                     .absolute()
                     .size_0(),
                 )
-            })
-            .children(self.render_rows(self.panel(depth), depth, false, cx));
+            });
+        let inline = (self.resolved_sheet && depth < self.trail.len()).then(|| {
+            let state = self.state.clone();
+            let panel_id = self.rows.len() + self.sections.len() + depth + 1;
+            div()
+                .on_children_prepainted(move |children, _, _| {
+                    if let Some(&bounds) = children.first() {
+                        state.geometry.borrow_mut().insert(panel_id, bounds);
+                    }
+                })
+                .child(self.render_content(depth + 1, window, cx))
+                .into_any_element()
+        });
+        content.children(self.render_rows(self.panel(depth), depth, false, inline, cx))
+    }
+
+    fn render_panel(
+        &self,
+        depth: usize,
+        dialog: Option<&DialogPanels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let bounds_id = self.panel_anchor(depth);
+        let bounds = if depth == 0 {
+            self.state.registered_anchor()
+        } else {
+            self.state.geometry.borrow().get(&bounds_id).copied()
+        }
+        .unwrap_or_default();
+        let state = self.state.clone();
+        let panel_id = self.rows.len() + self.sections.len() + depth;
+        let pointer = self.state.point().filter(|_| depth == 0);
+        let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
+        let bar_panel = (depth == 0).then(|| self.menubar_panel.clone());
+        let content = self.render_content(depth, window, cx);
         let content = if self.resolved_sheet {
             let menu = cx.weak_entity();
             crate::popups::bind_sheet_surface(
@@ -4083,7 +4320,7 @@ impl Menu {
             })
             .child(content);
         let panel = panel.into_any_element();
-        let panel = if (depth == 0 || self.resolved_sheet) && self.parts.is_some() {
+        let panel = if depth == 0 && self.parts.is_some() {
             let hit = cx.weak_entity();
             let contains: crate::platform::PopupContains = Rc::new(move |position, button, cx| {
                 hit.upgrade()
@@ -4341,7 +4578,7 @@ impl Render for Menu {
             None
         };
         let panels = if self.is_open() {
-            for depth in 0..=self.trail.len() {
+            for depth in 0..=self.last_surface_depth() {
                 let anchor = self.panel_anchor(depth);
                 self.scroll.entry(anchor).or_default();
             }
@@ -4366,12 +4603,7 @@ impl Render for Menu {
                     });
                 });
             }
-            let first_depth = if self.resolved_sheet {
-                self.trail.len()
-            } else {
-                0
-            };
-            (first_depth..=self.trail.len())
+            (0..=self.last_surface_depth())
                 .map(|depth| self.render_panel(depth, dialog.as_deref(), window, cx))
                 .collect::<Vec<_>>()
         } else {
@@ -6752,6 +6984,7 @@ mod tests {
                             vec![MenuItem::action("inbox", "Inbox").into()],
                         )
                         .into(),
+                        MenuItem::action("share", "Share").into(),
                     ],
                     on_open_change: Some(Rc::new(move |open, details| {
                         if !open {
@@ -6764,7 +6997,7 @@ mod tests {
                 cx,
             )
             .parts(MenuParts {
-                content: Rc::new(|_| div().h(px(128.))),
+                content: Rc::new(|state| div().when(!state.nested, |d| d.h(px(128.)))),
                 item: Rc::new(|state| div().h(px(30.)).child(state.item.label)),
                 ..Default::default()
             })
@@ -6775,9 +7008,12 @@ mod tests {
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.presentation(), crate::popups::Presentation::Sheet);
         });
+        let opener = cx.debug_bounds("menu-item-1").expect("expanded Move to");
+        let child = cx.debug_bounds("menu-item-0").expect("Inbox");
+        assert!(opener.bottom() <= child.top());
         assert!(
-            cx.debug_bounds("menu-item-1").is_none(),
-            "parent row is replaced by the submenu"
+            cx.debug_bounds("menu-item-2").is_none(),
+            "Share is replaced"
         );
         let view = cx.update(|window, _| window.viewport_size());
         let start_position = point(px(35.), view.height - px(110.));

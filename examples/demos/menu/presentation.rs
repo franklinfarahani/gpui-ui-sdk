@@ -13,6 +13,7 @@ const SHARE: &str = "M8 10H5v10h14V10h-3M12 15V3M8 7l4-4 4 4";
 const LINK: &str = "M10 8l2-2a4 4 0 0 1 6 6l-2 2M14 16l-2 2a4 4 0 0 1-6-6l2-2m1 5 6-6";
 const DOWNLOAD: &str = "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4";
 const TRASH: &str = "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7";
+const CHEVRON_RIGHT: &str = "m9 18 6-6-6-6";
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
@@ -66,21 +67,27 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .child(state.label)
             }),
             content: Rc::new(move |state| {
+                if state.nested {
+                    return div().pl_6();
+                }
                 div()
+                    .relative()
                     .rounded_t_md()
-                    .p_2()
+                    .px_2()
+                    .pt_6()
+                    .pb_3()
                     .bg(colors.paper)
                     .shadow_lg()
                     .child(
                         div()
-                            .mx_auto()
-                            .my_2()
-                            .h(px(4.))
-                            .w(px(36.))
-                            .rounded_full()
-                            .bg(colors.line),
+                            .absolute()
+                            .top_2()
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(div().h(px(4.)).w(px(36.)).rounded_full().bg(colors.line)),
                     )
-                    .when(state.nested, |d| d.px_3().py_2().child("Move to"))
             }),
             item: Rc::new(move |state| {
                 let path = match state.item.value.as_ref() {
@@ -106,7 +113,11 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .children(icon)
                     .child(div().flex_1().child(state.item.label))
                     .when(matches!(state.item.kind, MenuItemKind::Submenu(_)), |d| {
-                        d.child("›")
+                        d.child(if state.expanded {
+                            styles::chevron_down_icon()
+                        } else {
+                            styles::Icon(CHEVRON_RIGHT, 16.)
+                        })
                     })
                     .map(|row| styles::search_option(row, state.highlighted))
                     .when(state.item.destructive, |d| d.text_color(colors.danger))
@@ -120,7 +131,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use crate::shared::LOGGED;
-    use crate::tests::{mount, nodes, press};
+    use crate::tests::{click, mount, nodes, press};
     use gpui::{TestAppContext, TouchDragEvent, TouchPhase, point, px};
     use std::time::Duration;
 
@@ -139,7 +150,26 @@ mod tests {
                 .iter()
                 .any(|item| item["label"] == "Share")
         );
-        press("right down enter", view);
+        press("right", view);
+        let items = nodes("MenuItem", view);
+        assert!(
+            items
+                .iter()
+                .any(|item| item["label"] == "Move to" && item["expanded"] == true)
+        );
+        assert!(items.iter().all(|item| item["label"] != "Share"));
+        click("menu-item-4", view);
+        let items = nodes("MenuItem", view);
+        assert!(items.iter().any(|item| item["label"] == "Share"));
+        assert!(items.iter().all(|item| item["label"] != "Inbox"));
+        assert!(LOGGED.take().is_empty());
+        press("right", view);
+        assert!(
+            nodes("MenuItem", view)
+                .iter()
+                .any(|item| item["label"] == "Inbox")
+        );
+        press("down enter", view);
         assert_eq!(LOGGED.take(), ["Chose archive"]);
         assert!(nodes("MenuItem", view).is_empty());
 

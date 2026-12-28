@@ -165,7 +165,7 @@ Set `exit_duration` in `MenuOptions` to fade the closing menu. Popovers retain t
 
 ## Presentation
 
-Use `Presentation::Sheet` to place the active panel at the bottom of the window. Enter a submenu to see its items in the same sheet. Press Escape or the arrow toward the parent to go back.
+Use `Presentation::Sheet` to place the menu at the bottom of the window. Opening a submenu hides its siblings and shows its items below the expanded trigger. Press that trigger, Escape or the arrow toward the parent to go back.
 
 `Presentation::Auto` chooses a sheet when the window is at most 640 pixels wide and the last input was touch. Opening from a context area or a menubar selects a popover. The menu keeps its presentation until it closes, even if another trigger takes over.
 
