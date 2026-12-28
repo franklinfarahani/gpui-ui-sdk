@@ -93,6 +93,36 @@ pub struct AgentComponent {
     pub state: std::collections::BTreeMap<String, Value>,
 }
 
+impl AgentComponent {
+    pub(crate) fn summary<const N: usize>(
+        kind: &str,
+        more: usize,
+        properties: [(&str, Value); N],
+    ) -> Self {
+        Self {
+            r#ref: kind.into(),
+            component: kind.into(),
+            label: String::new(),
+            row: None,
+            items: Vec::new(),
+            more,
+            text: Vec::new(),
+            buttons: Vec::new(),
+            pending: false,
+            error: None,
+            section: String::new(),
+            confirm: None,
+            off_page: false,
+            source: None,
+            actions: Vec::new(),
+            state: properties
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        }
+    }
+}
+
 impl From<Component> for AgentComponent {
     fn from(c: Component) -> Self {
         let field = c.state.field();
@@ -234,15 +264,12 @@ impl PageAgent {
     pub fn entity(&self) -> &Entity<Agent> {
         &self.0
     }
-    /// Read visible components.
+    /// List current controls and retained public fields. Long pages keep
+    /// open controls and report omissions in a `more` entry. A trailing
+    /// `closed` entry names inactive sections in its state.
     #[must_use]
     pub fn snapshot(&self, cx: &App) -> Vec<AgentComponent> {
-        self.0
-            .read(cx)
-            .snapshot(cx)
-            .into_iter()
-            .map(Into::into)
-            .collect()
+        self.0.read(cx).page_snapshot(cx)
     }
 
     /// Search named components and page through choices. A closed search waits
@@ -436,7 +463,7 @@ pub struct ObservedChange {
 #[doc(alias = "elementOf")]
 pub fn element_of(agent: &PageAgent, r#ref: &str, cx: &App) -> Option<EntityId> {
     let registry = agent.0.read(cx);
-    registry.snapshot(cx).iter().find(|c| c.id == r#ref)?;
+    registry.visible_component(r#ref, cx)?;
     Some(registry.registration(r#ref)?.0)
 }
 /// Observe live or committed changes under an optional native section path.

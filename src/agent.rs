@@ -902,10 +902,6 @@ impl Agent {
     /// Search current controls and page through matching items.
     pub fn query(&self, q: &Query, cx: &App) -> Vec<Component> {
         let read = tools::ClosedRead::immediate(self, q, self.default_allow(), cx);
-        self.query_authorized(q, &read, cx)
-    }
-
-    fn query_authorized(&self, q: &Query, read: &tools::ClosedRead, cx: &App) -> Vec<Component> {
         let within = q.within.as_deref().map(|target| self.resolve(target).ok());
         self.entries
             .keys()
@@ -921,6 +917,11 @@ impl Agent {
                 info.into_query_result(q)
             })
             .collect()
+    }
+
+    pub(crate) fn visible_component(&self, id: &str, cx: &App) -> Option<Component> {
+        let info = self.current(self.resolve(id).ok()?, cx)?;
+        (info.id == id && !info.off_page && info.listed()).then_some(info)
     }
 
     fn resolve(&self, target: &str) -> Result<u64, String> {

@@ -2611,12 +2611,16 @@ mod page;
 mod page_credentials;
 #[path = "agent/page_drag.rs"]
 mod page_drag;
+#[path = "agent/page_limits.rs"]
+mod page_limits;
 #[path = "agent/page_observers.rs"]
 mod page_observers;
 #[path = "agent/page_restores.rs"]
 mod page_restores;
 #[path = "agent/page_save.rs"]
 mod page_save;
+#[path = "agent/page_summaries.rs"]
+mod page_summaries;
 #[path = "agent/page_text.rs"]
 mod page_text;
 #[path = "agent/page_visibility.rs"]

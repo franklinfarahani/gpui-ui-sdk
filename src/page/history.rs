@@ -450,9 +450,14 @@ impl History {
                 .agent
                 .0
                 .update(cx, |a, cx| a.restore_page(change.step(), approval, cx))
-            && self.agent.snapshot(cx).iter().any(|c| {
-                c.r#ref == change.target && c.state.get(&change.key) == Some(&change.value)
-            })
+            && self
+                .agent
+                .0
+                .read(cx)
+                .visible_component(&change.target, cx)
+                .is_some_and(|c| {
+                    super::AgentComponent::from(c).state.get(&change.key) == Some(&change.value)
+                })
     }
 
     fn restore(&mut self, goal: Goal, cx: &mut Context<Self>) -> gpui::Task<Vec<StagedChange>> {

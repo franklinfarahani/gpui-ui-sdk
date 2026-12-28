@@ -1550,7 +1550,14 @@ async fn closed_queries_ask_once_per_route_and_do_not_open_sections(cx: &mut Tes
     cx.update(|_, cx| {
         assert_eq!(settings.read(cx), "General");
         assert_eq!(nested.read(cx), &json!([]));
-        assert_eq!(page.snapshot(cx).len(), 1);
+        let screen = page.snapshot(cx);
+        assert_eq!(screen.len(), 2);
+        assert_eq!(screen[0].label, "Settings");
+        assert_eq!(screen[1].component, "closed");
+        assert_eq!(
+            screen[1].state["closed"],
+            json!(["Members", "Notifications", "Advanced"])
+        );
     });
 }
 
@@ -2275,7 +2282,14 @@ fn delayed_change_cannot_borrow_the_identity_of_a_remounted_field(cx: &mut TestA
     });
     cx.update(|_| drop(original));
     cx.run_until_parked();
-    cx.update(|cx| assert!(page.snapshot(cx).is_empty()));
+    cx.update(|cx| {
+        let screen = page.snapshot(cx);
+        assert_eq!(screen.len(), 1);
+        assert!(screen[0].off_page);
+        assert_eq!(screen[0].state["value"], "Rome");
+        assert!(screen[0].actions.is_empty());
+        assert!(element_of(&page, &target, cx).is_none());
+    });
     let new = cx.update(|cx| field(&page, "City", Access::Interactive, cx));
     cx.update(|cx| {
         assert_eq!(page.snapshot(cx)[0].r#ref, target);

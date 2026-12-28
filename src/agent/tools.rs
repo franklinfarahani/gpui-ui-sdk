@@ -2,6 +2,7 @@ mod closed;
 pub(super) use closed::ClosedRead;
 
 use super::{Agent, Component, Failure, Query, Step};
+use crate::page::AgentComponent;
 use gpui::{App, Context};
 use serde_json::{Value, json};
 
@@ -90,7 +91,7 @@ struct ItemPage {
 
 impl Component {
     pub(super) fn into_query_result(mut self, q: &Query) -> Option<Self> {
-        let page = self.matching_items(Some(q))?;
+        let page = self.matching_items(q)?;
         self.more = page.more;
         self.state.items = page
             .choices
@@ -103,19 +104,17 @@ impl Component {
         Some(self)
     }
 
-    fn matching_items(&self, query: Option<&Query>) -> Option<ItemPage> {
+    fn matching_items(&self, query: &Query) -> Option<ItemPage> {
         let state = &self.state;
-        let within = query.is_some_and(|q| q.within.is_some());
+        let within = query.within.is_some();
         if !within
-            && let Some(kind) = query
-                .and_then(|q| q.kind.as_deref())
-                .filter(|k| !k.is_empty())
+            && let Some(kind) = query.kind.as_deref().filter(|k| !k.is_empty())
             && self.component != kind
             && !self.component.ends_with(&format!("-{kind}"))
         {
             return None;
         }
-        let text = query.map_or("", |q| q.text.as_str());
+        let text = query.text.as_str();
         let named = !within
             && (text.is_empty() || {
                 let term = words(text);
@@ -154,7 +153,7 @@ impl Component {
                         .is_some_and(|s| super::folded_button(s).contains(&needle)))
                 .then_some((index, key, label))
             })
-            .skip(query.map_or(0, |q| q.from));
+            .skip(query.from);
         let choices: Vec<_> = matches
             .by_ref()
             .take(50)
@@ -172,37 +171,40 @@ impl Component {
     }
 }
 
-fn describe(info: &Component, query: Option<&Query>) -> Option<Value> {
-    let page = info.matching_items(query)?;
-    let state = &info.state;
-    let mut out = json!(state.properties);
-    out["ref"] = json!(info.id);
-    out["component"] = json!(info.component);
-    out["label"] = json!(info.label);
-    out["actions"] = json!(state.actions);
-    let field = state.field();
-    out[field] = state.value.clone();
+fn describe(info: Component) -> Option<Value> {
+    let component = info.into_query_result(&Query::default())?;
+    Some(tool_row(component.into(), false))
+}
+
+fn tool_row(info: AgentComponent, within: bool) -> Value {
+    let mut out = Value::Object(info.state.into_iter().collect());
+    if !matches!(info.r#ref.as_str(), "closed" | "more") {
+        out["label"] = Value::String(info.label);
+    }
+    out["ref"] = Value::String(info.r#ref);
+    out["component"] = Value::String(info.component);
+    out["actions"] = json!(info.actions);
     if !info.section.is_empty() {
-        out["section"] = json!(info.section);
+        out["section"] = Value::String(info.section);
     }
     if info.off_page {
         out["offPage"] = json!(true);
     }
-    if let Some(prompt) = &info.confirm {
-        out["confirm"] = json!(prompt);
+    if let Some(prompt) = info.confirm {
+        out["confirm"] = Value::String(prompt);
     }
-    if !page.choices.is_empty() || query.is_some_and(|q| q.within.is_some()) {
+    if !info.items.is_empty() || within {
         out["items"] = Value::Array(
-            page.choices
+            info.items
                 .into_iter()
                 .map(|(key, label)| json!({"value":key,"label":label}))
                 .collect(),
         );
     }
-    if page.more > 0 {
-        out["more"] = json!(page.more);
+    if info.more > 0 {
+        out["more"] = json!(info.more);
     }
-    Some(out)
+    out
 }
 
 const FROM_ERROR: &str = r#"from goes with within and counts the items to skip, like { "within": "Country", "from": 50 }."#;
@@ -277,13 +279,42 @@ impl Agent {
     }
 
     fn describe_controls(&self, query: Option<&Query>, read: &ClosedRead, cx: &App) -> Value {
-        if let Some(target) = query.and_then(|q| q.within.as_deref()) {
-            return match self.scoped_control(target, cx) {
-                Ok(info) => json!([describe(&info, query)]),
-                Err(message) => json!({"error":message}),
-            };
+        let rows = match query {
+            None => self.page_snapshot(cx),
+            Some(q) => match self.page_search(q, read, cx) {
+                Ok(rows) => rows,
+                Err(message) => return json!({"error":message}),
+            },
+        };
+        let within = query.is_some_and(|q| q.within.is_some());
+        Value::Array(rows.into_iter().map(|row| tool_row(row, within)).collect())
+    }
+
+    pub(crate) fn page_snapshot(&self, cx: &App) -> Vec<AgentComponent> {
+        self.page_rows(None, &ClosedRead::default(), cx)
+    }
+
+    fn page_search(
+        &self,
+        query: &Query,
+        read: &ClosedRead,
+        cx: &App,
+    ) -> Result<Vec<AgentComponent>, String> {
+        if let Some(target) = &query.within {
+            return Ok(self
+                .scoped_control(target, cx)?
+                .into_query_result(query)
+                .into_iter()
+                .map(Into::into)
+                .collect());
         }
-        let mut results: Vec<_> = self
+        Ok(self.page_rows(Some(query), read, cx))
+    }
+
+    fn page_rows(&self, query: Option<&Query>, read: &ClosedRead, cx: &App) -> Vec<AgentComponent> {
+        let default_query = Query::default();
+        let filter = query.unwrap_or(&default_query);
+        let mut results: Vec<AgentComponent> = self
             .entries
             .keys()
             .filter_map(|&key| {
@@ -293,7 +324,8 @@ impl Agent {
             })
             .chain(self.retired.fields.iter().map(|(_, info)| info.clone()))
             .filter(Component::listed)
-            .filter_map(|info| describe(&info, query))
+            .filter_map(|info| info.into_query_result(filter))
+            .map(Into::into)
             .collect();
         let sample = query.is_some_and(|q| q.closed && q.text.is_empty() && q.kind.is_none());
         let mut previous = None;
@@ -301,12 +333,12 @@ impl Agent {
             std::collections::HashMap::<String, std::collections::HashMap<String, bool>>::new();
         let mut omitted = 0;
         results.retain_mut(|result| {
-            let Some(row) = result["row"].as_str() else {
+            let Some(row) = result.row.as_deref() else {
                 previous = None;
                 return true;
             };
-            let section = result["section"].as_str().unwrap_or_default();
-            if sample && result["offPage"] == true && !section.is_empty() {
+            let section = &result.section;
+            if sample && result.off_page && !section.is_empty() {
                 let rows = sections.entry(section.to_owned()).or_default();
                 let keep = rows.len() < 3;
                 if !*rows.entry(row.to_owned()).or_insert_with(|| {
@@ -320,7 +352,11 @@ impl Agent {
             }
             let identity = (section.to_owned(), row.to_owned());
             if previous.as_ref() == Some(&identity) {
-                result["row"] = Value::String(row.chars().take(80).collect());
+                let short: String = row.chars().take(80).collect();
+                result
+                    .state
+                    .insert("row".into(), Value::String(short.clone()));
+                result.row = Some(short);
             }
             previous = Some(identity);
             true
@@ -328,10 +364,11 @@ impl Agent {
         let size = results.len() + omitted;
         if results.len() > 100 {
             if query.is_none() {
-                let open = results.iter().filter(|c| c["open"] == true).count();
+                let is_open = |c: &AgentComponent| c.state.get("open") == Some(&Value::Bool(true));
+                let open = results.iter().filter(|c| is_open(c)).count();
                 let mut room = 100usize.saturating_sub(open);
                 results.retain(|c| {
-                    c["open"] == true
+                    is_open(c)
                         || if room > 0 {
                             room -= 1;
                             true
@@ -344,7 +381,11 @@ impl Agent {
             }
         }
         if results.len() < size {
-            results.push(json!({"ref":"more","component":"more","more":size-results.len(),"use":"query","actions":[]}));
+            results.push(AgentComponent::summary(
+                "more",
+                size - results.len(),
+                [("use", json!("query"))],
+            ));
         }
         if query.is_none() {
             let mut closed = Vec::new();
@@ -388,10 +429,15 @@ impl Agent {
                 }
             }
             if !closed.is_empty() {
-                results.push(json!({"ref":"closed","component":"closed","actions":[],"closed":closed,"note":"Use query with closed set to true to list controls in these sections. An action can reveal a registered control by name."}));
+                let note = "Use query with closed set to true to list controls in these sections. An action can reveal a registered control by name.";
+                results.push(AgentComponent::summary(
+                    "closed",
+                    0,
+                    [("closed", json!(closed)), ("note", json!(note))],
+                ));
             }
         }
-        Value::Array(results)
+        results
     }
 
     fn capture(&self, cx: &App) -> std::collections::BTreeMap<u64, Component> {
@@ -1243,7 +1289,7 @@ impl Batch {
         let appeared: Vec<_> = after
             .iter()
             .filter(|(k, c)| !c.off_page && !self.initial.contains(k))
-            .filter_map(|(_, c)| describe(c, None))
+            .filter_map(|(_, c)| describe(c.clone()))
             .collect();
         let mut out = json!({"ok":result.is_ok(),"steps":self.log,"appeared":appeared,"values":{}});
         if let Err(mut error) = result {
@@ -1263,7 +1309,7 @@ impl Batch {
         for (key, info) in after {
             if info.state.properties.get("open") == Some(&Value::Bool(true)) {
                 if self.touched.contains(&info.id) {
-                    open.extend(describe(&info, None));
+                    open.extend(describe(info));
                 }
                 continue;
             }

@@ -185,7 +185,10 @@ fn assign(host: &Entity<SelectBinding>, cx: &mut Context<Agent>) -> Result<Agent
 
 ### Find a control and limit access
 
-Read `snapshot` or `query` for current values and available actions. Use
+`PageAgent::snapshot` and `PageAgent::query` list up to 100 controls. A
+snapshot keeps open controls in view. The `more` entry counts omissions,
+and a snapshot's `closed` entry lists inactive sections in `state["closed"]`.
+Use a query with `within` to inspect a control beyond the limit. Use
 `track_in_row` to distinguish controls with the same label. A snapshot can
 retain up to 50 previously visible public fields after they unmount. A control
 with the same kind, name and row can reclaim its reference when it remounts.

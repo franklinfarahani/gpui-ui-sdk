@@ -183,18 +183,7 @@ impl Agent {
             |_, _| std::future::ready(Ok(())),
             window,
             cx,
-            |agent, query, read, cx| {
-                let found = if let Some(target) = &query.within {
-                    agent
-                        .scoped_control(target, cx)?
-                        .into_query_result(query)
-                        .into_iter()
-                        .collect()
-                } else {
-                    agent.query_authorized(query, read, cx)
-                };
-                Ok(found.into_iter().map(Into::into).collect())
-            },
+            |agent, query, read, cx| agent.page_search(query, read, cx),
         )
     }
 
