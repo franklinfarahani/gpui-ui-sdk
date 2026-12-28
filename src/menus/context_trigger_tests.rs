@@ -256,6 +256,10 @@ fn context_takeover_moves_even_when_the_payload_is_vetoed(cx: &mut TestAppContex
                                 assert_eq!(event.button, MouseButton::Right);
                                 details.cancel();
                             }
+                            InputEvent::LongPress(press) => {
+                                assert_eq!(press.phase, gpui::TouchPhase::Started);
+                                details.cancel();
+                            }
                             InputEvent::Key(event) => assert_eq!(event.keystroke.key, "menu"),
                             _ => panic!("unexpected input"),
                         }
@@ -297,6 +301,13 @@ fn context_takeover_moves_even_when_the_payload_is_vetoed(cx: &mut TestAppContex
     view.settle();
     assert_eq!(controller.anchor().unwrap().origin, at);
     assert_eq!(controller.get_payload(), Some("old".into()));
+    let held = at - point(px(25.), px(0.));
+    touch(&mut view, gpui::TouchPhase::Started, held);
+    advance(&mut view, 500);
+    touch(&mut view, gpui::TouchPhase::Ended, held);
+    view.settle();
+    assert_eq!(controller.anchor().unwrap().origin, held);
+    assert_eq!(controller.get_payload(), Some("old".into()));
     view.context()
         .update(|window, cx| trigger.focus.focus(window, cx));
     key(&mut view, "menu", true);
@@ -304,7 +315,11 @@ fn context_takeover_moves_even_when_the_payload_is_vetoed(cx: &mut TestAppContex
     assert_eq!(controller.get_payload(), Some("area".into()));
     assert_eq!(
         *proposals.borrow(),
-        [ChangeSource::Mouse, ChangeSource::Keyboard]
+        [
+            ChangeSource::Mouse,
+            ChangeSource::Touch,
+            ChangeSource::Keyboard
+        ]
     );
 }
 
@@ -404,4 +419,347 @@ fn context_submenu_waits_for_a_real_move_then_for_rest(cx: &mut TestAppContext) 
     clock.advance_clock(Duration::from_millis(30));
     view.context().run_until_parked();
     view.read(|menu, _, _| assert_eq!(menu.trail.len(), 1));
+}
+
+fn touch(view: &mut Mounted<Menu>, phase: gpui::TouchPhase, position: Point<Pixels>) {
+    view.context().simulate_event(gpui::TouchEvent {
+        id: gpui::TouchId(1),
+        phase,
+        position,
+        ..Default::default()
+    });
+    view.context().run_until_parked();
+}
+
+fn advance(view: &mut Mounted<Menu>, millis: u64) {
+    view.context()
+        .executor()
+        .advance_clock(Duration::from_millis(millis));
+    view.context().run_until_parked();
+}
+
+#[gpui::test]
+fn context_hold_does_not_add_an_accessible_button(cx: &mut TestAppContext) {
+    let (mut view, _) = area(cx, false);
+    let tree = view.accessibility_tree().unwrap();
+    let nodes = tree["nodes"].as_object().unwrap();
+    assert!(nodes.values().any(|n| n["aria"]["role"] == "Group"));
+    assert!(!nodes.values().any(|n| n["aria"]["role"] == "Button"));
+}
+
+#[gpui::test]
+fn touch_opens_at_the_press_origin_then_takes_over_without_refocusing(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let (mut view, controller) = area(cx, false);
+    let trigger = view.read(|_, _, cx| controller.trigger_element(cx).unwrap());
+    let origin = trigger.bounds.center();
+    let drift = origin + point(px(3.), px(4.));
+    touch(&mut view, Started, origin);
+    touch(&mut view, Moved, drift);
+    advance(&mut view, 499);
+    assert!(!controller.is_open());
+    advance(&mut view, 1);
+    assert!(controller.is_open());
+    assert_eq!(controller.anchor().unwrap().origin, origin);
+    touch(&mut view, Ended, drift);
+    view.settle();
+    view.read(|menu, window, cx| {
+        assert!(menu.highlighted().is_none());
+        assert!(
+            controller
+                .popup_element(cx)
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+    });
+    key(&mut view, "end", true);
+    let result = view.context().update(|window, cx| {
+        controller.open(
+            MenuOpenOptions {
+                focus: MenuInitialFocus::None,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let next = origin - point(px(80.), px(0.));
+    touch(&mut view, Started, next);
+    advance(&mut view, 500);
+    touch(&mut view, Ended, next);
+    view.settle();
+    assert_eq!(controller.anchor().unwrap().origin, next);
+    view.read(|menu, window, cx| {
+        assert_eq!(menu.highlighted().unwrap().value, "paste");
+        assert!(
+            controller
+                .popup_element(cx)
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+    });
+    let mut result = std::pin::pin!(result);
+    assert!(result.as_mut().now_or_never().is_none());
+    view.keys("escape");
+    view.settle();
+    assert_eq!(
+        result.now_or_never().unwrap().reason,
+        PopupResultReason::Closed(MenuOpenChangeReason::EscapeKey)
+    );
+}
+
+#[gpui::test]
+fn context_hold_respects_cancellation_before_the_deadline(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    for cancel in [
+        "release",
+        "cancel",
+        "scroll",
+        "disabled",
+        "enabled",
+        "escape",
+        "blur",
+        "window blur",
+    ] {
+        let (mut view, controller) = area(cx, cancel == "enabled");
+        let origin = view.read(|_, _, cx| controller.trigger_element(cx).unwrap().bounds.center());
+        touch(&mut view, Started, origin);
+        advance(&mut view, 200);
+        match cancel {
+            "release" => touch(&mut view, Ended, origin),
+            "cancel" => touch(&mut view, Cancelled, origin),
+            "scroll" => touch(&mut view, Moved, origin + point(px(11.), px(0.))),
+            "disabled" | "enabled" => {
+                view.root().clone().update(view.context(), |menu, cx| {
+                    menu.set_trigger_disabled(cancel == "disabled", cx)
+                });
+            }
+            "escape" => view.keys("escape"),
+            "blur" => view.context().update(|window, cx| window.blur(cx)),
+            "window blur" => view.context().deactivate_window(),
+            _ => unreachable!(),
+        }
+        view.settle();
+        advance(&mut view, 500);
+        assert!(!controller.is_open(), "{cancel}");
+        assert_eq!(controller.get_payload(), None, "{cancel}");
+    }
+}
+
+#[gpui::test]
+fn touch_proposals_preserve_the_event_and_wait_for_the_owner_before_focusing(
+    cx: &mut TestAppContext,
+) {
+    use gpui::TouchPhase::*;
+    let controller = create_menu_controller();
+    let veto = Rc::new(Cell::new(true));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut view = mount(cx, |window, cx| {
+        Menu::from_options(
+            "Area",
+            MenuOptions {
+                controller: Some(controller.clone()),
+                items: vec![MenuItem::action("copy", "Copy").into()],
+                open: Some(false),
+                on_payload_change: Some(Rc::new({
+                    let log = log.clone();
+                    move |value, details| {
+                        assert_eq!(details.reason, MenuPayloadChangeReason::TriggerPress);
+                        assert_eq!(details.source, ChangeSource::Touch);
+                        log.borrow_mut().push((
+                            if value.is_some() {
+                                "payload"
+                            } else {
+                                "rollback"
+                            },
+                            details.event.clone(),
+                        ));
+                    }
+                })),
+                on_open_change: Some(Rc::new({
+                    let log = log.clone();
+                    let veto = veto.clone();
+                    move |open, details| {
+                        assert!(open);
+                        assert_eq!(details.reason, MenuOpenChangeReason::TriggerPress);
+                        assert_eq!(details.source, ChangeSource::Touch);
+                        log.borrow_mut().push(("open", details.event.clone()));
+                        if veto.get() {
+                            details.cancel();
+                        }
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .context_trigger(MenuContextTrigger::new(
+            MenuContextTriggerProps {
+                payload: Some("selection".into()),
+                ..Default::default()
+            },
+            |_| div().size(px(100.)),
+        ))
+    });
+    let trigger = view.read(|_, _, cx| controller.trigger_element(cx).unwrap());
+    view.context().update(|window, cx| {
+        window.activate_window();
+        trigger.focus.focus(window, cx);
+    });
+    view.settle();
+    let origin = trigger.bounds.center();
+    let drift = origin + point(px(0.), px(4.));
+    for canceled in [true, false] {
+        veto.set(canceled);
+        touch(&mut view, Started, origin);
+        touch(&mut view, Moved, drift);
+        advance(&mut view, 500);
+        touch(&mut view, Ended, drift);
+        view.settle();
+        assert!(!controller.is_open());
+        assert_eq!(
+            controller.get_payload(),
+            (!canceled).then(|| "selection".into())
+        );
+        view.read(|_, window, _| assert!(trigger.focus.is_focused(window)));
+    }
+    assert_eq!(
+        log.borrow()
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>(),
+        ["payload", "open", "rollback", "payload", "open"]
+    );
+    for (_, event) in log.borrow().iter() {
+        let Some(InputEvent::LongPress(press)) = event else {
+            panic!("expected the native long press");
+        };
+        assert_eq!(press.phase, Started);
+        assert_eq!(press.start_position, origin);
+        assert_eq!(press.position, drift);
+    }
+    view.root().clone().update(view.context(), |menu, cx| {
+        menu.set_controlled_open(true, cx)
+    });
+    view.settle();
+    assert!(controller.is_open());
+    view.read(|menu, window, cx| {
+        assert!(menu.highlighted().is_none());
+        assert!(
+            controller
+                .popup_element(cx)
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
+fn canceling_a_context_hold_does_not_click_a_child_on_release(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let clicks = Rc::new(Cell::new(0));
+    let controller = create_menu_controller();
+    let mut view = mount(cx, |window, cx| {
+        let clicks = clicks.clone();
+        Menu::new(
+            "Area",
+            vec![MenuItem::action("copy", "Copy").into()],
+            window,
+            cx,
+        )
+        .controller(controller.clone(), cx)
+        .context_trigger(MenuContextTrigger::new(Default::default(), move |_| {
+            let clicks = clicks.clone();
+            div().child(
+                div()
+                    .id("child")
+                    .size(px(100.))
+                    .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+            )
+        }))
+    });
+    let trigger = view.read(|_, _, cx| controller.trigger_element(cx).unwrap());
+    let at = trigger.bounds.center();
+    view.context().update(|window, cx| {
+        window.activate_window();
+        trigger.focus.focus(window, cx);
+    });
+    view.settle();
+    for (escape, delay) in [(false, 100), (false, 550), (true, 100), (true, 550)] {
+        touch(&mut view, Started, at);
+        if escape {
+            view.keys("escape");
+        } else {
+            view.context().update(|window, cx| window.blur(cx));
+        }
+        view.settle();
+        advance(&mut view, delay);
+        touch(&mut view, Ended, at);
+        view.settle();
+        assert!(!controller.is_open());
+        assert_eq!(clicks.get(), 0, "{delay}");
+        view.read(|_, window, cx| {
+            if escape {
+                assert!(trigger.focus.is_focused(window));
+            } else {
+                assert!(window.focused(cx).is_none());
+            }
+        });
+        view.context()
+            .update(|window, cx| trigger.focus.focus(window, cx));
+        view.settle();
+    }
+    touch(&mut view, Started, at);
+    touch(&mut view, Ended, at);
+    assert_eq!(clicks.get(), 1);
+}
+
+#[gpui::test]
+fn context_hold_yields_to_a_child_gesture(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let controller = create_menu_controller();
+    let claimed = Rc::new(Cell::new(false));
+    let mut view = mount(cx, |window, cx| {
+        let claimed = claimed.clone();
+        Menu::new(
+            "Area",
+            vec![MenuItem::action("copy", "Copy").into()],
+            window,
+            cx,
+        )
+        .controller(controller.clone(), cx)
+        .context_trigger(MenuContextTrigger::new(Default::default(), move |_| {
+            let claimed = claimed.clone();
+            div().child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        window.on_mouse_event(
+                            move |event: &gpui::LongPressEvent, phase, window, _| {
+                                if phase.bubble()
+                                    && event.phase == Started
+                                    && !claimed.replace(true)
+                                {
+                                    window.prevent_default();
+                                }
+                            },
+                        );
+                    },
+                )
+                .size(px(100.)),
+            )
+        }))
+    });
+    let at = view.read(|_, _, cx| controller.trigger_element(cx).unwrap().bounds.center());
+    for open in [false, true] {
+        touch(&mut view, Started, at);
+        advance(&mut view, 500);
+        touch(&mut view, Ended, at);
+        assert!(claimed.get());
+        assert_eq!(controller.is_open(), open);
+    }
 }

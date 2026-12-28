@@ -1,7 +1,6 @@
 //! Native command menus, menubar members, and editor suggestions.
 
 use crate::agent::{Control, State, item_index};
-use crate::direct_manipulation::{BindHoldOptions, PressBinding, PressEvent, bind_hold};
 use crate::kernel::{ChangeReason, EventDetails, InputEvent, Scope, dispatch};
 use crate::menu::{
     MenuActionDetails, MenuCheckedChangeDetails, MenuCheckedChangeReason, MenuContentState,
@@ -622,7 +621,20 @@ enum Placement {
 struct ContextArea {
     payload: Option<crate::lists::Value>,
     focus: OnceCell<FocusHandle>,
-    hold: Option<Entity<PressBinding>>,
+}
+
+#[derive(Default)]
+struct ContextHold {
+    origin: Cell<Option<Point<Pixels>>>,
+    canceled: Cell<bool>,
+}
+
+impl ContextHold {
+    fn cancel(&self) {
+        if self.origin.take().is_some() {
+            self.canceled.set(true);
+        }
+    }
 }
 
 impl ContextArea {
@@ -630,6 +642,111 @@ impl ContextArea {
     // builders have no App, so create the handle on the first use.
     fn focus(&self, cx: &App) -> FocusHandle {
         self.focus.get_or_init(|| cx.focus_handle()).clone()
+    }
+
+    // A context area observes touch without becoming a second focusable button.
+    // Let GPUI arbitrate taps, scrolling and long presses. Only the initial
+    // offer and the recognized gesture reach us unless we claim the drag.
+    fn listen(
+        &self,
+        child: gpui::AnyElement,
+        menu: gpui::WeakEntity<Menu>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        let hold = window.use_keyed_state(("menu-context", menu.entity_id()), cx, |window, cx| {
+            let hold = Rc::new(ContextHold::default());
+            let blur = cx.on_focus_out(&self.focus(cx), window, {
+                let menu = menu.clone();
+                let hold = hold.clone();
+                move |_, _, window, cx| {
+                    hold.cancel();
+                    _ = menu.update(cx, |menu, cx| {
+                        if !menu.focus.contains_focused(window, cx) {
+                            menu.close(cx);
+                        }
+                    });
+                }
+            });
+            let activation = cx.observe_window_activation(window, {
+                let hold = hold.clone();
+                move |_, window, _| {
+                    if !window.is_window_active() {
+                        hold.cancel();
+                    }
+                }
+            });
+            let owner = window.window_handle();
+            let escape = cx.intercept_keystrokes({
+                let hold = hold.clone();
+                move |event, window, _| {
+                    if event.keystroke.key == "escape" && window.window_handle() == owner {
+                        hold.cancel();
+                    }
+                }
+            });
+            (hold, [blur, activation, escape])
+        });
+        let hold = hold.read(cx).0.clone();
+        crate::motion::Listen {
+            child,
+            listener: Some(Box::new(move |hitbox, window, _| {
+                let down = menu.clone();
+                let start = hold.clone();
+                window.on_mouse_event(move |event: &gpui::TouchDragEvent, phase, window, cx| {
+                    if event.phase != gpui::TouchPhase::Started {
+                        return;
+                    }
+                    if phase.capture() {
+                        start.origin.set(None);
+                        start.canceled.set(false);
+                    } else if !window.default_prevented()
+                        && hitbox.is_hovered_at(event.start_position, window)
+                        && down
+                            .upgrade()
+                            .is_some_and(|menu| menu.read(cx).has_panel(0))
+                    {
+                        start.origin.set(Some(event.start_position));
+                    }
+                });
+                // A release after Escape or blur is still a tap to GPUI. Keep
+                // the synthetic mouse pair from clicking or focusing a child.
+                let tap = hold.clone();
+                window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, cx| {
+                    if phase.capture() && window.last_input_was_touch() {
+                        tap.origin.set(None);
+                        if tap.canceled.get() {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }
+                });
+                let release = hold.clone();
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, window, cx| {
+                    if phase.capture() && window.last_input_was_touch() && release.canceled.take() {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
+                window.on_mouse_event(move |event: &gpui::LongPressEvent, phase, window, cx| {
+                    if phase.bubble()
+                        && event.phase == gpui::TouchPhase::Started
+                        && hold.origin.take() == Some(event.start_position)
+                        && !window.default_prevented()
+                    {
+                        _ = menu.update(cx, |menu, cx| {
+                            menu.context_open(
+                                Some(event.start_position),
+                                InputEvent::LongPress(event.clone()),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                });
+            })),
+        }
+        .into_any()
     }
 }
 
@@ -1131,6 +1248,11 @@ impl Menu {
 
     /// Opens at the pointer on right-click or long press, or at the focused
     /// context area on Shift+F10 or the context-menu key.
+    ///
+    /// A touch hold anchors at the original contact point. GPUI recognizes
+    /// the gesture after 500 ms and starts scrolling beyond 8 px of movement,
+    /// before the upstream hold tolerance of 10 px. The change callbacks
+    /// receive [`InputEvent::LongPress`] with both positions.
     #[must_use]
     pub fn context_trigger(mut self, trigger: crate::menu::MenuContextTrigger) -> Self {
         self.sections[0].disabled = trigger.props.disabled;
@@ -3873,47 +3995,6 @@ impl Render for Menu {
         } else {
             self.focus.clone()
         };
-        if let Some(area) = &mut self.context_area
-            && area.hold.is_none()
-            && !self.external_triggers
-        {
-            cx.on_focus_out(&area.focus(cx), window, |this, _, window, cx| {
-                if !this.focus.contains_focused(window, cx) {
-                    this.close(cx);
-                }
-            })
-            .detach();
-            let view = cx.weak_entity();
-            let hold = bind_hold(
-                BindHoldOptions {
-                    keys: Vec::new(),
-                    on_press: Some(Rc::new(|input, _, _| {
-                        matches!(input.event, PressEvent::Touch(_))
-                    })),
-                    on_hold: Some(Rc::new(move |input, _, window, cx| {
-                        let PressEvent::Touch(event) = input.event else {
-                            return false;
-                        };
-                        _ = view.update(cx, |menu, cx| {
-                            menu.focus.focus(window, cx);
-                            crate::kernel::with_source(crate::kernel::ChangeSource::Touch, || {
-                                menu.open_root(
-                                    0,
-                                    MenuInitialFocus::Popup,
-                                    Some(event.position),
-                                    cx,
-                                );
-                            });
-                        });
-                        false
-                    })),
-                    ..BindHoldOptions::default()
-                },
-                window,
-                cx,
-            );
-            area.hold = Some(hold);
-        }
         if self.is_open() && self.presentation_session != Some(self.open_session) {
             self.presentation_session = Some(self.open_session);
             self.resolved_sheet = self.menubar.upgrade().is_none()
@@ -4163,12 +4244,8 @@ impl Render for Menu {
                                             ))
                                     }),
                             );
-                        if let Some(hold) = self.context_area.as_ref().and_then(|area| area.hold.as_ref())
-                            && !section.disabled
-                        {
-                            // The area owns the tab stop. The hold wrapper only
-                            // observes touch input.
-                            PressBinding::element_tab_stop(hold, "context-menu-hold", trigger, false, None, cx)
+                        if let Some(area) = &self.context_area {
+                            area.listen(trigger.into_any_element(), cx.weak_entity(), window, cx)
                         } else {
                             trigger.into_any_element()
                         }

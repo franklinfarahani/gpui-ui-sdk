@@ -1414,6 +1414,11 @@
       "reason": "The GPUI adapter. spec.md: core is ported once and one adapter is written for GPUI, beside React, Vue, Svelte, Solid, Web Components and Angular"
     },
     {
+      "path": "kernel::InputEvent::LongPress",
+      "kind": "variant",
+      "reason": "components/menu/menu-parts.ts forwards the touch that opened a context menu to payload and open listeners. GPUI delivers a distinct LongPressEvent carrying the original and current positions."
+    },
+    {
       "path": "kernel::InputEvent::Scroll",
       "kind": "variant",
       "reason": "components/image-cropper forwards the originating wheel event to onCropChange and onCropCommit. GPUI represents wheel input with ScrollEvent."

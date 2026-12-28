@@ -312,6 +312,8 @@ pub enum InputEvent {
     MouseUp(gpui::MouseUpEvent),
     /// The pointer moved.
     MouseMove(gpui::MouseMoveEvent),
+    /// A long press recognized from a touch, with both the origin and current position.
+    LongPress(gpui::LongPressEvent),
     /// A direct touch drag, including a swipe.
     TouchDrag(gpui::TouchDragEvent),
     /// Wheel or trackpad scrolling.
@@ -340,9 +342,10 @@ impl InputEvent {
     pub fn source(&self) -> ChangeSource {
         match self {
             Self::Key(_) | Self::Click(gpui::ClickEvent::Keyboard(_)) => ChangeSource::Keyboard,
-            Self::Click(gpui::ClickEvent::Touch(_)) | Self::TouchDrag(_) | Self::Pinch(_) => {
-                ChangeSource::Touch
-            }
+            Self::Click(gpui::ClickEvent::Touch(_))
+            | Self::LongPress(_)
+            | Self::TouchDrag(_)
+            | Self::Pinch(_) => ChangeSource::Touch,
             _ => ChangeSource::Mouse,
         }
     }
