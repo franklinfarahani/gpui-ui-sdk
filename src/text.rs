@@ -520,6 +520,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         cx.notify();
     }
 
+    pub(crate) fn user_edit(&self) -> bool {
+        self.editor_edit.1
+    }
+
     pub(crate) fn edit_revision(&self) -> u64 {
         self.editor_edit.0
     }

@@ -276,14 +276,28 @@ impl PasswordInputApi {
         w: &mut Window,
         cx: &mut App,
     ) -> bool {
+        self.request(value.into(), input_interaction(options), w, cx)
+    }
+
+    fn request(
+        &self,
+        value: SharedString,
+        interaction: EventDetails<InputValueChangeReason, InputEvent>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let callback = self.context.options().on_value_change.clone();
-        let changed = self
-            .value
-            .request(value.into(), input_interaction(options), |v, d| {
-                if let Some(f) = callback {
-                    f(v, d, w, cx)
-                }
-            });
+        let (reason, source) = (interaction.reason, interaction.source);
+        let changed = self.value.request(value, interaction, |v, d| {
+            if let Some(f) = callback {
+                f(v, d, w, cx)
+            }
+        });
+        if changed && let Some(controller) = &self.context.options().controller {
+            controller
+                .1
+                .report(&controller.0, self, None, reason.into(), source, cx);
+        }
         self.context.notify(cx);
         changed
     }
@@ -467,12 +481,9 @@ impl RootPart for PasswordInputApi {
                     {
                         let value = SharedString::from(editor.read(cx).value().to_owned());
                         if value != api.get_value() {
-                            api.set_value(
+                            api.request(
                                 value,
-                                ChangeOptions {
-                                    reason: Some(InputValueChangeReason::InputChange),
-                                    event: None,
-                                },
+                                crate::input::editor_interaction(editor.read(cx).user_edit()),
                                 w,
                                 cx,
                             );
@@ -784,12 +795,15 @@ impl PasswordInputToggle {
 }
 /// Handle for reading and changing a mounted password field.
 #[derive(Debug, Clone, Default)]
-pub struct PasswordInputController(Controller<PasswordInputApi>);
+pub struct PasswordInputController(
+    Controller<PasswordInputApi>,
+    pub(crate) crate::input::TextRequests,
+);
 /// Creates an external password handle.
 #[must_use]
 #[doc(alias = "createPasswordInputController")]
 pub fn create_password_input_controller() -> PasswordInputController {
-    PasswordInputController(create_controller())
+    PasswordInputController(create_controller(), Default::default())
 }
 impl PasswordInputController {
     pub(crate) fn agent_state(&self) -> Option<crate::input::InputState> {

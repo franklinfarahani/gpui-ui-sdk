@@ -2607,6 +2607,8 @@ mod history;
 
 #[path = "agent/page.rs"]
 mod page;
+#[path = "agent/page_credentials.rs"]
+mod page_credentials;
 #[path = "agent/page_drag.rs"]
 mod page_drag;
 #[path = "agent/page_observers.rs"]
@@ -2615,6 +2617,8 @@ mod page_observers;
 mod page_restores;
 #[path = "agent/page_save.rs"]
 mod page_save;
+#[path = "agent/page_text.rs"]
+mod page_text;
 #[path = "agent/page_visibility.rs"]
 mod page_visibility;
 

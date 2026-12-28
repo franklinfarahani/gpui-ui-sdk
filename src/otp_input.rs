@@ -422,7 +422,8 @@ impl OTPInputApi {
             InputEvent::source,
         );
         let value: SharedString = value.into();
-        let accepted = self.request(
+        let accepted = self.request_in(
+            cx,
             self.context.options().clean(&value),
             EventDetails {
                 reason,
@@ -450,6 +451,32 @@ impl OTPInputApi {
             editor.update(cx, |editor, cx| editor.focus_control(window, cx));
             self.read_editor(self.editor_state(editor.read(cx)), cx);
         }
+    }
+
+    fn request_in(
+        &self,
+        cx: &mut App,
+        value: SharedString,
+        interaction: EventDetails<OTPInputValueChangeReason, InputEvent>,
+    ) -> bool {
+        use crate::kernel::ChangeReason;
+        let (reason, source) = (interaction.reason, interaction.source);
+        let accepted = self.request(value, interaction);
+        if accepted && let Some(controller) = &self.context.options().controller {
+            let reason = match reason {
+                OTPInputValueChangeReason::Imperative => ChangeReason::Imperative,
+                OTPInputValueChangeReason::InputChange => ChangeReason::InputChange,
+                OTPInputValueChangeReason::Paste => ChangeReason::Paste,
+                OTPInputValueChangeReason::Redo => ChangeReason::Redo,
+                OTPInputValueChangeReason::Reset => ChangeReason::Reset,
+                OTPInputValueChangeReason::Restore => ChangeReason::Restore,
+                OTPInputValueChangeReason::Undo => ChangeReason::Undo,
+            };
+            controller
+                .1
+                .report(&controller.0, self, None, reason, source, cx);
+        }
+        accepted
     }
 
     fn request(
@@ -591,7 +618,7 @@ impl OTPInputApi {
             let editor = cx.new(|cx| {
                 NativeEditor::new("", options.capacity(), options.pattern(), window, cx)
                     .with_value(&instance.get_value())
-                    .with_change_handler(move |change| {
+                    .with_change_handler(move |change, cx| {
                         let Some(instance) = weak.upgrade() else {
                             return false;
                         };
@@ -605,7 +632,8 @@ impl OTPInputApi {
                         // Leave an accepted edit and its caret together until the
                         // next owner render. configure_control reconciles rejected
                         // values without resetting selection on an echoed value.
-                        instance.request(
+                        instance.request_in(
+                            cx,
                             value,
                             EventDetails {
                                 reason,
@@ -984,7 +1012,10 @@ impl OtpInputSlot {
 
 /// Access to the mounted native OTP input.
 #[derive(Clone, Debug, Default)]
-pub struct OTPInputController(Controller<OTPInputApi>);
+pub struct OTPInputController(
+    Controller<OTPInputApi>,
+    pub(crate) crate::input::TextRequests,
+);
 /// The native OTP controller type.
 pub type OtpInputController = OTPInputController;
 
@@ -992,7 +1023,7 @@ pub type OtpInputController = OTPInputController;
 #[must_use]
 #[doc(alias = "createOTPInputController")]
 pub fn create_otp_input_controller() -> OTPInputController {
-    OTPInputController(create_controller())
+    OTPInputController(create_controller(), Default::default())
 }
 
 impl OTPInputController {

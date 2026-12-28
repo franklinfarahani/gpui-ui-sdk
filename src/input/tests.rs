@@ -682,3 +682,45 @@ fn tapping_the_password_toggle_reveals_and_keeps_the_field_editable(cx: &mut Tes
         );
     }
 }
+
+#[gpui::test]
+fn standalone_input_reports_one_page_edit_after_composition(app: &mut TestAppContext) {
+    use crate::{
+        agent::Access,
+        page::{create_agent, create_history},
+    };
+    use gpui::EntityInputHandler;
+    struct Host(InputController);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Input::new().controller(&self.0)
+        }
+    }
+    let controller = InputController::new();
+    let (_root, cx) = app.add_window_view(|_, _| Host(controller.clone()));
+    crate::testing::settle(cx);
+    let editor = controller.0.instance().unwrap().text().unwrap();
+    let (history, _binding) = cx.update(|window, cx| {
+        let page = create_agent(Default::default(), cx);
+        let binding = cx.new(|_| TextAgentBinding::input("Status", controller.clone(), window));
+        page.entity()
+            .update(cx, |a, cx| a.track(&binding, Access::Interactive, cx));
+        (create_history(&page, Default::default(), cx), binding)
+    });
+    for value in ["未", "日"] {
+        editor.update_in(cx, |e, w, cx| {
+            e.replace_and_mark_text_in_range(None, value, None, w, cx)
+        });
+        cx.run_until_parked();
+        assert!(controller.get_value().is_empty());
+        history.read_with(cx, |h, _| assert!(h.entries().is_empty()));
+    }
+    editor.update_in(cx, |e, w, cx| e.unmark_text(w, cx));
+    cx.run_until_parked();
+    assert_eq!(controller.get_value().as_ref(), "日");
+    history.read_with(cx, |h, _| {
+        assert_eq!(h.entries().len(), 1);
+        assert_eq!(h.entries()[0].value, "日");
+        assert_eq!(h.entries()[0].previous, "");
+    });
+}

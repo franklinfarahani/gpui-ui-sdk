@@ -103,11 +103,25 @@ impl TextareaApi {
         cx: &mut App,
     ) -> bool {
         let options = self.context.options();
-        let accepted = self.value.request(value, interaction, |next, details| {
-            if let Some(handler) = &options.on_value_change {
-                handler(next, details, window, cx);
-            }
-        });
+        let previous = self.value.get();
+        let (reason, source) = (interaction.reason, interaction.source);
+        let accepted = self
+            .value
+            .request(value.clone(), interaction, |next, details| {
+                if let Some(handler) = &options.on_value_change {
+                    handler(next, details, window, cx);
+                }
+            });
+        if accepted && let Some(controller) = &options.controller {
+            controller.1.report(
+                &controller.0,
+                self,
+                Some((&previous, &value)),
+                reason.into(),
+                source,
+                cx,
+            );
+        }
         self.context.notify(cx);
         accepted
     }
@@ -308,7 +322,7 @@ impl RootPart for TextareaPart {
                     if text != api.get_value().as_ref() {
                         api.request(
                             text.to_owned().into(),
-                            how(InputValueChangeReason::InputChange, None),
+                            super::editor_interaction(editor.user_edit()),
                             window,
                             cx,
                         );
@@ -448,7 +462,7 @@ impl Textarea {
 }
 /// External handle for a multiline editor.
 #[derive(Default, Clone, Debug)]
-pub struct TextareaController(Controller<TextareaApi>);
+pub struct TextareaController(Controller<TextareaApi>, pub(super) super::TextRequests);
 impl TextareaController {
     pub(super) fn agent_state(&self) -> Option<(SharedString, InputState, Option<SharedString>)> {
         let api = self.0.instance()?;

@@ -109,6 +109,18 @@ impl From<InputValueChangeReason> for ChangeReason {
     }
 }
 
+pub(crate) fn editor_interaction(user: bool) -> Interaction {
+    EventDetails {
+        reason: InputValueChangeReason::InputChange,
+        event: None,
+        source: if user {
+            crate::kernel::ChangeSource::Keyboard
+        } else {
+            crate::kernel::ChangeSource::Programmatic
+        },
+    }
+}
+
 fn how(reason: InputValueChangeReason, event: Option<InputEvent>) -> Interaction {
     let source = ChangeReason::from(reason).source(
         event.as_ref().map(InputEvent::source),
@@ -376,11 +388,23 @@ impl InputApi {
         cx: &mut App,
     ) -> bool {
         let callback = self.context.options().on_value_change.clone();
-        let changed = self.value.request(value, how, |value, details| {
+        let previous = self.value.get();
+        let (reason, source) = (how.reason, how.source);
+        let changed = self.value.request(value.clone(), how, |value, details| {
             if let Some(callback) = callback {
                 callback(value, details, window, cx)
             }
         });
+        if changed && let Some(controller) = &self.context.options().controller {
+            controller.1.report(
+                &controller.0,
+                self,
+                Some((&previous, &value)),
+                reason.into(),
+                source,
+                cx,
+            );
+        }
         // The text goes back when the change was refused or the app controls it.
         self.context.notify(cx);
         changed
@@ -407,6 +431,9 @@ impl InputApi {
                 .native_editor
                 .clone()
                 .unwrap_or_else(|| cx.new(|cx| TextInput::new("", window, cx).bare()));
+            // Combobox supplies its own editor to filter on marked text. A
+            // standalone field only reports the committed input.
+            let live_composition = this.context.options().native_editor.is_some();
             this.observed_edit.set(input.read(cx).edit_revision());
             let api = Rc::downgrade(this);
             let changes = window.observe(&input, cx, move |input, window, cx| {
@@ -415,17 +442,12 @@ impl InputApi {
                 };
                 let editor = input.read(cx);
                 api.observed_edit.set(editor.edit_revision());
-                if editor.has_preview() {
+                if editor.has_preview() || (editor.is_composing() && !live_composition) {
                     return;
                 }
                 let text = SharedString::from(editor.value().to_owned());
                 if text != api.value.get() {
-                    api.request(
-                        text,
-                        how(InputValueChangeReason::InputChange, None),
-                        window,
-                        cx,
-                    );
+                    api.request(text, editor_interaction(editor.user_edit()), window, cx);
                 }
             });
             this.text.replace(Some((input, changes)));
@@ -782,13 +804,13 @@ impl Input {
 
 /// Reads and writes an input from outside it.
 #[derive(Debug, Clone, Default)]
-pub struct InputController(Controller<InputApi>);
+pub struct InputController(Controller<InputApi>, TextRequests);
 
 impl InputController {
     /// Makes a controller to pass to [`Input::controller`].
     #[must_use]
     pub fn new() -> Self {
-        Self(create_controller())
+        Self(create_controller(), Default::default())
     }
 
     /// The current value.
@@ -1082,6 +1104,7 @@ pub type InputGroupClearState = InputGroupState;
 mod agent;
 pub mod editor;
 pub use agent::TextAgentBinding;
+pub(crate) use agent::TextRequests;
 
 mod textarea;
 pub use textarea::*;

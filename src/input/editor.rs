@@ -427,6 +427,10 @@ impl Textarea {
         }
     }
 
+    pub(super) fn user_edit(&self) -> bool {
+        self.editor_edit.1
+    }
+
     pub(super) fn edit_revision(&self) -> u64 {
         self.editor_edit.0
     }

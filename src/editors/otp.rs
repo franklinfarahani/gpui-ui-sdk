@@ -38,7 +38,7 @@ pub(crate) struct OtpChanged {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OtpCompleted(OtpChanged);
 
-type OtpChangeHandler = dyn Fn(&OtpChanged) -> bool;
+type OtpChangeHandler = dyn Fn(&OtpChanged, &mut gpui::App) -> bool;
 
 #[derive(Debug, Clone)]
 struct Snapshot {
@@ -275,7 +275,7 @@ impl OtpInput {
     #[must_use]
     pub(crate) fn with_change_handler(
         mut self,
-        handler: impl Fn(&OtpChanged) -> bool + 'static,
+        handler: impl Fn(&OtpChanged, &mut gpui::App) -> bool + 'static,
     ) -> Self {
         self.on_change = Some(Box::new(handler));
         self
@@ -471,7 +471,7 @@ impl OtpInput {
         if self
             .on_change
             .as_ref()
-            .is_some_and(|handler| !handler(&change))
+            .is_some_and(|handler| !handler(&change, cx))
         {
             self.restore(before.clone());
             return false;
@@ -1024,7 +1024,7 @@ mod tests {
         let (editor, cx) = cx.add_window_view(|window, cx| {
             OtpInput::new("Code", 4, OtpPattern::Digits, window, cx)
                 .with_value("12")
-                .with_change_handler(move |_| !veto.get())
+                .with_change_handler(move |_, _| !veto.get())
         });
         let completions = Rc::new(RefCell::new(Vec::new()));
         let seen = completions.clone();

@@ -2,12 +2,57 @@
 
 use super::{InputController, InputState, TextareaController};
 use crate::{
-    agent::{Control, State},
+    agent::{Control, RequestedChange, State},
+    kernel::{ChangeReason, ChangeSource, Controller, Primitive},
     otp_input::OTPInputController,
     password_input::PasswordInputController,
 };
-use gpui::{AnyWindowHandle, App, Context, SharedString, Task, Window};
+use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, SharedString, Task, Window};
 use serde_json::Value;
+use std::{cell::OnceCell, rc::Rc};
+
+/// The controller outlives its mounted primitive. Allocate a GPUI event
+/// source only when a host starts observing this controller.
+#[derive(Default, Debug, Clone)]
+pub(crate) struct TextRequests(Rc<OnceCell<Entity<Requests>>>);
+
+#[derive(Debug)]
+struct Requests;
+impl gpui::EventEmitter<RequestedChange> for Requests {}
+
+impl TextRequests {
+    pub(crate) fn report<P: Primitive>(
+        &self,
+        controller: &Controller<P>,
+        sender: &P,
+        values: Option<(&str, &str)>,
+        reason: ChangeReason,
+        input: ChangeSource,
+        cx: &mut App,
+    ) {
+        let Some(events) = self.0.get() else { return };
+        if !controller
+            .instance()
+            .is_some_and(|current| std::ptr::eq(current.api(), sender))
+        {
+            return;
+        }
+        let (previous, value) = values.map_or((Value::Null, Value::Null), |(before, after)| {
+            (before.into(), after.into())
+        });
+        events.update(cx, |_, cx| {
+            cx.emit(RequestedChange {
+                mode: None,
+                key: "value",
+                previous,
+                value,
+                reason,
+                input,
+                thumb: None,
+            })
+        });
+    }
+}
 
 #[derive(Debug)]
 enum Editor {
@@ -155,6 +200,30 @@ impl TextAgentBinding {
 }
 
 impl Control for TextAgentBinding {
+    fn observe_requests(
+        view: &Entity<Self>,
+        mut notify: impl FnMut(RequestedChange, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Option<gpui::Subscription> {
+        let requests = match &view.read(cx).editor {
+            Editor::Input(c) => &c.1,
+            Editor::Textarea(c) => &c.1,
+            Editor::Password(c) => &c.1,
+            Editor::Otp(c) => &c.1,
+        }
+        .clone();
+        let events = requests.0.get_or_init(|| cx.new(|_| Requests));
+        let binding = view.downgrade();
+        Some(
+            cx.subscribe(events, move |_, change: &RequestedChange, cx| {
+                if let Some(view) = binding.upgrade() {
+                    view.update(cx, |_, cx| cx.notify());
+                    notify(change.clone(), cx);
+                }
+            }),
+        )
+    }
+
     fn name(&self) -> (&str, &str) {
         let kind = match &self.editor {
             Editor::Input(_) => "input",
