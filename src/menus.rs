@@ -113,7 +113,9 @@ fn suggestion_popup(trigger: Bounds<Pixels>, content: impl IntoElement) -> impl 
 
 mod external_trigger;
 mod trigger;
+mod trigger_release;
 pub use trigger::*;
+use trigger_release::{Target as ReleaseTarget, TriggerPress};
 
 /// A row or group in a menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -575,6 +577,7 @@ pub(crate) struct MenuState {
     placement: RefCell<Placement>,
     content_anchor: RefCell<Option<crate::platform::Anchor>>,
     external: Rc<external_trigger::Triggers>,
+    press: RefCell<Option<Rc<TriggerPress>>>,
     geometry: Geometry,
     trigger_id: Cell<usize>,
 }
@@ -616,6 +619,13 @@ struct RootOpen {
     payload_reason: ChangeReason,
     payload: Option<crate::lists::Value>,
     event: Option<InputEvent>,
+}
+
+// The return-focus request travels with the result until the owner closes.
+// A controller can supply the same reason without requesting focus: false.
+struct PendingClose {
+    result: MenuResult,
+    restore_focus: bool,
 }
 
 // Value compares text by content and opaque items by identity. A payload
@@ -705,7 +715,7 @@ pub struct Menu {
     open_session: u64,
     external_triggers: bool,
     close_waiters: Vec<futures_channel::oneshot::Sender<MenuResult>>,
-    close_result: Option<MenuResult>,
+    pending_close: Option<PendingClose>,
     abort_tasks: Vec<Task<()>>,
     menubar: Weak<MenubarInstance>,
     menubar_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -1285,6 +1295,9 @@ impl Menu {
 
     /// Applies an owner-supplied open state without issuing another proposal.
     pub fn set_controlled_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if !open {
+            self.state.cancel_press();
+        }
         if open == self.is_open() {
             return;
         }
@@ -1628,6 +1641,7 @@ impl Menu {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
+                this.state.cancel_press();
                 this.close_with_reason(ChangeReason::WindowBlur, None, cx);
             }
         })
@@ -1649,6 +1663,7 @@ impl Menu {
                 placement: RefCell::default(),
                 content_anchor: RefCell::default(),
                 external: Rc::default(),
+                press: RefCell::default(),
                 geometry: Rc::default(),
                 trigger_id: Cell::new(rows.len() + root),
             }),
@@ -1685,7 +1700,7 @@ impl Menu {
             open_session: 0,
             external_triggers: false,
             close_waiters: Vec::new(),
-            close_result: None,
+            pending_close: None,
             abort_tasks: Vec::new(),
             menubar: Weak::new(),
             menubar_trigger: Rc::default(),
@@ -1944,6 +1959,17 @@ impl Menu {
         return_value: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.propose_close(reason, event, return_value, true, cx)
+    }
+
+    fn propose_close(
+        &mut self,
+        reason: ChangeReason,
+        event: Option<InputEvent>,
+        return_value: Option<SharedString>,
+        restore_focus: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.is_open() {
             return false;
         }
@@ -1968,13 +1994,16 @@ impl Menu {
             event,
             return_value.as_ref(),
         ) {
-            self.close_result = None;
+            self.pending_close = None;
             return false;
         }
-        self.close_result = Some(PopupResult {
-            reason: PopupResultReason::Closed(reason.into()),
-            source,
-            return_value,
+        self.pending_close = Some(PendingClose {
+            result: PopupResult {
+                reason: PopupResultReason::Closed(reason.into()),
+                source,
+                return_value,
+            },
+            restore_focus,
         });
         if !self.controlled_open {
             self.close_root(cx);
@@ -2064,46 +2093,16 @@ impl Menu {
     }
 
     fn close_root(&mut self, cx: &mut Context<Self>) {
+        self.state.cancel_press();
         self.submenu_aim.take();
         self.submenu_rest.take();
         if self.is_open() {
-            let external_focus = self.state.external.focus();
-            let focus_target = self
-                .content_props
+            if self
+                .pending_close
                 .as_ref()
-                .and_then(|props| props.final_focus.clone())
-                .or_else(|| external_focus.map(crate::popups::PopupFocusTarget::Handle));
-            let skip_disabled_trigger = focus_target.is_none()
-                && !self.external_triggers
-                && self.menubar.upgrade().is_none()
-                && self.sections[self.root].disabled
-                && !self.trigger_props.focusable_when_disabled;
-            if let Some(crate::popups::PopupFocusTarget::Handle(final_focus)) = focus_target {
-                let initial = self.focus.clone();
-                let window = self.window;
-                let state = Rc::downgrade(&self.state);
-                cx.defer(move |cx| {
-                    if state.upgrade().is_some_and(|state| state.open.get()) {
-                        return;
-                    }
-                    _ = window.update(cx, |_, window, cx| {
-                        if initial.contains_focused(window, cx) && final_focus.is_rendered(window) {
-                            final_focus.focus(window, cx);
-                        }
-                    });
-                });
-            } else if skip_disabled_trigger {
-                let trigger = self.focus.clone();
-                let window = self.window;
-                cx.defer(move |cx| {
-                    _ = window.update(cx, |_, window, cx| {
-                        if !trigger.contains_focused(window, cx) {
-                            return;
-                        }
-                        trigger.focus(window, cx);
-                        crate::focus::focus_past_closing_surface(&trigger, window, cx);
-                    });
-                });
+                .is_none_or(|close| close.restore_focus)
+            {
+                self.restore_focus(cx);
             }
             self.begin_exit(cx);
             self.state.open.set(false);
@@ -2128,14 +2127,59 @@ impl Menu {
         }
     }
 
+    fn restore_focus(&self, cx: &mut Context<Self>) {
+        let external_focus = self.state.external.focus();
+        let focus_target = self
+            .content_props
+            .as_ref()
+            .and_then(|props| props.final_focus.clone())
+            .or_else(|| external_focus.map(crate::popups::PopupFocusTarget::Handle));
+        let skip_disabled_trigger = focus_target.is_none()
+            && !self.external_triggers
+            && self.menubar.upgrade().is_none()
+            && self.sections[self.root].disabled
+            && !self.trigger_props.focusable_when_disabled;
+        if let Some(crate::popups::PopupFocusTarget::Handle(final_focus)) = focus_target {
+            let initial = self.focus.clone();
+            let window = self.window;
+            let state = Rc::downgrade(&self.state);
+            cx.defer(move |cx| {
+                if state.upgrade().is_some_and(|state| state.open.get()) {
+                    return;
+                }
+                _ = window.update(cx, |_, window, cx| {
+                    if initial.contains_focused(window, cx) && final_focus.is_rendered(window) {
+                        final_focus.focus(window, cx);
+                    }
+                });
+            });
+        } else if skip_disabled_trigger {
+            let trigger = self.focus.clone();
+            let window = self.window;
+            cx.defer(move |cx| {
+                _ = window.update(cx, |_, window, cx| {
+                    if !trigger.contains_focused(window, cx) {
+                        return;
+                    }
+                    trigger.focus(window, cx);
+                    crate::focus::focus_past_closing_surface(&trigger, window, cx);
+                });
+            });
+        }
+    }
+
     fn finish_controller_close(&mut self) {
         self.abort_tasks.clear();
         self.open_session = self.open_session.wrapping_add(1);
-        let result = self.close_result.take().unwrap_or(PopupResult {
-            reason: PopupResultReason::Closed(MenuOpenChangeReason::Imperative),
-            source: crate::kernel::ChangeSource::Programmatic,
-            return_value: None,
-        });
+        let result = self
+            .pending_close
+            .take()
+            .map(|close| close.result)
+            .unwrap_or(PopupResult {
+                reason: PopupResultReason::Closed(MenuOpenChangeReason::Imperative),
+                source: crate::kernel::ChangeSource::Programmatic,
+                return_value: None,
+            });
         for waiter in self.close_waiters.drain(..) {
             _ = waiter.send(result.clone());
         }
@@ -2479,14 +2523,17 @@ impl Menu {
                 self.close_with_reason(ChangeReason::TriggerPress, event, cx);
             }
         } else if self.has_panel(index) {
-            self.open_root_with_event(
+            let press = TriggerPress::new(event.as_ref(), None, cx);
+            if self.open_root_with_event(
                 index,
                 trigger_focus(event.as_ref()),
                 None,
                 ChangeReason::TriggerPress,
                 event,
                 cx,
-            );
+            ) {
+                self.state.press.replace(press);
+            }
             if bar.is_some() && self.is_open() && self.root == index {
                 self.focus.focus(window, cx);
             }
@@ -2542,7 +2589,9 @@ impl Menu {
         self.trail.truncate(depth);
         self.active = Some(id);
         let item = &self.rows[id].item;
-        if matches!(item.kind, MenuItemKind::Submenu(_)) && !item.disabled {
+        // In a sheet the next panel replaces this row under the pointer.
+        // Only an explicit press may open it.
+        if !self.resolved_sheet && matches!(item.kind, MenuItemKind::Submenu(_)) && !item.disabled {
             let delay = cx.background_executor().timer(self.submenu_delay);
             self.submenu_hover = Some((
                 id,
@@ -3246,9 +3295,13 @@ impl Menu {
                 (if inert { visual_only(element) } else { element })
                     .id(("menu-item", id))
                     .when(!inert, |d| {
-                        d.debug_selector(move || format!("menu-item-{id}"))
-                            .role(role)
-                            .aria_label(item.label.clone())
+                        let state = self.state.clone();
+                        d.capture_any_mouse_up(move |event, _, _| {
+                            state.hit(event, ReleaseTarget::Item { depth, id });
+                        })
+                        .debug_selector(move || format!("menu-item-{id}"))
+                        .role(role)
+                        .aria_label(item.label.clone())
                     })
                     .when_some(self.shortcut(id), |d, shortcut| {
                         d.aria_keyshortcuts(shortcut.aria_keyshortcuts)
@@ -3423,6 +3476,7 @@ impl Menu {
         let full = (depth == 0 || self.resolved_sheet)
             && self.effective_modal() == Some(MenubarModal::Full);
         let menu = cx.weak_entity();
+        let state = self.state.clone();
         let content = self
             .parts
             .as_ref()
@@ -3439,6 +3493,7 @@ impl Menu {
                 self.rows[self.trail[depth - 1]].item.label.clone()
             })
             .occlude()
+            .capture_any_mouse_up(move |event, _, _| state.hit(event, ReleaseTarget::Panel))
             .when(full, |d| {
                 d.a11y_synthetic_children(|tree| tree.parent_node().set_modal())
             })
@@ -3830,6 +3885,7 @@ impl Render for Menu {
             );
         }
         trigger
+            .child(self.state.watch_press(window, cx))
             .aria_label(self.label.clone())
             .role(Role::Group)
             .flex()
@@ -3891,6 +3947,10 @@ impl Render for Menu {
                                         })
                                     })
                                     .aria_expanded(expanded)
+                                    .when(self.root == index, |trigger| {
+                                        let state = self.state.clone();
+                                        trigger.capture_any_mouse_up(move |event, _, _| state.hit_trigger(event, None))
+                                    })
                                     .when(self.root == index && !self.is_open(), |trigger| {
                                         trigger.aria_active_descendant()
                                     })
@@ -4120,6 +4180,9 @@ mod open_focus_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod trigger_press_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod trigger_release_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;
@@ -6280,6 +6343,48 @@ mod tests {
             controller.focus(window, cx);
             assert!(menus[2].read(cx).focus_handle(cx).is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn menubar_held_release_selects_only_in_the_pressed_menu(cx: &mut TestAppContext) {
+        let (view, cx) = bar_fixture(
+            Default::default(),
+            &[("File", "Save"), ("Edit", "Copy")],
+            cx,
+        );
+        let menus = view.read_with(cx, |view, _| view.menus.clone());
+        let trigger = |index: usize, cx: &mut gpui::VisualTestContext| {
+            menus[index].read_with(cx, |menu, _| menu.menubar_trigger.get().unwrap().center())
+        };
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        for menu in &menus {
+            let actions = actions.clone();
+            menu.update(cx, |menu, _| {
+                menu.on_action = Some(Rc::new(move |value, _| {
+                    actions.borrow_mut().push(value.to_string());
+                    None
+                }));
+            });
+        }
+        let file = trigger(0, cx);
+        let edit = trigger(1, cx);
+        cx.simulate_mouse_down(file, MouseButton::Left, Modifiers::default());
+        cx.executor().advance_clock(Duration::from_millis(200));
+        // A sibling trigger has a menuitem role but is not an entry of File.
+        cx.simulate_mouse_up(edit, MouseButton::Left, Modifiers::default());
+        assert!(menus[0].read_with(cx, |menu, _| menu.is_open()));
+        assert!(actions.borrow().is_empty());
+        cx.simulate_mouse_down(edit, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        let item = cx.debug_bounds("menu-item-0").unwrap().center();
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.simulate_mouse_up(item, MouseButton::Left, Modifiers::default());
+        assert_eq!(*actions.borrow(), ["Copy"]);
+        assert!(
+            menus
+                .iter()
+                .all(|menu| !menu.read_with(cx, |menu, _| menu.is_open()))
+        );
     }
 
     #[gpui::test]
