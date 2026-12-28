@@ -2611,6 +2611,10 @@ mod page;
 mod page_credentials;
 #[path = "agent/page_drag.rs"]
 mod page_drag;
+#[path = "agent/page_history_owner.rs"]
+mod page_history_owner;
+#[path = "agent/page_history_reveal.rs"]
+mod page_history_reveal;
 #[path = "agent/page_limits.rs"]
 mod page_limits;
 #[path = "agent/page_observers.rs"]

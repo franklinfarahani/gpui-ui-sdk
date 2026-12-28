@@ -13,7 +13,7 @@ mod targets;
 pub(crate) use targets::{folded_button, named_button};
 mod tools;
 pub(crate) use tools::agent_tools;
-pub(crate) use tools::{ApprovedRestore, CallQueue, Ticket};
+pub(crate) use tools::{CallQueue, Ticket};
 
 use crate::overlays::{LayerId, OverlayHost};
 use gpui::{App, Context, Entity, EventEmitter, Subscription};
@@ -523,6 +523,18 @@ impl Component {
     }
 }
 
+// Window actions and history share the same bounded wait for a controlled
+// owner. Each reveal also consumes one attempt, even if it applies immediately.
+pub(crate) const OWNER_ATTEMPTS: usize = 100;
+pub(crate) const OWNER_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+#[derive(Debug)]
+struct PendingOwner {
+    registration: u64,
+    goal: std::rc::Weak<Step>,
+    restoring_for: Option<crate::kernel::ChangeSource>,
+}
+
 /// Per-window registry. Subscribe to `Change` for commits or `Live` for individual edits.
 #[derive(Debug, Default)]
 pub struct Agent {
@@ -539,7 +551,7 @@ pub struct Agent {
     calls: tools::CallQueue,
     overlay_host: Option<gpui::WeakEntity<OverlayHost>>,
     awaiting_restore: std::rc::Weak<tools::PendingRestore>,
-    awaiting_owner: Option<(u64, std::rc::Weak<Step>)>,
+    awaiting_owner: Option<PendingOwner>,
 }
 
 impl Step {
@@ -951,14 +963,25 @@ impl Agent {
         let pending = self
             .awaiting_owner
             .as_ref()
-            .filter(|(target, _)| *target == key)
-            .and_then(|(_, request)| request.upgrade())
+            .filter(|owner| owner.registration == key)
+            .and_then(|owner| owner.goal.upgrade())
             .filter(|request| {
                 source == Source::User
                     && state.action_applied(request, &entry.committed).unwrap_or_else(||
                         matches!(request.args.as_slice(), [expected] if state.accepts(expected))
                     )
             });
+        // Once another value wins, even a later edit equal to the requested
+        // value belongs to the owner. It can arrive before the next poll.
+        if pending.is_none()
+            && state.value != entry.info.state.value
+            && self
+                .awaiting_owner
+                .as_ref()
+                .is_some_and(|owner| owner.registration == key && owner.restoring_for.is_some())
+        {
+            self.awaiting_owner = None;
+        }
         let restore = self.awaiting_restore.upgrade().filter(|r| {
             source == Source::User
                 && r.key == key
@@ -966,14 +989,23 @@ impl Agent {
                 && r.value == state.value
                 && !state.editing
         });
+        let mut input = self.page_restore_source;
         let (source, reason) = if let Some(restore) = restore {
             self.cursor = restore.to;
             restore.accepted.set(true);
             self.awaiting_restore = Default::default();
             (Source::History, "seek")
         } else if let Some(request) = &pending {
-            self.awaiting_owner = None;
-            (Source::Agent, request.action.as_str())
+            input = self
+                .awaiting_owner
+                .take()
+                .and_then(|owner| owner.restoring_for);
+            let source = if input.is_some() {
+                Source::History
+            } else {
+                Source::Agent
+            };
+            (source, request.action.as_str())
         } else {
             (source, reason)
         };
@@ -986,7 +1018,7 @@ impl Agent {
             registration: key,
             component: entry.info.component.clone(),
             key: state.field(),
-            input: self.page_restore_source,
+            input,
             thumb: None,
             id: entry.info.id.clone(),
             label: entry.info.label.clone(),
@@ -1214,6 +1246,7 @@ impl Agent {
         if !info.state.actions.contains(&info.action_alias(request)) {
             return Err(info.unavailable(&request.action));
         }
+        let can_wait = window.is_some() || self.page_restore_source.is_some();
         let mut changes = Vec::new();
         for (parent, value) in self.ancestors(key)? {
             let owner = self.current(parent, cx).ok_or("Section was removed")?;
@@ -1235,12 +1268,12 @@ impl Agent {
             let (change, pending) =
                 self.write_step(parent, &owner, &open, allow, window.as_deref_mut(), cx)?;
             changes.extend(change);
-            if window.is_some()
+            if can_wait
                 || !self
                     .current(parent, cx)
                     .is_some_and(|c| c.state.reveals(&value))
             {
-                if window.is_none() {
+                if !can_wait {
                     return Err("Section did not open".into());
                 }
                 return Ok(Outcome {
@@ -1282,7 +1315,6 @@ impl Agent {
                 deferred: true,
             });
         }
-        let can_wait = window.is_some();
         let goal = current.prepare(request)?;
         if current.component == "tabs"
             && goal.action == "setValue"

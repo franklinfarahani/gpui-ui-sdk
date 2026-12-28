@@ -654,7 +654,7 @@ impl Agent {
                 let mut result = Ok(());
                 'steps: for (step, request) in steps.iter().enumerate() {
                     step_index.set(step);
-                    let mut remaining = 100;
+                    let mut remaining = super::OWNER_ATTEMPTS;
                     let mut approved: Option<Approval> = None;
                     let mut discovery = super::Discovery::default();
                     let mut inspection = None;
@@ -699,8 +699,11 @@ impl Agent {
                                         && !agent.applied(&outcome.info, &goal, cx)?
                                     {
                                         let key = agent.resolve(&outcome.info.id)?;
-                                        agent.awaiting_owner =
-                                            Some((key, std::rc::Rc::downgrade(&goal)));
+                                        agent.awaiting_owner = Some(super::PendingOwner {
+                                            registration: key,
+                                            goal: std::rc::Rc::downgrade(&goal),
+                                            restoring_for: None,
+                                        });
                                     }
                                     Ok((outcome, goal))
                                 })
@@ -815,9 +818,7 @@ impl Agent {
                                 Ok(true) => break,
                                 Ok(false) if remaining > 0 => {
                                     remaining -= 1;
-                                    cx.background_executor()
-                                        .timer(std::time::Duration::from_millis(10))
-                                        .await;
+                                    cx.background_executor().timer(super::OWNER_POLL).await;
                                 }
                                 other => {
                                     result = Err(Failure {
@@ -1033,37 +1034,74 @@ type Snapshot = std::collections::BTreeMap<u64, Component>;
 
 /// A history write can run only against the registration and state that the
 /// page approved. Keep the proof private to the same dispatcher as ordinary actions.
-pub(crate) struct ApprovedRestore(Approval);
+pub(crate) struct ApprovedRestore {
+    target: u64,
+    approval: Approval,
+}
+
+/// A reveal or setter can wait for its controlled owner, just like a window action.
+/// Dropping the write also releases the weak attribution token on the registry.
+pub(crate) struct HistoryWrite {
+    registration: u64,
+    goal: std::rc::Rc<Step>,
+    pub(crate) reveal: bool,
+    before: Component,
+}
+
+impl HistoryWrite {
+    pub(crate) fn accepted(&self, agent: &Agent, cx: &App) -> Option<bool> {
+        let current = agent.current(self.registration, cx)?;
+        if current.off_page || current.id != self.before.id {
+            return None;
+        }
+        if self.reveal {
+            return Some(current.state.reveals(self.goal.args.first()?));
+        }
+        agent.applied(&self.before, &self.goal, cx).ok()
+    }
+}
 
 impl Agent {
     pub(crate) fn approve_restore(
-        &self,
+        &mut self,
         registration: u64,
         step: &Step,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Option<ApprovedRestore>> + use<>> {
         let entry = self.entries.get(&registration)?;
         if entry.access.private()
             || entry.access == super::Access::ReadOnly
             || entry.info.id != step.target
+            || entry.info.off_page
         {
             return None;
         }
-        let info = self.current(registration, cx)?;
-        if info.off_page || !info.state.actions.contains(&info.action_alias(step)) {
+        // Stop normal dispatch before its first write. This resolves marks,
+        // nested reveals, aliases and option keys exactly as an action does.
+        let decision = std::cell::Cell::new(None);
+        let _ = self.execute(
+            step,
+            &|key, component, goal| {
+                decision.set(Some(Approval {
+                    registration: key,
+                    component: component.clone(),
+                    goal: goal.clone(),
+                }));
+                Err("Needs a person".into())
+            },
+            None,
+            &mut None,
+            None,
+            cx,
+        );
+        let approval = decision.take()?;
+        if self.entries.get(&approval.registration)?.access.private() {
             return None;
         }
-        let goal = info.prepare(step).ok()?;
-        let component = entry.guarded(&info, &goal, cx).into_owned();
         let policy = self.policy.clone().unwrap_or_default();
-        if component.confirm.is_some() && policy.allow.is_none() {
+        if approval.component.confirm.is_some() && policy.allow.is_none() {
             return None;
         }
-        let approval = Approval {
-            registration,
-            component,
-            goal,
-        };
         let timer = cx.background_executor().timer(policy.timeout);
         Some(async move {
             approval_before_deadline(
@@ -1073,16 +1111,24 @@ impl Agent {
             )
             .await
             .ok()?;
-            Some(ApprovedRestore(approval))
+            Some(ApprovedRestore {
+                target: registration,
+                approval,
+            })
         })
     }
 
     pub(crate) fn restore_page(
         &mut self,
-        step: Step,
-        ApprovedRestore(approval): ApprovedRestore,
+        step: &Step,
+        ApprovedRestore { target, approval }: ApprovedRestore,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<HistoryWrite> {
+        if self.restore_registration(&step.target) != Some(target)
+            || self.entries.get(&target)?.info.off_page
+        {
+            return None;
+        }
         let caller = crate::kernel::Cause::current();
         self.page_restore_source = Some(
             caller
@@ -1106,7 +1152,7 @@ impl Agent {
         }
         let done = self
             .execute(
-                &step,
+                step,
                 &|key, target, goal| {
                     approval
                         .matches(key, target, goal)
@@ -1118,15 +1164,29 @@ impl Agent {
                 None,
                 cx,
             )
-            .is_ok();
-        self.page_restore_source = None;
+            .ok();
+        let restoring_for = self.page_restore_source.take();
         if self.restoring_request.is_some() {
             let agent = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = agent.update(cx, |agent, _| agent.restoring_request = None);
             });
         }
-        done
+        let outcome = done?;
+        let write = HistoryWrite {
+            registration: approval.registration,
+            before: outcome.info,
+            goal: std::rc::Rc::new(outcome.goal),
+            reveal: outcome.deferred,
+        };
+        if !write.accepted(self, cx)? {
+            self.awaiting_owner = Some(super::PendingOwner {
+                registration: write.registration,
+                goal: std::rc::Rc::downgrade(&write.goal),
+                restoring_for,
+            });
+        }
+        Some(write)
     }
 }
 
@@ -1409,13 +1469,11 @@ impl Agent {
                     return Ok(());
                 };
                 acknowledged = Some((pending.to, pending.revision));
-                for _ in 0..100 {
+                for _ in 0..super::OWNER_ATTEMPTS {
                     if pending.accepted.get() {
                         break;
                     }
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(10))
-                        .await;
+                    cx.background_executor().timer(super::OWNER_POLL).await;
                     if !pending.accepted.get()
                         && !agent
                             .update(cx, |a, _| {

@@ -279,6 +279,10 @@ rejects the restore without sending a proposal.
 Page history uses the approval policy passed to `page::create_agent`.
 Start `History::seek` or `History::undo_source` inside the history entity's
 update and await the returned task outside it. Both report skipped changes.
+History asks separately before opening each enclosing section and waits up
+to one second for a controlled owner to apply a change. During a seek, edits
+branch from the requested position. If every write fails and there are no
+intervening edits, the cursor returns to its previous position.
 A new edit to the same property, even an unfinished draft, supersedes a
 pending restore. An edit elsewhere leaves that restore eligible.
 

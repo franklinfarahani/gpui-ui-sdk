@@ -375,7 +375,9 @@ impl History {
         cx.notify();
     }
     /// Restore each affected key once through the page's approval policy.
-    /// A wholly refused seek preserves the cursor.
+    /// Reveals are approved separately. While the owner responds, edits
+    /// branch from the requested cursor. A wholly refused seek without
+    /// intervening edits restores the old cursor.
     pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> gpui::Task<Vec<StagedChange>> {
         self.restore(Goal::Seek(to), cx)
     }
@@ -436,28 +438,6 @@ impl History {
             });
         }
         plan
-    }
-
-    fn apply(
-        &mut self,
-        change: &Restore,
-        approval: agent::ApprovedRestore,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        !change.redacted
-            && !secret(&self.agent, &change.target, cx)
-            && self
-                .agent
-                .0
-                .update(cx, |a, cx| a.restore_page(change.step(), approval, cx))
-            && self
-                .agent
-                .0
-                .read(cx)
-                .visible_component(&change.target, cx)
-                .is_some_and(|c| {
-                    super::AgentComponent::from(c).state.get(&change.key) == Some(&change.value)
-                })
     }
 
     fn restore(&mut self, goal: Goal, cx: &mut Context<Self>) -> gpui::Task<Vec<StagedChange>> {
@@ -531,31 +511,14 @@ impl History {
                     continue;
                 };
                 write.enter().await;
-                let request = history
-                    .update(cx, |h, cx| {
-                        if change.redacted || stale(h) {
-                            return None;
-                        }
-                        h.agent
-                            .0
-                            .read(cx)
-                            .approve_restore((*registration)?, &change.step(), cx)
-                    })
-                    .ok()
-                    .flatten();
-                let Some(request) = request else {
-                    failed.push(change.failed());
-                    continue;
+                let ok = if let Some(registration) = registration {
+                    change
+                        .apply(&history, *registration, caller, stale, cx)
+                        .await
+                        .is_some()
+                } else {
+                    false
                 };
-                let Some(approval) = request.await else {
-                    failed.push(change.failed());
-                    continue;
-                };
-                let ok = history
-                    .update(cx, |h, cx| {
-                        !stale(h) && caller.run(|| h.apply(change, approval, cx))
-                    })
-                    .unwrap_or(false);
                 if ok {
                     turn.pending
                         .as_mut()
@@ -648,6 +611,76 @@ struct Restore {
     redacted: bool,
 }
 impl Restore {
+    async fn apply(
+        &self,
+        history: &gpui::WeakEntity<History>,
+        registration: u64,
+        caller: crate::kernel::Cause,
+        stale: impl Fn(&History) -> bool,
+        cx: &mut gpui::AsyncApp,
+    ) -> Option<()> {
+        if self.redacted {
+            return None;
+        }
+        let step = self.step();
+        let mut remaining = agent::OWNER_ATTEMPTS;
+        loop {
+            let request = history
+                .update(cx, |h, cx| {
+                    if stale(h) || secret(&h.agent, &self.target, cx) {
+                        return None;
+                    }
+                    h.agent.0.update(cx, |agent, cx| {
+                        agent.approve_restore(registration, &step, cx)
+                    })
+                })
+                .ok()??;
+            let approval = request.await?;
+            let write = history
+                .update(cx, |h, cx| {
+                    if stale(h) || secret(&h.agent, &self.target, cx) {
+                        return None;
+                    }
+                    caller.run(|| {
+                        h.agent
+                            .0
+                            .update(cx, |agent, cx| agent.restore_page(&step, approval, cx))
+                    })
+                })
+                .ok()??;
+            loop {
+                let accepted = history
+                    .update(cx, |h, cx| {
+                        if stale(h) {
+                            return None;
+                        }
+                        let agent = h.agent.0.read(cx);
+                        if agent.restore_registration(&self.target) != Some(registration) {
+                            return None;
+                        }
+                        write.accepted(agent, cx)
+                    })
+                    .ok()??;
+                if accepted {
+                    break;
+                }
+                remaining = remaining.checked_sub(1)?;
+                cx.background_executor().timer(agent::OWNER_POLL).await;
+            }
+            if !write.reveal {
+                return history
+                    .update(cx, |h, cx| {
+                        let info = h.agent.0.read(cx).visible_component(&self.target, cx)?;
+                        (super::AgentComponent::from(info).state.get(&self.key)
+                            == Some(&self.value))
+                        .then_some(())
+                    })
+                    .ok()?;
+            }
+            remaining = remaining.checked_sub(1)?;
+        }
+    }
+
     fn step(&self) -> Step {
         Step {
             target: self.target.clone(),

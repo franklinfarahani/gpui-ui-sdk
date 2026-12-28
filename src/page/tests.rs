@@ -360,16 +360,22 @@ async fn history_reports_a_controlled_owner_that_ignores_restoration(cx: &mut Te
     history.update(cx, |h, _| {
         assert_eq!(h.entries().len(), 1);
     });
-    let failures = history
-        .update(cx, |h, cx| h.undo_source(ChangeSource::Agent, cx))
-        .await;
+    let failures = history.update(cx, |h, cx| h.undo_source(ChangeSource::Agent, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    let failures = failures.await;
     history.update(cx, |h, cx| {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].value, "Paris");
         assert_eq!(view.read(cx), "Rome");
         assert!(!h.entries()[0].reverted);
     });
-    assert_eq!(history.update(cx, |h, cx| h.seek(0, cx)).await.len(), 1);
+    let seek = history.update(cx, |h, cx| h.seek(0, cx));
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(seek.await.len(), 1);
     history.update(cx, |h, _| {
         assert_eq!(h.position(), 1);
     });
@@ -718,11 +724,16 @@ async fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut Te
         assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
     });
     history.update(cx, |history, _| {
-        assert!(
+        assert_eq!(
             history
                 .entries()
                 .iter()
-                .any(|entry| entry.label == "Weekly digest")
+                .map(|e| (e.key.as_str(), e.previous.clone(), e.value.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("value", json!("general"), json!("notifications")),
+                ("checked", json!(true), json!(false))
+            ]
         );
     });
     assert!(
