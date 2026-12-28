@@ -28,12 +28,28 @@ thread_local! {
     pub(crate) static LAST_ARROW_HIDDEN: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups", sdk_focus = "dialog")))]
+#[cfg(all(
+    test,
+    any(
+        not(sdk_focus),
+        sdk_focus = "popups",
+        sdk_focus = "dialog",
+        sdk_focus = "menus"
+    )
+))]
 thread_local! {
     static HIDDEN_SURFACES: Cell<usize> = const { Cell::new(0) };
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups", sdk_focus = "dialog")))]
+#[cfg(all(
+    test,
+    any(
+        not(sdk_focus),
+        sdk_focus = "popups",
+        sdk_focus = "dialog",
+        sdk_focus = "menus"
+    )
+))]
 pub(crate) fn hidden_surface_count(cx: &mut gpui::VisualTestContext) -> usize {
     cx.update(|window, cx| {
         HIDDEN_SURFACES.set(0);
@@ -47,7 +63,15 @@ pub(crate) fn hidden_surface_count(cx: &mut gpui::VisualTestContext) -> usize {
 pub(crate) fn hidden_surface(element: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
     element.role(Role::Group).a11y_synthetic_children(|tree| {
         tree.parent_node().set_hidden();
-        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups", sdk_focus = "dialog")))]
+        #[cfg(all(
+            test,
+            any(
+                not(sdk_focus),
+                sdk_focus = "popups",
+                sdk_focus = "dialog",
+                sdk_focus = "menus"
+            )
+        ))]
         if tree.parent_node().is_hidden() {
             HIDDEN_SURFACES.set(HIDDEN_SURFACES.get() + 1);
         }

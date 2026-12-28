@@ -108,12 +108,14 @@ Use `side_offset` to set the gap and `align_offset` to shift the content along t
 
 ## Arrow
 
-Attach a `MenuArrow` to the content. Its renderer receives the side selected during layout.
+Attach a `MenuArrow` to the content. Orient the artwork using `state.side`, which follows the panel when it flips. The gap starts at the panel edge, so include the arrow’s protruding height in `side_offset`. Use `arrow_padding` to leave room at corners.
 
 <Demo
   name="menu/arrow"
   caption="Open Share. The arrow points at the middle of the button, and the arrow keys still move through the items."
 />
+
+GPUI draws the arrow outside the scrolling list. Keep the artwork non-focusable. Menu navigation and assistive technology skip it. Sheets omit the arrow. Leave it off context menus, which open at the pointer.
 
 ## Modal
 
@@ -255,7 +257,7 @@ Choose mirrored artwork only when the callback’s icon state requests it and th
 
 ### MenuArrow [#data-attributes-menuarrow]
 
-Read the resolved placement side to orient the decoration. The menu positions it along the edge.
+Read `open` to style the arrow during exit. It keeps its last placement while the panel fades. With `keep_mounted`, the renderer also receives `open: false` while the panel is hidden.
 
 ## API Reference
 

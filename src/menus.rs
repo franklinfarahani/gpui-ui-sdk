@@ -464,11 +464,31 @@ struct MenuExit {
 }
 
 fn visual_only(mut element: gpui::Div) -> gpui::Div {
-    let interactivity = element.interactivity();
+    clear_input(element.interactivity());
+    element
+}
+
+fn clear_input(interactivity: &mut gpui::Interactivity) {
     let style = std::mem::take(&mut interactivity.base_style);
+    let id = interactivity.element_id.take();
     *interactivity = gpui::Interactivity::default();
     interactivity.base_style = style;
-    element
+    interactivity.element_id = id;
+}
+
+// Arrow renderers can return a canvas or any other element. GPUI exposes
+// interactivity on divs, but has no subtree-wide equivalent of DOM inert.
+fn closed_arrow(
+    arrow: &crate::menu::MenuArrow,
+    side: crate::platform::PhysicalSide,
+) -> gpui::AnyElement {
+    let mut graphic = arrow.render(false, side);
+    if let Some(div) = graphic.downcast_mut::<gpui::Stateful<gpui::Div>>() {
+        clear_input(div.interactivity());
+    } else if let Some(div) = graphic.downcast_mut::<gpui::Div>() {
+        clear_input(div.interactivity());
+    }
+    graphic
 }
 
 type Geometry = Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>;
@@ -614,6 +634,7 @@ pub(crate) struct MenuState {
     press: RefCell<Option<Rc<TriggerPress>>>,
     outside_return: RefCell<Option<outside_press::OutsideReturn>>,
     geometry: Geometry,
+    arrows: RefCell<HashMap<usize, (crate::platform::PhysicalSide, Bounds<Pixels>)>>,
     trigger_id: Cell<usize>,
 }
 
@@ -1939,6 +1960,7 @@ impl Menu {
                 press: RefCell::default(),
                 outside_return: RefCell::default(),
                 geometry: Rc::default(),
+                arrows: RefCell::default(),
                 trigger_id: Cell::new(rows.len() + root),
             }),
             label,
@@ -2855,6 +2877,7 @@ impl Menu {
         if !was_open {
             self.prepare_presentation();
             self.exit.take();
+            self.state.arrows.borrow_mut().clear();
             if !self.exit_duration.is_zero() {
                 let panel_start = self.rows.len() + self.sections.len();
                 self.state
@@ -4076,9 +4099,15 @@ impl Menu {
         let first = self.rows.len() + self.sections.len();
         // Inline child bounds can extend beyond the sheet's scroll clip.
         let geometry = self.state.geometry.borrow();
-        (first..=first + self.last_surface_depth())
-            .filter_map(|id| geometry.get(&id))
-            .any(|bounds| bounds.contains(&position))
+        let arrows = self.state.arrows.borrow();
+        (0..=self.last_surface_depth()).any(|depth| {
+            geometry
+                .get(&(first + depth))
+                .is_some_and(|bounds| bounds.contains(&position))
+                || arrows
+                    .get(&depth)
+                    .is_some_and(|(_, bounds)| bounds.contains(&position))
+        })
     }
 
     fn on_inline_trigger(&self, position: Point<Pixels>) -> bool {
@@ -4138,6 +4167,21 @@ impl Menu {
                     .absolute()
                     .top(panel.bounds.origin.y)
                     .left(panel.bounds.origin.x),
+            )
+        } else if let Some(arrow) = &self.content_arrow
+            && let Some(&(side, bounds)) = self.state.arrows.borrow().get(&depth)
+        {
+            // The arrow projects beyond the scrolled panel. Fade both under
+            // one input mask without clipping the decoration to the rows.
+            let origin = bounds.origin - panel.bounds.origin;
+            div().child(surface).child(
+                div()
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .child(closed_arrow(arrow, side)),
             )
         } else {
             surface
@@ -4265,6 +4309,44 @@ impl Menu {
         content.children(self.render_rows(self.panel(depth), depth, false, inline, cx))
     }
 
+    fn panel_axes(&self, depth: usize) -> (bool, bool) {
+        let bar = self.menubar_scope();
+        let vertical = depth > 0
+            || bar
+                .as_ref()
+                .is_some_and(|bar| bar.state().orientation == MenubarOrientation::Vertical);
+        let rtl = bar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
+        (vertical, rtl)
+    }
+
+    fn panel_arrow(
+        &self,
+        depth: usize,
+        owner: PanelOwner,
+        cx: &Context<Self>,
+    ) -> Option<crate::menu::RenderPanelArrow> {
+        let arrow = self.content_arrow.clone()?;
+        let state = self.state.clone();
+        let release = state.clone();
+        let shell = crate::popups::hidden_surface(div().id(("menu-arrow", depth)))
+            .map(|el| PanelInput::bind(el, cx, move |menu| menu.panel_input.get_mut(depth)))
+            .occlude()
+            .capture_any_mouse_up(move |event, _, _| release.hit(event, ReleaseTarget::Panel));
+        Some(Box::new(move |side| {
+            div()
+                .on_children_prepainted(move |children, window, cx| {
+                    if let Some(&bounds) = children.first() {
+                        // The dialog's wheel guard also needs the overhang.
+                        crate::overlays::register_panel(owner, bounds, None, window, cx);
+                        state.arrows.borrow_mut().insert(depth, (side, bounds));
+                        state.measure_release(ReleaseTarget::Panel, bounds, window);
+                    }
+                })
+                .child(shell.child(arrow.render(true, side)))
+                .into_any_element()
+        }))
+    }
+
     fn render_panel(
         &self,
         depth: usize,
@@ -4284,7 +4366,19 @@ impl Menu {
         let pointer = self.state.point().filter(|_| depth == 0);
         let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
         let bar_panel = (depth == 0).then(|| self.menubar_panel.clone());
-        let content = self.render_content(depth, window, cx);
+        let mut content = self.render_content(depth, window, cx);
+        let submenu_inset = (depth > 0
+            && self
+                .content_props
+                .as_ref()
+                .is_some_and(|props| props.align_offset.is_none()))
+        .then(|| {
+            let style = content.style();
+            (
+                style.padding.top.unwrap_or_default(),
+                style.border_widths.top.unwrap_or_default(),
+            )
+        });
         let content = if self.resolved_sheet {
             let menu = cx.weak_entity();
             crate::popups::bind_sheet_surface(
@@ -4363,13 +4457,8 @@ impl Menu {
         if self.resolved_sheet {
             return crate::popups::sheet_viewport(self.sheet_viewport(), panel);
         }
-        let bar = self.menubar_scope();
-        let vertical_bar = bar
-            .as_ref()
-            .is_some_and(|bar| bar.state().orientation == MenubarOrientation::Vertical);
-        let rtl = bar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
-        if let Some(props) = self.content_props.as_ref().filter(|_| pointer.is_none()) {
-            let vertical = depth > 0 || vertical_bar;
+        let (vertical, rtl) = self.panel_axes(depth);
+        if let Some(props) = &self.content_props {
             let anchor = if depth == 0 {
                 self.state.anchor()
             } else {
@@ -4378,18 +4467,22 @@ impl Menu {
             .unwrap_or_else(|| {
                 crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
             });
+            let mut options = props.position_options(vertical, rtl);
+            if depth > 0 && props.side_offset.is_none() {
+                options.side_offset = px(0.);
+            }
             return crate::menu::PlacedMenuPanel {
                 element: panel,
                 anchor,
-                options: props.position_options(vertical, rtl),
-                arrow: self.content_arrow.clone(),
-                rendered_arrow: None,
+                options,
+                submenu_inset,
+                arrow: self.panel_arrow(depth, owner, cx),
             }
             .into_any_element();
         }
         let placement = if let Some(position) = pointer {
             anchored().position(position)
-        } else if depth == 0 && !vertical_bar {
+        } else if !vertical {
             below_trigger(bounds)
         } else if rtl {
             anchored()
@@ -4578,6 +4671,7 @@ impl Render for Menu {
             None
         };
         let panels = if self.is_open() {
+            self.state.arrows.borrow_mut().clear();
             for depth in 0..=self.last_surface_depth() {
                 let anchor = self.panel_anchor(depth);
                 self.scroll.entry(anchor).or_default();
@@ -4608,13 +4702,26 @@ impl Render for Menu {
                 .collect::<Vec<_>>()
         } else {
             if self.exit.is_none()
-                && self
-                    .content_props
-                    .as_ref()
-                    .is_some_and(|props| props.keep_mounted)
+                && let Some(props) = &self.content_props
+                && props.keep_mounted
                 && let Some(parts) = &self.parts
             {
-                let content = (parts.content)(self.content_state(0)).id("menu-kept-content");
+                let mut content = (parts.content)(self.content_state(0)).id("menu-kept-content");
+                if !self.resolved_sheet
+                    && let Some(arrow) = &self.content_arrow
+                {
+                    let side = self
+                        .state
+                        .arrows
+                        .borrow()
+                        .get(&0)
+                        .map(|&(side, _)| side)
+                        .unwrap_or_else(|| {
+                            let (vertical, rtl) = self.panel_axes(0);
+                            props.position_options(vertical, rtl).side.physical(rtl)
+                        });
+                    content = content.child(closed_arrow(arrow, side));
+                }
                 let hidden = if self.resolved_sheet && self.viewport.is_some() {
                     self.sheet_viewport()
                         .child(content)
@@ -4934,6 +5041,9 @@ mod payload_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod viewport_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod arrow_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod lease_tests;

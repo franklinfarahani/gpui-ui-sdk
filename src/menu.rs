@@ -957,17 +957,20 @@ impl std::fmt::Debug for MenuContent {
     }
 }
 
+pub(crate) type RenderPanelArrow =
+    Box<dyn FnOnce(crate::platform::PhysicalSide) -> gpui::AnyElement>;
+
 pub(crate) struct PlacedMenuPanel {
     pub(crate) element: gpui::AnyElement,
     pub(crate) anchor: crate::platform::Anchor,
     pub(crate) options: crate::platform::PositionOptions,
-    pub(crate) arrow: Option<MenuArrow>,
-    pub(crate) rendered_arrow: Option<gpui::AnyElement>,
+    pub(crate) submenu_inset: Option<(gpui::DefiniteLength, gpui::AbsoluteLength)>,
+    pub(crate) arrow: Option<RenderPanelArrow>,
 }
 
 impl gpui::Element for PlacedMenuPanel {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui::AnyElement>;
 
     fn id(&self) -> Option<gpui::ElementId> {
         None
@@ -1005,36 +1008,36 @@ impl gpui::Element for PlacedMenuPanel {
         _: &mut (),
         window: &mut gpui::Window,
         cx: &mut gpui::App,
-    ) {
-        if let Some(anchor) = self.anchor.rect() {
-            let available = gpui::size(
-                gpui::AvailableSpace::MaxContent,
-                gpui::AvailableSpace::MaxContent,
-            );
-            let measured = self.element.layout_as_root(available, window, cx);
-            let viewport = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
-            let placement =
-                crate::platform::compute_placement(anchor, measured, viewport, &self.options);
-            self.element.prepaint_at(placement.origin, window, cx);
-            self.rendered_arrow = self.arrow.as_ref().map(|arrow| {
-                let mut element = (arrow.0)(MenuArrowState {
-                    open: true,
-                    side: placement.side,
-                });
-                let size = element.layout_as_root(available, window, cx);
-                let popup = gpui::Bounds::new(placement.origin, measured);
-                let arrow = crate::platform::compute_arrow(
-                    anchor,
-                    popup,
-                    size,
-                    placement.side,
-                    self.options.arrow_padding,
-                );
-                let origin = arrow.origin(popup, size, placement.side);
-                element.prepaint_at(origin, window, cx);
-                element
-            });
+    ) -> Self::PrepaintState {
+        let anchor = self.anchor.rect()?;
+        let available = gpui::size(
+            gpui::AvailableSpace::MaxContent,
+            gpui::AvailableSpace::MaxContent,
+        );
+        let measured = self.element.layout_as_root(available, window, cx);
+        let viewport = gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+        // Align the first submenu item with the opener. Percentage padding
+        // needs the panel width, which GPUI only knows after layout.
+        if let Some((padding, border)) = self.submenu_inset {
+            let rem = window.rem_size();
+            self.options.align_offset =
+                -(padding.to_pixels(measured.width.into(), rem) + border.to_pixels(rem));
         }
+        let placement =
+            crate::platform::compute_placement(anchor, measured, viewport, &self.options);
+        self.element.prepaint_at(placement.origin, window, cx);
+        let mut element = self.arrow.take()?(placement.side);
+        let size = element.layout_as_root(available, window, cx);
+        let popup = gpui::Bounds::new(placement.origin, measured);
+        let arrow = crate::platform::compute_arrow(
+            anchor,
+            popup,
+            size,
+            placement.side,
+            self.options.arrow_padding,
+        );
+        element.prepaint_at(arrow.origin(popup, size, placement.side), window, cx);
+        Some(element)
     }
 
     fn paint(
@@ -1043,13 +1046,13 @@ impl gpui::Element for PlacedMenuPanel {
         _: Option<&gpui::InspectorElementId>,
         _: gpui::Bounds<gpui::Pixels>,
         _: &mut (),
-        _: &mut (),
+        arrow: &mut Self::PrepaintState,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) {
         if self.anchor.rect().is_some() {
             self.element.paint(window, cx);
-            if let Some(arrow) = &mut self.rendered_arrow {
+            if let Some(arrow) = arrow {
                 arrow.paint(window, cx);
             }
         }
@@ -1199,12 +1202,23 @@ pub struct MenuArrowState {
     pub side: crate::platform::PhysicalSide,
 }
 
-/// Places an app-rendered arrow next to its anchor.
+/// Places an app-rendered decoration on each popover panel. The arrow
+/// is hidden from assistive technology and skipped by menu navigation.
+/// Use non-focusable artwork. Sheets omit the arrow.
 #[derive(Clone)]
 pub struct MenuArrow(Rc<dyn Fn(MenuArrowState) -> gpui::AnyElement>);
 
 impl MenuArrow {
+    pub(crate) fn render(
+        &self,
+        open: bool,
+        side: crate::platform::PhysicalSide,
+    ) -> gpui::AnyElement {
+        (self.0)(MenuArrowState { open, side })
+    }
+
     /// Creates an arrow renderer. Its side is resolved during layout.
+    /// Before the first placement, kept content uses the requested side.
     pub fn new(render: impl Fn(MenuArrowState) -> gpui::AnyElement + 'static) -> Self {
         Self(Rc::new(render))
     }

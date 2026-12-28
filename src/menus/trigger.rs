@@ -2466,8 +2466,8 @@ impl TriggerMenu {
                 element: el.into_any_element(),
                 anchor,
                 options: content.props.position_options(),
+                submenu_inset: None,
                 arrow: None,
-                rendered_arrow: None,
             })
             .into_any_element()
         } else {

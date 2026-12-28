@@ -13,6 +13,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 items: vec![
                     MenuItem::action("copy", "Copy link").into(),
                     MenuItem::action("email", "Send by email").into(),
+                    MenuItem::action("embed", "Embed").into(),
                 ],
                 on_action: Some(std::rc::Rc::new(|value, _| {
                     log(format!("Chose {value}"));
