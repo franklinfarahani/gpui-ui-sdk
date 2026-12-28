@@ -1152,7 +1152,8 @@ impl Menu {
         self
     }
 
-    /// Supplies an app element that contains the active popup or sheet panel.
+    /// Supplies the full-window viewport for a root sheet. Its renderer
+    /// receives root state even while a submenu occupies the sheet.
     #[must_use]
     pub fn viewport(mut self, viewport: crate::menu::MenuViewport) -> Self {
         self.viewport = Some(viewport);
@@ -2517,9 +2518,13 @@ impl Menu {
             let geometry = self.state.geometry.borrow();
             (first_depth..=self.trail.len())
                 .filter_map(|depth| {
+                    // A sheet's drill-in disappears immediately. The root
+                    // exits in the last measured sheet rectangle.
+                    let bounds = *geometry.get(&(panel_start + depth))?;
+                    let depth = if self.resolved_sheet { 0 } else { depth };
                     Some(MenuExitPanel {
                         depth,
-                        bounds: *geometry.get(&(panel_start + depth))?,
+                        bounds,
                         rows: self.panel(depth).to_vec(),
                     })
                 })
@@ -3911,26 +3916,39 @@ impl Menu {
         }
     }
 
+    fn sheet_viewport(&self) -> gpui::Div {
+        self.viewport
+            .as_ref()
+            .map_or_else(div, |viewport| (viewport.0)(self.content_state(0)))
+    }
+
     fn render_exit_panel(&self, panel: &MenuExitPanel, cx: &mut Context<Self>) -> gpui::AnyElement {
         let depth = panel.depth;
-        let state = self.content_state(depth);
-        let content = visual_only(
+        let surface = visual_only(
             self.parts
                 .as_ref()
-                .map_or_else(div, |parts| (parts.content)(state.clone())),
+                .map_or_else(div, |parts| (parts.content)(self.content_state(depth))),
         )
         .children(self.render_rows(&panel.rows, depth, true, cx));
-        let surface = match &self.viewport {
-            Some(viewport) => visual_only((viewport.0)(state)).child(content),
-            None => content,
-        };
         let id = format!("menu-exiting-{}-{depth}", self.open_session);
         let surface = surface
             .w(panel.bounds.size.width)
             .h(panel.bounds.size.height)
             .overflow_hidden()
+            .debug_selector(move || format!("menu-exit-{depth}"));
+        let surface = if self.resolved_sheet {
+            // Keep the last measured position, even partway through a swipe.
+            visual_only(self.sheet_viewport()).size_full().child(
+                surface
+                    .absolute()
+                    .top(panel.bounds.origin.y)
+                    .left(panel.bounds.origin.x),
+            )
+        } else {
+            surface
+        };
+        let surface = surface
             .id(SharedString::from(id.clone()))
-            .debug_selector(move || format!("menu-exit-{depth}"))
             .role(Role::Group)
             .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
             .with_animation(
@@ -3938,7 +3956,13 @@ impl Menu {
                 Animation::new(self.exit_duration),
                 |panel, progress| panel.opacity(1. - progress),
             );
-        deferred(anchored().position(panel.bounds.origin).child(surface)).into_any_element()
+        // App renderers can add interactive children below the inert root.
+        let exit = crate::popups::ExitingPanel(surface.into_any_element());
+        if self.resolved_sheet {
+            crate::popups::window_surface(exit)
+        } else {
+            deferred(anchored().position(panel.bounds.origin).child(exit)).into_any_element()
+        }
     }
 
     fn render_panel(
@@ -4059,13 +4083,6 @@ impl Menu {
             })
             .child(content);
         let panel = panel.into_any_element();
-        let panel = if let Some(viewport) = &self.viewport {
-            (viewport.0)(self.content_state(depth))
-                .child(panel)
-                .into_any_element()
-        } else {
-            panel
-        };
         let panel = if (depth == 0 || self.resolved_sheet) && self.parts.is_some() {
             let hit = cx.weak_entity();
             let contains: crate::platform::PopupContains = Rc::new(move |position, button, cx| {
@@ -4104,18 +4121,16 @@ impl Menu {
         } else {
             panel
         };
+        // Only the measured panel belongs to the dismissal layer. The
+        // rest of the sheet viewport must still count as outside.
+        if self.resolved_sheet {
+            return crate::popups::sheet_viewport(self.sheet_viewport(), panel);
+        }
         let bar = self.menubar_scope();
         let vertical_bar = bar
             .as_ref()
             .is_some_and(|bar| bar.state().orientation == MenubarOrientation::Vertical);
         let rtl = bar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
-        if self.resolved_sheet {
-            return anchored()
-                .anchor(Anchor::BottomLeft)
-                .position(point(px(0.), window.viewport_size().height))
-                .child(panel)
-                .into_any_element();
-        }
         if let Some(props) = self.content_props.as_ref().filter(|_| pointer.is_none()) {
             let vertical = depth > 0 || vertical_bar;
             let anchor = if depth == 0 {
@@ -4302,12 +4317,13 @@ impl Render for Menu {
                     |bar| bar.is_stop(entity, &self.button_focus),
                 ),
         );
-        if self.is_open()
-            && let Some(presentation) = self.pending_presentation.take()
-        {
+        // A kept, initially closed sheet already has a viewport unless
+        // it belongs to a Menubar. Auto waits for an open session.
+        if let Some(presentation) = self.pending_presentation.take() {
             self.resolved_sheet = bar.is_none()
                 && (presentation == crate::popups::Presentation::Sheet
                     || (presentation == crate::popups::Presentation::Auto
+                        && self.is_open()
                         && crate::popups::matches_sheet(
                             window.viewport_size().width,
                             window.last_input_was_touch(),
@@ -4366,13 +4382,17 @@ impl Render for Menu {
                     .is_some_and(|props| props.keep_mounted)
                 && let Some(parts) = &self.parts
             {
-                vec![
-                    (parts.content)(self.content_state(0))
-                        .id("menu-kept-content")
+                let content = (parts.content)(self.content_state(0)).id("menu-kept-content");
+                let hidden = if self.resolved_sheet && self.viewport.is_some() {
+                    self.sheet_viewport()
+                        .child(content)
                         .hidden()
                         .absolute()
-                        .into_any_element(),
-                ]
+                        .into_any_element()
+                } else {
+                    content.hidden().absolute().into_any_element()
+                };
+                vec![hidden]
             } else {
                 Vec::new()
             }
@@ -4679,6 +4699,9 @@ mod pending_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod payload_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod viewport_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod lease_tests;
@@ -5674,6 +5697,9 @@ mod tests {
                 }),
                 ..Default::default()
             })
+            .viewport(crate::menu::MenuViewport::new(|_| {
+                panic!("nested popover viewport")
+            }))
         });
         cx.focus(&menu);
         cx.simulate_keystrokes("down down right");
@@ -6650,6 +6676,64 @@ mod tests {
     }
 
     #[gpui::test]
+    fn context_and_menubar_override_a_forced_sheet_even_during_exit(cx: &mut TestAppContext) {
+        let build = |keep_mounted, window: &mut Window, cx: &mut Context<Menu>| {
+            Menu::from_options(
+                "File",
+                crate::menu::MenuOptions {
+                    presentation: crate::popups::Presentation::Sheet,
+                    items: vec![MenuItem::action("copy", "Copy").into()],
+                    exit_duration: Duration::from_millis(150),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .content(crate::menu::MenuContent::new(
+                crate::menu::MenuContentProps {
+                    keep_mounted,
+                    ..Default::default()
+                },
+                |state| {
+                    assert_eq!(state.presentation, crate::popups::Presentation::Popover);
+                    div()
+                },
+            ))
+            .viewport(crate::menu::MenuViewport::new(|_| {
+                panic!("popover viewport")
+            }))
+        };
+        let check = |menu: Entity<Menu>, cx: &mut gpui::VisualTestContext| {
+            crate::testing::settle(cx);
+            assert!(cx.debug_bounds("menu-item-0").is_some());
+            menu.update(cx, Menu::close);
+            crate::testing::settle(cx);
+            assert!(cx.debug_bounds("menu-exit-0").is_some());
+        };
+        let (menu, view) = cx.add_window_view(|window, cx| build(false, window, cx).context_only());
+        view.focus(&menu);
+        view.simulate_keystrokes("shift-f10");
+        check(menu, view);
+
+        let controller = crate::menubar::create_menubar_controller();
+        let (bar, view) = cx.add_window_view(|window, cx| BarView {
+            options: crate::menubar::MenubarOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            menus: vec![cx.new(|cx| build(true, window, cx))],
+            after: cx.focus_handle().tab_stop(true),
+            downs: 0,
+            wheels: 0,
+        });
+        crate::testing::settle(view);
+        view.update(|window, cx| controller.focus(window, cx));
+        view.simulate_keystrokes("down");
+        assert!(controller.is_open());
+        check(bar.read_with(view, |bar, _| bar.menus[0].clone()), view);
+    }
+
+    #[gpui::test]
     fn sheet_menu_replaces_submenu_and_dismisses_by_swipe(cx: &mut TestAppContext) {
         use crate::menu::{MenuOptions, MenuParts};
         use gpui::{TouchDragEvent, TouchPhase};
@@ -6684,6 +6768,7 @@ mod tests {
                 item: Rc::new(|state| div().h(px(30.)).child(state.item.label)),
                 ..Default::default()
             })
+            .viewport(crate::menu::MenuViewport::new(|_| div().overflow_hidden()))
         });
         cx.focus(&menu);
         cx.simulate_keystrokes("down right");

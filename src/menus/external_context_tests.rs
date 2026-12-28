@@ -178,7 +178,18 @@ fn advance(view: &mut Mounted<Fixture>, millis: u64) {
 #[gpui::test]
 fn detached_context_holds_preserve_origins_and_take_over_across_areas(cx: &mut TestAppContext) {
     let controller = create_menu_controller();
-    let mut view = external_areas(cx, &controller, Default::default());
+    let payloads = Rc::new(RefCell::new(Vec::new()));
+    let mut view = external_areas(
+        cx,
+        &controller,
+        MenuOptions {
+            on_payload_change: Some(Rc::new({
+                let payloads = payloads.clone();
+                move |value, _| payloads.borrow_mut().push(value.cloned())
+            })),
+            ..Default::default()
+        },
+    );
     let first = view.part("first").unwrap();
     let second = view.part("second").unwrap();
     let drift = first + point(px(3.), px(4.));
@@ -199,6 +210,11 @@ fn detached_context_holds_preserve_origins_and_take_over_across_areas(cx: &mut T
     view.settle();
     assert_eq!(controller.anchor().unwrap().origin, second);
     assert_eq!(controller.get_payload(), Some("second".into()));
+    assert!(controller.is_open());
+    assert_eq!(
+        *payloads.borrow(),
+        [Some("first".into()), Some("second".into())]
+    );
     assert_eq!(view.part("first-open"), None);
     assert_eq!(view.part("second-open"), Some(second));
     view.read(|fixture, window, cx| {

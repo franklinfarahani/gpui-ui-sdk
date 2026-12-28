@@ -156,7 +156,7 @@ The menu mounts native panels in the same window as their anchor. A menu inside 
 
 ## Animation
 
-Set `exit_duration` in `MenuOptions` to retain the closing menu and its open submenus during a fade. The closing panels cease accepting input immediately. `on_open_change_complete` reports the close once the fade finishes. Opening the menu again cancels that pending completion.
+Set `exit_duration` in `MenuOptions` to fade the closing menu. Popovers retain their open panels during the fade. A sheet closes its submenus immediately and fades the root. The closing panels cease accepting input immediately. `on_open_change_complete` reports the close once the fade finishes. Opening the menu again cancels that pending completion.
 
 <Demo
   name="menu/animation"
@@ -165,7 +165,9 @@ Set `exit_duration` in `MenuOptions` to retain the closing menu and its open sub
 
 ## Presentation
 
-Use `Presentation::Sheet` to place the active panel at the bottom of the window. Moving into a submenu replaces the panel at that edge. `Presentation::Auto` chooses a sheet for a narrow native touch viewport. Context menus and menus inside a menubar remain anchored.
+Use `Presentation::Sheet` to place the active panel at the bottom of the window. Enter a submenu to see its items in the same sheet. Press Escape or the arrow toward the parent to go back.
+
+`Presentation::Auto` chooses a sheet when the window is at most 640 pixels wide and the last input was touch. Opening from a context area or a menubar selects a popover. The menu keeps its presentation until it closes, even if another trigger takes over.
 
 <Demo
   name="menu/presentation"
@@ -211,7 +213,9 @@ Style the native surface from its open, nested and presentation state. Keep the 
 
 ### Viewport [#styling-viewport]
 
-The native viewport can set clipping and scrolling for long content. Size it independently of the floating surface.
+Use `Menu::viewport(MenuViewport::new(...))` to style the full-window container of a sheet. Its renderer receives root state at depth zero. A submenu shares this viewport and reads the root payload through `MenuParts::content`, where `nested` is true. Popovers omit the viewport.
+
+With `keep_mounted`, the closed sheet keeps the viewport and content hidden together.
 
 ## Data Attributes
 

@@ -1241,7 +1241,7 @@ pub(crate) fn popup_content_with_focus<P: Clone + PartialEq + 'static, R: Clone 
 // Keep the exit visible while presses fall through to the page. GPUI records
 // the current content mask on each hitbox during prepaint. Paint runs later
 // with the normal mask, including the panel's own overflow clipping.
-struct ExitingPanel(AnyElement);
+pub(crate) struct ExitingPanel(pub(crate) AnyElement);
 
 impl gpui::Element for ExitingPanel {
     type RequestLayoutState = ();
@@ -1878,10 +1878,13 @@ pub fn popup_viewport(presentation: Presentation, element: impl IntoElement) -> 
     if presentation != Presentation::Sheet {
         return element.into_any_element();
     }
+    sheet_viewport(div().debug_selector(|| "popup-viewport".into()), element)
+}
+
+pub(crate) fn sheet_viewport(viewport: Div, element: impl IntoElement) -> AnyElement {
     WindowSurface(
-        div()
+        viewport
             .size_full()
-            .debug_selector(|| "popup-viewport".into())
             .flex()
             .flex_col()
             .items_start()

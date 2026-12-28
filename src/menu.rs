@@ -1551,12 +1551,14 @@ pub struct MenuSubTriggerProps {
     pub disabled: bool,
 }
 
-/// An app element surrounding the current menu panel.
+/// The root sheet's viewport. Popovers omit this part. A sheet reuses it
+/// as the user enters or leaves submenus.
 #[derive(Clone)]
 pub struct MenuViewport(pub(crate) Rc<dyn Fn(MenuContentState) -> Div>);
 
 impl MenuViewport {
-    /// Creates an app renderer for the menu viewport.
+    /// Creates a renderer that receives the root menu's state. Use
+    /// [`MenuParts::content`] for the active panel's depth and payload.
     pub fn new(render: impl Fn(MenuContentState) -> Div + 'static) -> Self {
         Self(Rc::new(render))
     }

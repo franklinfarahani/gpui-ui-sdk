@@ -90,6 +90,10 @@ fn mixed_triggers(
                 cx,
             )
             .external_triggers()
+            .viewport(crate::menu::MenuViewport::new(|state| {
+                assert_eq!(state.presentation, Presentation::Sheet);
+                div().debug_selector(|| "mixed-viewport".into())
+            }))
             .content(MenuContent::new(
                 MenuContentProps {
                     final_focus: Some(MenuFinalFocus::Trigger),
@@ -225,6 +229,7 @@ fn closed_button_removal_leaves_an_unselected_area_as_the_controller_anchor(
         press(&mut view, area, MouseButton::Right);
         assert_eq!(view.part("mixed-context-open"), Some(area));
         assert_eq!(controller.get_payload(), Some("context".into()));
+        assert!(view.part("mixed-viewport").is_some());
         assert_eq!(
             view.read(|_, _, cx| controller.presentation(cx)),
             Some(Presentation::Sheet)
@@ -483,6 +488,7 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
         let area = view.part("mixed-context").unwrap();
         let button = view.part("mixed-button").unwrap();
         press(&mut view, button, MouseButton::Left);
+        assert!(view.part("mixed-viewport").is_some());
         let result = watch(&mut view);
         press(&mut view, area, MouseButton::Right);
         let closed = result.now_or_never().unwrap();
@@ -492,6 +498,7 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
         );
         assert_eq!(closed.source, crate::kernel::ChangeSource::Mouse);
         assert_eq!(view.part("mixed-context-open"), Some(area));
+        assert!(view.part("mixed-viewport").is_none());
         let mut current = watch(&mut view);
         assert!(view.read(|_, window, cx| {
             controller
@@ -504,6 +511,7 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
         assert!((&mut current).now_or_never().is_none());
         assert_eq!(view.part("mixed-button-open"), Some(button));
         assert_eq!(controller.get_payload(), Some("button".into()));
+        assert!(view.part("mixed-viewport").is_none());
         assert_eq!(controller.anchor().unwrap().center(), button);
         view.read(|_, window, cx| {
             assert!(
