@@ -5,7 +5,7 @@
 use crate::collections::Tree;
 use gpui::SharedString;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// One node, with its parent key and optional branch hint.
@@ -225,60 +225,60 @@ pub fn tree_data_nodes(items: &[TreeItemData]) -> Vec<(TreeCollectionNode, &Tree
 #[must_use]
 #[doc(alias = "treeFromPaths")]
 pub fn tree_from_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<TreeItemData> {
-    fn add(items: &mut Vec<TreeItemData>, segments: &[&str], prefix: &str, folder: bool) {
-        let Some((segment, rest)) = segments.split_first() else {
-            return;
-        };
-        let value: SharedString = if prefix.is_empty() {
-            (*segment).to_owned()
-        } else {
-            format!("{prefix}/{segment}")
-        }
-        .into();
-        if folder || !rest.is_empty() {
-            if !items
-                .iter()
-                .any(|item| item.value == value && item.children.is_some())
-            {
-                items.push(TreeItemData {
-                    value: value.clone(),
-                    label: (*segment).to_owned().into(),
-                    children: Some(Vec::new()),
+    // A folder belongs to the first place its prefix appeared, even if a later
+    // path reaches the same prefix through an empty leading segment.
+    let mut top = Vec::new();
+    let mut folders: HashMap<SharedString, Vec<TreeItemData>> = HashMap::new();
+    for path in paths {
+        let mut parent: Option<SharedString> = None;
+        let mut segments = path.as_ref().split('/').peekable();
+        while let Some(label) = segments.next() {
+            let branch = segments.peek().is_some();
+            if !branch && label.is_empty() {
+                break;
+            }
+            let key: SharedString = match parent.as_deref() {
+                Some(prefix) if !prefix.is_empty() => format!("{prefix}/{label}"),
+                _ => label.to_owned(),
+            }
+            .into();
+            if branch && folders.contains_key(&key) {
+                parent = Some(key);
+                continue;
+            }
+            let siblings = match parent.take() {
+                Some(prefix) => folders.entry(prefix).or_default(),
+                None => &mut top,
+            };
+            if branch || !siblings.iter().any(|item| item.value == key) {
+                siblings.push(TreeItemData {
+                    value: key.clone(),
+                    label: label.to_owned().into(),
+                    children: branch.then(Vec::new),
                     ..TreeItemData::default()
                 });
             }
-            if let Some(children) = items
-                .iter_mut()
-                .find(|item| item.value == value && item.children.is_some())
-                .and_then(|item| item.children.as_mut())
-            {
-                add(children, rest, &value, folder);
+            if branch {
+                folders.insert(key.clone(), Vec::new());
+                parent = Some(key);
             }
-        } else if !items.iter().any(|item| item.value == value) {
-            items.push(TreeItemData {
-                value,
-                label: (*segment).to_owned().into(),
-                ..TreeItemData::default()
-            });
         }
     }
-    fn order(items: &mut [TreeItemData]) {
+
+    fn assemble(
+        items: &mut [TreeItemData],
+        folders: &mut HashMap<SharedString, Vec<TreeItemData>>,
+    ) {
         items.sort_by_key(|item| item.children.is_none());
         for item in items {
             if let Some(children) = &mut item.children {
-                order(children);
+                *children = folders.remove(&item.value).unwrap_or_default();
+                assemble(children, folders);
             }
         }
     }
-    let mut data = Vec::new();
-    for path in paths {
-        let path = path.as_ref();
-        let folder = path.ends_with('/');
-        let segments: Vec<_> = path.strip_suffix('/').unwrap_or(path).split('/').collect();
-        add(&mut data, &segments, "", folder);
-    }
-    order(&mut data);
-    data
+    assemble(&mut top, &mut folders);
+    top
 }
 
 /// A visible row for flat or virtualized rendering.
@@ -360,6 +360,8 @@ mod tests {
         assert_eq!(tree.descendants(&src), [lib.clone(), b.clone(), a.clone()]);
         assert_eq!(tree.level(&b), 3);
         assert_eq!(tree.position(&lib), TreePosition { index: 1, size: 2 });
+        assert_eq!(tree.position(&docs), TreePosition { index: 2, size: 3 });
+        assert!(tree.is_branch(&src));
         assert!(tree.is_branch(&docs));
         assert!(!tree.is_branch(&readme));
         assert!(!tree.has(&unknown));
@@ -473,6 +475,10 @@ mod tests {
         );
         assert!(std::ptr::eq(rows[0].item, &data[0]));
         let nodes = tree_data_nodes(&data);
+        let tree = create_tree_collection(nodes.iter().map(|(node, _)| node.clone())).unwrap();
+        assert_eq!(tree.keys(), keys(["a", "a/a1", "b", "c"]));
+        assert!(tree.is_branch(&"b".into()));
+        assert!(!tree.is_branch(&"c".into()));
         assert_eq!(
             nodes
                 .iter()
@@ -480,6 +486,45 @@ mod tests {
                 .collect::<Vec<_>>(),
             [true, false, true, false]
         );
+    }
+
+    #[test]
+    fn list_tree_paths_reuse_the_first_folder_for_each_prefix() {
+        let items = tree_from_paths(["/a/x", "a/y", "//", "/a/", "a/y"]);
+        let nodes = tree_data_nodes(&items);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|(node, _)| (node.key.as_ref(), node.parent.as_deref(), node.branch))
+                .collect::<Vec<_>>(),
+            [
+                ("", None, true),
+                ("a", Some(""), true),
+                ("a/x", Some("a"), false),
+                ("a/y", Some("a"), false)
+            ]
+        );
+        let items = tree_from_paths(["a/x", "/a/y"]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].children.as_ref().unwrap().len(), 2);
+        assert_eq!(items[1].children.as_deref(), Some(&[][..]));
+    }
+
+    #[test]
+    fn list_tree_paths_distinguish_empty_input_from_an_empty_folder_name() {
+        assert!(tree_from_paths([""]).is_empty());
+        let items = tree_from_paths(["//", "x//z", "foo", "foo/bar"]);
+        assert_eq!(items[0].children.as_deref(), Some(&[][..]));
+        let nodes = tree_data_nodes(&items);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|(node, _)| node.key.as_ref())
+                .collect::<Vec<_>>(),
+            ["", "x", "x/", "x//z", "foo", "foo/bar", "foo"]
+        );
+        assert!(nodes[4].0.branch);
+        assert!(!nodes[6].0.branch);
     }
 
     #[test]
@@ -511,6 +556,15 @@ mod tests {
         assert_eq!(util.label.as_ref(), "util.ts");
         assert_eq!(util.value.as_ref(), "src/lib/util.ts");
         assert_eq!(items[1].children.as_deref(), Some(&[][..]));
-        assert_eq!(tree_from_paths(["a.ts", "a.ts"]).len(), 1);
+        assert_eq!(items[1].label.as_ref(), "docs");
+        assert!(util.children.is_none());
+        assert_eq!(
+            tree_from_paths(["a.ts", "a.ts"]),
+            [TreeItemData {
+                value: "a.ts".into(),
+                label: "a.ts".into(),
+                ..TreeItemData::default()
+            }]
+        );
     }
 }

@@ -43,17 +43,9 @@ behaviors(["tree-explorer"], "spatial_examples");
 behaviors(["inline-edit", "inline-edit-files"], "inline_edit_list", "spatial_examples");
 behaviors(["inline-edit-fields", "inline-edit-profile"], "inline_edit_examples");
 behaviors(["inline-edit-prices"], "editable_grid");
+behaviors(["tree-outline", "tree-expand", "tree-paths", "tree-flat"], "tree_list");
 behaviors(
-  [
-    "tree-outline",
-    "tree-expand",
-    "tree-paths",
-    "tree-flat",
-    "tree-check-access",
-    "tree-check-strategies",
-    "tree-check-backup",
-    "tree-check-filters",
-  ],
+  ["tree-check-access", "tree-check-strategies", "tree-check-backup", "tree-check-filters"],
   "tree_collection_examples",
 );
 examples(["core/tree-checkboxes"], "tree/checkboxes");

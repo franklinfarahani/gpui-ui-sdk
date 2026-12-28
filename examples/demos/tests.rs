@@ -6595,8 +6595,10 @@ fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppCon
         let view = mount(&format!("behaviors/tree-{name}"), cx);
         assert!(view.debug_bounds("tree-behavior-demo").is_some(), "{name}");
         let role = match name {
-            "nav" => "Link",
+            "nav" | "flat" => "Link",
             "replies" => "Article",
+            "expand" => "Button",
+            "outline" | "paths" => "Label",
             _ => "TreeItem",
         };
         assert!(!nodes(role, view).is_empty(), "{name}");
@@ -8435,4 +8437,114 @@ fn tree_replies_parent_line_counts_all_descendants_and_retains_nested_folds(
     assert!(view.debug_bounds("comment-school").is_some());
     click("toggle-school", view);
     assert!(view.debug_bounds("comment-plenty").is_some());
+}
+
+fn tree_demo_has_label(view: &mut VisualTestContext, label: &str) -> bool {
+    nodes("Label", view)
+        .iter()
+        .any(|node| node["label"] == label)
+}
+
+#[gpui::test]
+fn tree_outline_reports_sibling_positions_and_empty_branches(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-outline", cx);
+    for label in [
+        "▸ Basics",
+        "Level 1, 1 of 3",
+        "Level 2, 1 of 2 in Basics",
+        "Level 2, 2 of 2 in Basics",
+        "Level 2, 1 of 1 in Layout",
+        "▸ Extras",
+        "Level 1, 3 of 3",
+        "6 sections, no appendix yet",
+    ] {
+        assert!(tree_demo_has_label(view, label), "missing label {label}");
+    }
+}
+
+#[gpui::test]
+fn tree_flat_recalculates_visible_row_notes_and_skips_inert_items_on_tab(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-flat", cx);
+    click("tree-flat-old-setup", view);
+    assert!(LOGGED.take().is_empty());
+    assert!(tree_demo_has_label(view, "row 2, in start"));
+    assert!(tree_demo_has_label(view, "row 3, in start"));
+    assert!(
+        nodes("Link", view)
+            .iter()
+            .all(|link| link["label"] != "Old setup")
+    );
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Getting started");
+    assert_eq!(focused(view)["expanded"], true);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Install");
+    complete_key("enter", view);
+    assert_eq!(LOGGED.take(), ["Opened #install"]);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Guides");
+    assert_eq!(focused(view)["expanded"], false);
+    complete_key("enter", view);
+    assert_eq!(focused(view)["expanded"], true);
+    assert!(tree_demo_has_label(view, "row 5, in guides"));
+
+    press("shift-tab shift-tab", view);
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Getting started");
+    assert_eq!(focused(view)["expanded"], false);
+    assert!(!tree_demo_has_label(view, "row 2, in start"));
+    assert!(tree_demo_has_label(view, "row 3, in guides"));
+    assert!(
+        nodes("Link", view)
+            .iter()
+            .any(|link| link["label"] == "Theming")
+    );
+}
+
+#[gpui::test]
+fn tree_expand_all_reveals_nested_files_and_reopen_keeps_the_pick(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-expand", cx);
+    assert!(view.debug_bounds("expand-src/lib/date.ts").is_none());
+    assert!(view.debug_bounds("expand-docs/intro.md").is_none());
+    for label in ["3 files", "2 files", "1 file"] {
+        assert!(tree_demo_has_label(view, label));
+    }
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Expand All");
+    complete_key("enter", view);
+    assert!(view.debug_bounds("expand-docs/intro.md").is_some());
+    click("expand-src/lib/date.ts", view);
+    assert_eq!(LOGGED.take(), ["src / lib / date.ts"]);
+    click("expand-src/lib", view);
+    assert!(view.debug_bounds("expand-src/lib/date.ts").is_none());
+    click("expand-src/lib", view);
+    let picked = view.debug_bounds("picked-file").unwrap();
+    let date = view.debug_bounds("expand-src/lib/date.ts").unwrap();
+    assert!(date.contains(&picked.center()));
+    assert!(LOGGED.take().is_empty());
+}
+
+#[gpui::test]
+fn tree_paths_live_multiline_editor_builds_folders_and_file_basenames(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-paths", cx);
+    assert!(view.debug_bounds("folder-assets").is_some());
+    assert!(view.debug_bounds("path-src/lib/util.ts").is_some());
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Paths");
+    assert_eq!(
+        focused(view)["value"],
+        "src/index.ts\nsrc/lib/util.ts\nREADME.md\nassets/"
+    );
+    press("down down down end enter", view);
+    view.simulate_input("notes/");
+    press("enter", view);
+    view.simulate_input("notes/changelog.md");
+    view.run_until_parked();
+    let folder = view.debug_bounds("folder-notes").unwrap();
+    let readme = view.debug_bounds("path-README.md").unwrap();
+    assert!(folder.top() < readme.top());
+    assert!(view.debug_bounds("folder-README.md").is_none());
+    assert!(view.debug_bounds("path-notes/changelog.md").is_some());
+    assert!(tree_demo_has_label(view, "changelog.md"));
+    assert!(view.debug_bounds("path-src/lib/util.ts").is_some());
 }
