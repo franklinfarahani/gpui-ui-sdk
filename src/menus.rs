@@ -407,6 +407,7 @@ impl Default for MenuOptions {
 #[derive(Debug, Clone)]
 struct Row {
     controlled_open: Option<bool>,
+    pending_pointer_open: bool,
     item: MenuItem,
     children: Vec<PanelRow>,
 }
@@ -456,6 +457,7 @@ fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
                     item,
                     children,
                     controlled_open: None,
+                    pending_pointer_open: false,
                 });
             }
             MenuEntry::Group(label, mut items) => {
@@ -518,6 +520,32 @@ fn step(indices: &[usize], current: Option<usize>, forward: bool, wrap: bool) ->
     .copied()
 }
 
+// Each open panel tracks moves in its own content. A keyboard-driven
+// submenu can stay outlined while the pointer rests in its parent.
+#[derive(Default)]
+struct PanelInput {
+    pointer: bool,
+    last: Option<Point<Pixels>>,
+}
+
+impl PanelInput {
+    fn name(&self) -> &'static str {
+        if self.pointer { "pointer" } else { "keyboard" }
+    }
+
+    fn press(&mut self) -> bool {
+        !std::mem::replace(&mut self.pointer, true)
+    }
+
+    fn moved(&mut self, position: Point<Pixels>) -> bool {
+        crate::kernel::pointer_moved(self.last.replace(position), position) && self.press()
+    }
+
+    fn key(&mut self, stroke: &gpui::Keystroke) -> bool {
+        crate::kernel::modality_key(stroke) && std::mem::take(&mut self.pointer)
+    }
+}
+
 /// The GPUI command menu view.
 pub struct Menu {
     label: SharedString,
@@ -529,6 +557,7 @@ pub struct Menu {
     root: usize,
     open: bool,
     trail: Vec<usize>,
+    panel_input: Vec<PanelInput>,
     escape_requested: Option<usize>,
     active: Option<usize>,
     pointer_origin: Option<Point<Pixels>>,
@@ -748,9 +777,10 @@ impl Menu {
     ) {
         if let Some(row) = self.action_row(path)
             && let Some(depth) = self.trail.iter().position(|candidate| *candidate == row)
-            && !self.refuses_submenu_close(depth, ChangeReason::Imperative, None)
+            && !self.refuses_submenu_close(depth + 1, ChangeReason::Imperative, None)
         {
-            self.trail.truncate(depth);
+            // Focusing a submenu's own trigger preserves that open panel.
+            self.trail.truncate(depth + 1);
             self.active = Some(row);
             cx.notify();
         }
@@ -1202,13 +1232,18 @@ impl Menu {
                 self.trail.truncate(depth);
                 self.active = Some(id);
                 if open {
-                    self.trail.push(id);
+                    self.push_controlled_submenu(id);
                     self.show_controlled_children();
                 }
                 cx.notify();
             }
         }
         true
+    }
+
+    fn push_controlled_submenu(&mut self, id: usize) {
+        let pointer = std::mem::take(&mut self.rows[id].pending_pointer_open);
+        self.push_submenu(id, pointer);
     }
 
     fn show_controlled_children(&mut self) {
@@ -1218,7 +1253,7 @@ impl Menu {
             else {
                 break;
             };
-            self.trail.push(id);
+            self.push_controlled_submenu(id);
         }
     }
 
@@ -1359,6 +1394,11 @@ impl Menu {
         if !self.can_open_root(0, reason, &change.event, cx) {
             return false;
         }
+        let source = reason.source(
+            change.event.as_ref().map(InputEvent::source),
+            Default::default(),
+        );
+        self.reset_panel_input(0, crate::kernel::pointer_modality(source, Some(reason)));
         self.controller_anchor = options.anchor;
         if options.payload.is_some() {
             self.write_payload(options.payload, reason, change.event, cx);
@@ -1462,6 +1502,7 @@ impl Menu {
             root,
             open: false,
             trail: Vec::new(),
+            panel_input: vec![PanelInput::default()],
             escape_requested: None,
             active: None,
             pointer_origin: None,
@@ -1681,15 +1722,20 @@ impl Menu {
                             }
                         } else {
                             this.focus.focus(window, cx);
-                            this.open_root_with_event(
+                            if !this.open_root_with_event(
                                 root,
                                 Some(true),
                                 None,
                                 ChangeReason::Shortcut,
                                 Some(InputEvent::Key(event.clone())),
                                 cx,
-                            );
+                            ) || !this.open
+                            {
+                                return;
+                            }
                             this.trail.clone_from(&trail);
+                            this.panel_input
+                                .resize_with(trail.len() + 1, PanelInput::default);
                             let first = items(this.panel(this.trail.len())).next();
                             this.active = first;
                         }
@@ -1848,6 +1894,7 @@ impl Menu {
                 return;
             }
             self.active = self.trail.pop();
+            self.panel_input[depth].pointer = false;
             self.search.reset();
             cx.notify();
         }
@@ -1893,6 +1940,7 @@ impl Menu {
             }
             self.begin_exit(cx);
             self.open = false;
+            self.reset_panel_input(0, false);
             self.finish_controller_close();
             if let Some(bar) = self.menubar.upgrade() {
                 bar.changed(cx.entity_id(), false, cx);
@@ -2032,6 +2080,11 @@ impl Menu {
         if !self.can_open_root(index, reason, &event, cx) {
             return false;
         }
+        let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
+        self.reset_panel_input(
+            0,
+            position.is_some() || crate::kernel::pointer_modality(source, Some(reason)),
+        );
         if !self.open && self.controlled_open {
             return true;
         }
@@ -2091,8 +2144,22 @@ impl Menu {
         cx.notify();
     }
 
+    fn reset_panel_input(&mut self, depth: usize, pointer: bool) {
+        self.panel_input.truncate(depth);
+        self.panel_input.push(PanelInput {
+            pointer,
+            last: None,
+        });
+    }
+
+    fn push_submenu(&mut self, id: usize, pointer: bool) {
+        self.trail.push(id);
+        self.reset_panel_input(self.trail.len(), pointer);
+    }
+
     fn content_state(&self, depth: usize) -> MenuContentState {
         MenuContentState {
+            modality: self.open.then(|| self.panel_input[depth].name()),
             depth,
             open: self.open,
             nested: depth > 0,
@@ -2255,9 +2322,10 @@ impl Menu {
                             )
                         {
                             if this.rows[id].controlled_open == Some(false) {
+                                this.rows[id].pending_pointer_open = true;
                                 return;
                             }
-                            this.trail.push(id);
+                            this.push_submenu(id, true);
                             this.show_controlled_children();
                             this.active = None;
                             cx.notify();
@@ -2311,13 +2379,14 @@ impl Menu {
             return;
         }
         if submenu && self.rows[id].controlled_open == Some(false) {
+            self.rows[id].pending_pointer_open = source == MenuSource::Pointer;
             return;
         }
         self.submenu_hover = None;
         self.trail.truncate(depth);
         self.active = Some(id);
         if submenu {
-            self.trail.push(id);
+            self.push_submenu(id, source == MenuSource::Pointer);
             self.show_controlled_children();
             let first = items(self.panel(self.trail.len())).next();
             self.active = first;
@@ -2548,6 +2617,9 @@ impl Menu {
             return;
         }
         let stroke = &event.keystroke;
+        if self.open && self.panel_input[self.trail.len()].key(stroke) {
+            cx.notify();
+        }
         let modifiers = stroke.modifiers;
         if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
             return;
@@ -2663,6 +2735,18 @@ impl Menu {
                 _ => return,
             }
         } else {
+            let on_trigger = self.active.is_some() && self.active.as_ref() == self.trail.last();
+            if on_trigger && matches!(key, "up" | "down" | "home" | "end") {
+                let previous = self.trail.len();
+                self.close_submenu(
+                    ChangeReason::SubmenuSwitch,
+                    Some(InputEvent::Key(event.clone())),
+                    cx,
+                );
+                if self.trail.len() == previous {
+                    return;
+                }
+            }
             let depth = self.trail.len();
             match key {
                 "escape" | "left" if depth > 0 => {
@@ -2678,6 +2762,15 @@ impl Menu {
                     Some(InputEvent::Key(event.clone())),
                     cx,
                 ),
+                "right" | "enter" | "space"
+                    if on_trigger || (key == "right" && depth > 0 && self.active.is_none()) =>
+                {
+                    // Hover already opened this panel. Enter it without
+                    // proposing another open or extending the submenu trail.
+                    let first = items(self.panel(depth)).next();
+                    self.active = first;
+                    self.search.reset();
+                }
                 "right"
                     if self.active.is_some_and(|id| {
                         matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_))
@@ -3082,6 +3175,22 @@ impl Menu {
             .as_ref()
             .map_or_else(div, |parts| (parts.content)(self.content_state(depth)))
             .id(("menu-panel", depth))
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if let Some(input) = this.panel_input.get_mut(depth)
+                    && input.press()
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if let Some(input) = this.panel_input.get_mut(depth)
+                        && input.moved(event.position)
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             .role(Role::Menu)
             .aria_label(if depth == 0 {
                 self.content_props
@@ -3742,6 +3851,9 @@ impl Menu {
         Ok(())
     }
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod modality_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[path = "menus/alignment_tests.rs"]

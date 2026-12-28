@@ -110,7 +110,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .rounded_md()
                         .px_2()
                         .py_1()
-                        .when(state.highlighted, |row| row.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, state.highlighted))
                         .child(div().child(icon))
                         .child(div().flex_1().text_right().child(state.item.label))
                         .when_some(shortcut, |row, keys| row.child(div().text_xs().child(keys)))

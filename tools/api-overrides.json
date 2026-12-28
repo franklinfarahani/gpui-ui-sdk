@@ -6001,6 +6001,11 @@
       "reason": "listbox-root-parts.ts binds trackInlineModality to the root. GPUI has no data-modality attribute, so the renderer receives the focused root’s styling value."
     },
     {
+      "path": "menu::MenuContentState::modality",
+      "kind": "field",
+      "reason": "popup-modality.ts tracks input for each open menu and submenu. GPUI renderers read this field in place of data-modality (item-modality.test.ts:59,77)."
+    },
+    {
       "path": "popups::PopupContentState::modality",
       "kind": "field",
       "reason": "popup-modality.ts sets data-modality on content. GPUI lacks DOM attributes, so the renderer receives the active style value."

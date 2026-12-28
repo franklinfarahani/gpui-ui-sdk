@@ -207,7 +207,7 @@ Use the context trigger state for the active region and disabled styling.
 
 ### MenuContent [#data-attributes-menucontent]
 
-Read the open state, depth, presentation and payload. Configure placement through the content props.
+Read the open state, depth, presentation and payload. Each open panel reports `modality` as `Some("keyboard")` or `Some("pointer")`. For example, pressing Right Arrow to enter a submenu opened by hovering switches that submenu to keyboard input. Configure placement through the content props.
 
 ### MenuItem [#data-attributes-menuitem]
 

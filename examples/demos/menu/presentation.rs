@@ -84,8 +84,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .when(matches!(state.item.kind, MenuItemKind::Submenu(_)), |d| {
                         d.child("›")
                     })
+                    .map(|row| styles::search_option(row, state.highlighted))
                     .when(state.item.destructive, |d| d.text_color(colors.danger))
-                    .when(state.highlighted, |d| d.bg(colors.surface_2))
             }),
             separator: Rc::new(move || div().h(px(1.)).my_1().bg(colors.line)),
             ..Default::default()

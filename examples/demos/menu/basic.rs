@@ -69,7 +69,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .when(state.highlighted, |item| item.bg(colors.surface_2))
+                    .map(|row| styles::search_option(row, state.highlighted))
                     .child(state.item.label)
             }),
             group_label: Rc::new(move |label| {

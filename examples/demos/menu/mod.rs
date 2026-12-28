@@ -76,7 +76,7 @@ pub(crate) fn menu(
                 .shortcut
                 .as_ref()
                 .map(|keys| format_shortcut(keys, platform));
-            div()
+            let row = div()
                 .min_w(px(160.))
                 .px_2()
                 .py_1()
@@ -99,9 +99,8 @@ pub(crate) fn menu(
                 })
                 .when(matches!(state.item.kind, MenuItemKind::Submenu(_)), |d| {
                     d.child("›")
-                })
-                .when(state.highlighted, |d| d.bg(colors.surface_2))
-                .when(state.disabled, |d| d.opacity(0.45))
+                });
+            styles::search_option(row, state.highlighted).when(state.disabled, |d| d.opacity(0.45))
         }),
         group_label: Rc::new(move |label| {
             div()

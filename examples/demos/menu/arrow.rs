@@ -40,7 +40,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .py_1()
                     .rounded_sm()
                     .child(state.item.label)
-                    .when(state.highlighted, |item| item.bg(colors.surface_2))
+                    .map(|row| styles::search_option(row, state.highlighted))
             }),
             ..Default::default()
         })
