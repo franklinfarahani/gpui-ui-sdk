@@ -9039,3 +9039,110 @@ fn server_log_rewrap_keeps_the_first_visible_line_below_the_fixed_header(cx: &mu
     assert_eq!(view.debug_bounds(selector).unwrap().top(), header.bottom());
     assert_eq!(view.debug_bounds("log-header").unwrap(), header);
 }
+
+#[gpui::test]
+fn virtualizer_demo_ledger_keeps_a_live_count_outside_the_scrolling_rows(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer", cx);
+    let check = |position: usize, label: &str, view: &mut VisualTestContext| {
+        next_frame(view);
+        let rows = nodes("ListItem", view);
+        assert!(rows.len() < 30);
+        assert!(rows.iter().any(|row| row["position_in_set"] == position
+            && row["size_of_set"] == 10000
+            && row["label"] == label));
+        assert_eq!(
+            nodes("Status", view)[0]["label"],
+            format!("{} of 10,000 rows in the page", rows.len())
+        );
+    };
+    check(1, "Entry 1 $0.00", view);
+    let footer = view.debug_bounds("ledger-output").unwrap();
+    let list = view.debug_bounds("ledger").unwrap();
+    assert_eq!(list.bottom(), footer.top());
+    assert_eq!(footer.bottom() - list.top(), gpui::px(256.));
+    press("tab end", view);
+    check(10000, "Entry 10000 $820.81", view);
+    assert_eq!(view.debug_bounds("ledger-output").unwrap(), footer);
+}
+
+#[gpui::test]
+fn virtualizer_demo_days_scroll_across_the_year(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-horizontal", cx);
+    let dates = |view: &mut VisualTestContext| {
+        nodes("ListItem", view)
+            .into_iter()
+            .map(|row| row["label"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(dates(view).iter().any(|d| d == "Jan 1"));
+    assert_eq!(
+        view.debug_bounds("Days").unwrap().size.height,
+        gpui::px(64.)
+    );
+    press("tab end", view);
+    next_frame(view);
+    assert!(dates(view).iter().any(|d| d == "Dec 31"));
+    assert!(!dates(view).iter().any(|d| d == "Jan 1"));
+}
+
+#[gpui::test]
+fn virtualizer_demo_notes_remeasure_and_follow_keys_after_reversing(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-measure", cx);
+    let position = |view: &mut VisualTestContext| {
+        nodes("ListItem", view)
+            .into_iter()
+            .find(|row| row["label"] == "1. Moved the launch review to Thursday.")
+            .unwrap()["position_in_set"]
+            .clone()
+    };
+    assert_eq!(position(view), 1);
+    assert_eq!(
+        view.debug_bounds("Notes").unwrap().size.height,
+        gpui::px(256.)
+    );
+    let before = view.debug_bounds("note-1").unwrap().size.height;
+    press("tab tab enter", view);
+    next_frame(view);
+    assert!(view.debug_bounds("note-1").unwrap().size.height > before);
+    press("shift-tab enter", view);
+    next_frame(view);
+    assert_eq!(position(view), 500);
+    assert!(
+        nodes("ListItem", view)
+            .iter()
+            .all(|row| row["size_of_set"] == 500)
+    );
+    press("tab tab home", view);
+    next_frame(view);
+    assert!(
+        nodes("ListItem", view)
+            .iter()
+            .any(|row| row["position_in_set"] == 1
+                && row["label"].as_str().unwrap().starts_with("500. "))
+    );
+}
+
+#[gpui::test]
+fn virtualizer_demo_find_steps_between_acme_invoices(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-find", cx);
+    let current = |view: &mut VisualTestContext| {
+        gpui_ui_sdk::testing::settle(view);
+        let rows = nodes("ListItem", view);
+        let mut found = rows
+            .iter()
+            .filter(|row| row["description"] == "Current match");
+        let row = found.next().expect("Acme match");
+        assert!(found.next().is_none());
+        assert_eq!(row["size_of_set"], 10000);
+        assert!(row["label"].as_str().unwrap().ends_with(" Acme"));
+        row["position_in_set"].clone()
+    };
+    press("tab ctrl-f", view);
+    gpui_ui_sdk::testing::settle(view);
+    view.simulate_input("Acme");
+    assert_eq!(current(view), 1);
+    press("enter", view);
+    assert_eq!(current(view), 9);
+    press("shift-enter shift-enter", view);
+    assert_eq!(current(view), 9993);
+}

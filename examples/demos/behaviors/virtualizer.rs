@@ -14,27 +14,41 @@ impl Render for Ledger {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rendered = self.list.read(cx).items().len();
         let colors = crate::shared::styles::colors();
+        let output = format!("{rendered} of 10,000 rows in the page");
         div()
+            .id("ledger-frame")
+            .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
             .flex()
             .flex_col()
-            .gap_2()
             .w_full()
-            .max_w(px(360.))
+            .h(px(256.))
+            .overflow_hidden()
+            .bg(colors.surface_1)
+            .rounded_lg()
+            .shadow_sm()
             .child(
                 div()
                     .id("ledger")
+                    .debug_selector(|| "ledger".into())
                     .role(Role::List)
                     .aria_label("Ledger")
-                    .h(px(238.))
-                    .border_1()
-                    .border_color(colors.line)
-                    .rounded_md()
+                    .flex_1()
+                    .min_h_0()
                     .child(self.list.clone()),
             )
             .child(
                 div()
+                    .id("ledger-output")
+                    .debug_selector(|| "ledger-output".into())
+                    .role(Role::Status)
+                    .aria_label(output.clone())
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(colors.line_faint)
+                    .px_3()
+                    .py(px(6.))
                     .text_sm()
-                    .child(format!("{rendered} of 10,000 rows in the page")),
+                    .child(output),
             )
     }
 }
@@ -49,20 +63,25 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 ..Default::default()
             },
             move |item, _, _| {
-                let amount = item.index * 7919 % 100_000;
+                let cents = item.index * 7919 % 100_000;
+                let amount = format!("${}.{:02}", cents / 100, cents % 100);
+                let entry = format!("Entry {}", item.index + 1);
                 div()
                     .id(("ledger-entry", item.index))
                     .role(Role::ListItem)
+                    .aria_label(format!("{entry} {amount}"))
+                    .aria_position_in_set(item.index + 1)
+                    .aria_size_of_set(COUNT)
                     .flex()
                     .justify_between()
                     .items_center()
                     .h(px(HEIGHT as f32))
                     .border_b_1()
-                    .border_color(colors.line)
+                    .border_color(colors.line_faint)
                     .px_3()
                     .text_sm()
-                    .child(format!("Entry {}", item.index + 1))
-                    .child(format!("${}.{:02}", amount / 100, amount % 100))
+                    .child(div().text_color(colors.muted).child(entry))
+                    .child(amount)
                     .into_any_element()
             },
             cx,

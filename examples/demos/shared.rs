@@ -113,12 +113,10 @@ impl Render for Stage {
             | "behaviors/tree-expand"
             | "behaviors/tree-paths" => 320.,
             "behaviors/tree-nav" | "behaviors/tree-explorer" | "behaviors/tree-replies" => 560.,
-            "behaviors/virtualizer" => 360.,
-            "behaviors/virtualizer-contacts"
-            | "behaviors/virtualizer-find"
-            | "behaviors/virtualizer-horizontal"
-            | "behaviors/virtualizer-jump"
-            | "behaviors/virtualizer-measure" => 378.,
+            "behaviors/virtualizer" => 288.,
+            "behaviors/virtualizer-find" => 416.,
+            "behaviors/virtualizer-horizontal" | "behaviors/virtualizer-measure" => 320.,
+            "behaviors/virtualizer-contacts" | "behaviors/virtualizer-jump" => 378.,
             "behaviors/virtualizer-logs" | "behaviors/virtualizer-frames" => 544.,
             "behaviors/popup-presets" => 320.,
             "behaviors/popup-controller" => 288.,

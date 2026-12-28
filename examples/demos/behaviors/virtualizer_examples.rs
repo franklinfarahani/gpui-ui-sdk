@@ -61,20 +61,27 @@ fn row(item: &VirtualItem, id: String, customer: &'static str) -> AnyElement {
         .id(("virtual-row", item.index))
         .role(Role::ListItem)
         .aria_label(format!("{id} {customer}"))
+        .aria_position_in_set(item.index + 1)
+        .aria_size_of_set(10_000)
         .when(item.found, |row| {
             row.bg(colors.option_fill).aria_description("Current match")
         })
         .flex()
-        .justify_between()
         .items_center()
         .gap_2()
         .h(px(36.))
         .border_b_1()
-        .border_color(colors.line)
-        .px_2()
+        .border_color(colors.line_faint)
+        .px_4()
         .text_sm()
-        .child(id)
-        .child(customer)
+        .child(
+            div()
+                .font_family(crate::shared::MONO_FONT)
+                .text_xs()
+                .text_color(colors.muted)
+                .child(id),
+        )
+        .child(crate::shared::styles::hint().child(customer))
         .into_any_element()
 }
 
@@ -97,7 +104,7 @@ pub(super) fn invoices(window: &mut Window, cx: &mut App) -> impl IntoElement {
             cx,
         )
     });
-    viewport("Invoices", 235., list.read(cx).clone())
+    viewport("Invoices", 288., list.read(cx).clone())
 }
 
 pub(super) fn days(window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -111,8 +118,11 @@ pub(super) fn days(window: &mut Window, cx: &mut App) -> impl IntoElement {
             },
             |item, _, _| {
                 let colors = crate::shared::styles::colors();
+                let date = date(item.index);
                 div()
                     .id(("date", item.index))
+                    .aria_label(date.clone())
+                    .font_features(gpui::FontFeatures(vec![("tnum".into(), 1)].into()))
                     .role(Role::ListItem)
                     .w(px(56.))
                     .h_full()
@@ -120,29 +130,30 @@ pub(super) fn days(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .justify_center()
                     .items_center()
                     .border_r_1()
-                    .border_color(colors.line)
+                    .border_color(colors.line_faint)
                     .text_sm()
-                    .child(date(item.index))
+                    .child(date)
                     .into_any_element()
             },
             cx,
         )
     });
-    viewport("Days", 63., list.read(cx).clone())
+    viewport("Days", 64., list.read(cx).clone())
 }
 
 fn viewport(label: &'static str, height: f32, list: Entity<Virtualizer>) -> impl IntoElement {
     let colors = crate::shared::styles::colors();
     div()
         .id(label)
+        .debug_selector(move || label.into())
         .role(Role::List)
         .aria_label(label)
         .h(px(height))
         .w_full()
-        .max_w(px(378.))
-        .border_1()
-        .rounded_md()
-        .border_color(colors.line)
+        .bg(colors.surface_1)
+        .overflow_hidden()
+        .rounded_lg()
+        .shadow_sm()
         .child(list)
 }
 
@@ -166,6 +177,7 @@ impl Render for Notebook {
                 div()
                     .flex()
                     .gap_2()
+                    .justify_center()
                     .child(
                         button(if self.newest.get() {
                             "Oldest First"
@@ -191,7 +203,7 @@ impl Render for Notebook {
                         })),
                     ),
             )
-            .child(viewport("Notes", 225., self.list.clone()))
+            .child(viewport("Notes", 256., self.list.clone()))
     }
 }
 
@@ -205,7 +217,8 @@ pub(super) fn notes(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let list = create_virtualizer(
             VirtualizerOptions {
                 count: Box::new(|| 500),
-                estimate: Box::new(|_| 42.),
+                estimate: Box::new(|_| 52.),
+                overscan: 2,
                 key: Some(Box::new(move |index| {
                     format!(
                         "note-{}",
@@ -232,13 +245,19 @@ pub(super) fn notes(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 let colors = crate::shared::styles::colors();
                 div()
                     .id(item.key.clone())
+                    .debug_selector(move || format!("note-{}", index + 1))
                     .role(Role::ListItem)
-                    .px_2()
-                    .py_1()
+                    .aria_label(format!("{}. {text}", index + 1))
+                    .aria_position_in_set(item.index + 1)
+                    .aria_size_of_set(500)
+                    .px_3()
+                    .py_2()
                     .border_b_1()
-                    .border_color(colors.line)
-                    .when(large_row.get(), |row| row.text_lg())
-                    .when(!large_row.get(), |row| row.text_sm())
+                    .border_color(colors.line_faint)
+                    .when(large_row.get(), |row| {
+                        row.text_size(px(16.)).line_height(px(24.))
+                    })
+                    .when(!large_row.get(), |row| row.text_sm().line_height(px(20.)))
                     .child(format!("{}. {text}", index + 1))
                     .into_any_element()
             },
