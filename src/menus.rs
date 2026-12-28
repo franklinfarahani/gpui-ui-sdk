@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 
 type MenuResult = PopupResult<SharedString, PopupResultReason<MenuOpenChangeReason>>;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     future::Future,
     pin::Pin,
@@ -613,8 +613,24 @@ pub(crate) struct MenuState {
 enum Placement {
     #[default]
     Trigger,
+    ContextArea,
     Context(Point<Pixels>),
     Anchor(crate::platform::Anchor),
+}
+
+#[derive(Debug, Default)]
+struct ContextArea {
+    payload: Option<crate::lists::Value>,
+    focus: OnceCell<FocusHandle>,
+    hold: Option<Entity<PressBinding>>,
+}
+
+impl ContextArea {
+    // A caller can request focus before the first render. The context
+    // builders have no App, so create the handle on the first use.
+    fn focus(&self, cx: &App) -> FocusHandle {
+        self.focus.get_or_init(|| cx.focus_handle()).clone()
+    }
 }
 
 // GPUI only produces a mouse click for a matching down. That down already
@@ -688,6 +704,7 @@ impl MenuState {
     fn anchor(&self) -> Option<crate::platform::Anchor> {
         match &*self.placement.borrow() {
             Placement::Context(point) => Some((*point).into()),
+            Placement::ContextArea => None,
             Placement::Anchor(anchor) => Some(anchor.clone()),
             Placement::Trigger => self.content_anchor.borrow().clone(),
         }
@@ -729,8 +746,7 @@ pub struct Menu {
     opened_by_hover: bool,
     search: Typeahead,
     epoch: Instant,
-    context_only: bool,
-    context_hold: Option<Entity<PressBinding>>,
+    context_area: Option<ContextArea>,
     shortcuts: HashMap<usize, (String, ShortcutPlatform)>,
     async_action: Option<MenuActionHandler>,
     async_select: HashMap<Vec<SharedString>, MenuSelectHandler>,
@@ -773,7 +789,6 @@ pub struct Menu {
     original_options: Option<crate::menu::MenuOptions>,
     radio_memory: HashMap<SharedString, SharedString>,
     trigger_props: crate::menu::MenuTriggerProps,
-    context_props: crate::menu::MenuContextTriggerProps,
     on_payload_change: Option<Rc<crate::menu::OnMenuPayloadChange>>,
     window: AnyWindowHandle,
 }
@@ -798,8 +813,7 @@ impl std::fmt::Debug for Menu {
             .field("opened_by_hover", &self.opened_by_hover)
             .field("search", &self.search)
             .field("epoch", &self.epoch)
-            .field("context_only", &self.context_only)
-            .field("context_hold", &self.context_hold)
+            .field("context_area", &self.context_area)
             .field("shortcuts", &self.shortcuts)
             .field("pending_actions", &self.pending_actions)
             .field("action_errors", &self.action_errors)
@@ -813,7 +827,12 @@ impl EventEmitter<MenuSelection> for Menu {}
 impl EventEmitter<MenuOpenChanged> for Menu {}
 
 impl Focusable for Menu {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if !self.is_open()
+            && let Some(area) = &self.context_area
+        {
+            return area.focus(cx);
+        }
         self.focus.clone()
     }
 }
@@ -946,15 +965,21 @@ impl Menu {
         self.original_options.clone().unwrap_or_default()
     }
 
-    pub(crate) fn controller_focus(&self, root: bool) -> Option<FocusHandle> {
+    pub(crate) fn controller_focus(&self, root: bool, cx: &App) -> Option<FocusHandle> {
         if root && self.external_triggers {
             self.state.external.focus()
+        } else if root && let Some(area) = &self.context_area {
+            Some(area.focus(cx))
         } else {
             Some(self.focus.clone())
         }
     }
 
-    pub(crate) fn native_trigger(&self, path: &[&str]) -> Option<crate::menu::MenuNativePart> {
+    pub(crate) fn native_trigger(
+        &self,
+        path: &[&str],
+        cx: &App,
+    ) -> Option<crate::menu::MenuNativePart> {
         if path.is_empty() && self.external_triggers {
             return self.state.external.native_part();
         }
@@ -969,7 +994,7 @@ impl Menu {
             self.state.geometry.borrow().get(&row).copied()
         }?;
         Some(crate::menu::MenuNativePart {
-            focus: self.focus.clone(),
+            focus: self.controller_focus(path.is_empty(), cx)?,
             bounds,
         })
     }
@@ -1104,12 +1129,12 @@ impl Menu {
         self
     }
 
-    /// Uses the app's element as a right-click or long-press context area.
+    /// Opens at the pointer on right-click or long press, or at the focused
+    /// context area on Shift+F10 or the context-menu key.
     #[must_use]
     pub fn context_trigger(mut self, trigger: crate::menu::MenuContextTrigger) -> Self {
-        self.context_only = true;
-        self.context_props = trigger.props;
-        self.sections[0].disabled = self.context_props.disabled;
+        self.sections[0].disabled = trigger.props.disabled;
+        self.context_area.get_or_insert_default().payload = trigger.props.payload;
         if let Some(parts) = &mut self.parts {
             let render = trigger.render;
             parts.trigger = Rc::new(move |state| {
@@ -1545,7 +1570,7 @@ impl Menu {
     /// Uses the labelled area as a context trigger. Right-click, a long press, and Shift+F10 open it.
     #[must_use]
     pub fn context_only(mut self) -> Self {
-        self.context_only = true;
+        self.context_area.get_or_insert_default();
         self
     }
 
@@ -1584,6 +1609,13 @@ impl Menu {
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         cx.on_blur(&focus, window, |this, window, cx| {
+            if this
+                .context_area
+                .as_ref()
+                .is_some_and(|area| area.focus(cx).contains_focused(window, cx))
+            {
+                return;
+            }
             if this
                 .state
                 .external
@@ -1665,8 +1697,7 @@ impl Menu {
             opened_by_hover: false,
             search: Typeahead::default(),
             epoch: Instant::now(),
-            context_only: false,
-            context_hold: None,
+            context_area: None,
             shortcuts: HashMap::new(),
             async_action: None,
             async_select: HashMap::new(),
@@ -1707,7 +1738,6 @@ impl Menu {
             original_options: None,
             radio_memory: HashMap::new(),
             trigger_props: Default::default(),
-            context_props: Default::default(),
             on_payload_change: None,
             window: window.window_handle(),
         }
@@ -2123,12 +2153,18 @@ impl Menu {
     }
 
     fn restore_focus(&self, cx: &mut Context<Self>) {
-        let external_focus = self.state.external.focus();
+        let trigger_focus = self.state.external.focus().or_else(|| {
+            self.context_area
+                .as_ref()
+                .filter(|_| self.has_panel(self.root))
+                .map(|area| area.focus(cx))
+        });
         let focus_target = self
             .content_props
             .as_ref()
             .and_then(|props| props.final_focus.clone())
-            .or_else(|| external_focus.map(crate::popups::PopupFocusTarget::Handle));
+            .filter(|target| !matches!(target, crate::popups::PopupFocusTarget::Trigger))
+            .or_else(|| trigger_focus.map(crate::popups::PopupFocusTarget::Handle));
         let skip_disabled_trigger = focus_target.is_none()
             && !self.external_triggers
             && self.menubar.upgrade().is_none()
@@ -2269,7 +2305,8 @@ impl Menu {
         }
         if self.is_open() {
             if index == self.root
-                && (opener.is_some() || matches!(placement, Placement::Context(_)))
+                && (opener.is_some()
+                    || matches!(placement, Placement::Context(_) | Placement::ContextArea))
             {
                 // A trigger takes over the existing session even if its
                 // payload is unchanged or canceled. Keep open submenus.
@@ -2337,10 +2374,10 @@ impl Menu {
         event: Option<InputEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let payload = if self.context_only || position.is_some() {
-            self.context_props.payload.clone()
-        } else {
-            self.trigger_props.payload.clone()
+        let payload = match &self.context_area {
+            Some(area) => area.payload.clone(),
+            None if position.is_some() => None,
+            None => self.trigger_props.payload.clone(),
         };
         self.request_root_open(
             index,
@@ -2355,6 +2392,58 @@ impl Menu {
             },
             cx,
         )
+    }
+
+    fn context_open(
+        &mut self,
+        position: Option<Point<Pixels>>,
+        event: InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(area) = &self.context_area else {
+            return;
+        };
+        if !self.has_panel(0) {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        let was_open = self.is_open();
+        let focus = if position.is_some() {
+            MenuInitialFocus::Popup
+        } else {
+            MenuInitialFocus::First
+        };
+        let request = RootOpen {
+            placement: position.map_or(Placement::ContextArea, Placement::Context),
+            opener: None,
+            reason: ChangeReason::TriggerPress,
+            payload_reason: ChangeReason::TriggerPress,
+            payload: area.payload.clone(),
+            event: Some(event),
+        };
+        if !self.request_root_open(0, focus, request, cx) || !self.is_open() {
+            return;
+        }
+        if was_open && position.is_none() {
+            self.refocus_root(focus, window, cx);
+        } else if !was_open && (focus == MenuInitialFocus::Popup || self.active.is_some()) {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    fn context_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        // XKB calls the key Menu and the web host calls it ContextMenu.
+        if window.default_prevented() || mods.control || mods.alt || mods.platform || mods.function
+        {
+            return;
+        }
+        if matches!(key.key.as_str(), "menu" | "contextmenu") || key.key == "f10" && mods.shift {
+            self.context_open(None, InputEvent::Key(event.clone()), window, cx);
+        }
     }
 
     fn refocus_root(
@@ -2950,8 +3039,15 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A closed external menu has no trigger on this focus handle.
-        if self.sections.is_empty() || (self.external_triggers && !self.is_open()) {
+        // Detached buttons and context areas handle their own keys. In
+        // particular, a key bubbling out of a context area isn't panel input.
+        if self.sections.is_empty()
+            || (self.external_triggers && !self.is_open())
+            || self
+                .context_area
+                .as_ref()
+                .is_some_and(|area| area.focus(cx).contains_focused(window, cx))
+        {
             return;
         }
         let stroke = &event.keystroke;
@@ -2964,7 +3060,7 @@ impl Menu {
         // In a menubar the bar decides which keys open a member.
         if !self.is_open()
             && menubar.is_none()
-            && !self.context_only
+            && self.context_area.is_none()
             && self.has_panel(self.root)
             && matches!(stroke.key.as_str(), "up" | "down")
         {
@@ -3060,18 +3156,8 @@ impl Menu {
         }
         if !self.is_open() {
             match key {
-                "enter" | "space" if !self.context_only => {
+                "enter" | "space" if self.context_area.is_none() => {
                     self.press_root(self.root, Some(InputEvent::Key(event.clone())), window, cx)
-                }
-                "menu" | "f10" if key == "menu" || modifiers.shift => {
-                    self.open_root_with_event(
-                        0,
-                        MenuInitialFocus::First,
-                        None,
-                        ChangeReason::TriggerPress,
-                        Some(InputEvent::Key(event.clone())),
-                        cx,
-                    );
                 }
                 _ => return,
             }
@@ -3356,7 +3442,9 @@ impl Menu {
                     .when_some(hover.cloned(), |d, hover| {
                         d.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                             if *hovered {
-                                if !hover.canceled(window) {
+                                // A context popup can appear beneath a stationary
+                                // pointer. Only a real move should highlight a row.
+                                if this.context_area.is_none() && !hover.canceled(window) {
                                     this.hover_row(depth, id, window, cx);
                                 }
                             } else {
@@ -3371,8 +3459,16 @@ impl Menu {
                             }
                         }))
                         .on_mouse_move(cx.listener(
-                            move |this, _: &gpui::MouseMoveEvent, window, cx| {
-                                if !window.default_prevented() && this.submenu_aim.is_some() {
+                            move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                                // The panel records the new point after this row.
+                                // Moving within a submenu trigger restarts its delay.
+                                let moved = this.context_area.is_some()
+                                    && this.panel_input.get(depth).is_some_and(|panel| {
+                                        panel.last != Some(event.position) || this.active.is_none()
+                                    });
+                                if !window.default_prevented()
+                                    && (this.submenu_aim.is_some() || moved)
+                                {
                                     this.hover_row(depth, id, window, cx);
                                 }
                             },
@@ -3744,7 +3840,7 @@ impl MenubarMember for MenuBarMember {
 impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity_id();
-        let bar = if !self.context_only {
+        let bar = if self.context_area.is_none() {
             Scope::current().find::<MenubarInstance>()
         } else {
             None
@@ -3770,15 +3866,25 @@ impl Render for Menu {
             });
             self.focus.clone().tab_stop(tab)
         } else if self.external_triggers
+            || self.context_area.is_some()
             || self.sections[0].disabled && !self.trigger_props.focusable_when_disabled
         {
             self.focus.clone().tab_stop(false)
         } else {
             self.focus.clone()
         };
-        if self.context_only && self.context_hold.is_none() {
+        if let Some(area) = &mut self.context_area
+            && area.hold.is_none()
+            && !self.external_triggers
+        {
+            cx.on_focus_out(&area.focus(cx), window, |this, _, window, cx| {
+                if !this.focus.contains_focused(window, cx) {
+                    this.close(cx);
+                }
+            })
+            .detach();
             let view = cx.weak_entity();
-            self.context_hold = Some(bind_hold(
+            let hold = bind_hold(
                 BindHoldOptions {
                     keys: Vec::new(),
                     on_press: Some(Rc::new(|input, _, _| {
@@ -3805,12 +3911,13 @@ impl Render for Menu {
                 },
                 window,
                 cx,
-            ));
+            );
+            area.hold = Some(hold);
         }
         if self.is_open() && self.presentation_session != Some(self.open_session) {
             self.presentation_session = Some(self.open_session);
             self.resolved_sheet = self.menubar.upgrade().is_none()
-                && !self.context_only
+                && self.context_area.is_none()
                 && self.state.point().is_none()
                 && (self.presentation == crate::popups::Presentation::Sheet
                     || (self.presentation == crate::popups::Presentation::Auto
@@ -3911,7 +4018,7 @@ impl Render for Menu {
             );
             trigger_focus = focus;
         }
-        if !self.external_triggers && !self.context_only {
+        if !self.external_triggers && self.context_area.is_none() {
             self.state
                 .bind_shortcuts(None, &self.trigger_props, &trigger_focus, window, cx);
         }
@@ -3964,7 +4071,7 @@ impl Render for Menu {
                                 element
                                     .id(("menu-trigger", index))
                                     .debug_selector(move || format!("menu-trigger-{index}"))
-                                    .role(if self.context_only {
+                                    .role(if self.context_area.is_some() {
                                         Role::Group
                                     } else if bar.is_some() {
                                         Role::MenuItem
@@ -3982,7 +4089,7 @@ impl Render for Menu {
                                         let state = self.state.clone();
                                         trigger.capture_any_mouse_up(move |event, _, _| state.hit_trigger(event, None))
                                     })
-                                    .when(self.root == index && !self.is_open(), |trigger| {
+                                    .when(self.context_area.is_none() && self.root == index && !self.is_open(), |trigger| {
                                         trigger.aria_active_descendant()
                                     })
                                     .when_some(self.shortcut(trigger_id, cx), |d, shortcut| {
@@ -3993,26 +4100,16 @@ impl Render for Menu {
                                         // A GPUI handle outside the tab order still takes mouse focus.
                                         d.on_any_mouse_down(|_, window, _| window.prevent_default())
                                     })
-                                    .when(!disabled && self.context_only, |d| {
-                                        d.on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(
+                                    .when_some(self.context_area.as_ref(), |d, area| {
+                                        d.track_focus(&area.focus(cx).tab_stop(!disabled))
+                                            .on_key_down(cx.listener(Self::context_key))
+                                            .on_mouse_down(MouseButton::Right, cx.listener(
                                                 |this, event: &gpui::MouseDownEvent, window, cx| {
-                                                    this.focus.focus(window, cx);
-                                                    this.open_root_with_event(
-                                                        0,
-                                                        MenuInitialFocus::Popup,
-                                                        Some(event.position),
-                                                        ChangeReason::TriggerPress,
-                                                        Some(InputEvent::MouseDown(event.clone())),
-                                                        cx,
-                                                    );
-                                                    cx.stop_propagation();
+                                                    this.context_open(Some(event.position), InputEvent::MouseDown(event.clone()), window, cx);
                                                 },
-                                            ),
-                                        )
+                                            ))
                                     })
-                                    .when(!disabled && !self.context_only, |d| {
+                                    .when(!disabled && self.context_area.is_none(), |d| {
                                         d.cursor_pointer()
                                             .on_mouse_down(MouseButton::Left, cx.listener(
                                                 move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -4066,10 +4163,12 @@ impl Render for Menu {
                                             ))
                                     }),
                             );
-                        if let Some(binding) = &self.context_hold
+                        if let Some(hold) = self.context_area.as_ref().and_then(|area| area.hold.as_ref())
                             && !section.disabled
                         {
-                            PressBinding::element(binding, "context-menu-hold", trigger, cx)
+                            // The area owns the tab stop. The hold wrapper only
+                            // observes touch input.
+                            PressBinding::element_tab_stop(hold, "context-menu-hold", trigger, false, None, cx)
                         } else {
                             trigger.into_any_element()
                         }
@@ -4218,6 +4317,12 @@ mod trigger_release_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod trigger_shortcut_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod context_owner_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod context_trigger_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;

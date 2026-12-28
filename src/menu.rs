@@ -268,7 +268,7 @@ impl MenuController {
     pub fn focus(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
         if let Some(focus) = self
             .entity()
-            .and_then(|menu| menu.read(cx).controller_focus(self.1.is_empty()))
+            .and_then(|menu| menu.read(cx).controller_focus(self.1.is_empty(), cx))
         {
             focus.focus(window, cx);
         }
@@ -1669,7 +1669,7 @@ impl MenuController {
     #[doc(alias = "triggerElement")]
     pub fn trigger_element(&self, cx: &gpui::App) -> Option<MenuNativePart> {
         let path: Vec<_> = self.1.iter().map(AsRef::as_ref).collect();
-        self.entity()?.read(cx).native_trigger(&path)
+        self.entity()?.read(cx).native_trigger(&path, cx)
     }
 
     /// Reads the native element bounds and focus handle for this panel.

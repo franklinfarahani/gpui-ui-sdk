@@ -81,7 +81,9 @@ Use `MenuRadioGroup::entry` to give several choices a shared identity. Choosing 
 
 ## Context Menu
 
-Apply `context_only()` to a menu to use its trigger as a context area. Right-click, a long press, and the keyboard context-menu gesture can open it.
+Use `MenuContextTrigger` to open a menu at the pointer on right-click or long press. Right-click elsewhere in the same area to move the open menu. The area is a tab stop. Focus it and press Shift+F10 or the context-menu key to open at the area and highlight the first item.
+
+Set `disabled` to let context gestures pass through without opening the menu. Use `payload` to pass data from the area to the menu.
 
 <Demo
   name="menu/context-menu"
