@@ -10,7 +10,7 @@ use crate::{
         Attrs, ChangeReason, Controller, Focusable, PartContext, PrimitiveInstance, Scope,
         SlotDefinition, is_composing, live, selects,
     },
-    lists::{AsyncOptionsStatus, ListData, Row, Value, join_labels},
+    lists::{AsyncOptionsStatus, ListData, Row, Value, icons, join_labels},
     platform::PopupGeometry,
     text::TextInput,
 };
@@ -725,26 +725,28 @@ impl std::fmt::Debug for SelectItemIconProps {
 }
 
 pub(super) fn item_icon() -> SlotDefinition<SelectApi, SelectItemIconProps, SelectItemIconState> {
-    SlotDefinition::new(
+    icons::decorative(SlotDefinition::new(
         "item-icon",
         |state: &SelectState, part: &Part<SelectItemIconProps>| SelectItemIconState {
             mirror: part.props.mirror,
             highlighted: state.highlighted.as_ref() == Some(&around_item(part).key),
         },
-    )
+    ))
+    .props(icons::schema())
     .requires_scope(has_item)
 }
 
 pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectItemIconState> {
-    SlotDefinition::new("value-icon", |state: &SelectState, part: &Part<()>| {
-        SelectItemIconState {
+    icons::decorative(SlotDefinition::new(
+        "value-icon",
+        |state: &SelectState, part: &Part<()>| SelectItemIconState {
             mirror: part
                 .instance
                 .selected_icon(&state.value)
                 .is_some_and(|icon| icon.mirror),
             highlighted: false,
-        }
-    })
+        },
+    ))
     .present(|state, part| part.instance.selected_icon(&state.value).is_some())
 }
 

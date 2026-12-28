@@ -1632,6 +1632,63 @@ fn select_keeps_removed_item_icon_and_replaces_it_with_late_registration(cx: &mu
     probe.check(fresh.cx, Some(("last", false)));
 }
 
+#[gpui::test]
+fn select_item_and_value_icons_hide_authored_children_and_expose_mirror(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+
+    for mirror in [None, Some(true), Some(false)] {
+        let item_info = Rc::new(Cell::new(None));
+        let value_info = Rc::new(Cell::new(None));
+        let (item_probe, value_probe) = (item_info.clone(), value_info.clone());
+        let mut page = mount(cx, move |select| {
+            let (item_probe, value_probe) = (item_probe.clone(), value_probe.clone());
+            let icon = SelectItemIcon::new(|| {
+                div()
+                    .id("select-icon-glyph")
+                    .role(gpui::Role::Label)
+                    .aria_label("Decorative fruit")
+                    .size(px(8.))
+            });
+            let icon = match mirror {
+                Some(mirror) => icon.mirror(mirror),
+                None => icon,
+            };
+            select
+                .default_value("apple")
+                .child(trigger().child(SelectValueIcon::new().render(
+                    move |mut props, state, _, _| {
+                        let attrs = props.attrs_mut();
+                        assert_eq!(attrs.slot.as_deref(), Some("select-value-icon"));
+                        value_probe.set(Some((state.mirror, attrs.hidden, attrs.role)));
+                        props.apply(div())
+                    },
+                )))
+                .child(
+                    SelectContent::new().child(item("apple", "Apple").child(icon.render(
+                        move |mut props, state, _, _| {
+                            let attrs = props.attrs_mut();
+                            assert_eq!(attrs.slot.as_deref(), Some("select-item-icon"));
+                            item_probe.set(Some((state.mirror, attrs.hidden, attrs.role)));
+                            props.apply(div())
+                        },
+                    ))),
+                )
+        });
+        crate::testing::settle(page.cx);
+        assert!(value_info.get().is_some());
+        page.focus_trigger();
+        page.press("down");
+        crate::testing::settle(page.cx);
+        assert!(page.select.is_open());
+        let expected = Some((mirror.unwrap_or(false), true, Some(gpui::Role::Group)));
+        assert_eq!(
+            [item_info.get(), value_info.get()],
+            [expected, expected],
+            "mirror {mirror:?}"
+        );
+    }
+}
+
 // ---- Search ----
 
 fn searchable(select: Select) -> Select {

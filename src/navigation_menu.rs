@@ -1159,12 +1159,7 @@ impl PartSpec for NavigationMenuLinkIconPart {
     fn slot()
     -> SlotDefinition<NavigationMenuApi, NavigationMenuLinkIconProps, NavigationMenuLinkIconState>
     {
-        SlotDefinition::new(
-            "link-icon",
-            |_, part: &Part<NavigationMenuLinkIconProps>| NavigationMenuLinkIconState {
-                mirror: part.props.mirror,
-            },
-        )
+        crate::lists::icons::item("link-icon")
     }
 }
 /// An app-supplied icon in a navigation link.

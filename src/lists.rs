@@ -4,6 +4,9 @@
 //! payload and the root supplies the callbacks used by every mounted part.
 
 pub(crate) mod group_labels;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+mod icon_tests;
+pub(crate) mod icons;
 mod inline_edit;
 mod scroll_picker;
 mod stick_to_bottom;
@@ -613,16 +616,16 @@ impl From<&'static str> for ListEntry {
         ListItem::new(text, text).into()
     }
 }
-/// Whether an option icon mirrors its selected counterpart.
+/// Direction settings for a decorative item icon.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ItemIconProps {
-    /// Mirror this icon into the selected value.
+    /// Whether this icon should flip in right-to-left text.
     pub mirror: bool,
 }
 /// State exposed to an icon renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ItemIconState {
-    /// Whether the icon is mirrored.
+    /// Whether the renderer should flip this icon in right-to-left text.
     pub mirror: bool,
 }
 /// State of the empty results message.

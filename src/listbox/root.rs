@@ -1968,16 +1968,7 @@ impl PartSpec for ListboxItemIconPart {
     type State = ListboxItemIconState;
 
     fn slot() -> SlotDefinition<Self::Primitive, Self::Props, Self::State> {
-        SlotDefinition::new(
-            "item-icon",
-            |_, part: &PartContext<ListboxApi, ListboxItemIconProps>| ListboxItemIconState {
-                mirror: part.props.mirror,
-            },
-        )
-        .attrs(|_, _| Attrs {
-            hidden: true,
-            ..Default::default()
-        })
+        crate::lists::icons::item("item-icon")
     }
 }
 

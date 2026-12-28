@@ -578,12 +578,7 @@ impl PartSpec for ToggleIconPart {
     type State = ToggleIconState;
 
     fn slot() -> SlotDefinition<ToggleApi, ToggleIconProps, ToggleIconState> {
-        SlotDefinition::new(
-            "icon",
-            |_, part: &PartContext<ToggleApi, ToggleIconProps>| ItemIconState {
-                mirror: part.props.mirror,
-            },
-        )
+        crate::lists::icons::item("icon")
     }
 }
 

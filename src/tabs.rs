@@ -1113,11 +1113,7 @@ impl PartSpec for TabsTabIconPart {
     type State = TabsTabIconState;
 
     fn slot() -> SlotDefinition<TabsApi, TabsTabIconProps, TabsTabIconState> {
-        SlotDefinition::new("tab-icon", |_, part: &Part<TabsTabIconProps>| {
-            TabsTabIconState {
-                mirror: part.props.mirror,
-            }
-        })
+        crate::lists::icons::item("tab-icon")
     }
 }
 

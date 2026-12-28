@@ -184,3 +184,51 @@ fn listbox_heading_moves_between_explicit_group_ids(cx: &mut TestAppContext) {
     change(&mut view, |groups| groups.external = None);
     assert_names(&mut view, [None, None, None]);
 }
+
+#[gpui::test]
+fn listbox_item_icon_hides_authored_children_and_exposes_mirror(cx: &mut TestAppContext) {
+    use super::{ListboxItemIcon, ListboxItemIconProps};
+    use gpui::{Role, div, prelude::*, px};
+
+    struct RowIcon(ListboxItemIconProps, Rc<Cell<bool>>);
+
+    impl Render for RowIcon {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let expected = self.0.mirror;
+            let rendered = self.1.clone();
+            Listbox::with_options(Default::default())
+                .aria_label("Fruit")
+                .child(
+                    ListboxItem::new("apple").child("Apple").child(
+                        ListboxItemIcon::with_props(self.0)
+                            .child(
+                                div()
+                                    .size(px(8.))
+                                    .id("glyph")
+                                    .role(Role::Image)
+                                    .aria_label("Decorative fruit"),
+                            )
+                            .render(move |mut props, state, _, _| {
+                                let attrs = props.attrs_mut();
+                                assert_eq!(attrs.slot.as_deref(), Some("listbox-item-icon"));
+                                assert!(attrs.hidden);
+                                assert_eq!(attrs.role, Some(Role::Group));
+                                assert_eq!(state.mirror, expected);
+                                rendered.set(true);
+                                props.apply(div())
+                            }),
+                    ),
+                )
+        }
+    }
+
+    for props in [
+        ListboxItemIconProps::default(),
+        ListboxItemIconProps { mirror: true },
+    ] {
+        let rendered = Rc::new(Cell::new(false));
+        let mut view = mount(cx, |_, _| RowIcon(props, rendered.clone()));
+        view.settle();
+        assert!(rendered.get());
+    }
+}
