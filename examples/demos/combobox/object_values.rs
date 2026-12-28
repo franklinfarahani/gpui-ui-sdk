@@ -1,8 +1,8 @@
-use super::variant::{action, parts};
+use super::variant::{action, search_parts};
 use crate::shared::log;
 use gpui::{App, IntoElement, Styled as _, Window, div, prelude::*};
 use gpui_ui_sdk::{
-    combobox::{Combobox, ComboboxOptions, ComboboxSelection, create_combobox_controller},
+    combobox::{Combobox, ComboboxOptions, ComboboxSelection},
     form::Form,
     lists::ListItem,
 };
@@ -20,7 +20,6 @@ impl gpui_ui_sdk::kernel::ItemKey for Reviewer {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let controller = create_combobox_controller();
     let names = [
         ("ada", "Ada Lovelace"),
         ("grace", "Grace Hopper"),
@@ -48,10 +47,11 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             }
         });
     options.label = Some("Reviewer".into());
-    options.controller = Some(controller.clone());
     let combo = window.use_state(cx, |_, cx| {
         let mut combo = Combobox::new(options, cx);
-        combo.set_parts(parts("Reviewer", controller), cx);
+        let mut parts = search_parts("Reviewer", Some("Show reviewers"));
+        parts.empty = Some(std::rc::Rc::new(|_| div().p_2().child("No matches.")));
+        combo.set_parts(parts, cx);
         combo
     });
     Form::new()

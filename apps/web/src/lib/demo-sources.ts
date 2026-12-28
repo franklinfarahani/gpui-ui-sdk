@@ -63,10 +63,18 @@ examples(
     "combobox/controlled",
     "combobox/controller",
     "combobox/custom-value",
+    "combobox/groups",
+    "combobox/object-values",
+    "combobox/virtualized",
     "combobox/filter",
     "combobox/highlight",
     "combobox/recent",
   ],
+  "combobox/variant",
+);
+examples(
+  ["combobox/custom-items", "combobox/custom-rendering"],
+  "combobox/people",
   "combobox/variant",
 );
 examples(["combobox/infinite"], "combobox/async", "combobox/variant");

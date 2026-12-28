@@ -31,4 +31,5 @@ demos!(
     icons
 );
 
+mod people;
 mod variant;

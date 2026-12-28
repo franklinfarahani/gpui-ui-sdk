@@ -249,7 +249,9 @@ Use `on_load_more` to request another page after the highlight reaches the last 
 
 ## Virtualized
 
-Set `virtualized_height` to mount only nearby rows in a native uniform list. Its scroll handle reveals the highlighted row. Grouped or separated data uses the regular list so headings and options can have different heights.
+Supply every option in `items` so filtering and keyboard navigation can reach the whole list. Set `virtualized_height` to cap the viewport and give each row the same height. The native uniform list mounts nearby options, scrolls the highlight into view and reports each row’s position among all matches to assistive technology.
+
+The example uses 32 px rows and a maximum height of 288 px. Grouped or separated data uses the regular list so headings and options can have different heights.
 
 <Demo
   name="combobox/virtualized"

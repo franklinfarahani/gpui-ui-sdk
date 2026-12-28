@@ -6822,6 +6822,114 @@ fn carousel_rtl_demo_advances_to_the_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn combobox_people_search_uses_names_and_handles_but_not_roles(cx: &mut TestAppContext) {
+    for (name, field) in [("custom-items", "Owner"), ("custom-rendering", "Assignee")] {
+        let view = mount(&format!("combobox/{name}"), cx);
+        click("search-trigger", view);
+        assert_eq!(focused(view)["label"], field);
+        assert_eq!(
+            labels(view),
+            [
+                "Hollis Grant",
+                "Inès Moreau",
+                "Kofi Mensah",
+                "Tomasz Wójcik",
+                "Wren Takahashi"
+            ]
+        );
+        view.simulate_input("admin");
+        view.run_until_parked();
+        assert!(labels(view).is_empty());
+        assert_eq!(nodes("Status", view).len(), 1);
+        press("ctrl-a", view);
+        view.simulate_input("ines");
+        view.run_until_parked();
+        assert_eq!(labels(view), ["Inès Moreau"]);
+        press("down", view);
+        assert_eq!(
+            view.debug_bounds("people-enter").is_some(),
+            name == "custom-rendering"
+        );
+        press("enter", view);
+        assert_eq!(focused(view)["value"], "Inès Moreau");
+        click("search-trigger", view);
+        assert!(view.debug_bounds("people-enter").is_none());
+    }
+}
+
+#[gpui::test]
+fn combobox_grouped_timezones_filter_cities_and_accept_the_accented_label(cx: &mut TestAppContext) {
+    let view = mount("combobox/groups", cx);
+    click("search-trigger", view);
+    assert_eq!(labels(view).len(), 13);
+    assert_eq!(nodes("Heading", view).len(), 3);
+    assert_eq!(nodes("Splitter", view).len(), 2);
+    view.simulate_input("sao");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["São Paulo"]);
+    assert!(nodes("Splitter", view).is_empty());
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "São Paulo");
+}
+
+#[gpui::test]
+fn combobox_virtualized_search_reveals_the_highlight_and_filters_the_whole_catalog(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("combobox/virtualized", cx);
+    view.simulate_resize(gpui::size(gpui::px(326.), gpui::px(320.)));
+    view.run_until_parked();
+    click("search-trigger", view);
+    let start = labels(view);
+    assert!(start.contains(&"Item 1".to_string()));
+    assert!(start.len() < 20);
+    press("down pagedown pagedown", view);
+    let page = labels(view);
+    assert!(!page.is_empty() && page.len() < 20);
+    assert_ne!(start, page);
+    for row in nodes("ListBoxOption", view) {
+        assert_eq!(row["size_of_set"], 10_000);
+        let position = row["position_in_set"].as_u64().unwrap();
+        assert_eq!(row["label"], format!("Item {position}"));
+    }
+    let panel = view.debug_bounds("virtual-options").unwrap();
+    let current = view.debug_bounds("virtual-current").unwrap();
+    assert!(
+        current.top() >= panel.top() && current.bottom() <= panel.bottom(),
+        "{current:?} in {panel:?}"
+    );
+    view.simulate_input("10000");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Item 10000"]);
+    let filtered = nodes("ListBoxOption", view);
+    assert_eq!(filtered[0]["size_of_set"], 1);
+    assert_eq!(filtered[0]["position_in_set"], 1);
+    assert!(view.debug_bounds("virtual-options").unwrap().size.height < gpui::px(64.));
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Item 10000");
+}
+
+#[gpui::test]
+fn combobox_reviewer_submits_the_object_id_and_displays_its_name(cx: &mut TestAppContext) {
+    let view = mount("combobox/object-values", cx);
+    click("search-trigger", view);
+    view.simulate_input("grace");
+    view.run_until_parked();
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Grace Hopper");
+    assert_eq!(LOGGED.take(), ["Selected Grace Hopper (grace)"]);
+    press("tab enter", view);
+    let output = LOGGED.take();
+    assert_eq!(output.len(), 1, "{output:?}");
+    assert!(
+        output[0].contains("reviewer")
+            && output[0].contains("grace")
+            && !output[0].contains("Grace Hopper"),
+        "{output:?}"
+    );
+}
+
+#[gpui::test]
 fn combobox_framework_trigger_lists_the_frameworks_and_accepts_search(cx: &mut TestAppContext) {
     let view = mount("combobox/demo", cx);
     click("search-trigger", view);

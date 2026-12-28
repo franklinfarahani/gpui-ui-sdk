@@ -640,7 +640,7 @@ pub struct ComboboxParts {
     pub empty: Option<Rc<dyn Fn(ComboboxEmptyState) -> Div>>,
     /// Positions and mounts popup content.
     pub content_props: ComboboxContentProps,
-    /// Viewport height when only visible ungrouped, uniform-height options should mount.
+    /// Maximum viewport height when only visible ungrouped, uniform-height options should mount.
     pub virtualized_height: Option<Pixels>,
     /// Draws the heading supplied by a data group.
     pub group_label: Rc<GroupRender>,
@@ -3425,7 +3425,7 @@ fn render_select_all(
 }
 
 impl RowRenderer {
-    fn draw(&self, row: ResultRow) -> Div {
+    fn draw(&self, row: ResultRow, position: Option<(usize, usize)>) -> Div {
         let click = self.owner.clone();
         let hover = self.owner.clone();
         let key = row.key.clone();
@@ -3439,6 +3439,9 @@ impl RowRenderer {
         };
         let item = if self.interactive {
             ComboboxItem::bind(item_visual, row.key, &row.state)
+                .when_some(position, |item, (index, count)| {
+                    item.aria_position_in_set(index + 1).aria_size_of_set(count)
+                })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .when(!row.state.disabled, |item| {
                     item.on_mouse_move(move |event, window, cx| {
@@ -3492,7 +3495,7 @@ impl RowRenderer {
         // Grouped options are not direct ScrollHandle children. Reveal the
         // requested row at its position after filtering and heading layout.
         let draw = |(index, row): (usize, &ResultRow)| {
-            let item = self.draw(row.clone());
+            let item = self.draw(row.clone(), None);
             if reveal != Some(index) {
                 return item;
             }
@@ -3553,7 +3556,9 @@ impl RowRenderer {
                 }
             };
             if std::mem::take(&mut separator) {
-                let section = div().child(ComboboxSeparator::bind((self.separator)()));
+                let section = div()
+                    .id(("combobox-divider", index))
+                    .child(ComboboxSeparator::bind((self.separator)()));
                 children.push(section.child(content).into_any_element());
             } else {
                 children.push(content);
@@ -3823,14 +3828,21 @@ impl Render for Combobox {
                                     "combobox-virtual-list",
                                     states.len(),
                                     move |range, _, _| {
-                                        visible_rows[range]
-                                            .iter()
-                                            .cloned()
-                                            .map(|row| draw.draw(row))
+                                        range
+                                            .map(|index| {
+                                                draw.draw(
+                                                    visible_rows[index].clone(),
+                                                    Some((index, visible_rows.len())),
+                                                )
+                                            })
                                             .collect()
                                     },
                                 )
-                                .h(height)
+                                // Measure the list against the popup's available space. A fixed
+                                // viewport scrolls the highlight into the clipped area below it.
+                                .with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                                .max_h(height)
+                                .min_h_0()
                                 .w_full()
                                 .track_scroll(&virtual_scroll),
                             )
