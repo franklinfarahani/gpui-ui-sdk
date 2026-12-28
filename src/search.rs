@@ -540,17 +540,20 @@ impl<K: Clone + Eq + 'static> Command<K> {
         {
             return items;
         }
-        if let Some((_, commands)) = self
-            .composed
-            .iter()
-            .find(|(page, _)| page.as_ref() == self.pages.last())
-        {
+        if let Some(commands) = self.composed_items() {
             return commands;
         }
         self.pages
             .iter()
             .try_fold(self.items.as_slice(), child_page)
             .unwrap_or_default()
+    }
+
+    fn composed_items(&self) -> Option<&[SearchItem<K>]> {
+        self.composed
+            .iter()
+            .find(|(page, _)| page.as_ref() == self.pages.last())
+            .map(|(_, commands)| commands.as_slice())
     }
 
     fn current_items(&self) -> &[SearchItem<K>] {
@@ -698,10 +701,25 @@ impl<K: Clone + Eq + 'static> Command<K> {
         if query.trim().is_empty() {
             return items.iter().collect();
         }
-        if self.filters_command()
-            && items.iter().any(|item| item.group.is_some())
-            && (self.options.score.is_some() || self.mode == MatchMode::Fuzzy)
-        {
+        let scored = self.options.score.is_some() || self.mode == MatchMode::Fuzzy;
+        let score = |item: &SearchItem<K>| {
+            self.options.score.as_ref().map_or_else(
+                || {
+                    item.keywords
+                        .iter()
+                        .fold(fuzzy_score(&item.label, query), |score, word| {
+                            score.max(fuzzy_score(word, query) * 0.95)
+                        })
+                },
+                |filter| filter(item, query),
+            )
+        };
+        // Composed commands keep their authored order for display and navigation.
+        // Only data commands use the score to reorder matches.
+        if scored && self.composed_items().is_some() {
+            return items.iter().filter(|item| score(item) > 0.0).collect();
+        }
+        if scored && items.iter().any(|item| item.group.is_some()) {
             let mut groups: Vec<Vec<(&SearchItem<K>, f64)>> = Vec::new();
             for group in items.chunk_by(|left, right| {
                 left.group.is_some() && left.entry == right.entry && left.group == right.group
@@ -709,16 +727,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
                 let mut matches: Vec<_> = group
                     .iter()
                     .filter_map(|item| {
-                        let score = self.options.score.as_ref().map_or_else(
-                            || {
-                                item.keywords
-                                    .iter()
-                                    .fold(fuzzy_score(&item.label, query), |score, word| {
-                                        score.max(fuzzy_score(word, query) * 0.95)
-                                    })
-                            },
-                            |filter| filter(item, query),
-                        );
+                        let score = score(item);
                         (score > 0.0).then_some((item, score))
                     })
                     .collect();

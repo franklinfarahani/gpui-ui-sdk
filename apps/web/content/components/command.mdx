@@ -3,10 +3,11 @@ title: Command
 description: Search commands, run actions, and open pages of more choices.
 ---
 
-import { Fields, Methods } from "@/components/Api";
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
 import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/command.mdx">UI SDK Command guide</Upstream> at <Revision of="upstream" />.
@@ -20,23 +21,51 @@ A Command palette filters actions, runs a choice and can drill into another page
 
 ## Installation
 
-Add the SDK and GPUI to your Rust project as described in [Getting started](/).
+Add GPUI and the SDK to your Cargo dependencies. See [Getting started](/) for the window setup.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
 
 ## Composition
 
-Build a `Command` entity. Provide a native editor wrapper with `CommandInput`, a scroll region with `CommandList`, and a row renderer with `item`.
+Create a `Command` entity for the lifetime of the palette. Give `Command::new` an accessible name shared by the editor and the results. The list stays open while you type. Keep status and empty messages outside the list so that only commands and groups appear among the results.
+
+```text
+Command
+  CommandInput
+  CommandStatus
+  CommandEmpty
+  CommandList
+    CommandGroup
+      CommandGroupLabel
+      CommandItem
+        CommandItemIcon
+        CommandItemText
+        CommandShortcut
+    CommandSeparator
+    CommandItem
+```
 
 ## Usage
+
+Give each command a unique value. Use the value in `on_action` so that changing a label leaves the action intact. The example separates <Source file="examples/demos/command/variant.rs" item="fn suggestions">Suggestions</Source> from <Source file="examples/demos/command/variant.rs" item="fn settings">Settings</Source>. Type “bil” to see the empty group and divider disappear.
 
 <Snippet file="examples/demos/command/demo.rs" item="fn example" />
 
 ## Build Your Own
 
-Give every action a stable value. Labels can change independently of the keys used to run the action. Pass grouped data or compose pages of items.
+Wrap the parts in your own functions to reuse a palette across windows. This search field adds an icon beside the editor that Command supplies. Keeping that editor in the wrapper preserves focus, text selection and keyboard handling.
+
+<Snippet file="examples/demos/command/variant.rs" item="fn search" />
+
+Use `Command::item` to draw each row. The <Source file="examples/demos/command/variant.rs" item="fn render_rows">row renderer</Source> reads the highlight and disabled state and adds a platform-specific shortcut hint. See [Rendering](/gpui/rendering/) and [Custom Parts](/gpui/custom-parts/).
 
 ## Dialog
 
-Place the palette in a dialog body and focus the editor after opening. Let Escape clear a query or pop a page before the dialog handles it.
+Put Command inside a [Dialog](/components/dialog/) and give the dialog a title. The <Source file="examples/demos/command/dialog.rs" item="fn example">Search trigger</Source> registers `mod+k` and the dialog gives initial focus to the editor. Close the dialog when an action runs. Escape clears the query or goes back a page before dismissing the dialog.
 
 <Demo
   name="command/dialog"
@@ -45,7 +74,7 @@ Place the palette in a dialog body and focus the editor after opening. Let Escap
 
 ## Popover
 
-Open a Popover from the trigger and render the Command entity as its content. Close the popup when the selected action succeeds.
+Use a [Popover](/components/popover/) for a searchable menu next to a trigger. The <Source file="examples/demos/command/popover.rs" item="impl Render for Actions">Actions popover</Source> opens with focus in the editor. Running a command closes the popover and returns focus to the trigger.
 
 <Demo
   name="command/popover"
@@ -54,7 +83,7 @@ Open a Popover from the trigger and render the Command entity as its content. Cl
 
 ## Shortcuts
 
-Set a shortcut such as `mod+p` on a data item. An explicit shortcut supplied to the shortcut slot takes precedence when formatting its hint.
+Set `shortcut` on the item to register a binding. While the palette is mounted, a data command's shortcut works even when another page or the current query hides it. Composed shortcuts belong to the active page. The <Source file="examples/demos/command/shortcuts.rs" item="fn example">Settings palette</Source> uses `mod+p` for Profile. See [Shortcuts](/gpui/hooks/shortcuts/) for window setup and scope.
 
 <Demo
   name="command/shortcuts"
@@ -63,7 +92,9 @@ Set a shortcut such as `mod+p` on a data item. An explicit shortcut supplied to 
 
 ## Highlight Matches
 
-Use `CommandItemText::state` with the same match mode as the root to split a label into styled runs.
+A fuzzy match can span several parts of a label. `CommandItemText::state` splits the original text into segments. This renderer converts matched segments into GPUI byte ranges and styles only those letters.
+
+<Snippet file="examples/demos/command/variant.rs" item="fn matched" />
 
 <Demo
   name="command/highlight"
@@ -72,7 +103,11 @@ Use `CommandItemText::state` with the same match mode as the root to split a lab
 
 ## Filter and Keywords
 
-The default fuzzy search ranks by label and keywords. Set `filter: Some(ListFilter::Off.into())` for prefiltered results. Words checks the start of each word in the label. Switch to Contains to search keywords such as “smiley”.
+Fuzzy search is the default. `ListFilter::Contains` matches a substring and `ListFilter::StartsWith` matches a prefix. Include keywords to find a command by another name. Choose Contains and type “smiley” to find Search emoji. The custom Words filter checks only the beginnings of words in the label.
+
+<Snippet file="examples/demos/command/filter.rs" item="fn words" />
+
+A custom filter can return a boolean or a score. A score of zero hides a command. Higher scores move data commands to the front. Composed commands keep their authored order among matches.
 
 <Demo
   name="command/filter"
@@ -81,7 +116,11 @@ The default fuzzy search ranks by label and keywords. Set `filter: Some(ListFilt
 
 ## Pages
 
-A command with child items opens a page. Backspace on an empty query goes back and restores the parent query.
+Start with an unnamed `CommandPage`. Set an item's `page` to the destination page's value, then pass the pages to `compose`. The `pages` stack records the path from the root.
+
+<Snippet file="examples/demos/command/variant.rs" item="fn theme_pages" />
+
+The <Source file="examples/demos/command/pages.rs" item="fn pages">Workspace palette</Source> adds a team page and a Go back command. Call `pop` to restore the parent search. Backspace does the same when the search is empty.
 
 <Demo
   name="command/pages"
@@ -90,7 +129,11 @@ A command with child items opens a page. Backspace on an empty query goes back a
 
 ## Items as Data
 
-Use `CommandEntry::Group` for related commands and `CommandEntry::Separator` between sections. The public `page_items` function resolves a path through the data.
+Pass a `CommandData` collection in `CommandOptions.items`. A `CommandDataItem` with its own `items` opens a child page. In the <Source file="examples/demos/command/data.rs" item="fn example">navigation example</Source>, Change theme opens Light, Dark and System. The group helper wraps related items in a labelled section.
+
+<Snippet file="examples/demos/command/variant.rs" item="fn group" />
+
+Supply `empty_items` to show suggestions or recent commands while the root query is empty. Typing searches the full collection. The list renderer receives the current page's filtered entries in `state.items`. See [Lists and Menus](/gpui/lists-and-menus/).
 
 <Demo
   name="command/data"
@@ -99,7 +142,7 @@ Use `CommandEntry::Group` for related commands and `CommandEntry::Separator` bet
 
 ## Async Results
 
-Set the current status while the app fetches results. Use `on_load_more` when the highlight reaches the end.
+Use [async options](/gpui/hooks/async-options/) to wait for a pause in typing and discard stale responses. Forward the query and its `composing` flag to the loader. The <Source file="examples/demos/command/async.rs" item="fn issue_options">issue search</Source> uses `ListFilter::Off` to preserve server order and calls `set_options` with fresh items, status and callbacks when results arrive.
 
 <Demo
   name="command/async"
@@ -108,7 +151,9 @@ Set the current status while the app fetches results. Use `on_load_more` when th
 
 ## Pending Actions
 
-Return a future from `on_action`. While it runs the same action cannot start again. A failure supplies the row with an error for a retry.
+An item's `on_select` runs before `on_action`. Call `event.prevent_default()` to stop the default action. Either callback can supply a future. While it runs, the row is busy and disabled, so another press cannot start the same work twice.
+
+The <Source file="examples/demos/command/pending.rs" item="fn example">Sync command</Source> returns an error. Read `state.error` to show the failure beside the command. A retry clears the previous error.
 
 <Demo
   name="command/pending"
@@ -117,7 +162,9 @@ Return a future from `on_action`. While it runs the same action cannot start aga
 
 ## Virtualized
 
-The highlighted change includes its filtered index so the application can reveal the active row in a virtual list.
+Pass the full collection so search and keyboard navigation include commands outside the viewport. For uniform rows, `virtualized` takes the viewport height in pixels. GPUI renders a window of results and scrolls the highlight into view. `on_value_change` includes the filtered index. Grouped results use the regular list layout.
+
+<Snippet file="examples/demos/command/virtualized.rs" item="fn example" />
 
 <Demo
   name="command/virtualized"
@@ -126,7 +173,15 @@ The highlighted change includes its filtered index so the application can reveal
 
 ## Controlled
 
-Pass the initial highlight, query and page path separately. Observe their callbacks to update the application state.
+Control only the fields your app owns. For starting values, use `default_value`, `default_query` and `default_pages`.
+
+| Field   | Controls                                                 | Reports changes through |
+| ------- | -------------------------------------------------------- | ----------------------- |
+| `value` | Highlighted key, including `Some(None)` for no highlight | `on_value_change`       |
+| `query` | Search text                                              | `on_query_change`       |
+| `pages` | Stack of page keys                                       | `on_pages_change`       |
+
+Moving the highlight does not run an action. Each callback can reject a proposal with `details.cancel()`. A single keystroke can propose both text and a new highlight. The <Source file="examples/demos/command/controlled.rs" item="fn example">controlled palette</Source> collects the changes, then calls `sync` with the accepted values after the callbacks return. See [State and Events](/gpui/state-and-events/).
 
 <Demo
   name="command/controlled"
@@ -135,7 +190,7 @@ Pass the initial highlight, query and page path separately. Observe their callba
 
 ## Controller
 
-Create a controller with `create_command_controller()` and pass a clone to the root. Use it to push a page, change the search or run an action by key.
+Create a handle with `create_command_controller()` and pass a clone in `CommandOptions.controller`. The <Source file="examples/demos/command/controller.rs" item="fn example">external buttons</Source> use `push` and `pop` to move between pages, `set_query` to search and `set_value` to highlight Dark. `run(None, cx)` activates the highlight. Use `focus` to move focus back to the editor. See [Controllers](/gpui/controllers/).
 
 <Demo
   name="command/controller"
@@ -144,7 +199,7 @@ Create a controller with `create_command_controller()` and pass a clone to the r
 
 ## Custom Rendering
 
-Use the row state to display the active command, disable a pending action and present errors alongside the matching row.
+Use the highlighted row to show where Enter will take you. The <Source file="examples/demos/command/custom_rendering.rs" item="fn example">documentation search</Source> maps the command key to a section in this guide. The web preview follows the local fragment. The native demo logs it because a GPUI window has no browser location.
 
 <Demo
   name="command/custom-rendering"
@@ -153,31 +208,33 @@ Use the row state to display the active command, disable a pending action and pr
 
 ## Styling
 
-Style the app-owned visual surfaces independently.
+Build the palette from GPUI elements and style the input host, list host, and row contents independently. In the item renderer, use `state.highlighted` for the active row and `state.pending` for work in progress. The list manages vertical scrolling and reveals the highlighted command during keyboard navigation. Constrain the list's height for long palettes.
+
+When only some commands have icons, reserve the same space in every row to keep the labels aligned. See the <Source file="examples/demos/command/variant.rs" item="fn render_rows">shared row renderer</Source> for the spacing and shortcut hints.
 
 ## Data Attributes
 
-Native renderers consume typed part state.
+GPUI exposes typed state to renderers and publishes accessibility properties through AccessKit. Use the native values below in place of DOM data attributes.
 
 ### Command [#data-attributes-command]
 
-Use the part state and native accessibility attributes for this element.
+Read the <Source file="src/command.rs" item="struct CommandOptions">palette options</Source> when styling its outer surface. `status == AsyncOptionsStatus::Loading` indicates that results are loading. If the app distinguishes keyboard and pointer highlight styles, track that distinction in the app. The Command render slots do not expose a root modality value.
 
 ### CommandInput [#data-attributes-commandinput]
 
-Use the part state and native accessibility attributes for this element.
+The input renderer and placeholder callback receive `CommandInputState.page`. Use the page to change the prompt and render the supplied editor to retain its focus and input behavior.
 
 ### CommandList [#data-attributes-commandlist]
 
-Use the part state and native accessibility attributes for this element.
+Derive list styles from `CommandListState.items` and `status`. The list uses the listbox role and is marked busy while fetching results. Icon alignment comes from app-owned row content.
 
 ### CommandItem [#data-attributes-commanditem]
 
-Use the part state and native accessibility attributes for this element.
+Style the active row with `highlighted`, unavailable rows with `disabled`, and in-flight actions with `pending`. A pending item is also disabled. `error` carries the latest action failure for that row. The list exposes the active option while focus stays in the editor.
 
 ### CommandItemText [#data-attributes-commanditemtext]
 
-Use the part state and native accessibility attributes for this element.
+Use `CommandItemTextState.matched` to distinguish a matching label and the flags in `segments` to style matched text. Draw unmatched segments too so the full label stays readable.
 
 ### CommandItemIcon [#data-attributes-commanditemicon]
 
@@ -185,47 +242,53 @@ The icon binding hides the artwork from assistive technology. Read `state.mirror
 
 ### CommandEmpty [#data-attributes-commandempty]
 
-Use the part state and native accessibility attributes for this element.
+Use `empty` to show a message when there are no results. Check `loading` before reporting no matches during an async search. The renderer receives the current `query`.
 
 ### CommandStatus [#data-attributes-commandstatus]
 
-Use the part state and native accessibility attributes for this element.
+Use `count`, `loading`, and `status` to render result counts, loading text, or a failure message.
 
 ## API Reference
 
 ### Command
 
+Construct the Command entity in a GPUI context and supply the app renderers through its builder methods. Use `set_options` to replace the full configuration, including results, status, or filter. Include the callbacks and controller you want to retain. Use `sync` to acknowledge controlled state without replacing the rest of the configuration.
+
 <Fields file="src/command.rs" name="CommandOptions" />
 
 ### CommandInput
 
-Pass the search field’s name to `Command::new`. The results list shares that name as you type. Use `set_label` to update both names while the palette is open. Keep focus in the search field while moving the active command.
+`CommandInput::new` supplies the native editor and active page to the rendering closure. Use `placeholder` to change the prompt without changing the accessible name. Pass the accessible name to `Command::new` and update both the editor and list names with `set_label`.
 
 ### CommandStatus
 
-Provide status text for live results, pending work or an error.
+Install `CommandStatus::new` with `Command::status` to render a live region for loading, result counts, and failures. Without a status renderer, `CommandOptions.announcement` can provide a custom results announcement.
 
 ### CommandEmpty
 
-Render the empty row when no command matches.
+Install `CommandEmpty::new` with `Command::empty` to render a live region outside the list. The renderer runs even when there are results. Return an empty host when `state.empty` is false.
 
 ### CommandList
 
-Keep the list viewport sized and scrollable. The native list keeps the active item in view.
+Use `CommandList::new` to supply the list host. Command adds the listbox role and draws the ranked results inside it. A fixed-height virtual viewport supports uniform, ungrouped rows.
 
 ### CommandPage
 
-A page changes the active command data while preserving a way to return to the preceding page.
+Pass `CommandPage(props, items)` entries to `compose` when authoring pages separately. Set `props.value` to the page key, or leave it as `None` for the root. An item can name its destination in `CommandItemProps.page`.
+
+<Fields file="src/command.rs" name="CommandPageProps" />
 
 ### CommandGroup
 
-Use data groups for distinct categories of matching commands.
+Use `CommandEntry::Group` for data-driven groups, or set `CommandItemProps.group` on adjacent composed items. Command renders a group only when it contains matching items.
 
 ### CommandGroupLabel
 
-Render a heading for an available data group.
+Set the group's label in `CommandDataGroup.label` or the composed item's `group` field. Command displays that label and uses it as the group's accessible name.
 
 ### CommandItem
+
+Use `CommandItem(props)` in a composed page. Use `Command::item` to render each visible row's contents. Command supplies the option role and label, selection state, position, and pointer handling around that content.
 
 <Fields file="src/command.rs" name="CommandItemProps" />
 
@@ -233,46 +296,135 @@ Render a heading for an available data group.
 
 Use `CommandItemIcon(props).bind(...)` with a callback that returns a GPUI `Div`. Keep the searchable label in the command item.
 
+<Fields file="src/command.rs" name="CommandItemIconProps" />
+
 ### CommandItemText
 
-Use the matched segments to emphasize the query without changing the label.
+Call `CommandItemText::state(label, query, mode)` to get the matched and unmatched runs of a label. Apply styles to the runs without changing the searchable label. Use the same match mode as your search when drawing the matches for a built-in filter.
 
 ### CommandShortcut
 
-Use a platform-aware shortcut hint for commands that accept keys.
+Call `CommandShortcut::state(&props, item, platform)` to format the hint for the current platform. An explicit `shortcut` overrides the item's hint, and an explicit empty string hides it. Set the item's own shortcut to register the action binding.
+
+<Fields file="src/command.rs" name="CommandShortcutProps" />
 
 ### CommandSeparator
 
-Separate visible groups or notable actions.
+Place `CommandEntry::Separator` between entries in the data and use `Command::separator` to style the divider. Command draws it as a decorative GPUI element.
 
 ### Items as Data
 
+Use stable string keys for commands. `CommandDataItem::new` starts with the same string for the label and key. Build pages by supplying child entries in `items`. Groups use `lists::GroupType` as their discriminator.
+
+<Variants file="src/command.rs" name="CommandEntry" />
 <Fields file="src/command.rs" name="CommandDataItem" />
+<Fields file="src/command.rs" name="CommandDataGroup" />
 
 ### State
 
+The input, list, row, status, and empty renderers receive the current native state for their part. Text, shortcut, and icon helpers project their own state for custom row contents. `CommandState` describes the active page and whether results are loading.
+
+<Fields file="src/command.rs" name="CommandState" />
+<Fields file="src/command.rs" name="CommandInputState" />
+<Fields file="src/command.rs" name="CommandListState" />
 <Fields file="src/command.rs" name="CommandItemState" />
+<Fields file="src/command.rs" name="CommandItemTextState" />
+<Fields file="src/command.rs" name="CommandItemIconState" />
+<Fields file="src/command.rs" name="CommandStatusState" />
+<Fields file="src/command.rs" name="CommandEmptyState" />
+<Fields file="src/command.rs" name="CommandShortcutState" />
 
 ### Reasons
 
-<Fields file="src/command.rs" name="CommandValueChangeDetails" />
+The value, query, and pages callbacks each receive the corresponding reason enum in `details.reason`. Inspect `details.source` for the initiating device or caller and `details.event` for the native event when available.
+
+<Variants file="src/command.rs" name="CommandValueChangeReason" />
+<Variants file="src/command.rs" name="CommandQueryChangeReason" />
+<Variants file="src/command.rs" name="CommandPagesChangeReason" />
 
 ### Controller
+
+Give each palette its own controller. Pass `CommandChangeOptions::default()` for an imperative value, query, or page change. Set the reason and event fields when forwarding an input. `run(None, cx)` attempts to run the highlight. Pass `Some(key)` to target a specific command, including one filtered out by the query. `run` returns unit.
 
 <Methods file="src/command.rs" of="CommandController" />
 
 ### Events
 
-An accepted action runs the command; query, selection and page changes have separate details.
+Change callbacks receive the proposed value first, followed by mutable details. Call `details.cancel()` to reject a change. Action callbacks receive the selected command key and its action details. Return a `CommandTask` to keep the item pending until the work settles.
+
+| Callback          | Receives                                                                                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `on_value_change` | The highlighted key or `None`, and details with the reason and visible index.                                                                                     |
+| `on_query_change` | Search text and details with the reason and whether composition is in progress.                                                                                   |
+| `on_pages_change` | The proposed stack of page keys and details with the reason.                                                                                                      |
+| `on_action`       | The command key and details with the source and optional event.                                                                                                   |
+| `on_load_more`    | No arguments. When the highlight reaches the last result, check for another page in your loader.                                                                  |
+| `on_select`       | A selection event and action details for a composed item. Call `event.prevent_default()` to skip the default page change or action. Any returned task still runs. |
+
+<Fields file="src/command.rs" name="CommandValueChangeDetails" />
+<Fields file="src/command.rs" name="CommandActionDetails" />
 
 ## Accessibility
 
-Give the editor a useful label. Arrow keys move through enabled commands, Enter runs the current command and Escape clears the search before going back.
+Give the search field a name that describes what someone can find. Focus stays in the editor as the highlight moves. GPUI exposes a named listbox and its options through AccessKit. Each option reports its label, position, result count and selection state. The native text editor cannot point to a sibling listbox option with a DOM `aria-activedescendant` ID.
+
+Keep an empty message separate from a loading message. The <Source file="examples/demos/command/variant.rs" item="fn empty">empty renderer</Source> checks `state.empty` before adding the message. For long actions, set `pending_announcement` to describe the wait.
 
 ### Keyboard
 
-Use the Arrow keys to navigate. Enter activates the current choice, and Escape dismisses or clears the current interaction.
+| Key                  | Effect                                                                            |
+| -------------------- | --------------------------------------------------------------------------------- |
+| Typing               | Filters commands and highlights the first enabled match by default.               |
+| Down Arrow, Up Arrow | Moves through enabled results. Set `r#loop` to `Some(false)` to stop at the ends. |
+| Enter                | Runs the highlighted command or opens its page.                                   |
+| Escape               | Clears the query first, then goes back a page.                                    |
+| Backspace            | With an empty query, goes back a page and restores the parent query.              |
+| Item shortcut        | Runs an enabled command even when the search hides it.                            |
+
+Set `auto_highlight` to `Some(false)` to wait for navigation or pointer movement before highlighting a command.
 
 ### Tested Behavior
 
-Mounted native fixtures exercise the documented focus, selection and input behavior.
+These mounted tests check page history, controller writes, input composition and the visible window of a long list.
+
+<Specs
+  file="src/command.rs"
+  only={[
+    "a_mounted_command_restores_the_parent_search_and_releases_its_controller",
+    "command_controller_proposals_preserve_events_veto_and_unloaded_paths",
+    "command_controlled_ime_reports_the_draft_but_holds_filtering_until_commit",
+    "a_filtered_command_list_renders_and_reveals_only_its_window",
+  ]}
+/>
+
+The list tests check ordering, empty results and the accessibility tree.
+
+<Specs
+  file="src/command/list_tests.rs"
+  only={[
+    "command_ranks_settings_ahead_of_suggestions_without_the_separator",
+    "composed_command_filters_in_author_order_for_highlight_and_navigation",
+    "command_empty_tracks_loading_and_results_outside_the_listbox",
+    "command_names_distinct_groups_and_reveals_the_nested_option",
+  ]}
+/>
+
+These tests cover shortcut scope, repeated activation and pending announcements. They inspect native events and accessibility state. Actual speech depends on the host and screen reader.
+
+<Specs
+  file="src/command/window_tests.rs"
+  only={[
+    "data_shortcuts_follow_the_mounted_palette_across_focus_and_options",
+    "composed_shortcuts_follow_the_current_page_and_keep_the_event",
+  ]}
+/>
+
+<Specs
+  file="src/command.rs"
+  only={["command_run_uses_the_highlight_and_refuses_a_pending_repeat"]}
+/>
+
+<Specs
+  file="src/command/pending_tests.rs"
+  only={["command_announces_one_continuous_pending_interval_without_hiding_results"]}
+/>

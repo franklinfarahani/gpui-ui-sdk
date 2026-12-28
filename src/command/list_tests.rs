@@ -258,6 +258,63 @@ fn command_page_filter_keeps_equal_headings_distinct_and_skips_hidden_boundaries
 }
 
 #[gpui::test]
+fn composed_command_filters_in_author_order_for_highlight_and_navigation(cx: &mut TestAppContext) {
+    let data = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let items = ["git push", "fetch", "push"]
+            .into_iter()
+            .map(|label| {
+                CommandItem(CommandItemProps {
+                    value: label.into(),
+                    label: label.into(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        Command::new("Search", CommandOptions::default(), window, cx)
+            .compose(vec![CommandPage(Default::default(), items)], cx)
+            .list(capture_list(data.clone()))
+    });
+    let api = CommandApi::new(&view);
+    cx.update(|window, cx| {
+        api.focus(window, cx);
+        assert!(api.set_query("push", Default::default(), cx));
+    });
+    let check_order = || {
+        assert_eq!(
+            commands(&data.borrow())
+                .map(|(item, _)| item.value.clone())
+                .collect::<Vec<_>>(),
+            ["git push", "push"]
+        );
+    };
+    cx.run_until_parked();
+    check_order();
+    cx.update(|_, cx| assert_eq!(api.get_value(cx).as_deref(), Some("git push")));
+    cx.simulate_keystrokes("down");
+    cx.update(|_, cx| assert_eq!(api.get_value(cx).as_deref(), Some("push")));
+
+    view.update(cx, |command, cx| {
+        let score = ListFilter::Rank(Rc::new(|item, _| match item.label.as_ref() {
+            "push" => 2.,
+            "git push" => 1.,
+            _ => 0.,
+        }));
+        command.set_options(
+            CommandOptions {
+                filter: Some(score.into()),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    check_order();
+    cx.simulate_keystrokes("up");
+    cx.update(|_, cx| assert_eq!(api.get_value(cx).as_deref(), Some("git push")));
+}
+
+#[gpui::test]
 fn command_custom_scoring_ranks_and_hides_zeroes(cx: &mut TestAppContext) {
     let data = Rc::new(RefCell::new(Vec::new()));
     let score = ListFilter::Rank(Rc::new(|item, query| {
