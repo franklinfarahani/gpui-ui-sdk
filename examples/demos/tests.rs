@@ -7563,3 +7563,171 @@ fn inline_edit_profile_requires_name_allows_empty_role_and_restores_edit_buttons
     complete_key("enter", view);
     assert_eq!(focused(view)["value"], "First line\nSecond line");
 }
+
+#[gpui::test]
+fn combobox_async_search_replaces_an_inflight_query_and_trims_search_text(cx: &mut TestAppContext) {
+    let view = mount("combobox/async", cx);
+    assert!(!nodes("ComboBox", view).is_empty());
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|button| button["label"] == "Show movies")
+    );
+    press("tab down", view);
+    assert_eq!(focused(view)["value"], "the");
+    assert_eq!(focused(view)["label"], "Movie");
+    assert!(is_open(view));
+    wait(490, view);
+    assert!(labels(view).is_empty());
+    wait(10, view);
+    let initial = labels(view);
+    assert!(
+        view.debug_bounds("movie-count").unwrap().bottom()
+            <= view.debug_bounds("movie-list").unwrap().top()
+    );
+    assert_eq!(initial.len(), 7);
+    assert!(initial.iter().any(|title| title == "The Matrix"));
+    assert!(!initial.iter().any(|title| title == "Arrival"));
+
+    press("home shift-end", view);
+    view.simulate_input("arrival");
+    view.run_until_parked();
+    wait(300, view);
+    wait(100, view);
+
+    press("home shift-end", view);
+    view.simulate_input("  aLiEn  ");
+    view.run_until_parked();
+    wait(300, view);
+    wait(100, view);
+    assert_eq!(labels(view), initial);
+    assert!(
+        nodes("Label", view)
+            .iter()
+            .any(|n| n["label"] == "Searching…")
+    );
+    wait(400, view);
+    assert_eq!(labels(view), ["Alien"]);
+    assert_eq!(focused(view)["value"], "  aLiEn  ");
+    assert!(nodes("Label", view).iter().any(|n| n["label"] == "1 movie"));
+    press("home shift-end", view);
+    view.simulate_input("missing");
+    view.run_until_parked();
+    wait(300, view);
+    wait(500, view);
+    assert!(labels(view).is_empty());
+    assert!(
+        nodes("Label", view)
+            .iter()
+            .any(|n| n["label"] == "0 movies")
+    );
+}
+
+#[gpui::test]
+fn combobox_infinite_keyboard_navigation_appends_one_page_at_a_time(cx: &mut TestAppContext) {
+    let view = mount("combobox/infinite", cx);
+    press("tab down", view);
+    assert!(is_open(view));
+    wait(490, view);
+    assert!(labels(view).is_empty());
+    wait(10, view);
+    // The nonvirtual list exposes names without position_in_set.
+    let first_page = [
+        "Pulp Fiction",
+        "Schindler's List",
+        "The Dark Knight",
+        "The Godfather",
+        "The Shawshank Redemption",
+    ];
+    assert_eq!(labels(view), first_page);
+    assert_eq!(focused(view)["label"], "Movie");
+    assert!(
+        nodes("Label", view)
+            .iter()
+            .any(|n| n["label"] == "5 loaded")
+    );
+    press("down down down", view);
+    wait(500, view);
+    assert_eq!(labels(view), first_page);
+    press("down", view);
+    wait(490, view);
+    assert_eq!(labels(view), first_page);
+    wait(10, view);
+    let loaded = labels(view);
+    let mut expected = first_page.to_vec();
+    expected.extend([
+        "The Lord of the Rings",
+        "Fight Club",
+        "Forrest Gump",
+        "Inception",
+        "The Matrix",
+    ]);
+    expected.sort_unstable();
+    assert_eq!(loaded, expected);
+    assert!(
+        nodes("Label", view)
+            .iter()
+            .any(|n| n["label"] == "10 loaded")
+    );
+    wait(500, view);
+    assert_eq!(labels(view), loaded);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "The Lord of the Rings");
+    assert!(!is_open(view));
+    wait(200, view);
+    wait(500, view);
+    let trigger = view.debug_bounds("movie-trigger").unwrap().center();
+    view.simulate_click(trigger, Modifiers::default());
+    view.run_until_parked();
+    assert!(is_open(view));
+    assert_eq!(labels(view), ["The Lord of the Rings"]);
+    view.simulate_click(trigger, Modifiers::default());
+    view.run_until_parked();
+    assert!(!is_open(view));
+}
+
+#[gpui::test]
+fn combobox_infinite_scroll_prefetches_within_a_row_of_the_end(cx: &mut TestAppContext) {
+    let view = mount("combobox/infinite", cx);
+    press("tab down", view);
+    wait(500, view);
+    let list = view.debug_bounds("movie-list").unwrap();
+    assert!(view.debug_bounds("movie-count").unwrap().top() >= list.bottom());
+    let distance = view
+        .debug_bounds("movie-schindler-s-list")
+        .unwrap()
+        .bottom()
+        - list.bottom();
+    assert!(distance > gpui::px(10.), "{distance:?}");
+    let scroll = |delta, view: &mut VisualTestContext| {
+        view.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), delta)),
+            modifiers: Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        view.run_until_parked();
+    };
+    scroll(gpui::px(20.), view);
+    wait(500, view);
+    assert_eq!(labels(view).len(), 5);
+    scroll(gpui::px(10.) - distance, view);
+    assert!(
+        view.debug_bounds("movie-schindler-s-list")
+            .unwrap()
+            .bottom()
+            > list.bottom()
+    );
+    wait(500, view);
+    assert_eq!(labels(view).len(), 10);
+    scroll(gpui::px(-20.), view);
+    wait(500, view);
+    assert_eq!(labels(view).len(), 10);
+    for count in [15, 20, 22] {
+        scroll(gpui::px(-2000.), view);
+        wait(500, view);
+        assert_eq!(labels(view).len(), count);
+    }
+    assert!(nodes("Label", view).iter().any(|n| n["label"] == "All 22"));
+}

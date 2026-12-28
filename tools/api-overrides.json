@@ -6181,6 +6181,11 @@
       "reason": "The open method in trigger-menu-api.ts accepts an inline object with trigger, reason, event and signal. Rust requires a named options type with accessible fields to construct this argument."
     },
     {
+      "path": "combobox::ComboboxParts::status_before_list",
+      "kind": "field",
+      "reason": "The async and infinite examples compose ComboboxStatus on opposite sides of ComboboxList. GPUI mounts the scrollable list from a fixed parts struct, so the caller must supply this sibling order."
+    },
+    {
       "path": "combobox::ComboboxContentProps::enter_duration",
       "kind": "field",
       "reason": "The Combobox and Autocomplete animation examples use CSS to give opening a duration. GPUI has no computed CSS timing. The owner supplies it so onOpenChangeComplete follows the actual entrance, as for exit_duration."

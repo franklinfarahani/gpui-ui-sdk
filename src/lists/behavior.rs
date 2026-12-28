@@ -385,9 +385,14 @@ impl ListboxBehavior {
                 .as_ref()
                 .map(|f| f())
                 .unwrap_or_default(),
-            self.options.query.as_ref().map(|q| q()).unwrap_or_default(),
+            self.filter_query(),
         )
     }
+
+    pub(crate) fn filter_query(&self) -> SharedString {
+        self.options.query.as_ref().map(|q| q()).unwrap_or_default()
+    }
+
     fn visible_data(&self) -> Option<(ListData, Rc<[Row]>)> {
         let source = self.options.items.as_ref()?();
         let (filter, query) = self.filter();

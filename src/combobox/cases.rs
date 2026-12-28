@@ -2176,22 +2176,28 @@ fn combobox_change_reports_programmatic_source_and_no_cancellation(cx: &mut Test
     );
 }
 
-#[gpui::test]
-fn combobox_new_query_requests_more_even_at_the_same_page_length(cx: &mut TestAppContext) {
-    fn page(query: &str, count: usize) -> ListData {
-        (0..count)
-            .map(|index| {
-                let name = format!("{query} {index}");
-                ListItem::new(name.clone(), name).into()
-            })
-            .collect()
-    }
+fn movie_page(query: &str, count: usize) -> ListData {
+    (0..count)
+        .map(|index| {
+            let name = format!("{query} {index}");
+            ListItem::new(name.clone(), name).into()
+        })
+        .collect()
+}
 
+fn paged_combobox(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Combobox>,
+    Rc<Cell<usize>>,
+    &mut gpui::VisualTestContext,
+) {
     let calls = Rc::new(Cell::new(0));
     let (view, cx) = cx.add_window_view(|_, cx| {
         Combobox::new(
             ComboboxOptions::default()
-                .items(page("the", 12))
+                .items(movie_page("the", 12))
+                .filter(ListFilter::Off)
                 .on_load_more({
                     let calls = calls.clone();
                     move || calls.set(calls.get() + 1)
@@ -2199,14 +2205,46 @@ fn combobox_new_query_requests_more_even_at_the_same_page_length(cx: &mut TestAp
             cx,
         )
     });
+    (view, calls, cx)
+}
+
+#[gpui::test]
+fn combobox_requests_once_per_result_count_and_retries_errors(cx: &mut TestAppContext) {
+    let (view, calls, cx) = paged_combobox(cx);
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_open(true, Default::default(), window, cx);
+        assert!(combo.highlight(Some(&"the 11".into()), window, cx));
+        assert_eq!(calls.get(), 1);
+        combo.set_items(movie_page("the", 12), window, cx);
+        assert!(combo.highlight(Some(&"the 0".into()), window, cx));
+        assert!(combo.highlight(Some(&"the 11".into()), window, cx));
+        assert_eq!(calls.get(), 1);
+        combo.set_status(AsyncOptionsStatus::Loading, cx);
+        combo.set_items(movie_page("the", 22), window, cx);
+        assert!(combo.highlight(Some(&"the 21".into()), window, cx));
+        assert_eq!(calls.get(), 1);
+        combo.set_status(AsyncOptionsStatus::Idle, cx);
+        assert!(combo.highlight(Some(&"the 0".into()), window, cx));
+        assert!(combo.highlight(Some(&"the 21".into()), window, cx));
+        assert_eq!(calls.get(), 2);
+        combo.set_status(AsyncOptionsStatus::Error, cx);
+        assert!(combo.highlight(Some(&"the 0".into()), window, cx));
+        assert!(combo.highlight(Some(&"the 21".into()), window, cx));
+        assert_eq!(calls.get(), 3);
+    });
+}
+
+#[gpui::test]
+fn combobox_new_query_requests_more_even_at_the_same_page_length(cx: &mut TestAppContext) {
+    let (view, calls, cx) = paged_combobox(cx);
     view.update_in(cx, |combo, window, cx| {
         combo.set_open(true, Default::default(), window, cx);
         combo.set_query("the", Default::default(), window, cx);
         assert!(combo.highlight(Some(&"the 11".into()), window, cx));
         assert_eq!(calls.get(), 1);
-        combo.set_items(page("the", 22), window, cx);
+        combo.set_items(movie_page("the", 22), window, cx);
         combo.set_query("for", Default::default(), window, cx);
-        combo.set_items(page("for", 12), window, cx);
+        combo.set_items(movie_page("for", 12), window, cx);
         assert!(combo.highlight(Some(&"for 11".into()), window, cx));
         assert_eq!(calls.get(), 2);
     });

@@ -15,7 +15,7 @@ Adapted from <Upstream path="apps/docs/content/docs/react/hooks/async-options.md
 
 ## Load Results
 
-Store the query and result list on the owning entity. Commit the result only when its request still matches the query.
+Create the source with `create_async_options` and pass it to `Combobox::connect_options`. The movie search loads `the` immediately. Each new query cancels the previous request.
 
 ## Choose When to Load
 
@@ -23,7 +23,7 @@ Choose whether an empty query should load suggestions. Publish loading and empty
 
 ## Load More
 
-Ask for another page at the end of the list. Retain the selection key while appending rows.
+Set `has_more` on each `OptionsPage` until the last page. The connected combobox requests the next five movies when you scroll within 40 pixels of the bottom or navigate to the final option.
 
 <Demo
   name="combobox/infinite"

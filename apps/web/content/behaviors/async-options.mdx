@@ -9,7 +9,7 @@ import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/react/hooks/async-options.mdx">UI SDK Async Options guide</Upstream> at <Revision of="upstream" />.
 
-Load options as the user types and defer the results until the current request completes.
+The search starts with `the`. Change the query to cancel the previous request. After 300 ms without another edit, the example starts a 500 ms search.
 
 <Demo
   name="combobox/async"
@@ -26,7 +26,7 @@ Set `debounce`, `min_length`, and `immediate` according to the UI. Deliver text 
 
 ## Load More
 
-Read `has_more` from the result and call `load_more` when the list reaches the pagination control or the bottom of the rendered window. Keep the previous page visible while loading.
+Return an `OptionsPage` with `has_more` set while more results remain. `Combobox::connect_options` requests another page when keyboard navigation reaches the last option or you scroll within 40 pixels of the bottom. This example appends five movies at a time and keeps earlier pages visible while loading.
 
 <Demo
   name="combobox/infinite"

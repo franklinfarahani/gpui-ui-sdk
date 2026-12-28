@@ -650,6 +650,8 @@ pub struct ComboboxParts {
     pub separator: Rc<dyn Fn() -> Div>,
     /// Explicit results summary. Suppresses the separate live announcement.
     pub status: Option<Rc<dyn Fn(ComboboxStatusState) -> Div>>,
+    /// Place the status above the results instead of after them.
+    pub status_before_list: bool,
     /// Styles the scrollable results container.
     pub content: Rc<dyn Fn() -> Div>,
     /// Renders an option with its matched text fragments.
@@ -690,6 +692,7 @@ impl Default for ComboboxParts {
             group_label: Rc::new(|label| div().child(label)),
             separator: Rc::new(div),
             status: None,
+            status_before_list: false,
             content: Rc::new(div),
             item: Rc::new(|state| div().child(state.label)),
             item_text: None,
@@ -703,47 +706,6 @@ impl Default for ComboboxParts {
 struct ComboboxData {
     items: ListData,
     empty_items: Option<ListData>,
-}
-
-struct LoadMore {
-    data: Rc<RefCell<ComboboxData>>,
-    query: Rc<RefCell<SharedString>>,
-    requested: RefCell<Option<(ListData, SharedString)>>,
-    status: Cell<AsyncOptionsStatus>,
-    callback: Rc<dyn Fn()>,
-}
-
-impl fmt::Debug for LoadMore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LoadMore")
-            .field("status", &self.status.get())
-            .finish_non_exhaustive()
-    }
-}
-
-impl LoadMore {
-    fn request(&self) -> bool {
-        let status = self.status.get();
-        if status == AsyncOptionsStatus::Loading {
-            return false;
-        }
-        let current = (
-            self.data.borrow().items.clone(),
-            self.query.borrow().clone(),
-        );
-        if self
-            .requested
-            .borrow()
-            .as_ref()
-            .is_some_and(|(items, query)| Rc::ptr_eq(items, &current.0) && query == &current.1)
-            && status != AsyncOptionsStatus::Error
-        {
-            return false;
-        }
-        self.requested.replace(Some(current));
-        (self.callback)();
-        true
-    }
 }
 
 /// A native combobox root. It owns the editable Input and the shared list engine.
@@ -772,7 +734,7 @@ pub struct ComboboxApi {
     cleared_value: Option<Value>,
     data: Rc<RefCell<ComboboxData>>,
     filter: Rc<RefCell<ListFilter>>,
-    load_more: Option<Rc<LoadMore>>,
+    requested_page: RefCell<Option<(usize, SharedString)>>,
     source: Option<(Entity<AsyncOptions<ListEntry>>, Subscription)>,
     more_requested: Rc<Cell<bool>>,
     selected: ComboboxSelection,
@@ -855,15 +817,6 @@ impl ComboboxApi {
         let highlights = Rc::new(RefCell::new(Vec::new()));
         let events = highlights.clone();
         let filter = Rc::new(RefCell::new(options.filter.clone()));
-        let load_more = options.on_load_more.as_ref().map(|callback| {
-            Rc::new(LoadMore {
-                data: data.clone(),
-                query: query.clone(),
-                requested: RefCell::default(),
-                status: Cell::new(options.status),
-                callback: callback.clone(),
-            })
-        });
         let more_requested = Rc::new(Cell::new(false));
         let list = create_listbox_with_control(
             id.clone(),
@@ -954,7 +907,7 @@ impl ComboboxApi {
             cleared_value: None,
             data,
             filter,
-            load_more,
+            requested_page: RefCell::default(),
             source: None,
             more_requested,
             selected,
@@ -1382,6 +1335,7 @@ impl ComboboxApi {
         let subscription = window.observe(&source, cx, move |_, window, cx| {
             _ = weak.update(cx, |combo, cx| combo.refresh_source(window, cx));
         });
+        self.requested_page.take();
         self.source = Some((source.clone(), subscription));
         let query = self.get_query();
         let controlled = self.dirty.get();
@@ -1406,11 +1360,21 @@ impl ComboboxApi {
         let source = source.read(cx);
         let state = source.get_state();
         let query = self.get_query();
-        if state.query != if self.dirty.get() { query.as_ref() } else { "" } {
+        // A selected label clears the local filter, but the application
+        // still receives that label as its new search text.
+        if state.query != query.as_ref() && (self.dirty.get() || !state.query.is_empty()) {
             return;
         }
         let status = state.status;
-        let items = source.current_items().to_vec().into();
+        // Keep the last successful page during a search. Inline completion
+        // must never write a previous query's suggestion into the editor.
+        let items = if self.options.inline_complete {
+            source.current_items()
+        } else {
+            state.items
+        }
+        .to_vec()
+        .into();
         self.set_status(status, cx);
         self.set_items(items, window, cx);
         if self.options.inline_complete && status == AsyncOptionsStatus::Idle {
@@ -1419,12 +1383,28 @@ impl ComboboxApi {
     }
 
     fn request_more(&self, cx: &mut Context<Self>) {
+        if self.options.status == AsyncOptionsStatus::Loading
+            || (self.source.is_none() && self.options.on_load_more.is_none())
+        {
+            return;
+        }
+        if let Some((source, _)) = &self.source
+            && !source.read(cx).get_state().has_more
+        {
+            return;
+        }
+        let list = self.list.read(cx);
+        let page = (list.count(), list.filter_query());
+        if self.options.status != AsyncOptionsStatus::Error
+            && self.requested_page.borrow().as_ref() == Some(&page)
+        {
+            return;
+        }
+        self.requested_page.replace(Some(page));
         if let Some((source, _)) = &self.source {
-            if source.read(cx).get_state().has_more {
-                source.update(cx, |source, cx| source.load_more(cx));
-            }
-        } else if let Some(loader) = &self.load_more {
-            loader.request();
+            source.update(cx, |source, cx| source.load_more(cx));
+        } else if let Some(load) = &self.options.on_load_more {
+            load();
         }
     }
 
@@ -1432,9 +1412,6 @@ impl ComboboxApi {
     pub fn set_status(&mut self, status: AsyncOptionsStatus, cx: &mut Context<Self>) {
         if self.options.status != status {
             self.options.status = status;
-            if let Some(loader) = &self.load_more {
-                loader.status.set(status);
-            }
             if self.is_open() {
                 self.schedule_result_announcement(cx);
             }
@@ -3468,6 +3445,7 @@ impl Render for Combobox {
                 }
             }
             let status = self.parts.status.clone();
+            let status_before_list = self.parts.status_before_list;
             let select_all = self
                 .parts
                 .select_all
@@ -3500,7 +3478,8 @@ impl Render for Combobox {
             let popup = ComboboxContent::bind(self, window, cx, {
                 let scroll = self.scroll.clone();
                 let virtual_scroll = self.virtual_scroll.clone();
-                let request_on_scroll = open && (self.load_more.is_some() || self.source.is_some());
+                let request_on_scroll =
+                    open && (self.options.on_load_more.is_some() || self.source.is_some());
                 let virtual_height = self.parts.virtualized_height.filter(|_| displayed.uniform);
                 move |content_state| {
                     let status_state = ComboboxStatusState {
@@ -3516,6 +3495,7 @@ impl Render for Combobox {
                     let mut list_surface = content();
                     if request_on_scroll {
                         let owner = owner.clone();
+                        let previous = scroll_to_watch.offset().y;
                         list_surface
                             .interactivity()
                             .on_scroll(move |_, window, cx| {
@@ -3523,7 +3503,10 @@ impl Render for Combobox {
                                 let handle = scroll_to_watch.clone();
                                 window.defer(cx, move |_, cx| {
                                     let end = handle.max_offset().y;
-                                    if end > gpui::px(0.) && -handle.offset().y >= end {
+                                    // GPUI reports wheel input even at a boundary. Match
+                                    // createLoadMore only when the list actually scrolls.
+                                    let offset = (-handle.offset().y).clamp(gpui::px(0.), end);
+                                    if offset != -previous && offset >= end - gpui::px(40.) {
                                         _ = owner.update(cx, |combo, cx| {
                                             combo.request_more(cx);
                                             cx.notify();
@@ -3573,6 +3556,9 @@ impl Render for Combobox {
                                 &scroll,
                             )),
                     };
+                    let mut summary = status
+                        .as_ref()
+                        .map(|render| ComboboxStatus::bind(status_state, |state| render(state)));
                     div()
                         .when(
                             content_state.open && content_state.presentation != Presentation::Sheet,
@@ -3594,6 +3580,7 @@ impl Render for Combobox {
                                 popup.child(header)
                             }
                         })
+                        .when(status_before_list, |popup| popup.children(summary.take()))
                         .when_some(select_all.clone(), |popup, (state, render)| {
                             popup.child(render_select_all(
                                 SelectAllScope::All,
@@ -3633,9 +3620,7 @@ impl Render for Combobox {
                                 },
                             ))
                         })
-                        .when_some(status.clone(), |popup, status| {
-                            popup.child(ComboboxStatus::bind(status_state, |state| status(state)))
-                        })
+                        .children(summary)
                 }
             });
             if let Some(content) = popup {

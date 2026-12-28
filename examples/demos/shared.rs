@@ -115,6 +115,7 @@ impl Render for Stage {
             "behaviors/grid-focus" | "behaviors/grid-focus-disabled" => 236.,
             "behaviors/inline-edit" | "behaviors/inline-edit-fields" => 320.,
             "behaviors/inline-edit-files" => 480.,
+            "combobox/async" | "combobox/infinite" => 304.,
             "behaviors/inline-edit-prices" | "behaviors/inline-edit-profile" => 416.,
             "behaviors/grid-focus-range" => 224.,
             "behaviors/grid-focus-budget" | "behaviors/grid-focus-month" => 520.,
