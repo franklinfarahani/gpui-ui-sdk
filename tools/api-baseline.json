@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2381
+  "extra": 2380
  },
  "present": [
   "accordion",
@@ -7898,7 +7898,6 @@
   "combobox::ComboboxParts::content_props [field]",
   "combobox::ComboboxParts::create [field]",
   "combobox::ComboboxParts::empty [field]",
-  "combobox::ComboboxParts::empty_with_state [field]",
   "combobox::ComboboxParts::group_label [field]",
   "combobox::ComboboxParts::group_select_all [field]",
   "combobox::ComboboxParts::input [field]",

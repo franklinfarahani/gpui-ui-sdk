@@ -101,7 +101,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .border_color(styles::colors().input_edge)
                         .rounded_md()
                 }),
-                empty: Rc::new(|| div().px_2().child("No options found.")),
+                empty: Some(Rc::new(|_| div().px_2().child("No options found."))),
                 item: Rc::new(move |item| {
                     div()
                         .h(px(32.))

@@ -57,7 +57,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                             ),
                     )
                 }),
-                empty: Rc::new(|| div().p_2().child("No frameworks found.")),
+                empty: Some(Rc::new(|_| div().p_2().child("No frameworks found."))),
                 content: Rc::new(move || {
                     div()
                         .max_h(px(230.))

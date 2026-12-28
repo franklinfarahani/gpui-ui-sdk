@@ -105,7 +105,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                 .when(state.disabled, |item| item.opacity(0.5))
                                 .child(state.label)
                         }),
-                        empty: Rc::new(|| div().child("No countries found.")),
+                        empty: Some(Rc::new(|_| div().child("No countries found."))),
                         ..Default::default()
                     },
                     cx,

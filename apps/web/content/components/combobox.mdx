@@ -467,7 +467,7 @@ Bind an explicit message through the status renderer. It receives count, loading
 
 ### ComboboxEmpty
 
-The app’s empty renderer draws when the result list has no item.
+Set `ComboboxParts::empty` to `Some(Rc::new(|state| div().child(format!("No matches for {}", state.query))))` to show a status message when no options match. Check `state.loading` to distinguish a pending request from an empty result.
 
 ### ComboboxList
 

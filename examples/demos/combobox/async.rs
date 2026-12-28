@@ -172,7 +172,7 @@ fn movie_parts(paged: bool, more: Rc<Cell<bool>>) -> ComboboxParts {
                 .debug_selector(move || format!("movie-{}", movie_value(&item.label)))
                 .when(item.selected, |row| row.child(styles::check_icon()))
         }),
-        empty_with_state: Some(Rc::new(move |state| {
+        empty: Some(Rc::new(move |state| {
             div().when(state.empty && !state.loading, |el| {
                 let message = if paged {
                     "No movies found.".to_owned()

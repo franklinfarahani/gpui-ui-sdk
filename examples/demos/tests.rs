@@ -6822,6 +6822,33 @@ fn carousel_rtl_demo_advances_to_the_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn combobox_custom_value_accepts_an_unlisted_title_and_a_listed_replacement(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("combobox/custom-value", cx);
+    press("tab", view);
+    view.simulate_input("Cartographer");
+    view.run_until_parked();
+    assert!(labels(view).is_empty());
+    assert_eq!(nodes("Status", view).len(), 1);
+    press("enter", view);
+    assert_eq!(focused(view)["value"], "Cartographer");
+    assert!(!is_open(view));
+    assert_eq!(LOGGED.take(), ["“Cartographer” (input-change)"]);
+    press("ctrl-a", view);
+    view.simulate_input("design");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Designer"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Designer");
+    assert!(
+        LOGGED
+            .take()
+            .contains(&"“Designer” (item-press)".to_owned())
+    );
+}
+
+#[gpui::test]
 fn combobox_country_recent_switches_between_recent_and_keyword_results(cx: &mut TestAppContext) {
     let view = mount("combobox/recent", cx);
     press("tab down", view);

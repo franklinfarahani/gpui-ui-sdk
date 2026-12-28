@@ -314,7 +314,7 @@ Supply a status renderer for current results or pending text.
 
 ### AutocompleteEmpty
 
-Render empty content when the result set has no enabled item.
+Use `AutocompleteEmpty::render` to draw a status message when no suggestions match. The callback receives the current `query`, `empty` and `loading` state. A disabled suggestion still counts as a result.
 
 ### AutocompleteList
 

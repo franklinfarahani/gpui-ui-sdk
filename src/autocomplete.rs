@@ -649,6 +649,40 @@ mod tests {
     }
 
     #[gpui::test]
+    fn autocomplete_empty_receives_only_searches_without_matches(cx: &mut TestAppContext) {
+        let latest = Rc::new(std::cell::RefCell::new(None));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut input = Autocomplete::new(
+                AutocompleteOptions {
+                    items: Rc::from([ListItem::new("fruit", "Pear").disabled(true).into()]),
+                    status: crate::lists::AsyncOptionsStatus::Loading,
+                    ..Default::default()
+                },
+                cx,
+            );
+            let mut parts = ComboboxParts::default();
+            let latest = latest.clone();
+            AutocompleteEmpty::render(&mut parts, move |state: AutocompleteEmptyState| {
+                latest.replace(Some((state.empty, state.loading, state.query)));
+                gpui::div()
+            });
+            input.set_parts(parts, cx);
+            input
+        });
+        view.update_in(cx, |input, window, cx| {
+            input.set_value("plum", Default::default(), window, cx);
+            input.set_open(true, Default::default(), window, cx);
+        });
+        crate::testing::settle(cx);
+        assert_eq!(latest.take(), Some((true, true, "plum".into())));
+        view.update_in(cx, |input, window, cx| {
+            input.set_value("pear", Default::default(), window, cx);
+        });
+        crate::testing::settle(cx);
+        assert!(latest.take().is_none());
+    }
+
+    #[gpui::test]
     fn autocomplete_controller_reports_only_distinct_value_writes(cx: &mut TestAppContext) {
         let controller = create_autocomplete_controller();
         let captured = Rc::new(std::cell::RefCell::new(Vec::new()));

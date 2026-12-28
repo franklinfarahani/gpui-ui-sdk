@@ -56,6 +56,7 @@ examples(
     "combobox/chips-overflow",
     "combobox/controlled",
     "combobox/controller",
+    "combobox/custom-value",
     "combobox/filter",
     "combobox/highlight",
     "combobox/recent",

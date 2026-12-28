@@ -125,7 +125,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         )
                     }),
                     content: Rc::new(move || content.content()),
-                    empty: Rc::new(|| div().px_2().child("No countries found.")),
+                    empty: Some(Rc::new(|_| div().px_2().child("No countries found."))),
                     item: Rc::new(|item| {
                         super::variant::row(&item)
                             .child(item.label)

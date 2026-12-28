@@ -636,10 +636,8 @@ pub struct ComboboxParts {
     pub chips_overflow: Option<ComboboxChipsOverflowProps>,
     /// Shows a selected chip, with an optional remove control.
     pub chip: Option<ChipRender>,
-    /// Shows a message when the list is empty.
-    pub empty: Rc<dyn Fn() -> Div>,
-    /// Draws the empty message using the current result state.
-    pub empty_with_state: Option<Rc<dyn Fn(ComboboxEmptyState) -> Div>>,
+    /// Draws a status message with the current query and loading state when no options match.
+    pub empty: Option<Rc<dyn Fn(ComboboxEmptyState) -> Div>>,
     /// Positions and mounts popup content.
     pub content_props: ComboboxContentProps,
     /// Viewport height when only visible ungrouped, uniform-height options should mount.
@@ -677,8 +675,7 @@ impl Default for ComboboxParts {
             trigger: None,
             trigger_label: None,
             input: Rc::new(|input| div().child(input)),
-            empty: Rc::new(div),
-            empty_with_state: None,
+            empty: None,
             select_all: None,
             group_select_all: None,
             create: None,
@@ -2241,6 +2238,22 @@ impl ComboboxApi {
             return;
         }
         let previous = self.cleared_value.take();
+        if !self.dirty.get() {
+            return;
+        }
+        if self.options.allow_custom_value && !self.get_query().trim().is_empty() {
+            // Closing settles typed text without forwarding the dismissal event.
+            self.commit_custom(
+                ChangeOptions {
+                    reason: details.reason,
+                    event: None,
+                },
+                window,
+                cx,
+            );
+            self.sync_editor_query(cx);
+            return;
+        }
         if details.reason == Some(ChangeReason::EscapeKey)
             && self.selected.values().is_empty()
             && let Some(previous) = previous
@@ -2250,18 +2263,6 @@ impl ComboboxApi {
                 details.clone(),
                 cx,
             );
-        } else if self.options.allow_custom_value
-            && details.reason != Some(ChangeReason::EscapeKey)
-            && self.dirty.get()
-        {
-            let query = self.get_query();
-            if !query.trim().is_empty() {
-                self.write_value(
-                    ComboboxSelection::Single(Some(query.into())),
-                    details.clone(),
-                    cx,
-                );
-            }
         }
         let label = self
             .selected
@@ -2293,6 +2294,69 @@ impl ComboboxApi {
                 }
             });
         }
+    }
+
+    fn commit_custom(
+        &mut self,
+        query_change: ChangeOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = Value::from(SharedString::from(self.get_query().trim().to_owned()));
+        let input = ChangeOptions {
+            reason: Some(ChangeReason::InputChange),
+            event: query_change.event.clone(),
+        };
+        if self.options.multiple {
+            if !self
+                .options
+                .control
+                .selected(self.selected.values(), &value)
+            {
+                let mut values = self.selected.values().to_vec();
+                values.push(value);
+                self.write_value(ComboboxSelection::Multiple(values), input, cx);
+            }
+            if !self.options.keep_query {
+                self.change_query(
+                    SharedString::default(),
+                    QueryWrite::Display,
+                    query_change,
+                    window,
+                    cx,
+                );
+            }
+        } else {
+            let accepted = self.write_value(ComboboxSelection::Single(Some(value)), input, cx);
+            // A custom commit already settled the text. The ensuing popup close
+            // must not submit it again while an owner is considering the request.
+            self.dirty.set(false);
+            if accepted {
+                self.cleared_value = None;
+                self.refresh_query_list(false, window, cx);
+            } else {
+                let label = self
+                    .selected
+                    .values()
+                    .first()
+                    .map(|value| value_label(&self.options, value))
+                    .unwrap_or_default();
+                self.change_query(label, QueryWrite::Display, query_change, window, cx);
+            }
+        }
+    }
+
+    fn exact_item(&self, query: &str, cx: &App) -> Option<crate::lists::Row> {
+        let needle = crate::text::normalize(query);
+        if needle.is_empty() {
+            return None;
+        }
+        self.list
+            .read(cx)
+            .visible_rows()
+            .iter()
+            .find(|row| !row.pinned && crate::text::normalize(&row.label) == needle)
+            .cloned()
     }
 
     fn choose(
@@ -2431,12 +2495,7 @@ impl ComboboxApi {
             return None;
         }
         let query = self.get_query();
-        let exact_match = self
-            .list
-            .read(cx)
-            .visible_rows()
-            .iter()
-            .any(|row| crate::fold(&row.label) == crate::fold(query.trim()));
+        let exact_match = self.exact_item(&query, cx).is_some();
         (self.create_task.is_some() || ComboboxCreate::present(props, &query, exact_match)).then(
             || ComboboxCreateState {
                 query: query.trim().to_owned().into(),
@@ -2942,21 +3001,45 @@ impl ComboboxApi {
                 return;
             }
             "enter"
-                if self.is_open()
-                    && !event.is_held
-                    && (self.create_highlighted || self.get_highlighted(cx).is_none())
-                    && self.create_state(cx).is_some() =>
+                if !event.is_held
+                    && (self.is_open()
+                        || (self.options.multiple
+                            && self.options.allow_custom_value
+                            && !self.get_query().trim().is_empty())) =>
             {
-                self.create(input, window, cx);
-            }
-            "enter"
-                if self.options.allow_custom_value
-                    && (!self.is_open() || self.get_highlighted(cx).is_none())
-                    && !self.get_query().trim().is_empty()
-                    && !event.is_held =>
-            {
-                let value = self.get_query();
-                self.choose(Value::from(value), input, window, cx);
+                if self.is_open() && self.create_highlighted {
+                    self.create(input, window, cx);
+                } else if self.is_open()
+                    && let Some(value) = self.get_highlighted(cx)
+                {
+                    self.choose(value, input, window, cx);
+                } else if let Some(row) = self.exact_item(&self.get_query(), cx) {
+                    if !self.item_state(&row).disabled {
+                        self.choose(row.value, input, window, cx);
+                    }
+                } else if self.create_state(cx).is_some() {
+                    self.create(input, window, cx);
+                } else if self.options.allow_custom_value && !self.get_query().trim().is_empty() {
+                    self.commit_custom(
+                        ChangeOptions {
+                            reason: Some(ChangeReason::InputChange),
+                            event: input.clone(),
+                        },
+                        window,
+                        cx,
+                    );
+                    if !self.options.multiple {
+                        self.change_open(
+                            false,
+                            ChangeOptions {
+                                reason: Some(ChangeReason::ItemPress),
+                                event: input,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }
             }
             "enter"
                 if !self.is_open()
@@ -2972,12 +3055,6 @@ impl ComboboxApi {
                     return;
                 };
                 self.remove_chip(&value, input, cx);
-            }
-            "enter" if self.is_open() && !event.is_held => {
-                let Some(value) = self.get_highlighted(cx) else {
-                    return;
-                };
-                self.choose(value, input, window, cx);
             }
             _ if !self.is_open() && closed_list_step(event, cx).is_some() => {
                 let step = closed_list_step(event, cx).expect("closed navigation step");
@@ -3656,7 +3733,6 @@ impl Render for Combobox {
         if !inspecting && (open || exiting || self.parts.content_props.keep_mounted) {
             let content = self.parts.content.clone();
             let empty = self.parts.empty.clone();
-            let empty_with_state = self.parts.empty_with_state.clone();
             let owner = cx.weak_entity();
             let displayed = if exiting {
                 self.displayed_results
@@ -3775,18 +3851,19 @@ impl Render for Combobox {
                             )
                         }
                         _ => ComboboxList::bind(list_surface, &scroll)
-                            .when(states.is_empty() && create.is_none(), |list| {
-                                list.child(empty_with_state.as_ref().map_or_else(
-                                    || empty(),
-                                    |render| {
-                                        render(ComboboxEmptyState {
-                                            empty: true,
+                            .when_some(
+                                empty.as_ref().filter(|_| create.is_none()),
+                                |list, render| {
+                                    list.children(ComboboxEmpty::bind(
+                                        ComboboxEmptyState {
+                                            empty: states.is_empty(),
                                             loading: status_state.loading,
                                             query: query.clone(),
-                                        })
-                                    },
-                                ))
-                            })
+                                        },
+                                        |state| render(state),
+                                    ))
+                                },
+                            )
                             .children(draw_row.draw_list(
                                 &displayed.items,
                                 &states,

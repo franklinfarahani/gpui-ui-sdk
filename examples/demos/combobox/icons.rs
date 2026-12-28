@@ -140,7 +140,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     )
                     .children(check)
             })),
-            empty: Rc::new(|| div().p_2().child("No statuses found.")),
+            empty: Some(Rc::new(|_| div().p_2().child("No statuses found."))),
             ..Default::default()
         };
 

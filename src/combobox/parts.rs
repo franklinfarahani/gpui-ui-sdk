@@ -250,7 +250,9 @@ impl ComboboxEmpty {
         state: ComboboxEmptyState,
         render: impl FnOnce(ComboboxEmptyState) -> Div,
     ) -> Option<Div> {
-        state.empty.then(|| render(state))
+        state
+            .empty
+            .then(|| div().child(render(state).id("combobox-empty").role(Role::Status)))
     }
 }
 

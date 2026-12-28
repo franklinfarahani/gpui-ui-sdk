@@ -327,16 +327,8 @@ pub struct AutocompleteStatusState {
     /// Status.
     pub status: crate::lists::AsyncOptionsStatus,
 }
-/// Empty state for Autocomplete.
-#[derive(Clone, Debug, Default)]
-pub struct AutocompleteEmptyState {
-    /// Empty.
-    pub empty: bool,
-    /// Loading.
-    pub loading: bool,
-    /// Query.
-    pub query: SharedString,
-}
+/// Query and loading state of an empty suggestion list.
+pub type AutocompleteEmptyState = crate::lists::ListEmptyState;
 /// Arrow state for Autocomplete.
 #[derive(Clone, Debug, Default)]
 pub struct AutocompleteArrowState {
@@ -595,9 +587,12 @@ impl AutocompleteItemText {
 #[derive(Debug)]
 pub struct AutocompleteEmpty;
 impl AutocompleteEmpty {
-    /// Replace the empty row.
-    pub fn render(parts: &mut ComboboxParts, render: impl Fn() -> Div + 'static) {
-        parts.empty = Rc::new(render)
+    /// Draw a status message for the current search when no suggestions match.
+    pub fn render(
+        parts: &mut ComboboxParts,
+        render: impl Fn(AutocompleteEmptyState) -> Div + 'static,
+    ) {
+        parts.empty = Some(Rc::new(render));
     }
 }
 /// Native status message for assistive technologies.

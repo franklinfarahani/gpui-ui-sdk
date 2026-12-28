@@ -1158,6 +1158,117 @@ fn replacement_suggestions_and_select_all_discard_the_old_suffix(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn custom_text_is_trimmed_and_proposed_as_input_once_on_enter_or_close(cx: &mut TestAppContext) {
+    for enter in [true, false] {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let changes = changes.clone();
+            Combobox::new(
+                ComboboxOptions::default()
+                    .allow_custom_value(true)
+                    .on_value_change(move |value, details| {
+                        changes.borrow_mut().push((
+                            value.clone(),
+                            details.reason,
+                            matches!(details.event, Some(InputEvent::Key(_))),
+                        ));
+                    }),
+                cx,
+            )
+        });
+        view.update_in(cx, |combo, window, cx| {
+            combo.focus(window, cx);
+            combo.set_query("  Librarian  ", Default::default(), window, cx);
+            combo.set_open(true, Default::default(), window, cx);
+            if !enter {
+                combo.close(Default::default(), window, cx);
+            }
+        });
+        if enter {
+            cx.simulate_keystrokes("enter");
+        }
+        crate::testing::settle(cx);
+        assert_eq!(
+            changes.take(),
+            [(single("Librarian"), ChangeReason::InputChange, enter)]
+        );
+        view.read_with(cx, |combo, _| {
+            assert_eq!(combo.get_value(), &single("Librarian"));
+            assert!(!combo.is_open());
+        });
+    }
+}
+
+#[gpui::test]
+fn enter_chooses_an_exact_label_before_treating_the_text_as_custom(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        Combobox::new(
+            ComboboxOptions::default()
+                .items(frameworks())
+                .allow_custom_value(true),
+            cx,
+        )
+    });
+    view.update_in(cx, |combo, window, cx| {
+        combo.focus(window, cx);
+        combo.set_query("NEXT.js", Default::default(), window, cx);
+        combo.set_open(true, Default::default(), window, cx);
+        assert!(combo.get_highlighted(cx).is_none());
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |combo, _| {
+        assert_eq!(combo.get_value(), &single("next"));
+        assert_eq!(combo.get_query(), "Next.js");
+    });
+}
+
+#[gpui::test]
+fn a_disabled_exact_label_is_not_accepted_as_free_text_on_enter(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        Combobox::new(
+            ComboboxOptions::default()
+                .items(Rc::from([ListItem::new("unavailable", "  Café  ")
+                    .disabled(true)
+                    .into()]))
+                .allow_custom_value(true),
+            cx,
+        )
+    });
+    view.update_in(cx, |combo, window, cx| {
+        combo.focus(window, cx);
+        combo.set_query("cafe", Default::default(), window, cx);
+        combo.set_open(true, Default::default(), window, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |combo, _| {
+        assert!(combo.get_value().values().is_empty());
+        assert_eq!(combo.get_query(), "cafe");
+        assert!(combo.is_open());
+    });
+}
+
+#[gpui::test]
+fn submitting_an_existing_custom_chip_keeps_it_and_clears_the_editor(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default()
+            .allow_custom_value(true)
+            .on_value_change(|_, _| panic!("a duplicate chip must not request a selection change"));
+        options.multiple = true;
+        options.default_value = Some(ComboboxSelection::Multiple(vec!["Librarian".into()]));
+        Combobox::new(options, cx)
+    });
+    view.update_in(cx, |combo, window, cx| {
+        combo.focus(window, cx);
+        combo.set_query("Librarian", Default::default(), window, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |combo, _| {
+        assert_eq!(combo.get_value().values(), &[Value::from("Librarian")]);
+        assert_eq!(combo.get_query(), "");
+    });
+}
+
+#[gpui::test]
 fn rejected_custom_value_on_blur_restores_the_selected_label(cx: &mut TestAppContext) {
     let (root, cx) = cx.add_window_view(|_, cx| {
         let mut options = ComboboxOptions::default()
@@ -2603,6 +2714,57 @@ fn paged_combobox(
         )
     });
     (view, calls, cx)
+}
+
+#[gpui::test]
+fn empty_results_follow_the_current_query_and_loading_status(cx: &mut TestAppContext) {
+    let observed = Rc::new(RefCell::new(None));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let observed = observed.clone();
+        let mut combo = Combobox::new(ComboboxOptions::default().items(frameworks()), cx);
+        combo.set_parts(
+            ComboboxParts {
+                empty: Some(Rc::new(move |state| {
+                    observed.replace(Some((state.empty, state.loading, state.query)));
+                    div().child("No matches")
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    });
+    cx.simulate_accessibility_activation();
+    let has_status = |cx: &mut gpui::VisualTestContext| {
+        crate::testing::settle(cx);
+        let tree = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|node| node["aria"]["role"] == "Status")
+    };
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_status(AsyncOptionsStatus::Loading, cx);
+        combo.set_query("xyz", Default::default(), window, cx);
+        combo.set_open(true, Default::default(), window, cx);
+    });
+    assert!(has_status(cx));
+    assert_eq!(observed.take(), Some((true, true, "xyz".into())));
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_query("new", Default::default(), window, cx);
+        combo.set_status(AsyncOptionsStatus::Idle, cx);
+    });
+    assert!(has_status(cx));
+    assert_eq!(observed.take(), Some((true, false, "new".into())));
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_query("astro", Default::default(), window, cx);
+    });
+    assert!(!has_status(cx));
+    assert!(observed.take().is_none());
 }
 
 #[gpui::test]

@@ -78,17 +78,16 @@ impl SearchPopup {
 }
 
 pub(super) fn country_parts() -> ComboboxParts {
-    search_parts("Country", "Show countries", "No countries found.")
+    ComboboxParts {
+        empty: Some(Rc::new(|_| div().p_2().child("No countries found."))),
+        ..search_parts("Country", Some("Show countries"))
+    }
 }
 
-pub(super) fn search_parts(
-    label: &'static str,
-    trigger: &'static str,
-    empty: &'static str,
-) -> ComboboxParts {
+pub(super) fn search_parts(label: &'static str, trigger: Option<&'static str>) -> ComboboxParts {
     let popup = SearchPopup::default();
     let anchor = popup.clone();
-    ComboboxParts {
+    let mut parts = ComboboxParts {
         input: Rc::new(move |input| {
             let anchor = anchor.clone();
             div()
@@ -114,14 +113,29 @@ pub(super) fn search_parts(
                                 .flex_1()
                                 .min_w_0()
                                 .pl_3()
-                                .pr_10()
+                                .map(|input| {
+                                    if trigger.is_some() {
+                                        input.pr_10()
+                                    } else {
+                                        input.pr_3()
+                                    }
+                                })
                                 .py_2()
                                 .focus_visible(styles::search_focus),
                         ),
                 )
         }),
-        trigger_label: Some(trigger.into()),
-        trigger: Some(Rc::new(|_, button| {
+        content: Rc::new(move || popup.content()),
+        item: Rc::new(|item| {
+            row(&item)
+                .child(item.label)
+                .when(item.selected, |row| row.child(styles::check_icon()))
+        }),
+        ..Default::default()
+    };
+    if let Some(trigger) = trigger {
+        parts.trigger_label = Some(trigger.into());
+        parts.trigger = Some(Rc::new(|_, button| {
             div()
                 .absolute()
                 .right_0()
@@ -136,16 +150,9 @@ pub(super) fn search_parts(
                         .size(px(36.))
                         .child(styles::chevron_down_icon()),
                 )
-        })),
-        content: Rc::new(move || popup.content()),
-        item: Rc::new(|item| {
-            row(&item)
-                .child(item.label)
-                .when(item.selected, |row| row.child(styles::check_icon()))
-        }),
-        empty: Rc::new(move || div().p_2().child(empty)),
-        ..Default::default()
+        }));
     }
+    parts
 }
 
 pub(super) fn parts(label: &'static str, controller: ComboboxController) -> ComboboxParts {
@@ -177,7 +184,7 @@ pub(super) fn parts(label: &'static str, controller: ComboboxController) -> Comb
                 .bg(styles::colors().paper)
         }),
         item: std::rc::Rc::new(|item| row(&item).child(item.label)),
-        empty: std::rc::Rc::new(|| div().p_2().child("No matches.")),
+        empty: Some(std::rc::Rc::new(|_| div().p_2().child("No matches."))),
         ..Default::default()
     }
 }

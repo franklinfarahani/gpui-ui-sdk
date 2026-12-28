@@ -66,7 +66,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .bg(styles::colors().paper)
                         .rounded_md()
                 }),
-                empty: Rc::new(|| div().p_2().child("No fruits found.")),
+                empty: Some(Rc::new(|_| div().p_2().child("No fruits found."))),
                 item: Rc::new(move |item| {
                     div()
                         .px_3()
