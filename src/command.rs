@@ -2275,6 +2275,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn replacing_command_pages_preserves_searches_saved_by_navigation(cx: &mut TestAppContext) {
+        for controlled in [false, true] {
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                Command::new(
+                    "Search",
+                    CommandOptions {
+                        pages: controlled.then(Vec::new),
+                        default_query: "parent".into(),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            let api = CommandApi::new(&view);
+            cx.update(|_, cx| {
+                let apply = |pages: &[&str], cx: &mut App| {
+                    let path = pages.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+                    if controlled {
+                        view.update(cx, |cmd, cx| cmd.sync(None, String::new(), path, cx));
+                    } else {
+                        assert!(api.set_pages(&path, Default::default(), cx));
+                    }
+                    assert_eq!(api.get_pages(cx), pages);
+                };
+
+                assert!(api.push("tools", Default::default(), cx));
+                if controlled {
+                    apply(&["tools"], cx);
+                }
+                assert!(api.set_query("child", Default::default(), cx));
+                apply(&[], cx);
+                apply(&["tools"], cx);
+                assert_eq!(api.get_query(cx), "child");
+                assert!(api.pop(Default::default(), cx));
+                assert_eq!(api.get_query(cx), "parent");
+
+                // Popping consumes the saved query. A replacement does not save a new one.
+                if controlled {
+                    apply(&[], cx);
+                }
+                apply(&["other"], cx);
+                assert!(api.pop(Default::default(), cx));
+                assert_eq!(api.get_query(cx), "");
+            });
+        }
+    }
+
+    #[gpui::test]
     fn command_controller_proposals_preserve_events_veto_and_unloaded_paths(
         cx: &mut TestAppContext,
     ) {

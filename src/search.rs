@@ -336,7 +336,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
         if self.pages == pages {
             return;
         }
-        self.previous_queries.resize(pages.len(), String::new());
+        // Only push and pop change the saved searches. Replacing the page
+        // path or acknowledging an owner update leaves that history intact.
         self.pages = pages.to_vec();
         self.reconcile(cx);
         cx.notify();
