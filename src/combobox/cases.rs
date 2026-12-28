@@ -1517,6 +1517,73 @@ fn combobox_async_creation_rejects_retries_and_cancels(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn read_only_controller_refuses_new_opens_but_can_follow_and_close_an_open_session(
+    app: &mut TestAppContext,
+) {
+    for open in [false, true] {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let heard = changes.clone();
+        let controller = create_combobox_controller();
+        let (_, cx) = app.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .read_only(true)
+                .default_open(open)
+                .on_open_change(move |value, _| heard.borrow_mut().push(*value));
+            options.controller = Some(controller.clone());
+            Combobox::new(options, cx)
+        });
+        cx.update(|window, cx| {
+            assert_eq!(controller.is_open(cx), open);
+            assert!(!controller.set_open(true, Default::default(), window, cx));
+            if !open {
+                assert!(!controller.toggle(Default::default(), window, cx));
+            }
+        });
+        let (abort, signal) = futures_channel::oneshot::channel();
+        abort.send(()).unwrap();
+        let canceled = cx.update(|window, cx| {
+            controller.open(
+                crate::popups::PopupOpenOptions {
+                    reason: Some(ChangeReason::TriggerPress),
+                    signal: Some(signal),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        assert_eq!(canceled.await.reason, ChangeReason::Imperative);
+        assert_eq!(cx.update(|_, cx| controller.is_open(cx)), open);
+        let result = cx.update(|window, cx| {
+            controller.open(
+                crate::popups::PopupOpenOptions {
+                    reason: Some(ChangeReason::TriggerPress),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        assert_eq!(cx.update(|_, cx| controller.is_open(cx)), open);
+        assert!(changes.borrow().is_empty());
+        if open {
+            assert!(cx.update(|window, cx| controller.close(Default::default(), window, cx)));
+            assert_eq!(*changes.borrow(), [false]);
+        }
+        let result = result.await;
+        assert_eq!(
+            result.reason,
+            if open {
+                ChangeReason::Imperative
+            } else {
+                ChangeReason::TriggerPress
+            }
+        );
+        assert_eq!(result.source, crate::kernel::ChangeSource::Programmatic);
+    }
+}
+
+#[gpui::test]
 async fn aborting_a_combobox_open_request_closes_with_the_imperative_reason(
     cx: &mut TestAppContext,
 ) {

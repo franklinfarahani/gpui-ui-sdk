@@ -35,7 +35,7 @@ impl Render for Fruit {
 }
 
 #[gpui::test]
-fn editable_suggestions_guard_inline_trigger_editor_and_agent_under_both_disable_sources(
+async fn editable_suggestions_guard_inline_trigger_editor_and_agent_under_both_disable_sources(
     app: &mut TestAppContext,
 ) {
     for free_text in [false, true] {
@@ -134,6 +134,19 @@ fn editable_suggestions_guard_inline_trigger_editor_and_agent_under_both_disable
                 disabled
             );
             if disabled {
+                let result = combo.update_in(cx, |combo, window, cx| {
+                    assert!(!combo.set_open(true, Default::default(), window, cx));
+                    combo.open(
+                        crate::popups::PopupOpenOptions {
+                            reason: Some(ChangeReason::TriggerPress),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                });
+                assert!(!combo.read_with(cx, |combo, _| combo.is_open()));
+                assert_eq!(result.await.reason, ChangeReason::TriggerPress);
                 let field = cx.debug_bounds("fruit-input").unwrap().center();
                 cx.simulate_click(field, Modifiers::none());
                 crate::testing::settle(cx);
@@ -205,4 +218,37 @@ fn editable_suggestions_guard_inline_trigger_editor_and_agent_under_both_disable
             });
         }
     }
+}
+
+#[gpui::test]
+async fn read_only_autocomplete_rejects_controller_open_without_a_proposal(
+    app: &mut TestAppContext,
+) {
+    let controller = create_autocomplete_controller();
+    let (_, cx) = app.add_window_view(|_, cx| {
+        Autocomplete::new(
+            AutocompleteOptions {
+                controller: Some(controller.clone()),
+                read_only: true,
+                on_open_change: Some(Rc::new(|_, _| {
+                    panic!("read-only suggestions must stay closed")
+                })),
+                ..Default::default()
+            },
+            cx,
+        )
+    });
+    let result = cx.update(|window, cx| {
+        assert!(!controller.set_open(true, Default::default(), window, cx));
+        controller.open(
+            crate::popups::PopupOpenOptions {
+                reason: Some(ChangeReason::TriggerPress),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    assert!(!cx.update(|_, cx| controller.is_open(cx)));
+    assert_eq!(result.await.reason, ChangeReason::TriggerPress);
 }

@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 
 impl ComboboxApi {
     fn check_agent_write(&self) -> Result<(), String> {
-        if self.is_disabled() || self.options.read_only {
+        if !self.editable() {
             return Err("Combobox is unavailable".into());
         }
         if self
@@ -78,7 +78,7 @@ impl Control for ComboboxApi {
         marks
     }
     fn wants_choice_discovery(&self) -> bool {
-        !self.is_disabled()
+        self.editable()
             && self
                 .parts
                 .agent_choices_ready
@@ -99,6 +99,10 @@ impl Control for ComboboxApi {
             // Only wait for the metadata. The user owns this popup.
             return Ok(crate::agent::ChoiceDiscovery::new(|_, _| {}).when_ready(move || ready()));
         }
+        if !self.editable() {
+            return Err("Combobox is unavailable".into());
+        }
+        // Inspection must not move the user's highlight.
         self.agent_inspecting.set(true);
         self.popup.set_open(true, Default::default(), window, cx);
         if !self.is_open() {
@@ -171,7 +175,7 @@ impl Control for ComboboxApi {
         state
             .properties
             .insert("readOnly".into(), json!(self.options.read_only));
-        if !self.is_disabled() && !self.options.read_only {
+        if self.editable() {
             state
                 .actions
                 .extend(["setValue", "setQuery", "clear", "open", "close"]);

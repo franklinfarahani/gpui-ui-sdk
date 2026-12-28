@@ -991,6 +991,18 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     /// Opens the popup and returns a future for the next close.
     pub fn open(
         &self,
+        options: PopupOpenOptions<P>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> impl Future<Output = PopupResult<R>> + use<P, R> {
+        self.open_when(true, options, window, cx)
+    }
+
+    // A locked editor cannot start a session, but can still await an
+    // already open one. Check before writing a payload or calling the host.
+    pub(crate) fn open_when(
+        &self,
+        can_open: bool,
         mut options: PopupOpenOptions<P>,
         window: &mut Window,
         cx: &mut gpui::App,
@@ -1002,6 +1014,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(()))));
         if self.detached_drawer() {
             let _ = send.send(result(ChangeReason::Unmount, None, None));
+        } else if !already_aborted && !can_open && !self.is_open() {
+            let _ = send.send(result(
+                options.reason.unwrap_or(ChangeReason::Imperative),
+                options.event.as_ref(),
+                None,
+            ));
         } else if !already_aborted {
             let options_change = PopupChangeOptions {
                 reason: options.reason,

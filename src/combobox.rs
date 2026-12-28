@@ -954,6 +954,10 @@ impl ComboboxApi {
         self.options.disabled || self.field.disabled
     }
 
+    fn editable(&self) -> bool {
+        !self.is_disabled() && !self.options.read_only
+    }
+
     /// The instance identifier.
     #[must_use]
     pub fn id(&self) -> &SharedString {
@@ -974,7 +978,7 @@ impl ComboboxApi {
     ) -> impl std::future::Future<Output = crate::popups::PopupResult<()>> + use<> {
         let was_open = self.is_open();
         let event = options.event.clone();
-        let result = self.popup.open(options, window, cx);
+        let result = self.popup.open_when(self.editable(), options, window, cx);
         if !was_open && self.is_open() {
             self.initial_highlight(event, window, cx);
         }
@@ -998,7 +1002,7 @@ impl ComboboxApi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_disabled() || self.options.read_only {
+        if !self.editable() {
             return false;
         }
         let had_value = !self.selected.values().is_empty();
@@ -1129,7 +1133,7 @@ impl ComboboxApi {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if open && self.is_disabled() {
+        if open && !self.editable() {
             return false;
         }
         let changed = self.popup.set_open(
@@ -1474,8 +1478,7 @@ impl ComboboxApi {
         how: ComboboxChangeOptions,
         cx: &mut Context<Self>,
     ) -> bool {
-        if how.reason != Some(ChangeReason::Reset) && (self.is_disabled() || self.options.read_only)
-        {
+        if how.reason != Some(ChangeReason::Reset) && !self.editable() {
             return false;
         }
         self.request_value(value, how, cx)
@@ -1779,7 +1782,7 @@ impl ComboboxApi {
             label: row.label.clone(),
             selected,
             highlighted: self.highlight.borrow().as_ref() == Some(&row.key),
-            disabled: self.is_disabled() || self.options.read_only || row.disabled || max_reached,
+            disabled: !self.editable() || row.disabled || max_reached,
             max_reached,
         }
     }
