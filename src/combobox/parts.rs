@@ -275,12 +275,14 @@ impl ComboboxStatus {
 #[derive(Debug)]
 pub struct ComboboxList;
 impl ComboboxList {
+    pub(super) fn surface(element: Div) -> gpui::Stateful<Div> {
+        element.id("combobox-list").role(Role::ListBox)
+    }
+
     /// Tracks native scrolling and exposes the listbox role.
     #[must_use]
     pub fn bind(element: Div, scroll: &ScrollHandle) -> gpui::Stateful<Div> {
-        element
-            .id("combobox-list")
-            .role(Role::ListBox)
+        Self::surface(element)
             .overflow_y_scroll()
             .track_scroll(scroll)
     }

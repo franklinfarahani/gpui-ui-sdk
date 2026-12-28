@@ -8,6 +8,8 @@ pub(crate) mod group_labels;
 mod icon_tests;
 pub(crate) mod icons;
 mod inline_edit;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+mod name_tests;
 mod scroll_picker;
 mod stick_to_bottom;
 mod virtualizer;

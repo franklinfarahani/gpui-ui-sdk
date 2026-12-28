@@ -199,7 +199,7 @@ Use the part state and native accessibility attributes for this element.
 
 ### CommandInput
 
-Name the search input and keep focus there while moving the active command.
+Pass the search field’s name to `Command::new`. The results list shares that name as you type. Use `set_label` to update both names while the palette is open. Keep focus in the search field while moving the active command.
 
 ### CommandStatus
 

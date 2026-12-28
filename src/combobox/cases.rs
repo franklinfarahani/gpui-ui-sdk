@@ -2378,6 +2378,11 @@ fn field_ownership_distinguishes_popup_only_input_from_a_relocated_sheet_editor(
                     .unwrap_or_else(|| {
                         panic!("missing native editor ({placement:?}): {container:?}")
                     });
+                let list = container
+                    .values()
+                    .find(|node| node["aria"]["role"] == "ListBox")
+                    .expect("missing results list");
+                assert_eq!(list["aria"]["label"], editor["aria"]["label"]);
                 if dedicated {
                     assert!(
                         !editor["aria"]["description"]

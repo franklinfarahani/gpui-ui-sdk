@@ -155,7 +155,6 @@ pub struct InputOptions {
     r#type: InputType,
     field: FieldProps,
     embedded: bool,
-    embedded_label: Option<SharedString>,
     native_editor: Option<Entity<TextInput>>,
 }
 
@@ -436,11 +435,7 @@ impl InputApi {
         let value = this.value.get();
         let editable = this.editable();
         let disabled = this.is_disabled();
-        let label = options
-            .embedded_label
-            .clone()
-            .or_else(|| options.field.label.clone())
-            .unwrap_or_default();
+        let label = options.field.label.clone().unwrap_or_default();
         let described = described(
             disabled,
             options.props.read_only,
@@ -679,11 +674,7 @@ impl Input {
     }
 
     pub(crate) fn embedded(self) -> Self {
-        let label = self.configured_label();
-        self.set(|options| {
-            options.embedded = true;
-            options.embedded_label = label;
-        })
+        self.set(|options| options.embedded = true)
     }
 
     /// Enables primitive diagnostics.

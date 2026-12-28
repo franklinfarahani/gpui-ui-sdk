@@ -1013,6 +1013,17 @@ impl Command {
         self
     }
 
+    /// Update the accessible name shared by the search field and its results.
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let label = label.into();
+        if self.label != label {
+            self.label = label.clone();
+            let input = self.engine.read(cx).input.clone();
+            input.update(cx, |input, cx| input.set_label(label, cx));
+            cx.notify();
+        }
+    }
+
     /// Switch to a built-in filter and rerank the current query.
     pub fn set_filter(&mut self, mode: MatchMode, cx: &mut Context<Self>) {
         self.options.filter = Some(mode);
@@ -1179,7 +1190,12 @@ impl Render for Command {
                     .collect(),
             })
         });
-        let mut list = list.id("command-list").role(Role::ListBox);
+        let mut list = list
+            .id("command-list")
+            .role(Role::ListBox)
+            .when(!self.label.is_empty(), |list| {
+                list.aria_label(self.label.clone())
+            });
         let virtual_height = self
             .virtual_height
             .filter(|_| count > 0 && rows.iter().all(|row| row.group.is_none()));

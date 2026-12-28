@@ -1784,6 +1784,7 @@ impl ComboboxApi {
 
     fn editor_element(
         &mut self,
+        text: Entity<crate::text::TextInput>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl Fn() -> Div + use<> {
@@ -1793,10 +1794,6 @@ impl ComboboxApi {
             read_only: self.options.read_only,
             required: self.options.required,
         };
-        let text = self
-            .editor
-            .get_or_insert_with(|| cx.new(|cx| crate::text::TextInput::new("", window, cx).bare()))
-            .clone();
         text.update(cx, |input, _| input.set_popup_expanded(state.open));
         if self.options.open_on_focus && self.focus_watch.is_none() {
             let focus = text.read(cx).focus().clone();
@@ -3308,6 +3305,23 @@ impl Combobox {
     }
 }
 
+// Input resolves its Field and any part-supplied label during layout. Read
+// that name after the editor has bound, including inside a popup header.
+#[derive(IntoElement)]
+struct ResultsList {
+    surface: gpui::Stateful<Div>,
+    editor: Entity<crate::text::TextInput>,
+}
+
+impl RenderOnce for ResultsList {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.surface
+            .when_some(self.editor.read(cx).accessible_label(), |list, label| {
+                list.aria_label(label)
+            })
+    }
+}
+
 impl Render for Combobox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
@@ -3333,7 +3347,11 @@ impl Render for Combobox {
         let open = self.is_open() && !inspecting;
         let popup_editor = self.popup_editor();
         let dedicated_popup_editor = self.parts.input_placement == ComboboxInputPlacement::Popup;
-        let editor = self.editor_element(window, cx);
+        let text = self
+            .editor
+            .get_or_insert_with(|| cx.new(|cx| crate::text::TextInput::new("", window, cx).bare()))
+            .clone();
+        let editor = self.editor_element(text.clone(), window, cx);
         let bounds = self.bounds.clone();
         let tracks_width = self.parts.chips_overflow.is_some();
         let release = self.popup.clone();
@@ -3495,24 +3513,22 @@ impl Render for Combobox {
                         Some(height) if !states.is_empty() => {
                             let visible_rows = states.clone();
                             let draw = draw_row.clone();
-                            list_surface
-                                .child(
-                                    gpui::uniform_list(
-                                        "combobox-virtual-list",
-                                        states.len(),
-                                        move |range, _, _| {
-                                            visible_rows[range]
-                                                .iter()
-                                                .cloned()
-                                                .map(|row| draw.draw(row))
-                                                .collect()
-                                        },
-                                    )
-                                    .h(height)
-                                    .w_full()
-                                    .track_scroll(&virtual_scroll),
+                            ComboboxList::surface(list_surface).child(
+                                gpui::uniform_list(
+                                    "combobox-virtual-list",
+                                    states.len(),
+                                    move |range, _, _| {
+                                        visible_rows[range]
+                                            .iter()
+                                            .cloned()
+                                            .map(|row| draw.draw(row))
+                                            .collect()
+                                    },
                                 )
-                                .into_any_element()
+                                .h(height)
+                                .w_full()
+                                .track_scroll(&virtual_scroll),
+                            )
                         }
                         _ => ComboboxList::bind(list_surface, &scroll)
                             .when(states.is_empty() && create.is_none(), |list| {
@@ -3532,8 +3548,7 @@ impl Render for Combobox {
                                 &states,
                                 reveal.filter(|_| !displayed.uniform),
                                 &scroll,
-                            ))
-                            .into_any_element(),
+                            )),
                     };
                     div()
                         .when(popup_editor && content_state.open, |popup| {
@@ -3562,7 +3577,10 @@ impl Render for Combobox {
                                 open,
                             ))
                         })
-                        .child(list)
+                        .child(ResultsList {
+                            surface: list,
+                            editor: text.clone(),
+                        })
                         .when_some(create.clone(), |popup, (state, render)| {
                             let click = owner.clone();
                             let hover = owner.clone();

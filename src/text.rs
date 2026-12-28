@@ -274,6 +274,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         }
     }
 
+    pub(crate) fn accessible_label(&self) -> Option<SharedString> {
+        (!self.label.is_empty()).then(|| self.label.clone())
+    }
+
     /// Names the field, as a label around it does.
     pub(crate) fn set_label(&mut self, label: SharedString, cx: &mut Context<Self>) {
         if self.label != label {
@@ -1409,8 +1413,8 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
             } else {
                 Role::TextInput
             })
-            .when(!self.label.is_empty(), |input| {
-                input.aria_label(self.label.clone())
+            .when_some(self.accessible_label(), |input, label| {
+                input.aria_label(label)
             })
             .aria_placeholder(self.placeholder.clone())
             .when(!self.masked(), |editor| {
