@@ -54,7 +54,7 @@ Set the shortcut on `MenuItemProps` or use `register_shortcut` with an existing 
 
 ## Icons
 
-Render an icon in the application’s item closure. That closure also supplies the visible label. The menu still uses the item’s data label for typeahead and accessibility.
+Call `MenuItemIcon::bind(&state, props, ...)` inside the item renderer. Return the artwork as an `AnyElement` and add the optional result to the row. The binding hides the artwork from assistive technology, and the menu uses the item’s data label for typeahead and accessibility.
 
 <Demo
   name="menu/icons"
@@ -227,7 +227,7 @@ A radio item is checked when it matches its group’s value.
 
 ### MenuItemIcon [#data-attributes-menuitemicon]
 
-Render the icon as decoration so typeahead and accessibility keep using the item label.
+Choose mirrored artwork only when the callback’s icon state requests it and the app layout is right to left.
 
 ### MenuArrow [#data-attributes-menuarrow]
 

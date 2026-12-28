@@ -337,9 +337,9 @@ fn menu_item_icon_mirrors_only_in_rtl_and_keeps_the_item_name(cx: &mut TestAppCo
                                 item: Some("search".into()),
                                 mirror: enabled,
                             },
-                            rtl,
                             |icon| {
-                                mirror.borrow_mut().push(icon.mirror);
+                                assert_eq!(icon.mirror, enabled);
+                                mirror.borrow_mut().push(icon.mirror && rtl);
                                 div().size(px(10.)).into_any_element()
                             },
                         )
@@ -354,7 +354,6 @@ fn menu_item_icon_mirrors_only_in_rtl_and_keeps_the_item_name(cx: &mut TestAppCo
                                 item: Some("search".into()),
                                 mirror: true,
                             },
-                            true,
                             |_| panic!("a different item must not render the icon")
                         )
                         .is_none()

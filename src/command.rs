@@ -623,12 +623,13 @@ pub struct CommandGroupLabel(pub CommandGroupLabelProps);
 #[derive(Debug, Default)]
 pub struct CommandItemIcon(pub CommandItemIconProps);
 impl CommandItemIcon {
-    /// Icon state supplied to the application.
+    /// Render decorative artwork. Flip a directional icon when mirror is set and the layout is RTL.
     #[must_use]
-    pub fn state(&self) -> CommandItemIconState {
-        CommandItemIconState {
+    pub fn bind(&self, render: impl FnOnce(CommandItemIconState) -> Div) -> Div {
+        let artwork = render(CommandItemIconState {
             mirror: self.0.mirror,
-        }
+        });
+        gpui::div().child(crate::lists::icons::graphic("command-item-icon", artwork))
     }
 }
 /// A separator between adjacent rows.

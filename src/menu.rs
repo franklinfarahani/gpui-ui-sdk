@@ -1196,7 +1196,7 @@ pub struct MenuItemIconProps {
 /// Render state of a menu item icon.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MenuItemIconState {
-    /// Whether to mirror the supplied artwork.
+    /// Whether the renderer should flip this artwork in right-to-left text.
     pub mirror: bool,
 }
 
@@ -1209,17 +1209,19 @@ impl MenuItemIcon {
     pub fn bind(
         state: &MenuItemState,
         props: MenuItemIconProps,
-        rtl: bool,
         render: impl FnOnce(MenuItemIconState) -> gpui::AnyElement,
     ) -> Option<gpui::AnyElement> {
+        use gpui::prelude::*;
         props
             .item
             .as_ref()
             .is_none_or(|item| item == &state.item.value)
             .then(|| {
-                render(MenuItemIconState {
-                    mirror: props.mirror && rtl,
-                })
+                let artwork = render(MenuItemIconState {
+                    mirror: props.mirror,
+                });
+                crate::lists::icons::graphic("menu-item-icon", gpui::div().child(artwork))
+                    .into_any_element()
             })
     }
 }

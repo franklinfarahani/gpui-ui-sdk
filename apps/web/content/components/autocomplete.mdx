@@ -112,7 +112,7 @@ Place related choices in a `ListEntry::Group`. Each group has a label and a sequ
 
 ## Icons
 
-Keep the icon in the row renderer. Reserve the label for text that should enter the field.
+Bind artwork in the row renderer with `AutocompleteItemIcon(props).bind(...)`. Return a GPUI `Div` from the callback. The binding hides the artwork from assistive technology. Keep the suggestion label as the text that should enter the field.
 
 <Demo
   name="autocomplete/icons"
@@ -276,7 +276,7 @@ Use the part state and native accessibility attributes for this element.
 
 ### AutocompleteItemIcon [#data-attributes-autocompleteitemicon]
 
-Use the part state and native accessibility attributes for this element.
+Read `state.mirror` in the icon callback. Choose mirrored artwork only when it is requested and the app is laid out right to left.
 
 ## API Reference
 
@@ -334,7 +334,7 @@ Use the group label renderer to separate result categories.
 
 ### AutocompleteItemIcon
 
-Keep decoration separate from the suggestion text.
+Use `AutocompleteItemIcon(props).bind(...)` to render a decorative suggestion icon.
 
 ### AutocompleteItemText
 

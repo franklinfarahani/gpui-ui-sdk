@@ -58,7 +58,7 @@ Add `TriggerArgument` entries to a suggestion to collect additional values in or
 
 ## Icons
 
-Render icons with the app’s suggestion item closure. Keep the item’s text label available to accessibility and filtering.
+Use `TriggerMenuItemIcon::bind(props, ...)` inside the suggestion item renderer. Return the artwork as an `AnyElement`. The binding hides it from assistive technology and leaves the item label available for filtering and accessibility.
 
 <Demo
   name="trigger-menu/icons"
@@ -177,7 +177,7 @@ Use `loading` to distinguish an outstanding request from a completed search with
 
 ### TriggerMenuItemIcon [#data-attributes-triggermenuitemicon]
 
-Mirror directional icons when the icon state requests it.
+Use the callback’s mirror setting with the app’s layout direction. Choose mirrored artwork only when it is requested and the layout is right to left.
 
 ## API Reference
 

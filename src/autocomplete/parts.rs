@@ -6,7 +6,9 @@ use crate::{
     lists::{ListEntry, ListItem},
     platform::{Align, Anchor, PositionProps, Side},
 };
-use gpui::{Div, InteractiveElement, IntoElement, Pixels, StatefulInteractiveElement};
+use gpui::{
+    Div, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
+};
 /// Reasons accepted for changes to text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutocompleteValueChangeReason {
@@ -248,13 +250,13 @@ pub struct AutocompleteGroupLabelProps {
 /// Item icon props for Autocomplete.
 #[derive(Clone, Debug, Default)]
 pub struct AutocompleteItemIconProps {
-    /// Mirror.
+    /// Whether the artwork should flip in right-to-left text.
     pub mirror: bool,
 }
 /// Item icon state for Autocomplete.
 #[derive(Clone, Debug, Default)]
 pub struct AutocompleteItemIconState {
-    /// Mirror.
+    /// Whether the artwork should flip in right-to-left text.
     pub mirror: bool,
 }
 /// Item text state for Autocomplete.
@@ -556,12 +558,16 @@ impl AutocompleteList {
 #[derive(Clone, Debug)]
 pub struct AutocompleteItemIcon(pub AutocompleteItemIconProps);
 impl AutocompleteItemIcon {
-    /// State passed to the icon renderer.
+    /// Render decorative artwork. Flip a directional icon when mirror is set and the layout is RTL.
     #[must_use]
-    pub fn state(&self) -> AutocompleteItemIconState {
-        AutocompleteItemIconState {
+    pub fn bind(&self, render: impl FnOnce(AutocompleteItemIconState) -> Div) -> Div {
+        let artwork = render(AutocompleteItemIconState {
             mirror: self.0.mirror,
-        }
+        });
+        gpui::div().child(crate::lists::icons::graphic(
+            "autocomplete-item-icon",
+            artwork,
+        ))
     }
 }
 /// The highlighted runs of an item label.

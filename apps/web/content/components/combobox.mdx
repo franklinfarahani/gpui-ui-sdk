@@ -126,7 +126,7 @@ Use `ListEntry::Group` to organize source items and preserve their grouping duri
 
 ## Icons
 
-Use `ComboboxItemIcon` inside the item renderer and `ComboboxValueIcon` beside the input. The value icon renderer receives the selected application value and can use the same icon lookup as the item renderer.
+Use `ComboboxItemIcon::bind(props, ...)` inside the item renderer and return a GPUI `Div`. The binding hides the artwork from assistive technology. Use `ComboboxValueIcon` beside the input to render the icon for a single selected value.
 
 <Demo
   name="combobox/icons"
@@ -385,7 +385,7 @@ Open state is passed to the arrow renderer.
 
 ### ComboboxItemIcon [#data-attributes-comboboxitemicon]
 
-The icon receives its mirror setting.
+Read `state.mirror` to choose mirrored artwork only when requested in a right-to-left app layout.
 
 ### ComboboxChip [#data-attributes-comboboxchip]
 
@@ -491,7 +491,7 @@ The group part supplies a native group role.
 
 ### ComboboxItemIcon
 
-The option icon renderer receives the `mirror` setting.
+Bind an app-rendered item icon with `ComboboxItemIcon::bind(props, ...)`.
 
 ### ComboboxItemText
 

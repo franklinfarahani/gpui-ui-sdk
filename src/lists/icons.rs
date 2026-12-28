@@ -42,6 +42,57 @@ pub(crate) fn decorative<P: Primitive, Props: 'static, State>(
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+thread_local! {
+    pub(super) static HIDDEN_ICONS: std::cell::RefCell<std::collections::BTreeSet<&'static str>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+/// Callback adapters supply their own artwork, without kernel `PartProps`.
+pub(crate) fn graphic(slot: &'static str, artwork: gpui::Div) -> impl gpui::IntoElement {
+    Graphic { slot, artwork }
+}
+
+#[derive(gpui::IntoElement)]
+struct Graphic {
+    slot: &'static str,
+    artwork: gpui::Div,
+}
+
+impl gpui::RenderOnce for Graphic {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+        use gpui::prelude::*;
+        use std::{cell::Cell, rc::Rc};
+        let slot = self.slot;
+        // Anonymous decorations in a row need distinct IDs. Number them within
+        // their parent on each draw so state under the same artwork survives.
+        let index = window.with_global_id(slot.into(), |id, window| {
+            window.with_element_state(id, |next: Option<Rc<Cell<usize>>>, _| {
+                let next = next.unwrap_or_default();
+                let index = next.replace(next.get() + 1);
+                if index == 0 {
+                    let reset = next.clone();
+                    cx.defer(move |_| reset.set(0));
+                }
+                (index, next)
+            })
+        });
+        self.artwork
+            .id((slot, index))
+            .role(gpui::Role::Group)
+            .a11y_synthetic_children(move |tree| {
+                let group = tree.parent_node();
+                group.set_hidden();
+                #[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+                if group.is_hidden() {
+                    HIDDEN_ICONS.with_borrow_mut(|slots| {
+                        slots.insert(slot);
+                    });
+                }
+            })
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
 #[test]
 fn icon_slots_describe_direction_ids_and_the_optional_enclosing_item() {
     use crate::kernel::{define_primitive, schema_of};

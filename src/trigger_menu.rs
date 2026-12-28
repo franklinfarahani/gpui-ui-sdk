@@ -724,7 +724,7 @@ pub struct TriggerMenuItemIconProps {
 /// Render state of an item's icon.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TriggerMenuItemIconState {
-    /// Whether to mirror the icon.
+    /// Whether the renderer should flip this artwork in right-to-left text.
     pub mirror: bool,
 }
 
@@ -733,15 +733,17 @@ pub struct TriggerMenuItemIconState {
 pub struct TriggerMenuItemIcon;
 
 impl TriggerMenuItemIcon {
-    /// Resolves mirroring for the app's icon renderer.
+    /// Renders decoration with its authored direction setting.
     pub fn bind(
         props: TriggerMenuItemIconProps,
-        rtl: bool,
         render: impl FnOnce(TriggerMenuItemIconState) -> gpui::AnyElement,
     ) -> gpui::AnyElement {
-        render(TriggerMenuItemIconState {
-            mirror: props.mirror && rtl,
-        })
+        use gpui::prelude::*;
+        let artwork = render(TriggerMenuItemIconState {
+            mirror: props.mirror,
+        });
+        crate::lists::icons::graphic("trigger-menu-item-icon", gpui::div().child(artwork))
+            .into_any_element()
     }
 }
 

@@ -181,7 +181,7 @@ Use the part state and native accessibility attributes for this element.
 
 ### CommandItemIcon [#data-attributes-commanditemicon]
 
-Use the part state and native accessibility attributes for this element.
+The icon binding hides the artwork from assistive technology. Read `state.mirror` and choose mirrored artwork only when requested in a right-to-left app layout.
 
 ### CommandEmpty [#data-attributes-commandempty]
 
@@ -231,7 +231,7 @@ Render a heading for an available data group.
 
 ### CommandItemIcon
 
-Render optional decorative content separately from searchable text.
+Use `CommandItemIcon(props).bind(...)` with a callback that returns a GPUI `Div`. Keep the searchable label in the command item.
 
 ### CommandItemText
 

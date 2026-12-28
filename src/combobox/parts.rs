@@ -451,9 +451,10 @@ impl ComboboxItemIcon {
         props: ComboboxItemIconProps,
         render: impl FnOnce(ComboboxItemIconState) -> Div,
     ) -> Div {
-        render(ComboboxItemIconState {
+        let artwork = render(ComboboxItemIconState {
             mirror: props.mirror,
-        })
+        });
+        div().child(crate::lists::icons::graphic("combobox-item-icon", artwork))
     }
 }
 
@@ -901,7 +902,8 @@ impl ComboboxValueIcon {
         let [value] = combo.selected.values() else {
             return None;
         };
-        render(value)
+        let artwork = render(value)?;
+        Some(div().child(crate::lists::icons::graphic("combobox-value-icon", artwork)))
     }
 }
 
