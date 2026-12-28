@@ -7823,11 +7823,22 @@ fn autocomplete_icon_and_link_suggestions_keep_their_labels(cx: &mut TestAppCont
     press("tab down", view);
     assert_eq!(focused(view)["label"], "Jump to");
     assert_eq!(labels(view).len(), 6);
+    view.simulate_input("sty");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Styling"]);
+    press("enter", view);
+    assert_eq!(LOGGED.take(), ["#styling"]);
+    press("ctrl-a", view);
     view.simulate_input("access");
     view.run_until_parked();
     assert_eq!(labels(view), ["Accessibility"]);
-    press("down enter", view);
+    press("enter", view);
     assert_eq!(LOGGED.take(), ["#accessibility"]);
+    press("ctrl-a", view);
+    view.simulate_input("unlisted");
+    view.run_until_parked();
+    press("enter", view);
+    assert!(LOGGED.take().is_empty());
 }
 
 #[gpui::test]
@@ -7844,6 +7855,24 @@ fn autocomplete_animation_keeps_exiting_results_inert_until_unmount(cx: &mut Tes
     assert!(view.debug_bounds("autocomplete-popup").is_some());
     wait(50, view);
     assert!(view.debug_bounds("autocomplete-popup").is_none());
+}
+
+#[gpui::test]
+fn autocomplete_arabic_inline_completion_restores_and_accepts_the_suffix(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/rtl", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "المدينة");
+    view.simulate_input("دب");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["دبي"]);
+    assert_eq!(focused(view)["value"], "دبي");
+    press("escape", view);
+    assert_eq!(focused(view)["value"], "دب");
+    press("ctrl-a", view);
+    view.simulate_input("دب");
+    view.run_until_parked();
+    press("right escape", view);
+    assert_eq!(focused(view)["value"], "دبي");
 }
 
 #[gpui::test]

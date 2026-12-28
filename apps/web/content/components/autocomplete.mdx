@@ -3,10 +3,11 @@ title: Autocomplete
 description: Suggest text while someone types, without limiting what they can enter.
 ---
 
-import { Fields, Methods } from "@/components/Api";
+import { Fields, Methods, Specs } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
 import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/autocomplete.mdx">UI SDK Autocomplete guide</Upstream> at <Revision of="upstream" />.
@@ -20,13 +21,32 @@ Use Autocomplete to suggest text without restricting what someone can enter. A s
 
 ## Installation
 
-Add the SDK and GPUI to your Rust project as described in [Getting started](/).
+Add GPUI and the SDK to your Cargo dependencies. See [Getting started](/) for the window setup.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
 
 ## Composition
 
-Create an `Autocomplete` entity with `AutocompleteOptions`. The editor, popup and list share one query. Supply input, content and item renderers through `set_parts`.
+Create an `Autocomplete` entity with `AutocompleteOptions`. The root uses [Combobox](/components/combobox/) for its popup and list navigation. Pass `ComboboxParts` to `set_parts` to draw the editor and suggestions.
+
+```text
+Autocomplete
+  Label and Input
+  Clear and Trigger (optional)
+  Content
+    Status and Empty
+    List
+      Group and GroupLabel
+      Item with ItemIcon and ItemText
+```
 
 ## Usage
+
+The field keeps its text between frames. Each <Source file="examples/demos/autocomplete/variant.rs" item="fn fruits">fruit</Source> uses the same string for the suggestion key and the text that fills the field.
 
 <Snippet file="examples/demos/autocomplete/demo.rs" item="fn example" />
 
@@ -36,7 +56,11 @@ Autocomplete keeps free text as the value. Use [Combobox](/components/combobox/)
 
 ## Build Your Own
 
-Start with `ListItem::new(key, label)`. Put the items in `options.items` and wrap the native Input. Preserve the input element in your layout so the platform can manage focus and composition.
+Start with `ListItem::new(key, label)`. Give each item a distinct key, even when two items share a label. Pass the collection to `options.items`. Wrap the supplied [Input](/components/input/) so GPUI can keep its focus, selection and composition state.
+
+The <Source file="examples/demos/autocomplete/variant.rs" item="fn fruit_parts">fruit renderer</Source> adds an empty message to these shared parts. They measure the field and reserve space for an optional status row.
+
+<Snippet file="examples/demos/autocomplete/variant.rs" item="fn search_parts_with_header" />
 
 ## Disabled
 
@@ -49,7 +73,9 @@ Set `disabled` on the root to prevent focus, or `read_only` to keep the text ava
 
 ## Clear and Trigger
 
-Bind a clear action and a disclosure button to the same `AutocompleteApi`. Give each a distinct accessible name.
+Bind both buttons to the same `AutocompleteApi`. The clear button appears when the field has editable text. Both buttons keep focus in the editor. Give each one a distinct accessible name.
+
+<Snippet file="examples/demos/autocomplete/clear.rs" item="impl RenderOnce for Actions" />
 
 <Demo
   name="autocomplete/clear"
@@ -58,7 +84,7 @@ Bind a clear action and a disclosure button to the same `AutocompleteApi`. Give 
 
 ## Open on Focus
 
-Set `open_on_focus` for a field with useful suggestions before the first keystroke.
+Set `open_on_focus` to show suggestions before the first keystroke. The Search field below groups the four previous searches under one heading. Press Escape to close the list while keeping focus in the field.
 
 <Demo
   name="autocomplete/open-on-focus"
@@ -87,7 +113,7 @@ Press End or Right Arrow to accept the completion as the search text. Backspace 
 
 ## Highlight Matches
 
-Use `AutocompleteItemText::state` to get matching and nonmatching runs. Keep all runs in label order.
+Set `parts.item_text` to draw the matched runs in each label. The <Source file="examples/demos/autocomplete/variant.rs" item="fn matched_row">row renderer</Source> receives the segments in display order. When drawing a label separately, use `AutocompleteItemText::state` with the same match mode as the filter.
 
 <Demo
   name="autocomplete/highlight"
@@ -96,7 +122,7 @@ Use `AutocompleteItemText::state` to get matching and nonmatching runs. Keep all
 
 ## Filter and Keywords
 
-The default matcher looks for a substring. Use `ListFilter::StartsWith` for prefixes and store alternate terms in `ListItem::keywords`.
+The default matcher looks for a substring. Set `filter` to `SearchFilter::List(ListFilter::StartsWith)` to match prefixes, or use `SearchFilter::Fuzzy` for ranked matches. Add alternate search terms to `ListItem::keywords`. Choosing a keyword match still inserts the item's label.
 
 <Demo
   name="autocomplete/filter"
@@ -105,7 +131,7 @@ The default matcher looks for a substring. Use `ListFilter::StartsWith` for pref
 
 ## Groups
 
-Place related choices in a `ListEntry::Group`. Each group has a label and a sequence of items.
+Compose `AutocompleteItem` values in an `AutocompleteGroup` and give each group a label. A group disappears when no suggestions in it match. A separator between groups disappears when it no longer has visible results on both sides.
 
 <Demo
   name="autocomplete/groups"
@@ -123,7 +149,9 @@ Bind artwork in the row renderer with `AutocompleteItemIcon(props).bind(...)`. R
 
 ## Items as Data
 
-Use `ListData` for a shared collection. Replace results with `AutocompleteList::apply` when the source changes.
+Use `ListData` when your application already owns the collection. Build a `ListEntry::Group` for each set of items. Insert `ListEntry::Separator` between groups. To replace the data while retaining the query and navigation policy, call `AutocompleteList(items).apply(field, window, cx)`.
+
+<Snippet file="examples/demos/autocomplete/data.rs" item="fn example" />
 
 <Demo
   name="autocomplete/data"
@@ -132,7 +160,9 @@ Use `ListData` for a shared collection. Replace results with `AutocompleteList::
 
 ## Controlled
 
-Pass `value` or `open` to let the owner control either state. Call `sync` when the owner accepts a request. A listener can also cancel an edit before the editor applies it.
+Pass `value` or `open` to control each state independently. A listener receives a proposal and can call `details.cancel()`. Apply accepted text and open state together with `sync`, supplying the current value of every controlled option. The <Source file="examples/demos/autocomplete/controlled.rs" item="fn example">owner in this example</Source> accepts each edit before the next keystroke. Its length check counts UTF-16 code units, so an emoji can use two.
+
+Use <Source file="src/autocomplete.rs" item="fn set_options">`set_options`</Source> to replace the full configuration on the existing editor. Include the controller and callbacks you want to keep.
 
 <Demo
   name="autocomplete/controlled"
@@ -141,7 +171,7 @@ Pass `value` or `open` to let the owner control either state. Call `sync` when t
 
 ## Controller
 
-Pass a clone of `create_autocomplete_controller()` to the options. The handle can read the current value, highlight a key, or move focus to the editor.
+Create a handle with `create_autocomplete_controller()` and pass a clone to `options.controller`. A controller can read the text, highlight a suggestion by key, or focus the editor. The <Source file="examples/demos/autocomplete/controller.rs" item="fn example">Type “Pea” button</Source> calls `set_value` on that handle.
 
 <Demo
   name="autocomplete/controller"
@@ -150,7 +180,7 @@ Pass a clone of `create_autocomplete_controller()` to the options. The handle ca
 
 ## Positioning
 
-Set the side and alignment on the popup content. An explicit anchor overrides the measured editor bounds.
+Convert `AutocompleteContent(props)` into `parts.content_props`. The default anchor is the measured field. The <Source file="examples/demos/autocomplete/positioning.rs" item="fn example">card example</Source> uses a virtual rectangle, a 10-pixel gap and a negative end offset. GPUI draws the popup in the same window. Use an explicit `Anchor` to position it against a different element. Set `keep_mounted` to retain closed content without exposing its rows to navigation.
 
 <Demo
   name="autocomplete/positioning"
@@ -159,7 +189,9 @@ Set the side and alignment on the popup content. An explicit anchor overrides th
 
 ## Animation
 
-Set `enter_duration` and `exit_duration` on the content. The list keeps its last results while closing.
+Set `enter_duration` and `exit_duration` on `parts.content_props`. The list slides and fades in. While it fades out, its last results stay visible but cannot receive input. Use `on_open_change_complete` to observe a finished transition.
+
+<Snippet file="examples/demos/autocomplete/animation.rs" item="fn example" />
 
 <Demo
   name="autocomplete/animation"
@@ -168,7 +200,7 @@ Set `enter_duration` and `exit_duration` on the content. The list keeps its last
 
 ## Presentation
 
-Use `ComboboxPresentation::Sheet` for an edge-attached list or `Auto` to adapt to the window.
+Use `ComboboxPresentation::Sheet` for an edge-attached list. `Auto` chooses a presentation when the list opens, based on the viewport and input modality. In a sheet, the editor moves into the header. The <Source file="examples/demos/autocomplete/presentation.rs" item="fn example">trigger</Source> shows the current text when the sheet closes. A touch opening leaves the software keyboard closed until the user taps the editor.
 
 <Demo
   name="autocomplete/presentation"
@@ -177,7 +209,7 @@ Use `ComboboxPresentation::Sheet` for an edge-attached list or `Auto` to adapt t
 
 ## Forms
 
-Set `name` for the field that receives the text. The field can be required. A disabled field contributes no entry.
+Set `name` to submit the current text, including text that matches no suggestion. Set `form` to the owning [Form](/gpui/forms/) ID and use [Field](/components/field/) for the label, description and validation message. A disabled field contributes no entry. Reset restores the default value of an uncontrolled field.
 
 <Demo
   name="autocomplete/form"
@@ -195,7 +227,7 @@ Use `on_submit` for Enter without a highlighted suggestion. Turn on `submit_on_s
 
 ## Recent Searches
 
-Set `empty_items` to suggestions that are useful with no input. As soon as there is a query, the regular collection supplies matches.
+Use `empty_items` to show recent searches while the field is empty. Typing switches to the complete collection. The <Source file="examples/demos/autocomplete/recent.rs" item="fn example">announcement callback</Source> formats the result count as “1 topic” or “2 topics”. Mount `prepare_announcements` once in the window to expose the message through the live region.
 
 <Demo
   name="autocomplete/recent"
@@ -204,7 +236,7 @@ Set `empty_items` to suggestions that are useful with no input. As soon as there
 
 ## Async Suggestions
 
-Keep the latest request in the application. Supply its status and replace the data only if the response still belongs to the current query.
+Use [Async Options](/gpui/hooks/async-options/) to debounce queries and cancel obsolete work. The <Source file="examples/demos/autocomplete/async.rs" item="fn example">city example</Source> waits 200 milliseconds after the last edit before starting a 300-millisecond search. It supplies the results and their status together and turns off local filtering with `ListFilter::Off`.
 
 <Demo
   name="autocomplete/async"
@@ -213,7 +245,7 @@ Keep the latest request in the application. Supply its status and replace the da
 
 ## Custom Rendering
 
-Supply a row renderer that reads `highlighted` and `disabled`. Keep the native input and list handlers attached.
+The <Source file="examples/demos/autocomplete/custom_rendering.rs" item="fn example">section picker</Source> draws a title and a section hint for each destination. It enables `auto_highlight` so Enter can follow the first match. The web demo sends a known fragment to its containing page. The desktop example prints the fragment.
 
 <Demo
   name="autocomplete/custom-rendering"
@@ -222,11 +254,11 @@ Supply a row renderer that reads `highlighted` and `disabled`. Keep the native i
 
 ## Styling
 
-Style the app-owned visual surfaces independently.
+Use the renderers in `ComboboxParts` to style the field, results, groups and empty state. Keep the supplied editor and render the entire label, including any unmatched text.
 
 ### AutocompleteContent [#styling-autocompletecontent]
 
-Apply GPUI sizing, spacing and color properties to this part.
+Measure the input in `on_children_prepainted` and use its width for the popup. Cap the list height at the available space above or below the anchor. The <Source file="examples/demos/search_popup.rs" item="fn measure_with_clearance">measurement helper</Source> leaves room for the popup gap, window edges and status row.
 
 ### Viewport [#styling-viewport]
 
@@ -234,47 +266,47 @@ The root wraps a sheet in a full-window viewport. Limit the height of the sugges
 
 ## Data Attributes
 
-Native renderers consume typed part state.
+GPUI exposes typed state to renderers and publishes accessibility properties through AccessKit. Use the values below when styling the parts.
 
 ### AutocompleteLabel [#data-attributes-autocompletelabel]
 
-Use the part state and native accessibility attributes for this element.
+Use the same label for the visible text and the input’s accessible name. Derive a muted label style from the root’s disabled state.
 
 ### AutocompleteInput [#data-attributes-autocompleteinput]
 
-Use the part state and native accessibility attributes for this element.
+The input reports `open`, `disabled`, `read_only` and `required`. A read-only editor remains focusable.
 
 ### AutocompleteTrigger [#data-attributes-autocompletetrigger]
 
-Use the part state and native accessibility attributes for this element.
+Use `open` to orient the disclosure icon. The bound button reports its expanded state and stays out of the tab order.
 
 ### AutocompleteClear [#data-attributes-autocompleteclear]
 
-Use the part state and native accessibility attributes for this element.
+The clear action is disabled when the field is disabled or read-only. With `keep_mounted`, the button remains in the layout even when the text is empty.
 
 ### AutocompleteContent [#data-attributes-autocompletecontent]
 
-Use the part state and native accessibility attributes for this element.
+Use `presentation` to distinguish a sheet from a popover. The content state also includes `open`, the current items and the request status.
 
 ### AutocompleteItem [#data-attributes-autocompleteitem]
 
-Use the part state and native accessibility attributes for this element.
+Use `highlighted` for the active row and `disabled` for unavailable suggestions. Arrow keys skip disabled rows.
 
 ### AutocompleteItemText [#data-attributes-autocompleteitemtext]
 
-Use the part state and native accessibility attributes for this element.
+Each segment contains its text and a match flag. The `matched` flag indicates whether any run matched the query.
 
 ### AutocompleteEmpty [#data-attributes-autocompleteempty]
 
-Use the part state and native accessibility attributes for this element.
+The empty state includes the current `query`. Suppress the empty message while `loading` is true.
 
 ### AutocompleteStatus [#data-attributes-autocompletestatus]
 
-Use the part state and native accessibility attributes for this element.
+Use `count` for the number of results. Check `loading` and `status` to distinguish a pending request from a completed search.
 
 ### AutocompleteArrow [#data-attributes-autocompletearrow]
 
-Use the part state and native accessibility attributes for this element.
+The arrow receives `open` while the panel is anchored. Sheets omit the arrow.
 
 ### AutocompleteItemIcon [#data-attributes-autocompleteitemicon]
 
@@ -296,11 +328,11 @@ Decorate the native editor with the input renderer. Leave editor focus and input
 
 ### AutocompleteTrigger
 
-Bind the trigger to the owning autocomplete so it opens the current suggestions.
+Pass a named SDK `Button`, the field API and the app context to `AutocompleteTrigger::bind(button, api, cx)`. The binding toggles suggestions and returns focus to the editor.
 
 ### AutocompleteClear
 
-Bind a clear action to the editor. Its visibility follows whether the field is empty.
+Call `AutocompleteClear(props).bind(button, api, cx)` and render the returned button when present. Set `props.keep_mounted` to retain the action while empty or locked.
 
 ### AutocompleteContent
 
@@ -308,11 +340,11 @@ Bind a clear action to the editor. Its visibility follows whether the field is e
 
 ### AutocompleteArrow
 
-Style the optional arrow if the positioned popup uses one.
+Use `AutocompleteArrow::bind(field, cx, render)` to supply the artwork for an anchored popup.
 
 ### AutocompleteStatus
 
-Supply a status renderer for current results or pending text.
+Supply `parts.status` to render a native status row. Set `status_before_list` to put it above the results. When no status renderer is present, `announcement` can supply the message for the window’s live region.
 
 ### AutocompleteEmpty
 
@@ -348,7 +380,7 @@ Supply a separator in the data to divide result groups.
 
 ### Items as Data
 
-Supply item keys, display labels, keywords and optional groups as list data.
+Use stable keys for items. A label falls back to the key when omitted. Native groups come from the enclosing group entry. The virtualized list computes positions from the full filtered collection before selecting which rows to render.
 
 ### State
 
@@ -356,16 +388,45 @@ Supply item keys, display labels, keywords and optional groups as list data.
 
 ### Reasons
 
-The event details distinguish typed text, selection, pointer and imperative changes.
+Use `details.reason.as_ref()` to log the string form of a <Source file="src/autocomplete/parts.rs">typed reason</Source>.
+
+| Callback          | Reason type                     | Examples                                             |
+| ----------------- | ------------------------------- | ---------------------------------------------------- |
+| `on_value_change` | `AutocompleteValueChangeReason` | `InputChange`, `ItemPress`, `ClearPress`, `Reset`    |
+| `on_open_change`  | `AutocompleteOpenChangeReason`  | `TriggerFocus`, `OutsidePress`, `EscapeKey`, `Swipe` |
 
 ### Controller
+
+A text write returns `false` when it repeats the current text or the handler cancels it. The same applies to a second clear. The `open` future resolves with the popup result when the list closes.
 
 <Methods file="src/autocomplete.rs" of="AutocompleteController" />
 
 ### Events
 
-Use the root callbacks for value changes, open changes, highlight and submission.
+The value callback receives text and change details. Inspect `composing` for input method edits and `item` for the chosen key and label. The open callback can cancel a request. `on_highlight` reports the active key and index. `on_submit` receives the submitted text and the initiating event when available.
 
 ## Accessibility
 
-Name the editor and keep focus there while navigating suggestions. Arrow keys move through matches. Enter chooses the highlighted label and Escape dismisses the list.
+Give the editor an accessible name. Focus stays in the editor while the arrow keys move the highlight. Enter chooses the highlighted label. Escape dismisses the list and removes an unaccepted inline completion. Tab leaves the field. GPUI exposes a listbox and options through AccessKit. Its native text editor cannot reference a sibling option with a web `aria-activedescendant` attribute.
+
+These mounted tests exercise the controller, owner callbacks, navigation and form behavior.
+
+<Specs
+  file="src/autocomplete.rs"
+  only={[
+    "autocomplete_controller_reports_only_distinct_value_writes",
+    "autocomplete_trigger_focus_can_be_vetoed_without_blocking_typing",
+    "autocomplete_owner_close_unmounts_content_and_completes_once",
+    "autocomplete_submits_the_chosen_suggestion_with_its_key",
+  ]}
+/>
+
+<Specs
+  file="src/autocomplete/inline.rs"
+  only={[
+    "inline_text_is_the_value_while_only_typed_text_filters",
+    "inline_arrows_fill_the_label_and_keep_the_query_until_acceptance",
+    "inline_owner_acknowledgement_retains_filter_and_replacement_starts_a_new_one",
+    "inline_form_and_controller_read_the_same_text_before_and_after_a_pick",
+  ]}
+/>

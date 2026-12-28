@@ -99,6 +99,7 @@ test("shared demo modules are real source files behind the same example", () => 
     "examples/demos/autocomplete/variant.rs",
     "examples/demos/search_popup.rs",
   ]);
+  expect(sharedSources("autocomplete/rtl")).toEqual(sharedSources("autocomplete/inline"));
   expect(sharedSources("behaviors/listbox")).toEqual([]);
   for (const page of mdxPages()) {
     const text = readFileSync(new URL(page, content), "utf8");

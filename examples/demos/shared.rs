@@ -137,6 +137,7 @@ impl Render for Stage {
             }
             "autocomplete/animation"
             | "autocomplete/presentation"
+            | "autocomplete/rtl"
             | "autocomplete/icons"
             | "autocomplete/clear"
             | "autocomplete/custom-rendering"

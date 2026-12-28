@@ -24,6 +24,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .into_iter()
                 .map(|(title, _, _)| ListItem::new(title, title).into())
                 .collect(),
+            // GPUI routes a highlighted option through the page bridge.
+            // Make the first match available to Enter as soon as the user types.
+            auto_highlight: true,
             submit_on_select: true,
             on_submit: Some(Rc::new(|text, _| {
                 if let Some((_, _, fragment)) =

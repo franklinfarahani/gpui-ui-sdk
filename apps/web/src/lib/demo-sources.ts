@@ -116,6 +116,7 @@ examples(
     "clear",
     "icons",
     "custom-rendering",
+    "rtl",
   ].map((name) => `autocomplete/${name}`),
   "autocomplete/variant",
   "search_popup",

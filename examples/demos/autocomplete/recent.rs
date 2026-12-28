@@ -48,7 +48,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         field.set_parts(
             ComboboxParts {
                 empty: Some(Rc::new(|_| div().p_2().child("No topics found."))),
-                item_text: Some(Rc::new(matched_row)),
+                item_text: Some(Rc::new(|item, text| matched_row(item, text, false))),
                 ..search_parts("")
             },
             cx,

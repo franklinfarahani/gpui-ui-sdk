@@ -21,7 +21,8 @@ demos!(
     search,
     data,
     form,
-    r#async
+    r#async,
+    rtl
 );
 
 mod variant;

@@ -97,16 +97,23 @@ pub(super) fn search_parts_with_header(label: &'static str, header_height: f32) 
 }
 
 // The example stylesheet gives both strong and mark an underline.
-pub(super) fn matched_row(item: ComboboxItemState, text: ComboboxItemTextState) -> Div {
+pub(super) fn matched_row(
+    item: ComboboxItemState,
+    text: ComboboxItemTextState,
+    strong: bool,
+) -> Div {
     div()
         .px_3()
         .py_2()
         .rounded_md()
         .flex()
         .map(|row| styles::search_option(row, item.highlighted))
-        .children(
-            text.segments.into_iter().map(|(segment, matched)| {
-                div().when(matched, |run| run.underline()).child(segment)
-            }),
-        )
+        .children(text.segments.into_iter().map(|(segment, matched)| {
+            div()
+                .when(matched, |run| {
+                    run.underline()
+                        .when(strong, |run| run.font_weight(gpui::FontWeight::BOLD))
+                })
+                .child(segment)
+        }))
 }

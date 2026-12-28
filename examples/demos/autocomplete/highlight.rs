@@ -17,7 +17,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
 
         field.set_parts(
             ComboboxParts {
-                item_text: Some(Rc::new(matched_row)),
+                item_text: Some(Rc::new(|item, text| matched_row(item, text, true))),
                 ..fruit_parts("Favorite fruit")
             },
             cx,
