@@ -618,6 +618,10 @@ impl PartSpec for InputPart {
                     let form = part.instance.form.borrow().upgrade();
                     if let Some(form) = form {
                         window.prevent_default();
+                        // GPUI Web cancels the DOM keydown only when propagation
+                        // stops. Otherwise beforeinput dispatches a second Enter.
+                        #[cfg(target_family = "wasm")]
+                        cx.stop_propagation();
                         form.submit_implicitly(window, cx);
                     }
                 }

@@ -17,6 +17,8 @@ extern "C" {
     fn preview_fragment(fragment: &str);
     #[wasm_bindgen(js_name = previewLeave)]
     fn preview_leave_js(backwards: bool);
+    #[wasm_bindgen(js_name = previewCopy)]
+    fn preview_copy_js(text: &str, complete: JsValue);
     #[wasm_bindgen(js_name = previewPointerLock)]
     fn preview_pointer_lock(send: JsValue);
     #[wasm_bindgen(js_name = previewUnlock)]
@@ -31,6 +33,20 @@ pub(crate) fn preview_log(message: &str) {
 /// Tells the page that Tab left the demo, so focus moves on in the page.
 pub(crate) fn preview_leave(backwards: bool) {
     preview_leave_js(backwards);
+}
+
+/// Starts a browser clipboard write while the click still grants user activation.
+pub(crate) fn preview_copy(
+    text: &str,
+    window: &Window,
+    cx: &App,
+    complete: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+) {
+    let mut app = window.to_async(cx);
+    let finish = Closure::once_aborting(move |copied: bool| {
+        let _ = app.update(|window, cx| complete(copied, window, cx));
+    });
+    preview_copy_js(text, finish.into_js_value());
 }
 
 /// Forward relative mouse movement to the drag that crossed the threshold.

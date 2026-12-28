@@ -6632,3 +6632,188 @@ fn calendar_selectors_expose_one_named_combobox_each(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn open_share_demo(view: &mut VisualTestContext) {
+    click("share-trigger", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert!(view.debug_bounds("share-panel").is_some());
+    assert_eq!(focused(view)["label"], "Email address");
+}
+
+fn click_share_backdrop(view: &mut VisualTestContext) {
+    let backdrop = view.debug_bounds("share-backdrop").unwrap();
+    let panel = view.debug_bounds("share-panel").unwrap();
+    let point = gpui::point(
+        backdrop.left() + gpui::px(2.),
+        backdrop.top() + gpui::px(2.),
+    );
+    assert!(backdrop.contains(&point));
+    assert!(!panel.contains(&point));
+    view.simulate_click(point, Modifiers::none());
+    gpui_ui_sdk::testing::settle(view);
+}
+
+fn assert_share_hint(view: &mut VisualTestContext, expected: &str) {
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|status| status["label"] == expected),
+        "Share status did not include {expected:?}",
+    );
+}
+
+#[gpui::test]
+fn popup_share_refuses_escape_and_backdrop_with_draft_then_allows_dismissal(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/popup-share", cx);
+    open_share_demo(view);
+    let dialogs = nodes("Dialog", view);
+    let dialog = dialogs
+        .iter()
+        .find(|node| node["label"] == "Share “Spring launch plan”")
+        .unwrap();
+    assert_eq!(
+        dialog["description"],
+        "People you invite can open this document."
+    );
+
+    let refusal = "Invite this person or clear the address first.";
+    view.simulate_input("a");
+    press("escape", view);
+    assert!(view.debug_bounds("share-panel").is_some());
+    assert_share_hint(view, refusal);
+    assert_eq!(focused(view)["label"], "Email address");
+    assert_eq!(focused(view)["value"], "a");
+    view.simulate_input("b");
+    assert!(
+        !nodes("Status", view)
+            .iter()
+            .any(|status| status["label"] == refusal)
+    );
+    click_share_backdrop(view);
+    assert!(view.debug_bounds("share-panel").is_some());
+    assert_share_hint(view, refusal);
+
+    click("share-email", view);
+    press("end backspace backspace", view);
+    assert_eq!(focused(view)["value"], "");
+    click_share_backdrop(view);
+    assert!(view.debug_bounds("share-panel").is_none());
+    assert_eq!(focused(view)["label"], "Share");
+    assert_eq!(
+        LOGGED.take(),
+        ["Opened by trigger-press", "Closed by outside-press"]
+    );
+}
+
+#[gpui::test]
+fn popup_share_validates_invites_deduplicates_and_defaults_new_access_to_view(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/popup-share", cx);
+    open_share_demo(view);
+    let access = |view: &mut VisualTestContext, label: &str| {
+        nodes("ComboBox", view)
+            .into_iter()
+            .filter(|node| node["label"] == label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(access(view, "Access for Sam")[0]["value"], "Can edit");
+    assert_eq!(access(view, "Access for Priya")[0]["value"], "Can view");
+
+    view.simulate_input("bad");
+    click("share-invite", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert_share_hint(view, "Enter an email address, like ana@example.com.");
+
+    click("share-email", view);
+    assert_eq!(focused(view)["value"], "bad");
+    press("end backspace backspace backspace", view);
+    view.simulate_input("SAM@example.com");
+    click("share-invite", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(access(view, "Access for Sam").len(), 1);
+
+    click("share-email", view);
+    assert_eq!(focused(view)["value"], "");
+    view.simulate_input(" ANA@EXAMPLE.COM ");
+    complete_key("enter", view);
+    let new_access = access(view, "Access for Ana");
+    assert_eq!(new_access.len(), 1);
+    assert_eq!(new_access[0]["value"], "Can view");
+    wait(110, view);
+    assert_share_hint(view, "Ana can view the document.");
+    assert!(
+        !nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Enter an email address, like ana@example.com.")
+    );
+    press("escape", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert!(view.debug_bounds("share-panel").is_none());
+    open_share_demo(view);
+    assert_eq!(access(view, "Access for Ana").len(), 1);
+}
+
+#[gpui::test]
+fn popup_share_select_keeps_dialog_open_and_returns_focus_to_access(cx: &mut TestAppContext) {
+    let view = mount("behaviors/popup-share", cx);
+    open_share_demo(view);
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Access for Sam");
+    press("enter", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .any(|option| option["label"] == "Can comment")
+    );
+    press("down enter", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert!(view.debug_bounds("share-panel").is_some());
+    assert_eq!(focused(view)["label"], "Access for Sam");
+    assert_eq!(focused(view)["value"], "Can comment");
+    assert_eq!(
+        LOGGED.take().last().map(String::as_str),
+        Some("Sam: comment")
+    );
+}
+
+#[gpui::test]
+fn popup_share_done_bypasses_guard_and_resets_copy_feedback(cx: &mut TestAppContext) {
+    let view = mount("behaviors/popup-share", cx);
+    view.simulate_resize(gpui::size(gpui::px(360.), gpui::px(620.)));
+    gpui_ui_sdk::testing::settle(view);
+    open_share_demo(view);
+    let panel = view.debug_bounds("share-panel").unwrap();
+    assert!(panel.left() >= gpui::px(16.) && panel.right() <= gpui::px(344.));
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "Done");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Email address");
+    view.simulate_input("draft");
+    click("share-copy", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(
+        view.update(|_, cx| cx.read_from_clipboard().unwrap().text())
+            .as_deref(),
+        Some("https://example.com/d/spring-launch")
+    );
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|button| button["label"] == "Link Copied")
+    );
+    click("share-done", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert!(view.debug_bounds("share-panel").is_none());
+    assert_eq!(focused(view)["label"], "Share");
+    open_share_demo(view);
+    assert_eq!(focused(view)["value"], "");
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|button| button["label"] == "Copy Link")
+    );
+}

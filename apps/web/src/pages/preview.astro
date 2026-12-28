@@ -65,6 +65,16 @@
       // Tab from the last control, or Shift+Tab from the first, asks the page to take focus.
       window.previewLeave = (backwards) =>
         parent.postMessage({ type: "gpui-leave", backwards: !!backwards }, location.origin);
+      window.previewCopy = (text, complete) => {
+        // Start on the click stack. The async result also handles synchronous exceptions,
+        // so completion always happens after GPUI returns from the click handler.
+        const write = async () => navigator.clipboard.writeText(text);
+        void write().then(
+          () => complete(true),
+          () => complete(false),
+        );
+      };
+
       // Only the gesture that requested a lock may deliver relative samples.
       // A refused request leaves the regular GPUI mouse path in charge.
       let lockRequest;

@@ -23,7 +23,6 @@ mod manipulation_pads;
 mod mobile_examples;
 mod number_examples;
 mod panel_examples;
-mod popup_examples;
 mod preview_examples;
 mod range_examples;
 mod roving_examples;

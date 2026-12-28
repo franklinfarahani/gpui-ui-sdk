@@ -52,3 +52,13 @@ test("Command search shows the ranking implementation in its Code tab", async ({
   await expect(source).toContainText("fuzzy_score(label, &self.query)");
   await expect(source).toContainText('format!("{score:.2}")');
 });
+
+test("Enter in a single-line input submits exactly once per press", async ({ page }) => {
+  const target = await launch(page, "/components/button/", "button/form");
+  const submissions = target.root.locator("[data-console] > div");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await target.canvas.screenshot();
+  await expect(submissions).toHaveText(["email=ada@example.com", "email=ada@example.com"]);
+});
