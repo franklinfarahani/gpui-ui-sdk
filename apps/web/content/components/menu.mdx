@@ -50,6 +50,8 @@ For a menu named File with a submenu whose value is `share`, call `controller.su
 
 A child can cancel a parent close in `on_submenu_open_change`. If the child accepts but its owner keeps it open, the parent closes and hides both panels. The child's `is_open()` stays true until the owner applies `set_controlled_submenu_open` with `false`.
 
+Use `popup_element(cx)` to read the panel’s bounds after layout. A submenu’s `tree_contains(point, cx)` includes its own panel and descendants. Its opener belongs to the parent panel. In a sheet, only the visible portion of the scrolling content counts.
+
 <Demo
   name="menu/submenu"
   caption="Open Edit, then Find or Transform. Use the arrows to enter and leave each level; choosing an action closes the menu tree."
@@ -110,6 +112,8 @@ Set `disabled` to let context gestures pass through without opening the menu. Us
 
 Content normally opens below its trigger. Set `side` and `align` on `MenuContentProps` to place content along another edge. A vertical menubar opens panels beside its triggers.
 
+The controller’s `anchor()` returns the point or rectangle supplied when opening the menu, or the bounds of its trigger. Setting `MenuContentProps::anchor` changes where the panel appears without changing that controller value.
+
 ## Offsets and Collision Padding
 
 Use `side_offset` to set the gap and `align_offset` to shift the content along the anchor. `collision_padding` leaves room at window edges.
@@ -167,6 +171,8 @@ The menu mounts native panels in the same window as their anchor. A menu inside 
 ## Animation
 
 Set `exit_duration` in `MenuOptions` to fade the closing menu. Popovers retain their open panels during the fade. A sheet closes its submenus immediately and fades the root. The closing panels cease accepting input immediately. `on_open_change_complete` reports the close once the fade finishes. Opening the menu again cancels that pending completion.
+
+The controller’s `is_mounted()` stays true while the popup is open or fading out. Closing panels still report their bounds. After the fade, hidden content kept with `keep_mounted` has no panel bounds and `is_mounted()` returns false.
 
 <Demo
   name="menu/animation"

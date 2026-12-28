@@ -418,7 +418,10 @@ fn sheet_isolates_groups_and_keeps_focus_distinct_from_highlights(cx: &mut TestA
             assert!(cx.debug_bounds(selector).is_some());
         }
         let opener = cx.update(|_, cx| {
-            assert!(sibling.trigger_element(cx).is_some());
+            assert_eq!(
+                sibling.anchor(),
+                Some(sibling.trigger_element(cx).unwrap().bounds)
+            );
             assert!(child.popup_element(cx).is_none());
             child.trigger_element(cx).unwrap().bounds.center()
         });
@@ -434,12 +437,16 @@ fn sheet_isolates_groups_and_keeps_focus_distinct_from_highlights(cx: &mut TestA
         assert_eq!(*modes.borrow(), [Some("pointer"), Some("pointer")]);
         let opener = cx.update(|window, cx| {
             assert!(sibling.trigger_element(cx).is_none());
+            assert!(sibling.anchor().is_none());
             let trigger = child.trigger_element(cx).unwrap();
             assert!(trigger.focus.is_focused(window));
             let nested = child.popup_element(cx).unwrap().bounds;
             assert!(trigger.bounds.bottom() <= nested.top());
             assert!(controller.tree_contains(trigger.bounds.center(), cx));
             assert!(controller.tree_contains(nested.center(), cx));
+            assert!(!child.tree_contains(trigger.bounds.center(), cx));
+            assert!(child.tree_contains(nested.center(), cx));
+            assert!(!sibling.tree_contains(nested.center(), cx));
             trigger.bounds.center()
         });
         let active = |cx: &mut gpui::VisualTestContext| {
@@ -508,6 +515,7 @@ fn sheet_scroll_reveals_the_child_then_the_restored_parent_row(cx: &mut TestAppC
     });
     cx.simulate_resize(size(px(420.), px(240.)));
     cx.focus(&menu);
+    let child = cx.update(|_, cx| controller.submenu(&["File", "more"], cx).unwrap());
     for (keys, id) in [
         ("down end", "menu-item-32"),
         ("right", "menu-item-16"),
@@ -524,6 +532,20 @@ fn sheet_scroll_reveals_the_child_then_the_restored_parent_row(cx: &mut TestAppC
                 "{keys} {bounds:?} {row:?}"
             );
             assert!(!controller.tree_contains(point(row.center().x, bounds.top() - px(1.)), cx));
+            if matches!(keys, "right" | "end") {
+                let nested = child.popup_element(cx).unwrap().bounds;
+                let clipped = point(
+                    row.center().x,
+                    if keys == "right" {
+                        bounds.bottom() + px(1.)
+                    } else {
+                        bounds.top() - px(1.)
+                    },
+                );
+                assert!(nested.contains(&clipped), "{keys} {nested:?} {clipped:?}");
+                assert!(child.tree_contains(row.center(), cx));
+                assert!(!child.tree_contains(clipped, cx));
+            }
         });
     }
 }

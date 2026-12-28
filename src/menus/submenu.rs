@@ -60,11 +60,48 @@ impl MenuState {
 
     pub(crate) fn scoped_anchor(&self, path: &[SharedString]) -> Option<Bounds<Pixels>> {
         if path.is_empty() {
-            return self.registered_anchor();
+            return match self.anchor(None) {
+                Some(anchor) => anchor.rect(),
+                None => self.trigger_bounds(),
+            };
         }
         let node = self.submenus.get(path)?;
         if let Some(anchor) = node.anchor.borrow().as_ref() {
             return anchor.rect();
+        }
+        self.submenu_trigger(path)
+    }
+
+    pub(crate) fn scoped_mounted(&self, path: &[SharedString]) -> bool {
+        self.scoped_open(path) || (!self.open.get() && self.panel_depth(path).is_some())
+    }
+
+    // A depth is reused by siblings. A measurement belongs to the trigger
+    // that opened that particular panel, including during a retained exit.
+    pub(super) fn panel_depth(&self, path: &[SharedString]) -> Option<usize> {
+        let (depth, owner) = if path.is_empty() {
+            (0, self.trigger_id.get())
+        } else {
+            (path.len() - 1, self.submenus.get(path)?.id)
+        };
+        let measured = self.measured.borrow();
+        let panel = measured.get(depth)?;
+        (panel.owner == owner && panel.bounds.is_some()).then_some(depth)
+    }
+
+    pub(super) fn submenu_trigger(&self, path: &[SharedString]) -> Option<Bounds<Pixels>> {
+        let node = self.submenus.get(path)?;
+        let parent = if path.len() == 2 {
+            &[]
+        } else {
+            &path[..path.len() - 1]
+        };
+        let depth = self.panel_depth(parent)?;
+        if self.measured.borrow()[depth]
+            .inline_opener
+            .is_some_and(|id| id != node.id)
+        {
+            return None;
         }
         self.geometry.borrow().get(&node.id).copied()
     }
@@ -342,7 +379,7 @@ impl Menu {
         };
         if opening {
             self.submenu_hover = None;
-            self.trail.truncate(depth);
+            self.truncate_trail(depth);
             self.push_submenu(id, false);
             self.show_open_children();
         }

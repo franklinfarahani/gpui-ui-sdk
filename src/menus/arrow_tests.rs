@@ -264,6 +264,7 @@ fn menu_arrow_overhang_is_inside_for_clicks_and_held_releases(cx: &mut TestAppCo
 
 #[gpui::test]
 fn menu_arrows_keep_independent_panel_edges_during_nested_exit(cx: &mut TestAppContext) {
+    let controller = create_menu_controller();
     let (menu, cx) = cx.add_window_view(|window, cx| {
         Menu::from_options(
             "File",
@@ -276,6 +277,7 @@ fn menu_arrows_keep_independent_panel_edges_during_nested_exit(cx: &mut TestAppC
                     )
                     .into(),
                 ],
+                controller: Some(controller.clone()),
                 exit_duration: Duration::from_millis(200),
                 ..Default::default()
             },
@@ -314,11 +316,43 @@ fn menu_arrows_keep_independent_panel_edges_during_nested_exit(cx: &mut TestAppC
     let child = cx.debug_bounds("menu-item-0").unwrap();
     assert_eq!(child.left(), opener.right());
     assert_eq!(child.top(), opener.top());
+    let submenu = cx.update(|_, cx| controller.submenu(&["File", "more"], cx).unwrap());
+    let overhang = point(edges[1].left() + px(1.), edges[1].center().y);
+    let (root_panel, child_panel) = cx.update(|_, cx| {
+        let root_panel = controller.popup_element(cx).unwrap().bounds;
+        let child_panel = submenu.popup_element(cx).unwrap().bounds;
+        assert!(controller.is_mounted() && submenu.is_mounted());
+        assert!(!child_panel.contains(&overhang));
+        assert!(submenu.tree_contains(overhang, cx));
+        assert!(!submenu.tree_contains(edges[0].center(), cx));
+        assert!(controller.tree_contains(edges[0].center(), cx));
+        assert!(controller.tree_contains(overhang, cx));
+        (root_panel, child_panel)
+    });
     menu.update(cx, Menu::close);
     settle(cx);
     for (id, edge) in ["Bottom-false", "Right-false"].into_iter().zip(edges) {
         assert_eq!(cx.debug_bounds(id), Some(edge));
     }
+    cx.update(|_, cx| {
+        assert!(!controller.is_open() && !submenu.is_open());
+        assert!(controller.is_mounted() && submenu.is_mounted());
+        assert_eq!(controller.popup_element(cx).unwrap().bounds, root_panel);
+        assert_eq!(submenu.popup_element(cx).unwrap().bounds, child_panel);
+        assert!(submenu.tree_contains(overhang, cx));
+        assert!(!submenu.tree_contains(edges[0].center(), cx));
+        assert!(controller.tree_contains(edges[0].center(), cx));
+        assert!(controller.tree_contains(overhang, cx));
+    });
+    cx.executor().advance_clock(Duration::from_millis(200));
+    settle(cx);
+    cx.update(|_, cx| {
+        assert!(!controller.is_mounted() && !submenu.is_mounted());
+        assert!(controller.popup_element(cx).is_none());
+        assert!(submenu.popup_element(cx).is_none());
+        assert!(!controller.tree_contains(overhang, cx));
+        assert!(!submenu.tree_contains(overhang, cx));
+    });
 }
 
 #[gpui::test]

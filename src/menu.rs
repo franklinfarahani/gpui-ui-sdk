@@ -273,7 +273,7 @@ impl MenuController {
     pub fn focus(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
         if let Some(focus) = self
             .entity()
-            .and_then(|menu| menu.read(cx).controller_focus(self.1.is_empty(), cx))
+            .and_then(|menu| menu.read(cx).controller_focus(&self.1, cx))
         {
             focus.focus(window, cx);
         }
@@ -1366,11 +1366,15 @@ impl MenuController {
         self.entity().map(|menu| menu.entity_id())
     }
 
-    /// Whether the menu entity still exists.
+    /// Whether this popup is open or retained for its closing animation.
+    /// Hidden content kept between openings does not count as mounted.
     #[must_use]
     #[doc(alias = "isMounted")]
     pub fn is_mounted(&self) -> bool {
-        self.id().is_some()
+        self.0
+            .borrow()
+            .upgrade()
+            .is_some_and(|state| state.scoped_mounted(&self.1))
     }
 
     /// Focuses the native menu trigger.
@@ -1397,15 +1401,18 @@ impl MenuController {
         })
     }
 
-    /// Whether a point is within the open menu panel or any of its submenu panels.
+    /// Whether a window point falls in this panel or a descendant, including
+    /// arrows and closing panels. Hidden content and clipped sheet rows have
+    /// no hit area. A closing panel no longer accepts input.
     #[must_use]
     #[doc(alias = "treeContains")]
     pub fn tree_contains(&self, point: gpui::Point<gpui::Pixels>, cx: &gpui::App) -> bool {
         let menu = self.entity();
-        menu.is_some_and(|menu| menu.read(cx).contains_panel(point))
+        menu.is_some_and(|menu| menu.read(cx).contains_panel(&self.1, point))
     }
 
-    /// The current native anchor bounds.
+    /// The controller's anchor or the current trigger bounds. The content
+    /// renderer can use a separate placement anchor.
     #[must_use]
     pub fn anchor(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
         let state = self.0.borrow().upgrade()?;
@@ -1676,8 +1683,7 @@ impl MenuController {
     #[doc(alias = "focusTriggerItem")]
     pub fn focus_trigger_item(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
         if let Some(menu) = self.entity() {
-            let path: Vec<_> = self.1.iter().map(AsRef::as_ref).collect();
-            menu.update(cx, |menu, cx| menu.focus_trigger_item(&path, window, cx));
+            menu.update(cx, |menu, cx| menu.focus_trigger_item(&self.1, window, cx));
         }
     }
 
@@ -1698,16 +1704,15 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "triggerElement")]
     pub fn trigger_element(&self, cx: &gpui::App) -> Option<MenuNativePart> {
-        let path: Vec<_> = self.1.iter().map(AsRef::as_ref).collect();
-        self.entity()?.read(cx).native_trigger(&path, cx)
+        self.entity()?.read(cx).native_trigger(&self.1, cx)
     }
 
-    /// Reads the native element bounds and focus handle for this panel.
+    /// Reads this panel's measured bounds and shared focus handle, including
+    /// during exit. An open popup can be awaiting layout or hidden by a parent.
     #[must_use]
     #[doc(alias = "popupElement")]
     pub fn popup_element(&self, cx: &gpui::App) -> Option<MenuNativePart> {
-        let path: Vec<_> = self.1.iter().map(AsRef::as_ref).collect();
-        self.entity()?.read(cx).native_panel(&path)
+        self.entity()?.read(cx).native_panel(&self.1)
     }
 
     /// The containing menubar's primitive, when mounted in a bar.

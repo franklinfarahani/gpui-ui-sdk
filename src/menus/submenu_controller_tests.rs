@@ -133,6 +133,8 @@ fn controlled_child_outlives_the_closed_parent_but_has_no_visible_panel(cx: &mut
         handles.set((root.clone(), child.clone())).unwrap();
         control(&mut view, true);
         assert!(child.is_open());
+        assert!(child.is_mounted() && !root.is_mounted());
+        assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
         view.context()
             .update(|window, cx| drop(root.open(Default::default(), window, cx)));
         view.settle();
@@ -149,6 +151,8 @@ fn controlled_child_outlives_the_closed_parent_but_has_no_visible_panel(cx: &mut
         );
         assert!(!root.is_open());
         assert!(child.is_open());
+        assert!(child.is_mounted() && !root.is_mounted());
+        assert!(child.anchor().is_none());
         assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
         assert!(view.context().update(|_, cx| child.hide(cx)));
         assert_eq!(events.take(), [("child", Reason::Imperative, false, true)]);
@@ -158,6 +162,7 @@ fn controlled_child_outlives_the_closed_parent_but_has_no_visible_panel(cx: &mut
         assert!(view.read(|_, _, cx| child.popup_element(cx).is_some()));
         control(&mut view, false);
         assert!(!child.is_open());
+        assert!(!child.is_mounted());
         assert!(root.is_open());
         assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
         assert!(events.take().is_empty());
