@@ -316,7 +316,11 @@ impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
         let kind = self.kind;
-        let height = if kind == Example::Frames { 74. } else { 221. };
+        let height = match kind {
+            Example::Frames => 74.,
+            Example::Contacts => 286.,
+            Example::Logs => 221.,
+        };
         let viewport = div()
             .id("virtual-workbench")
             .debug_selector(|| "virtual-workbench".to_owned())
@@ -338,41 +342,55 @@ impl Render for Workbench {
         let mut shell = styles::stack();
         match kind {
             Example::Contacts => {
-                let rail = styles::stack().gap_0().max_h(px(height)).children(
-                    self.entries
-                        .borrow()
-                        .iter()
-                        .filter_map(|entry| match entry {
-                            Line::Heading(letter) => Some(*letter),
-                            _ => None,
-                        })
-                        .map(|letter| {
-                            div()
-                                .id(("jump-letter", letter as usize))
-                                .role(gpui::Role::Button)
-                                .aria_label(format!("Jump to {letter}"))
-                                .text_xs()
-                                .h(px(8.5))
-                                .child(letter.to_string())
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| this.letter(letter, cx)),
-                                )
-                                .on_mouse_move(cx.listener(
-                                    move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                                        if event.pressed_button == Some(gpui::MouseButton::Left) {
-                                            this.letter(letter, cx);
-                                        }
-                                    },
-                                ))
-                        }),
+                let rail = styles::stack()
+                    .w(px(24.))
+                    .flex_none()
+                    .gap_0()
+                    .h(px(height))
+                    .children(
+                        self.entries
+                            .borrow()
+                            .iter()
+                            .filter_map(|entry| match entry {
+                                Line::Heading(letter) => Some(*letter),
+                                _ => None,
+                            })
+                            .map(|letter| {
+                                div()
+                                    .id(("jump-letter", letter as usize))
+                                    .role(gpui::Role::Button)
+                                    .aria_label(format!("Jump to {letter}"))
+                                    .text_size(px(10.))
+                                    .line_height(px(11.))
+                                    .text_center()
+                                    .h(px(11.))
+                                    .child(letter.to_string())
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| this.letter(letter, cx)),
+                                    )
+                                    .on_mouse_move(cx.listener(
+                                        move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                                            if event.pressed_button == Some(gpui::MouseButton::Left)
+                                            {
+                                                this.letter(letter, cx);
+                                            }
+                                        },
+                                    ))
+                            }),
+                    );
+                shell = shell.child(
+                    styles::row()
+                        .items_start()
+                        .child(viewport.flex_1().min_w_0())
+                        .child(rail),
                 );
-                shell = shell.child(styles::row().items_start().child(viewport).child(rail));
             }
             Example::Logs => {
                 shell = shell
                     .child(
                         styles::row()
+                            .flex_wrap()
                             .children(["All", "Warnings", "Errors"].into_iter().enumerate().map(
                                 |(index, label)| {
                                     styles::button(Button::new(), self.filter == index)
@@ -398,7 +416,7 @@ impl Render for Workbench {
                 let frame = self.current.get();
                 let scene = frame / SCENE_LENGTH;
                 shell = shell
-                    .child(styles::row().child(SCENES[scene]).children(
+                    .child(styles::row().flex_wrap().child(SCENES[scene]).children(
                         [(-1, "Previous scene"), (1, "Next scene")].map(|(delta, label)| {
                             styles::button(Button::new(), false)
                                 .aria_label(label)
@@ -466,7 +484,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     .id(item.key.clone())
                     .role(gpui::Role::ListItem)
                     .rounded_md()
-                    .when(row_current.get() == index, |row| row.bg(colors.surface_2));
+                    .when(row_current.get() == index, |row| row.bg(colors.option_fill));
                 match rows.borrow()[index].clone() {
                     Line::Heading(letter) => row = row.h(px(28.)).p_1().child(letter.to_string()),
                     Line::Contact {
@@ -477,8 +495,8 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                         row = row
                             .h(px(48.))
                             .p_1()
-                            .child(format!("{initials} · {name}"))
-                            .child(div().text_xs().child(team))
+                            .child(div().truncate().child(format!("{initials} · {name}")))
+                            .child(div().text_xs().truncate().child(team))
                     }
                     Line::Frame(frame) => {
                         row = row
@@ -502,7 +520,11 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                                 ),
                             ))
                             .children(trace.iter().map(|trace| {
-                                div().h(px(16.)).text_color(colors.muted).child(*trace)
+                                div()
+                                    .line_height(px(16.))
+                                    .text_color(colors.muted)
+                                    .when(!row_wrap.get(), |line| line.truncate())
+                                    .child(*trace)
                             }));
                     }
                 }

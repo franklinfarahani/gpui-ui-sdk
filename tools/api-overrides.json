@@ -3724,62 +3724,12 @@
       "reason": "Typed callback supplying native find text fragments"
     },
     {
-      "path": "lists::VirtualRow",
-      "kind": "struct",
-      "reason": "Owned row geometry and key used for GPUI layout"
-    },
-    {
-      "path": "lists::MeasuredVirtualizer",
-      "kind": "struct",
-      "reason": "Native keyed geometry used to measure rows, scroll offsets and anchoring"
-    },
-    {
-      "path": "lists::VirtualListChanged",
-      "kind": "struct",
-      "reason": "GPUI entity event for changed mounted row geometry"
-    },
-    {
-      "path": "lists::VirtualListSnapshot",
-      "kind": "struct",
-      "reason": "Stable native layout snapshot and active find result"
-    },
-    {
-      "path": "lists::Virtualizer::new",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::with_find",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::found_row",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::snapshot",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
       "path": "lists::Virtualizer::with_default_scroll_duration",
       "kind": "method",
       "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
     },
     {
       "path": "lists::Virtualizer::scroll_to_row_default",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::model",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::update_model",
       "kind": "method",
       "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
     },

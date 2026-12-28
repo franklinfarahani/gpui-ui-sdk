@@ -57,16 +57,15 @@ fn date(mut index: usize) -> String {
     String::new()
 }
 
-fn row(
-    item: &VirtualItem,
-    first: impl Into<gpui::SharedString>,
-    second: impl Into<gpui::SharedString>,
-) -> AnyElement {
+fn row(item: &VirtualItem, id: String, customer: &'static str) -> AnyElement {
     let colors = crate::shared::styles::colors();
     div()
         .id(("virtual-row", item.index))
         .role(Role::ListItem)
-        .when(item.found, |row| row.bg(colors.surface_2))
+        .aria_label(format!("{id} {customer}"))
+        .when(item.found, |row| {
+            row.bg(colors.option_fill).aria_description("Current match")
+        })
         .flex()
         .justify_between()
         .items_center()
@@ -76,8 +75,8 @@ fn row(
         .border_color(colors.line)
         .px_2()
         .text_sm()
-        .child(first.into())
-        .child(second.into())
+        .child(id)
+        .child(customer)
         .into_any_element()
 }
 

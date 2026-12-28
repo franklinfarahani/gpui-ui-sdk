@@ -6614,10 +6614,36 @@ fn collection_demo_timer_expires_typeahead_before_accepting_a_fresh_digit(cx: &m
 }
 
 #[gpui::test]
+fn invoice_find_marks_only_the_current_match_outside_the_initial_view(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-find", cx);
+    let matches = |view: &mut VisualTestContext| {
+        nodes("ListItem", view)
+            .into_iter()
+            .filter(|row| row["description"] == "Current match")
+            .map(|row| row["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let initial = nodes("ListItem", view);
+    assert!(initial.iter().any(|row| row["label"] == "INV-00001 Acme"));
+    assert!(initial.iter().all(|row| row["label"] != "INV-09000 Tyrell"));
+    assert!(matches(view).is_empty());
+    press("tab ctrl-f", view);
+    gpui_ui_sdk::testing::settle(view);
+    view.simulate_input("INV-09000");
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(matches(view), ["INV-09000 Tyrell"]);
+    press("escape", view);
+    assert!(matches(view).is_empty());
+}
+
+#[gpui::test]
 fn collection_demos_mount_virtual_contacts_logs_and_filmstrip(cx: &mut TestAppContext) {
     for name in ["contacts", "logs", "frames"] {
         let view = mount(&format!("behaviors/virtualizer-{name}"), cx);
-        assert!(view.debug_bounds("virtual-workbench").is_some(), "{name}");
+        let viewport = view
+            .debug_bounds("virtual-workbench")
+            .expect("list viewport");
+        assert!(viewport.size.width >= gpui::px(300.), "{name} {viewport:?}");
         assert!(!nodes("ListItem", view).is_empty(), "{name}");
     }
 }

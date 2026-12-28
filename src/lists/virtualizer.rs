@@ -103,25 +103,7 @@ pub fn create_virtualizer(
     row: impl Fn(&VirtualItem, &mut Window, &mut App) -> AnyElement + 'static,
     cx: &mut App,
 ) -> Entity<Virtualizer> {
-    cx.new(|cx| {
-        let mut model = MeasuredVirtualizer::new(options.overscan);
-        model.set_rows(options.rows());
-        model.set_scroll_margin(options.scroll_margin);
-        if let Some(keep) = &options.keep {
-            model.set_kept(keep());
-        }
-        let axis = if options.horizontal {
-            ScrollAxis::Horizontal
-        } else {
-            ScrollAxis::Vertical
-        };
-        let mut list = Virtualizer::new(model, axis, row, cx);
-        if let Some(findable) = options.findable.clone() {
-            list.search_text = Some(Box::new(move |index, _| findable(index).join(" ")));
-        }
-        list.options = Some(options);
-        list
-    })
+    cx.new(|cx| Virtualizer::new(options, row, cx))
 }
 
 impl Virtualizer {
@@ -171,7 +153,7 @@ impl Virtualizer {
 
     /// Rereads dynamic row data while retaining measurements by key.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let Some(options) = &self.options else { return };
+        let options = &self.options;
         let rows = options.rows();
         let keep = options.keep.as_ref().map_or_else(Vec::new, |keep| keep());
         self.update_model(
@@ -197,8 +179,8 @@ impl Virtualizer {
             return Vec::new();
         }
         self.options
+            .findable
             .as_ref()
-            .and_then(|options| options.findable.as_ref())
             .map_or_else(Vec::new, |findable| findable(index))
     }
 }
@@ -221,11 +203,11 @@ use web_time::Instant;
 
 /// A virtual row's stable identity and unmeasured size.
 #[derive(Clone, Debug)]
-pub struct VirtualRow {
+struct VirtualRow {
     /// Identity retained through reordering or filtering.
-    pub key: SharedString,
+    key: SharedString,
     /// Initial extent in pixels.
-    pub estimate: f64,
+    estimate: f64,
 }
 
 /// The current geometry of a row participating in rendering.
@@ -245,7 +227,7 @@ pub struct VirtualItem {
 
 /// A measured virtualizer with keyed measurements and scroll anchoring.
 #[derive(Clone, Debug)]
-pub struct MeasuredVirtualizer {
+struct MeasuredVirtualizer {
     rows: Vec<VirtualRow>,
     sizes: HashMap<SharedString, f64>,
     starts: Vec<f64>,
@@ -262,7 +244,7 @@ pub struct MeasuredVirtualizer {
 impl MeasuredVirtualizer {
     /// Creates an empty virtualizer with the supplied number of overscan rows.
     #[must_use]
-    pub fn new(overscan: usize) -> Self {
+    fn new(overscan: usize) -> Self {
         Self {
             rows: Vec::new(),
             sizes: HashMap::new(),
@@ -280,7 +262,7 @@ impl MeasuredVirtualizer {
 
     /// Replaces row order, retaining prior measurements and the visible anchor.
     /// Invalid estimates and duplicate keys leave the prior order in place.
-    pub fn set_rows(&mut self, rows: Vec<VirtualRow>) -> bool {
+    fn set_rows(&mut self, rows: Vec<VirtualRow>) -> bool {
         let mut seen = std::collections::HashSet::new();
         let mut starts = vec![0.0];
         for row in &rows {
@@ -316,7 +298,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Discards cached measurements after a change such as a new row style.
-    pub fn reset_measurements(&mut self) {
+    fn reset_measurements(&mut self) {
         let rows = self.rows.clone();
         if rows.iter().map(|row| row.estimate).sum::<f64>().is_finite() {
             self.sizes.clear();
@@ -325,33 +307,27 @@ impl MeasuredVirtualizer {
     }
 
     /// Sets the space preceding the rows, such as a sticky header.
-    pub fn set_scroll_margin(&mut self, margin: f64) {
+    fn set_scroll_margin(&mut self, margin: f64) {
         if margin.is_finite() && margin >= 0.0 && (self.size() + margin).is_finite() {
             self.margin = margin;
             self.clamp_offset();
         }
     }
 
-    /// Returns the space preceding the rows.
-    #[must_use]
-    pub fn scroll_margin(&self) -> f64 {
-        self.margin
-    }
-
     /// Keeps the given rows mounted even when they leave the render window.
-    pub fn set_kept(&mut self, indices: impl IntoIterator<Item = usize>) {
+    fn set_kept(&mut self, indices: impl IntoIterator<Item = usize>) {
         self.keep = indices.into_iter().collect();
     }
 
     /// Returns the current offset in pixels.
     #[must_use]
-    pub fn offset(&self) -> f64 {
+    fn offset(&self) -> f64 {
         self.offset
     }
 
     /// Returns the total row extent, excluding the scroll margin.
     #[must_use]
-    pub fn size(&self) -> f64 {
+    fn size(&self) -> f64 {
         self.starts[self.rows.len()]
     }
 
@@ -362,7 +338,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Updates the viewport size while retaining its offset where possible.
-    pub fn set_viewport(&mut self, size: f64) {
+    fn set_viewport(&mut self, size: f64) {
         if size.is_finite() && size >= 0.0 {
             self.viewport = size;
             self.clamp_offset();
@@ -370,7 +346,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Records a reader scroll or restored position.
-    pub fn set_offset(&mut self, offset: f64) {
+    fn set_offset(&mut self, offset: f64) {
         if offset.is_finite() {
             self.scroll_revision = self.scroll_revision.wrapping_add(1);
             let previous = self.offset;
@@ -403,7 +379,7 @@ impl MeasuredVirtualizer {
 
     /// Returns the visible rows plus overscan and explicitly kept rows.
     #[must_use]
-    pub fn items(&self) -> Vec<VirtualItem> {
+    fn items(&self) -> Vec<VirtualItem> {
         let range = self.visible();
         let from = range.start.saturating_sub(self.overscan);
         let to = range.end.saturating_add(self.overscan).min(self.rows.len());
@@ -423,7 +399,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Reports approaching the end once per row count, excluding overscan.
-    pub fn reached_end(&mut self, threshold: usize) -> bool {
+    fn reached_end(&mut self, threshold: usize) -> bool {
         let count = self.rows.len();
         if count == 0
             || self.ended_at == Some(count)
@@ -437,7 +413,7 @@ impl MeasuredVirtualizer {
 
     /// Applies a row measurement and compensates for resizing above the view.
     /// A stale index/key pair, invalid extent, or unchanged extent is ignored.
-    pub fn measure(&mut self, index: usize, key: &SharedString, size: f64) -> bool {
+    fn measure(&mut self, index: usize, key: &SharedString, size: f64) -> bool {
         if !size.is_finite()
             || size <= 0.0
             || self.rows.get(index).is_none_or(|row| &row.key != key)
@@ -464,7 +440,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Scrolls a row into view using its latest geometry.
-    pub fn scroll_to_row(&mut self, index: usize, align: VirtualAlign) -> bool {
+    fn scroll_to_row(&mut self, index: usize, align: VirtualAlign) -> bool {
         if index >= self.rows.len() {
             return false;
         }
@@ -493,8 +469,6 @@ impl MeasuredVirtualizer {
 
 type RowRenderer = dyn Fn(&VirtualItem, &mut Window, &mut App) -> AnyElement;
 
-type RowSearchText = dyn Fn(usize, &VirtualRow) -> String;
-
 #[derive(Debug)]
 struct ListFind {
     input: Entity<TextInput>,
@@ -515,27 +489,26 @@ struct RowMotion {
 
 /// The rows participating in native layout and the active find highlight.
 #[derive(Debug, Default, PartialEq)]
-pub struct VirtualListSnapshot {
+struct VirtualListSnapshot {
     /// Mounted rows in index order.
-    pub items: Vec<VirtualItem>,
+    items: Vec<VirtualItem>,
     /// Highlighted row index, if present.
-    pub found_row: Option<usize>,
+    found_row: Option<usize>,
 }
 
 /// Emitted when a virtual list publishes a different snapshot.
 #[derive(Clone, Debug)]
-pub struct VirtualListChanged(pub Arc<VirtualListSnapshot>);
+struct VirtualListChanged;
 
 /// A native scroll viewport that lays out and measures only mounted rows.
 pub struct Virtualizer {
     model: MeasuredVirtualizer,
-    options: Option<VirtualizerOptions>,
+    options: VirtualizerOptions,
     axis: ScrollAxis,
     handle: ScrollHandle,
     focus: FocusHandle,
     row: Box<RowRenderer>,
     following: Option<StickToBottom>,
-    search_text: Option<Box<RowSearchText>>,
     find: Option<ListFind>,
     motion: Option<RowMotion>,
     default_scroll_duration: Duration,
@@ -562,12 +535,22 @@ impl std::fmt::Debug for Virtualizer {
 
 impl Virtualizer {
     /// Creates a viewport using the provided row renderer.
-    pub fn new(
-        model: MeasuredVirtualizer,
-        axis: ScrollAxis,
+    fn new(
+        options: VirtualizerOptions,
         row: impl Fn(&VirtualItem, &mut Window, &mut App) -> AnyElement + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut model = MeasuredVirtualizer::new(options.overscan);
+        model.set_rows(options.rows());
+        model.set_scroll_margin(options.scroll_margin);
+        if let Some(keep) = &options.keep {
+            model.set_kept(keep());
+        }
+        let axis = if options.horizontal {
+            ScrollAxis::Horizontal
+        } else {
+            ScrollAxis::Vertical
+        };
         let handle = ScrollHandle::new();
         axis.write(&handle, model.offset());
         let snapshot = Arc::new(VirtualListSnapshot {
@@ -576,7 +559,7 @@ impl Virtualizer {
         });
         Self {
             model,
-            options: None,
+            options,
             axis,
             handle,
             focus: cx.focus_handle().tab_stop(true),
@@ -586,22 +569,13 @@ impl Virtualizer {
             align_after_layout: None,
             row: Box::new(row),
             following: None,
-            search_text: None,
             find: None,
         }
     }
 
-    /// Enables Ctrl/Cmd+F. The callback supplies searchable text for each row,
-    /// including rows outside the render window.
-    #[must_use]
-    pub fn with_find(mut self, text: impl Fn(&VirtualRow) -> String + 'static) -> Self {
-        self.search_text = Some(Box::new(move |_, row| text(row)));
-        self
-    }
-
     /// Returns the highlighted row, if a find result is active.
     #[must_use]
-    pub fn found_row(&self) -> Option<usize> {
+    fn found_row(&self) -> Option<usize> {
         let find = self.find.as_ref()?;
         find.highlighted
             .then_some(find.current)
@@ -615,16 +589,15 @@ impl Virtualizer {
         reveal_new_query: bool,
         cx: &mut Context<Self>,
     ) {
-        let (Some(find), Some(text)) = (&mut self.find, &self.search_text) else {
+        let (Some(find), Some(text)) = (&mut self.find, &self.options.findable) else {
             return;
         };
         let query = find.input.read(cx).value().to_lowercase();
         find.matches.clear();
         if !query.is_empty() {
             find.matches.extend(
-                self.model.rows.iter().enumerate().filter_map(|(i, row)| {
-                    text(i, row).to_lowercase().contains(&query).then_some(i)
-                }),
+                (0..self.model.rows.len())
+                    .filter(|&i| text(i).join(" ").to_lowercase().contains(&query)),
             );
         }
         let retained = preferred.and_then(|key| {
@@ -669,7 +642,7 @@ impl Virtualizer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.search_text.is_none() {
+        if self.options.findable.is_none() {
             return;
         }
         let stroke = &event.keystroke;
@@ -737,7 +710,7 @@ impl Virtualizer {
     /// Returns the latest layout snapshot. Its identity is stable across
     /// updates that leave mounted geometry and the find highlight unchanged.
     #[must_use]
-    pub fn snapshot(&self) -> Arc<VirtualListSnapshot> {
+    fn snapshot(&self) -> Arc<VirtualListSnapshot> {
         self.snapshot.clone()
     }
 
@@ -747,16 +720,15 @@ impl Virtualizer {
         for item in &mut items {
             item.found = found_row == Some(item.index);
         }
-        if let Some(options) = &self.options
-            && self.model.reached_end(options.end_threshold)
-            && let Some(on_end) = options.on_end.clone()
+        if self.model.reached_end(self.options.end_threshold)
+            && let Some(on_end) = self.options.on_end.clone()
         {
             cx.defer(move |_| on_end());
         }
         let next = VirtualListSnapshot { items, found_row };
         if next != *self.snapshot {
             self.snapshot = Arc::new(next);
-            cx.emit(VirtualListChanged(self.snapshot.clone()));
+            cx.emit(VirtualListChanged);
         }
     }
 
@@ -777,14 +749,8 @@ impl Virtualizer {
         self.scroll_to_row(index, align, self.default_scroll_duration, cx)
     }
 
-    /// Reads the virtualizer's latest geometry.
-    #[must_use]
-    pub fn model(&self) -> &MeasuredVirtualizer {
-        &self.model
-    }
-
     /// Changes row data or scroll position and schedules native layout.
-    pub fn update_model(
+    fn update_model(
         &mut self,
         update: impl FnOnce(&mut MeasuredVirtualizer),
         cx: &mut Context<Self>,
@@ -843,15 +809,18 @@ impl Virtualizer {
         self.cancel_scroll();
         self.observe_native_scroll();
         let start = self.model.offset();
-        let target = self.model.target(index, align, start);
-        if target == start {
-            return false;
-        }
-        self.release_bottom(cx);
         if duration.is_zero() || cx.reduce_motion() {
+            if !self.model.scroll_to_row(index, align) {
+                return false;
+            }
+            self.release_bottom(cx);
             self.align_after_layout = Some((index, align, start));
-            self.position_at(target);
+            self.write_position();
         } else {
+            if self.model.target(index, align, start) == start {
+                return false;
+            }
+            self.release_bottom(cx);
             self.motion = Some(RowMotion {
                 index,
                 align,
@@ -883,6 +852,10 @@ impl Virtualizer {
     fn position_at(&mut self, offset: f64) {
         self.model.set_offset(offset);
         self.model.landed = false;
+        self.write_position();
+    }
+
+    fn write_position(&mut self) {
         let offset = self.model.offset();
         self.axis.write(&self.handle, offset);
         if let Some(tracker) = &mut self.following {
@@ -1139,9 +1112,21 @@ impl Render for Virtualizer {
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+mod geometry_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    fn options(count: usize, overscan: usize) -> VirtualizerOptions {
+        VirtualizerOptions {
+            count: Box::new(move || count),
+            estimate: Box::new(|_| 20.),
+            overscan,
+            ..Default::default()
+        }
+    }
 
     fn rows(keys: impl IntoIterator<Item = usize>) -> Vec<VirtualRow> {
         keys.into_iter()
@@ -1155,11 +1140,8 @@ mod tests {
     #[gpui::test]
     fn snapshot_identity_and_subscriptions_follow_mounted_geometry(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(0);
-            model.set_rows(rows(0..1000));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(1000, 0),
                 |_, _, _| div().h(px(20.)).into_any_element(),
                 cx,
             )
@@ -1169,9 +1151,15 @@ mod tests {
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let received = events.clone();
         let subscription = visual.update(|_, cx| {
-            cx.subscribe(&view, move |_, update: &VirtualListChanged, _| {
-                received.borrow_mut().push(update.0.clone());
-            })
+            let source = view.downgrade();
+            Virtualizer::subscribe(
+                &view,
+                move |cx| {
+                    let view = source.upgrade().unwrap();
+                    received.borrow_mut().push(view.read(cx).snapshot());
+                },
+                cx,
+            )
         });
         view.update(visual, |list, cx| {
             list.update_model(
@@ -1212,11 +1200,8 @@ mod tests {
     #[gpui::test]
     fn default_smooth_scroll_retains_alignment_as_prior_rows_measure(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..1000));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(1000, 2),
                 |_, _, _| div().h(px(32.)).into_any_element(),
                 cx,
             )
@@ -1248,11 +1233,8 @@ mod tests {
     #[gpui::test]
     fn auto_scroll_reads_the_native_offset_before_testing_visibility(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(0);
-            model.set_rows(rows(0..1000));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(1000, 0),
                 |_, _, _| div().h(px(20.)).into_any_element(),
                 cx,
             )
@@ -1271,101 +1253,118 @@ mod tests {
         });
     }
 
+    struct View(Entity<Virtualizer>);
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
     #[gpui::test]
     fn configured_find_refresh_uses_live_text_and_skips_retired_indices(cx: &mut TestAppContext) {
         use gpui::{InteractiveElement, VisualContext};
         use std::{cell::RefCell, rc::Rc};
 
-        struct View(Entity<Virtualizer>);
-        impl Render for View {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().size_full().child(self.0.clone())
+        // There is no DOM layer to attach in GPUI. Exercise the shrinking
+        // data with both a live find input and only the text bindings.
+        for searching in [false, true] {
+            let data = Rc::new(RefCell::new(vec![
+                ("first", "old"),
+                ("target", "needle"),
+                ("third", "other"),
+            ]));
+            let count = data.clone();
+            let keys = data.clone();
+            let findable = data.clone();
+            let render = data.clone();
+            let (view, visual) = cx.add_window_view(|_, cx| {
+                View(create_virtualizer(
+                    VirtualizerOptions {
+                        count: Box::new(move || count.borrow().len()),
+                        estimate: Box::new(|_| 24.),
+                        key: Some(Box::new(move |index| keys.borrow()[index].0.into())),
+                        findable: Some(Rc::new(move |index| {
+                            let (name, text) = findable.borrow()[index];
+                            vec![name.into(), text.into()]
+                        })),
+                        ..Default::default()
+                    },
+                    move |item, _, _| {
+                        let (name, text) = render.borrow()[item.index];
+                        div()
+                            .id(item.key.clone())
+                            .role(gpui::Role::ListBoxOption)
+                            .aria_label(format!("{name} {text}"))
+                            .h(px(24.))
+                            .child(text)
+                            .into_any_element()
+                    },
+                    cx,
+                ))
+            });
+            let list = view.read_with(visual, |view, _| view.0.clone());
+            visual.simulate_accessibility_activation();
+            crate::testing::settle(visual);
+            if searching {
+                visual.focus(&list);
+                visual.simulate_keystrokes("ctrl-f");
+                visual.simulate_input("needle");
+                crate::testing::settle(visual);
+                list.read_with(visual, |list, _| assert_eq!(list.found_row(), Some(1)));
             }
+            let (id, word) = if searching {
+                ("target", "changed")
+            } else {
+                ("Only", "left")
+            };
+            list.update(visual, |list, cx| {
+                *data.borrow_mut() = vec![(id, word)];
+                list.refresh(cx);
+                assert_eq!(list.findable_text(0), [id, word]);
+                assert!(list.findable_text(1).is_empty());
+            });
+            crate::testing::settle(visual);
+            list.read_with(visual, |list, _| {
+                assert!(list.found_row().is_none());
+                assert_eq!(
+                    list.items()
+                        .iter()
+                        .map(|item| item.index)
+                        .collect::<Vec<_>>(),
+                    [0]
+                );
+            });
+            visual.update(|window, _| {
+                let tree = window.debug_a11y_tree_json().unwrap();
+                assert!(tree.contains(&format!("{id} {word}")), "{tree}");
+                assert!(!tree.contains("target needle"), "{tree}");
+                assert!(!tree.contains("third other"), "{tree}");
+            });
         }
-        let data = Rc::new(RefCell::new(vec![
-            ("first", "old"),
-            ("target", "needle"),
-            ("third", "other"),
-        ]));
-        let count = data.clone();
-        let keys = data.clone();
-        let findable = data.clone();
-        let render = data.clone();
-        let (view, visual) = cx.add_window_view(|_, cx| {
-            View(create_virtualizer(
-                VirtualizerOptions {
-                    count: Box::new(move || count.borrow().len()),
-                    estimate: Box::new(|_| 24.),
-                    key: Some(Box::new(move |index| keys.borrow()[index].0.into())),
-                    findable: Some(Rc::new(move |index| {
-                        let (name, text) = findable.borrow()[index];
-                        vec![name.into(), text.into()]
-                    })),
-                    ..Default::default()
-                },
-                move |item, _, _| {
-                    let (name, text) = render.borrow()[item.index];
-                    div()
-                        .id(item.key.clone())
-                        .role(gpui::Role::ListBoxOption)
-                        .aria_label(format!("{name} {text}"))
-                        .h(px(24.))
-                        .child(text)
-                        .into_any_element()
-                },
-                cx,
-            ))
-        });
-        let list = view.read_with(visual, |view, _| view.0.clone());
-        visual.simulate_accessibility_activation();
-        crate::testing::settle(visual);
-        visual.focus(&list);
-        visual.simulate_keystrokes("ctrl-f");
-        visual.simulate_input("needle");
-        crate::testing::settle(visual);
-        list.read_with(visual, |list, _| assert_eq!(list.found_row(), Some(1)));
-
-        list.update(visual, |list, cx| {
-            *data.borrow_mut() = vec![("target", "changed")];
-            list.refresh(cx);
-            assert_eq!(list.findable_text(0), ["target", "changed"]);
-            assert!(list.findable_text(1).is_empty());
-        });
-        crate::testing::settle(visual);
-        list.read_with(visual, |list, _| {
-            assert!(list.found_row().is_none());
-            assert_eq!(
-                list.items()
-                    .iter()
-                    .map(|item| item.index)
-                    .collect::<Vec<_>>(),
-                [0]
-            );
-        });
-        visual.update(|window, _| {
-            let tree = window.debug_a11y_tree_json().unwrap();
-            assert!(tree.contains("target changed"), "{tree}");
-            assert!(!tree.contains("target needle"), "{tree}");
-        });
     }
 
     #[gpui::test]
     fn native_find_reveals_unmounted_rows_and_cycles_matches(cx: &mut TestAppContext) {
         use gpui::VisualContext;
-        let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(0);
-            model.set_rows(rows(0..900));
-            Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+        let count = Rc::new(std::cell::Cell::new(900));
+        let size = count.clone();
+        let (host, visual) = cx.add_window_view(|_, cx| {
+            View(create_virtualizer(
+                VirtualizerOptions {
+                    count: Box::new(move || size.get()),
+                    findable: Some(Rc::new(|index| {
+                        vec![match index {
+                            500 | 800 => "Needle".into(),
+                            _ => index.to_string(),
+                        }]
+                    })),
+                    ..options(900, 0)
+                },
                 |_, _, _| div().h(px(20.)).into_any_element(),
                 cx,
-            )
-            .with_find(|row| match row.key.as_ref() {
-                "500" | "800" => "Needle".into(),
-                _ => row.key.to_string(),
-            })
+            ))
         });
+        let view = host.read_with(visual, |host, _| host.0.clone());
         visual.run_until_parked();
         visual.focus(&view);
         view.read_with(visual, |list, _| {
@@ -1387,6 +1386,14 @@ mod tests {
             view.read_with(visual, |list, _| {
                 assert_eq!(list.found_row(), Some(index));
                 assert_eq!(list.snapshot().found_row, Some(index));
+                assert_eq!(
+                    list.items()
+                        .iter()
+                        .filter(|item| item.found)
+                        .map(|item| item.index)
+                        .collect::<Vec<_>>(),
+                    [index]
+                );
                 let row = list
                     .model
                     .items()
@@ -1397,6 +1404,18 @@ mod tests {
                 assert!((list.axis.offset(&list.handle) - expected).abs() < 0.01);
             });
         }
+        view.update(visual, |list, cx| {
+            list.axis.write(&list.handle, 0.);
+            cx.notify();
+        });
+        crate::testing::settle(visual);
+        view.read_with(visual, |list, _| {
+            assert_eq!(list.items()[0].index, 0);
+            assert!(!list.items().iter().any(|item| item.found));
+            assert!(list.found_row().is_none());
+        });
+        visual.simulate_keystrokes("enter shift-enter");
+        crate::testing::settle(visual);
         let highlighted = view.read_with(visual, |list, _| list.snapshot());
         visual.simulate_click(gpui::point(px(50.), px(100.)), gpui::Modifiers::default());
         view.read_with(visual, |list, _| {
@@ -1425,12 +1444,8 @@ mod tests {
         view.read_with(visual, |list, _| assert_eq!(list.found_row(), None));
 
         view.update(visual, |list, cx| {
-            list.update_model(
-                |model| {
-                    model.set_rows(rows(0..700));
-                },
-                cx,
-            );
+            count.set(700);
+            list.refresh(cx);
         });
         visual.run_until_parked();
         view.read_with(visual, |list, _| {
@@ -1439,12 +1454,8 @@ mod tests {
         });
 
         view.update(visual, |list, cx| {
-            list.update_model(
-                |model| {
-                    model.set_rows(rows(0..400));
-                },
-                cx,
-            );
+            count.set(400);
+            list.refresh(cx);
         });
         visual.run_until_parked();
         view.read_with(visual, |list, _| {
@@ -1456,11 +1467,8 @@ mod tests {
     #[gpui::test]
     fn programmatic_jump_near_the_end_keeps_following_paused(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(0);
-            model.set_rows(rows(0..200));
             let mut list = Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(200, 0),
                 |_, _, _| div().h(px(20.)).into_any_element(),
                 cx,
             );
@@ -1505,11 +1513,8 @@ mod tests {
     #[gpui::test]
     fn smooth_jump_keeps_target_aligned_through_large_frame_steps(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..500));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(500, 2),
                 |item, _, _| {
                     div()
                         .h(px(if item.index % 2 == 0 { 12. } else { 35. }))
@@ -1550,11 +1555,8 @@ mod tests {
     fn smooth_position_tracks_time_and_yields_to_keyboard_input(cx: &mut TestAppContext) {
         use gpui::VisualContext;
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..200));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(200, 2),
                 |_, _, _| div().h(px(20.)).into_any_element(),
                 cx,
             )
@@ -1630,11 +1632,8 @@ mod tests {
     #[gpui::test]
     fn end_alignment_reconciles_the_first_measurement(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..200));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(200, 2),
                 |item, _, _| {
                     div()
                         .h(px(if item.index == 120 { 80. } else { 20. }))
@@ -1657,11 +1656,8 @@ mod tests {
     #[gpui::test]
     fn native_layout_measures_rows_and_tracks_programmatic_scroll(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..100));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(100, 2),
                 |_, _, _| div().h(px(32.0)).into_any_element(),
                 cx,
             )
@@ -1802,11 +1798,11 @@ mod tests {
     fn clamped_jump_does_not_affect_later_reader_scroll_on_either_axis(cx: &mut TestAppContext) {
         for axis in [ScrollAxis::Vertical, ScrollAxis::Horizontal] {
             let (view, visual) = cx.add_window_view(move |_, cx| {
-                let mut model = MeasuredVirtualizer::new(2);
-                model.set_rows(rows(0..1000));
                 Virtualizer::new(
-                    model,
-                    axis,
+                    VirtualizerOptions {
+                        horizontal: matches!(axis, ScrollAxis::Horizontal),
+                        ..options(1000, 2)
+                    },
                     move |_, _, _| match axis {
                         ScrollAxis::Vertical => div().h(px(28.)).into_any_element(),
                         ScrollAxis::Horizontal => div().w(px(28.)).into_any_element(),
@@ -1844,11 +1840,8 @@ mod tests {
     #[gpui::test]
     fn prepend_reads_the_native_position_before_the_scroll_is_observed(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..200));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(200, 2),
                 |_, _, _| div().h(px(20.)).into_any_element(),
                 cx,
             )
@@ -1887,11 +1880,8 @@ mod tests {
         let extent = std::rc::Rc::new(std::cell::Cell::new(20.));
         let row_extent = extent.clone();
         let (view, visual) = cx.add_window_view(move |_, cx| {
-            let mut model = MeasuredVirtualizer::new(0);
-            model.set_rows(rows(0..100));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(100, 0),
                 move |item, _, _| {
                     div()
                         .h(px(if item.index == 0 {
@@ -1959,11 +1949,8 @@ mod tests {
             let child = cx.focus_handle();
             focus.set(child.clone()).unwrap();
             let entity = cx.entity().downgrade();
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..500));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(500, 2),
                 move |item, _, _| {
                     let row = div().h(px(if item.index % 2 == 0 { 18. } else { 25. }));
                     if item.index != 0 {
@@ -2050,11 +2037,8 @@ mod tests {
         let (view, visual) = cx.add_window_view(move |_, cx| {
             let child = cx.focus_handle();
             focus.set(child.clone()).unwrap();
-            let mut model = MeasuredVirtualizer::new(2);
-            model.set_rows(rows(0..200));
             Virtualizer::new(
-                model,
-                ScrollAxis::Vertical,
+                options(200, 2),
                 move |item, _, _| {
                     let row = div().h(px(20.));
                     if item.index == 199 {

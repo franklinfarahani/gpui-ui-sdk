@@ -9,9 +9,10 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 
 ### Public routes
 
-Use the component modules for controls and editors. For tree data and virtual
-scrolling use `lists::TreeCollectionNode`, `lists::MeasuredVirtualizer` and
-`lists::VirtualAlign`. The public geometry type for gestures is
+Use the component modules for controls and editors. Use `lists::TreeCollectionNode`
+for tree data. For virtual scrolling, call `lists::create_virtualizer` with
+`lists::VirtualizerOptions` and use `lists::VirtualAlign` to position a row.
+The public geometry type for gestures is
 `direct_manipulation::Point`. Keyboard navigation uses `focus::Orientation` and
 `focus::GridNavigation`. Persistent automation controls live in `agent` and
 use `forms::CheckedState` for the indeterminate checkbox value.

@@ -14,6 +14,7 @@ Render only the list items near the native viewport and update their positions f
 
 <Demo
   name="behaviors/virtualizer-contacts"
+  height={380}
   caption="Scroll the contacts, or click a letter on the right and drag along the letters to jump. Focus the list to move with the arrow keys, Page Up, Page Down, Home and End, or type a letter. Enter or a click picks a contact."
 />
 
@@ -27,7 +28,7 @@ Create the native behavior within the owning view and attach its inputs to the a
 
 ### Create the Virtualizer
 
-Pass the item count, size estimates, and overscan to `create_virtualizer`.
+Call `create_virtualizer` with `VirtualizerOptions` and a row renderer. Supply the current item count and a size estimate for each row. Use `key` to preserve measurements when rows move.
 
 ### Connect the Scroller
 
@@ -57,16 +58,17 @@ Use `scroll_to_index` with a VirtualAlign for the destination.
 
 <Demo
   name="behaviors/virtualizer-jump"
+  height={390}
   caption="Try Center 50 and Last. Near the end, more contacts load. Click a contact and scroll away; its focused element stays rendered."
 />
 
 ## Leave Room for a Sticky Header
 
-Reserve header space in the app's layout. MeasuredVirtualizer also supports a scroll margin.
+Reserve space for the header in your layout. Set `VirtualizerOptions::scroll_margin` to the size of the reserved space along the scroll axis.
 
 ## Keep a Row Rendered
 
-Keep important rows, such as the focused or edited row, in the measured virtualizer's retained index set.
+Use `VirtualizerOptions::keep` to return indices that should stay rendered outside the viewport, such as a focused or edited row.
 
 ## Load More at the End
 
@@ -83,7 +85,7 @@ Use the viewport's horizontal axis for the measured item sizes and offsets.
 
 ## Find in Page
 
-Supply searchable text for entries that are not rendered and reveal a matching index from application search.
+Provide a `VirtualizerOptions::findable` callback that returns each row’s searchable text fragments by index. The native find bar can then search rows outside the render window and scroll to a match.
 
 <Demo
   name="behaviors/virtualizer-find"
@@ -92,7 +94,7 @@ Supply searchable text for entries that are not rendered and reveal a matching i
 
 ### Mark the Row It Found
 
-The measured Virtualizer exposes the found row. In the app route, use it to render a distinct match indication.
+Read `VirtualItem::found` in the row renderer to highlight the active search match.
 
 ### How It Works
 
@@ -108,6 +110,7 @@ Use stable message IDs and measure each rendered line's height; new entries rema
 
 <Demo
   name="behaviors/virtualizer-logs"
+  height={410}
   caption="Scroll the log, or focus it and use the arrow keys and Page Down. Switch to Errors to see the stack traces, then turn Wrap Lines off and on. Every line still sits right below the one before it, and the line on top stays in place."
 />
 
@@ -117,6 +120,7 @@ Use horizontal item widths as the measured sizes and reveal the active frame at 
 
 <Demo
   name="behaviors/virtualizer-frames"
+  height={390}
   caption="Scroll the strip and click a frame to show it. Focus the strip and use Left and Right, add Shift to move ten frames, or use Page Up, Page Down, Home and End. The arrows by the title jump a scene."
 />
 
