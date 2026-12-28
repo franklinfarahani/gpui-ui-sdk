@@ -8933,3 +8933,109 @@ fn filmstrip_wheel_preserves_selection_and_a_click_selects_the_visible_frame(
     assert!(view.debug_bounds("frame-101").is_some());
     assert!(view.debug_bounds("frame-0").is_none());
 }
+
+#[gpui::test]
+fn server_log_filter_returns_to_first_match_and_keeps_correct_times_and_counts(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/virtualizer-logs", cx);
+    assert_eq!(nodes("RadioGroup", view)[0]["label"], "Show");
+    assert_eq!(nodes("List", view)[0]["label"], "Log lines");
+    assert_eq!(nodes("CheckBox", view)[0]["label"], "Wrap Lines");
+    let rows = nodes("ListItem", view);
+    assert!(rows.iter().any(|row| row["size_of_set"] == 5000
+        && row["label"] == "09:00:05 Info GET /cart/1001 200 in 29ms"));
+    press("tab tab tab", view);
+    assert_eq!(focused(view)["label"], "Server log");
+    press("end", view);
+    next_frame(view);
+    assert!(
+        nodes("ListItem", view)
+            .iter()
+            .any(|row| row["position_in_set"] == 5000
+                && row["label"].as_str().unwrap().starts_with("14:33:17 "))
+    );
+    press("shift-tab shift-tab right", view);
+    next_frame(view);
+    let first = |view: &mut VisualTestContext| {
+        nodes("ListItem", view)
+            .into_iter()
+            .find(|r| r["position_in_set"] == 1)
+            .unwrap()
+    };
+    let warning = first(view);
+    assert_eq!(
+        warning["label"],
+        "09:00:24 Warn Memory at 82% of the worker's limit."
+    );
+    assert_eq!(warning["size_of_set"], 442);
+    press("right", view);
+    next_frame(view);
+    let error = first(view);
+    assert!(
+        error["label"]
+            .as_str()
+            .unwrap()
+            .starts_with("09:01:17 Error Payment request failed")
+    );
+    assert_eq!(error["size_of_set"], 135);
+    assert!(
+        error["description"]
+            .as_str()
+            .unwrap()
+            .contains("at charge (billing/payments.ts:203:11)")
+    );
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Wrap Lines");
+    complete_key("space", view);
+    assert_eq!(nodes("CheckBox", view)[0]["toggled"], "False");
+    next_frame(view);
+    assert!(first(view)["description"].is_null());
+    let row = view.debug_bounds("log-line-19").unwrap();
+    assert_eq!(row.size.height, gpui::px(29.));
+    assert_eq!(
+        row.bottom(),
+        view.debug_bounds("log-line-56").unwrap().top()
+    );
+    complete_key("space", view);
+    next_frame(view);
+    assert_eq!(first(view)["description"], error["description"]);
+    assert!(view.debug_bounds("log-line-19").unwrap().size.height > row.size.height);
+}
+
+#[gpui::test]
+fn server_log_rewrap_keeps_the_first_visible_line_below_the_fixed_header(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-logs", cx);
+    let header = view.debug_bounds("log-header").unwrap();
+    press("tab tab tab pagedown", view);
+    next_frame(view);
+    // A 300px page crosses at most eleven 29px rows. GPUI selectors must be static.
+    let selector = [
+        "log-line-1",
+        "log-line-2",
+        "log-line-3",
+        "log-line-4",
+        "log-line-5",
+        "log-line-6",
+        "log-line-7",
+        "log-line-8",
+        "log-line-9",
+        "log-line-10",
+        "log-line-11",
+    ]
+    .into_iter()
+    .find(|id| {
+        view.debug_bounds(id)
+            .is_some_and(|b| b.top() <= header.bottom() && b.bottom() > header.bottom())
+    })
+    .expect("scrolled into the log");
+    press("shift-tab", view);
+    complete_key("space", view);
+    assert_eq!(nodes("CheckBox", view)[0]["toggled"], "False");
+    next_frame(view);
+    assert_eq!(view.debug_bounds(selector).unwrap().top(), header.bottom());
+    complete_key("space", view);
+    next_frame(view);
+    assert_eq!(view.debug_bounds(selector).unwrap().top(), header.bottom());
+    assert_eq!(view.debug_bounds("log-header").unwrap(), header);
+}

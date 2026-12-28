@@ -109,7 +109,7 @@ The find bar searches the fragments supplied for every row, including rows outsi
 
 ### Server Log
 
-The server log uses stable line IDs and variable-height rows for stack traces. Before a filter or wrap change, it saves the first visible line ID, resets the measurements, and realigns to that line or the next remaining one.
+The server log uses stable line IDs and variable-height rows for stack traces. Changing the filter starts at the first matching line. Toggling Wrap Lines resets the measurements and puts the first visible line back under the header.
 
 <Demo
   name="behaviors/virtualizer-logs"
@@ -119,7 +119,7 @@ The server log uses stable line IDs and variable-height rows for stack traces. B
 
 ### Filmstrip
 
-The filmstrip uses frame widths as horizontal extents. Its controls choose a frame by index and reveal it with `VirtualAlign::Auto`.
+The filmstrip uses frame widths as horizontal extents. Clicking a frame or navigating with the keyboard reveals it with `VirtualAlign::Auto`. The scene buttons center the first frame of the new scene.
 
 <Demo
   name="behaviors/virtualizer-frames"
