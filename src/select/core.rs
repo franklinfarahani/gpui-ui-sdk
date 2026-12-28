@@ -14,8 +14,8 @@ use crate::{
         create_change,
     },
     lists::{
-        AsyncOptionsStatus, ListAnnouncement, ListControlOptions, ListData, Listing, Row, Step,
-        Value, describe_list, flatten_data, step,
+        AsyncOptionsStatus, ListAnnouncement, ListControlOptions, ListData, ListEntry, Listing,
+        Row, Step, Value, describe_list, flatten_data, step,
     },
     platform::{PopupGeometry, PositionProps, compute_arrow},
     text::{MatchMode, TextInput, Typeahead, match_ranges, match_segments},
@@ -27,8 +27,8 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap},
-    rc::Rc,
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::{Rc, Weak},
     time::Duration,
 };
 
@@ -323,6 +323,118 @@ impl Default for SelectOptions {
     }
 }
 
+// Authored rows and data-rendered rows follow the same filter. An authored
+// label can differ from the source text and omit its keywords.
+struct FilteredItems {
+    options: Weak<SelectOptions>,
+    query: SharedString,
+    shown: ListData,
+    hidden: Rc<HashSet<SharedString>>,
+}
+
+// The derived option state belongs to the data set, independently of which
+// slice of it the current frame mounts for measurement and interaction.
+struct ListingInputs {
+    source: ListData,
+    empty: Option<ListData>,
+    hidden: Option<Rc<HashSet<SharedString>>>,
+    shown: ListData,
+    pinned: usize,
+    value: Vec<Value>,
+    list: ListControlOptions,
+}
+
+impl PartialEq for ListingInputs {
+    fn eq(&self, other: &Self) -> bool {
+        fn same<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
+            match (a, b) {
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        self.pinned == other.pinned
+            && self.value == other.value
+            && same(&self.list.item_to_value, &other.list.item_to_value)
+            && same(
+                &self.list.is_item_equal_to_value,
+                &other.list.is_item_equal_to_value,
+            )
+            && self.hidden == other.hidden
+            && self.empty == other.empty
+            && self.source == other.source
+            && self.shown == other.shown
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct OptionState {
+    shown: bool,
+    selected: bool,
+}
+
+fn data_items(entry: &ListEntry) -> &[crate::lists::ListItem] {
+    match entry {
+        ListEntry::Item(item) => std::slice::from_ref(item),
+        ListEntry::Group { items, .. } => items,
+        ListEntry::Separator => &[],
+    }
+}
+
+impl ListingInputs {
+    fn project(&self) -> (BTreeMap<SharedString, OptionState>, usize) {
+        let mut listing = BTreeMap::new();
+        let size = self.pinned
+            + self
+                .shown
+                .iter()
+                .map(|entry| data_items(entry).len())
+                .sum::<usize>();
+        // Absent keys mean visible and unselected. Without a custom comparator,
+        // ordinary selections need only their own keys, even on a large page.
+        let mut select = |key| {
+            listing.insert(
+                key,
+                OptionState {
+                    shown: true,
+                    selected: true,
+                },
+            );
+        };
+        if self.list.is_item_equal_to_value.is_none() {
+            for item in &self.value {
+                select(self.list.to_key(item));
+            }
+        } else {
+            let mut seen = HashSet::new();
+            for item in self
+                .shown
+                .iter()
+                .chain(self.source.iter())
+                .chain(self.empty.iter().flat_map(|items| items.iter()))
+                .flat_map(data_items)
+            {
+                let key = self.list.to_key(&item.value);
+                if seen.insert(key.clone()) && self.list.selected(&self.value, &item.value) {
+                    select(key);
+                }
+            }
+        }
+        if let Some(hidden) = &self.hidden {
+            for key in hidden.iter() {
+                listing
+                    .entry(key.clone())
+                    .and_modify(|entry| entry.shown = false)
+                    .or_insert(OptionState {
+                        shown: false,
+                        selected: false,
+                    });
+            }
+        }
+        (listing, size)
+    }
+}
+
 /// What a select's parts show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectState {
@@ -332,8 +444,8 @@ pub struct SelectState {
     /// The text in the search field, which filters the list. Pass it to control it. Closing the list empties it.
     pub query: SharedString,
     pub(super) highlighted: Option<SharedString>,
-    // Only mounted option keys participate in scoped part notifications.
-    pub(super) listing: Rc<BTreeMap<SharedString, bool>>,
+    pub(super) listing: Rc<BTreeMap<SharedString, OptionState>>,
+    pub(super) listing_size: Option<usize>,
     pub(super) group_names: crate::lists::group_labels::Names,
     // Labels the list taught, which stay once their items leave.
     pub(super) labels: Rc<BTreeMap<SharedString, SharedString>>,
@@ -350,7 +462,7 @@ pub enum SelectKey {
     Query,
     /// The highlighted item.
     Highlighted,
-    /// Visibility and selection of each mounted option.
+    /// Visibility, selection and indexed set size of the options.
     Listing,
     /// The labels learned from items.
     Labels,
@@ -402,6 +514,10 @@ pub struct SelectApi {
     open: Change<SelectState, SelectKey, bool>,
     query: Change<SelectState, SelectKey, SharedString>,
     pub(super) listing: Listing,
+    listing_inputs: RefCell<Option<ListingInputs>>,
+    filtered: RefCell<Option<Rc<FilteredItems>>>,
+    #[cfg(test)]
+    pub(super) listing_runs: Cell<usize>,
     pub(super) layout: Rc<PopupLayout>,
     pub(super) content: RefCell<SelectContentProps>,
     pub(super) typeahead: RefCell<Typeahead>,
@@ -540,6 +656,7 @@ impl Primitive for SelectApi {
             labels: Rc::default(),
             group_names: Rc::default(),
             listing: Rc::default(),
+            listing_size: None,
         }
     }
 
@@ -566,6 +683,10 @@ impl Primitive for SelectApi {
                 |state, query| state.query = query,
             ),
             listing: Listing::default(),
+            listing_inputs: RefCell::default(),
+            filtered: RefCell::default(),
+            #[cfg(test)]
+            listing_runs: Cell::default(),
             layout: Rc::default(),
             content: RefCell::default(),
             typeahead: RefCell::default(),
@@ -694,13 +815,17 @@ impl SelectApi {
 
     /// The options in the list: those that rendered, or the data when none has.
     pub(super) fn rows(&self) -> Vec<Row> {
+        self.rows_from(self.shown_items().as_ref())
+    }
+
+    fn rows_from(&self, shown: Option<&ListData>) -> Vec<Row> {
         let rows = self.listing.rows();
         // Hidden content registers authored parts only. An empty closed
         // mount says nothing about the data available for trigger typeahead.
         let unknown = rows.is_empty() && (!self.is_open() || !self.listing.is_fresh());
-        match self.shown_items() {
+        match shown {
             Some(items) if unknown || renders_some(&rows) => {
-                flatten_data(&items, |value| self.to_key(value))
+                flatten_data(items, |value| self.to_key(value))
             }
             _ => rows,
         }
@@ -713,8 +838,44 @@ impl SelectApi {
             .unwrap_or_else(|| self.query())
     }
 
-    pub(super) fn matches(&self, item: &crate::lists::ListItem) -> bool {
-        !self.is_searching() || self.options().filter.scorer(&self.filter_query())(item) > 0.
+    fn filtered_items(&self, options: &Rc<SelectOptions>, items: &ListData) -> Rc<FilteredItems> {
+        let query = self.filter_query();
+        if let Some(cached) = self.filtered.borrow().as_ref()
+            && cached.options.as_ptr() == Rc::as_ptr(options)
+            && cached.query == query
+        {
+            return cached.clone();
+        }
+        let shown = options.filter.filter(items, &query);
+        // Authored extras outside both data sources remain visible.
+        let mut hidden: HashSet<_> = items
+            .iter()
+            .chain(options.empty_items.iter().flat_map(|items| items.iter()))
+            .flat_map(data_items)
+            .map(|item| options.list.to_key(&item.value))
+            .collect();
+        for item in shown.iter().flat_map(data_items) {
+            hidden.remove(&options.list.to_key(&item.value));
+        }
+        let filtered = Rc::new(FilteredItems {
+            options: Rc::downgrade(options),
+            shown,
+            query,
+            hidden: Rc::new(hidden),
+        });
+        self.filtered.replace(Some(filtered.clone()));
+        filtered
+    }
+
+    pub(super) fn matches(&self, key: &str, item: &crate::lists::ListItem) -> bool {
+        if !self.is_searching() {
+            return true;
+        }
+        let options = self.options();
+        let Some(items) = &options.items else {
+            return options.filter.scorer(&self.filter_query())(item) > 0.;
+        };
+        !self.filtered_items(&options, items).hidden.contains(key)
     }
 
     /// Whether text in the search field narrows the list.
@@ -725,18 +886,19 @@ impl SelectApi {
     /// The data items to show: `empty_items` until someone searches.
     pub(super) fn shown_items(&self) -> Option<ListData> {
         let options = self.options();
-        let empty = options.empty_items.clone();
-        empty
-            .filter(|_| self.is_searchable() && !self.is_searching())
-            .or_else(|| {
-                options.items.as_ref().map(|items| {
-                    if self.is_searching() {
-                        options.filter.filter(items, &self.filter_query())
-                    } else {
-                        items.clone()
-                    }
-                })
-            })
+        if self.is_searching()
+            && let Some(items) = &options.items
+        {
+            return Some(self.filtered_items(&options, items).shown.clone());
+        }
+        self.filtered.take();
+        if self.is_searchable()
+            && !self.is_searching()
+            && let Some(empty) = &options.empty_items
+        {
+            return Some(empty.clone());
+        }
+        options.items.clone()
     }
 
     /// Whether a group has an item that passes the search.
@@ -744,7 +906,7 @@ impl SelectApi {
         self.members
             .borrow()
             .get(group)
-            .is_none_or(|items| items.values().any(|label| self.matches(label)))
+            .is_none_or(|items| items.iter().any(|(key, item)| self.matches(key, item)))
     }
 
     /// A label in runs that match the search and runs that don't.
@@ -759,12 +921,57 @@ impl SelectApi {
             .collect()
     }
 
-    /// How many items the data has, for items that render only in part.
-    pub(super) fn data_len(&self) -> Option<usize> {
-        self.options()
-            .items
-            .as_ref()
-            .map(|items| flatten_data(items, |value| self.to_key(value)).len())
+    fn update_listing(&self, shown: Option<ListData>) -> bool {
+        let value = self.value();
+        let mounted = self.listing.rows();
+        let options = self.options();
+        let inputs = shown.map(|shown| ListingInputs {
+            source: options.items.clone().unwrap_or_else(|| shown.clone()),
+            empty: options.empty_items.clone(),
+            hidden: options
+                .items
+                .as_ref()
+                .filter(|_| self.is_searching())
+                .map(|items| self.filtered_items(&options, items).hidden.clone()),
+            shown,
+            pinned: mounted.iter().filter(|row| row.pinned).count(),
+            value: value.clone(),
+            list: options.list.clone(),
+        });
+        if inputs.is_some() && *self.listing_inputs.borrow() == inputs {
+            return false;
+        }
+
+        #[cfg(test)]
+        self.listing_runs.set(self.listing_runs.get() + 1);
+        let (listing, size) = if let Some(data) = &inputs {
+            let (listing, count) = data.project();
+            (listing, Some(count))
+        } else {
+            let listing = mounted
+                .into_iter()
+                .filter(|row| !row.pinned)
+                .map(|row| {
+                    (
+                        row.key,
+                        OptionState {
+                            shown: true,
+                            selected: self.selected(&value, &row.value),
+                        },
+                    )
+                })
+                .collect();
+            (listing, None)
+        };
+        self.listing_inputs.replace(inputs);
+        let resized = self.state().listing_size != size;
+        self.context
+            .store()
+            .update(vec![SelectKey::Listing], false, |state| {
+                state.listing = Rc::new(listing);
+                state.listing_size = size;
+            });
+        resized
     }
 
     pub(super) fn to_key(&self, value: &Value) -> SharedString {
@@ -892,7 +1099,8 @@ impl SelectApi {
             self.listing.discard();
             return;
         }
-        let rows = self.rows();
+        let data = self.shown_items();
+        let rows = self.rows_from(data.as_ref());
         let mut changed = self.listing.changed() | self.remember(&rows);
         if self.options().value.is_none() && self.value().iter().any(Value::is_restored_key) {
             let available = self.agent_rows();
@@ -905,19 +1113,7 @@ impl SelectApi {
                 changed = true;
             }
         }
-        let value = self.value();
-        let listing = self
-            .listing
-            .rows()
-            .into_iter()
-            .filter(|row| !row.pinned)
-            .map(|row| (row.key, self.selected(&value, &row.value)))
-            .collect();
-        self.context
-            .store()
-            .update(vec![SelectKey::Listing], false, |state| {
-                state.listing = Rc::new(listing);
-            });
+        changed |= self.update_listing(data);
         if shown && self.is_open() {
             let session = self.open_session.get();
             let current = || self.is_open() && self.open_session.get() == session;

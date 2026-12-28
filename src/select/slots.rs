@@ -471,7 +471,7 @@ pub(super) fn join_item(part: &Part<SelectItemProps>, text: SharedString) {
             .or_default()
             .insert(key.clone(), item.clone());
     }
-    if props.projected || api.matches(&item) {
+    if props.projected || api.matches(key, &item) {
         api.listing.join(Row {
             key: key.clone(),
             value: props.value.clone(),
@@ -500,7 +500,7 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         let api = &part.instance;
         let key = part.handle.key();
         let (place, count) = match part.props.index {
-            Some(index) => (Some(index), api.data_len()),
+            Some(index) => (Some(index), state.listing_size),
             None => (api.listing.place(key), Some(api.listing.settled_len())),
         };
         Attrs {
@@ -520,16 +520,25 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
     .selects(crate::kernel::Selects::reader(
         SelectKey::Listing,
         "listing",
-        |part| vec![part.handle.key().clone()],
+        |part| {
+            let mut keys = vec![format!("item:{}", part.handle.key()).into()];
+            if part.props.index.is_some() {
+                keys.push("size".into());
+            }
+            keys
+        },
         |before: &SelectState, after, moved| {
+            if before.listing_size != after.listing_size {
+                moved("size");
+            }
             for (key, value) in before.listing.iter() {
                 if after.listing.get(key) != Some(value) {
-                    moved(key);
+                    moved(&format!("item:{key}"));
                 }
             }
             for key in after.listing.keys() {
                 if !before.listing.contains_key(key) {
-                    moved(key);
+                    moved(&format!("item:{key}"));
                 }
             }
             false
