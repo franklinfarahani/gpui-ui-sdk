@@ -154,8 +154,8 @@ impl Stream {
         if !text.trim().is_empty() {
             self.append(format!("You: {text}"));
         } else if self.mode == Example::Chat {
-            self.sequence += 1;
-            self.append(format!("New message {}", self.sequence));
+            let next = self.messages.len() + 1 - self.sequence;
+            self.append(format!("Message {next}"));
         }
         if self.mode == Example::Assistant {
             self.stream(cx);
@@ -207,6 +207,7 @@ impl Render for Stream {
         let extent = f64::from(LINE) * self.messages.len() as f64;
         let render = div()
             .id("stick-log")
+            .debug_selector(|| "stick-log".to_owned())
             .role(gpui::Role::Log)
             .aria_label(match mode {
                 Example::Build => "Build output",
@@ -224,9 +225,15 @@ impl Render for Stream {
             .rounded_md()
             .relative()
             .children(self.messages.iter().enumerate().map(|(index, line)| {
-                div()
-                    .id(("stream-line", index))
-                    .h(px(LINE))
+                let row = if mode == Example::Chat {
+                    let message = SharedString::from(line.clone());
+                    div()
+                        .id(message.clone())
+                        .debug_selector(move || format!("thread-{message}"))
+                } else {
+                    div().id(("stream-line", index))
+                };
+                row.h(px(LINE))
                     .px_1()
                     .text_sm()
                     .truncate()
@@ -239,9 +246,10 @@ impl Render for Stream {
                         window.defer(cx, move |_, cx| {
                             let _ = owner.update(cx, |this, cx| {
                                 let before = this.tracker.get();
+                                let offset = this.scroll.offset();
                                 this.tracker
                                     .resize(extent, f64::from(bounds.size.height), 0.);
-                                if before != this.tracker.get() {
+                                if before != this.tracker.get() || this.scroll.offset() != offset {
                                     cx.notify();
                                 }
                             });
@@ -284,10 +292,10 @@ impl Render for Stream {
                             .child("Load Older")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.tracker.prepend();
-                                this.messages.splice(
-                                    0..0,
-                                    (0..5).map(|at| format!("Older message {}", at + 1)),
-                                );
+                                let older = this.sequence + 5;
+                                this.messages
+                                    .splice(0..0, (0..5).map(|at| format!("Older {}", older - at)));
+                                this.sequence = older;
                                 cx.notify();
                             })),
                     )
@@ -318,7 +326,7 @@ impl Render for Stream {
             }
             Example::Assistant => {}
         }
-        if mode == Example::Build || !state.following {
+        if mode == Example::Build || (mode != Example::Chat && !state.following) {
             let jump = if mode == Example::Build {
                 if state.unseen {
                     "Follow Output · new"
@@ -396,20 +404,26 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
     window.use_state(cx, |_, cx| {
         let scroll = ScrollHandle::new();
         let mut tracker = create_stick_to_bottom(StickToBottomOptions {
+            initial: mode != Example::Chat,
+            threshold: if mode == Example::Chat {
+                48.
+            } else {
+                StickToBottomOptions::default().threshold
+            },
             on_change: (mode == Example::Chat).then(|| {
                 Rc::new(|state: gpui_ui_sdk::lists::StickToBottomState| {
                     log(format!(
-                        "{}{}",
+                        "{}{}{}",
                         if state.following {
                             "Following"
                         } else {
                             "Not following"
                         },
-                        if state.at_bottom { ", at the end" } else { "" }
+                        if state.at_bottom { ", at the end" } else { "" },
+                        if state.unseen { ", new below" } else { "" }
                     ));
                 }) as Rc<dyn Fn(gpui_ui_sdk::lists::StickToBottomState)>
             }),
-            ..Default::default()
         });
         tracker.connect(Some(scroll.clone()));
         let messages = match mode {

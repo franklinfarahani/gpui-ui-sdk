@@ -6527,6 +6527,40 @@ fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn stick_chat_preserves_the_reader_and_redraws_when_following(cx: &mut TestAppContext) {
+    let view = mount("behaviors/stick-chat", cx);
+    let visible = |view: &mut VisualTestContext, row: &'static str| {
+        let log = view.debug_bounds("stick-log").unwrap();
+        let item = view
+            .debug_bounds(row)
+            .unwrap_or_else(|| panic!("missing {row}"));
+        log.contains(&item.center())
+    };
+    assert!(visible(view, "thread-Message 1"));
+    assert!(!visible(view, "thread-Message 12"));
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Send");
+    complete_key("enter", view);
+    assert!(visible(view, "thread-Message 1"));
+    assert!(!visible(view, "thread-Message 13"));
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Load Older");
+    let top = view.debug_bounds("thread-Message 1").unwrap().top();
+    for _ in 0..2 {
+        complete_key("enter", view);
+        assert_eq!(view.debug_bounds("thread-Message 1").unwrap().top(), top);
+    }
+    press("tab tab home", view);
+    assert!(visible(view, "thread-Older 10"));
+    press("end", view);
+    assert!(visible(view, "thread-Message 13"));
+    press("shift-tab shift-tab shift-tab", view);
+    assert_eq!(focused(view)["label"], "Send");
+    complete_key("enter", view);
+    assert!(visible(view, "thread-Message 14"));
+}
+
+#[gpui::test]
 fn collection_demo_page_wheel_moves_sideways(cx: &mut TestAppContext) {
     let view = mount("behaviors/scroll-picker-pages", cx);
     press("tab right", view);

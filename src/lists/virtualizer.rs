@@ -146,10 +146,8 @@ impl Virtualizer {
         self.cancel_scroll();
         self.handle = handle;
         self.model.set_offset(self.axis.offset(&self.handle));
+        self.attach_tracker();
         self.hide_offscreen_match();
-        if let Some(tracker) = &mut self.following {
-            tracker.scrolled(self.model.offset());
-        }
         self.write_position();
         self.publish_snapshot(cx);
         cx.notify();
@@ -239,7 +237,7 @@ impl Virtualizer {
     }
 }
 
-use crate::lists::{StickToBottom, StickToBottomState};
+use crate::lists::StickToBottom;
 use crate::scroll::ScrollAxis;
 use crate::text::{TextChanged, TextInput};
 use gpui::{
@@ -907,49 +905,65 @@ impl Virtualizer {
         }
     }
 
-    /// Enables bottom following for this viewport.
-    pub fn follow_bottom(&mut self, tracker: StickToBottom, cx: &mut Context<Self>) {
+    /// Attaches the tracker to this viewport's scroll input and measured row anchors.
+    /// Pass `None` to detach it.
+    pub fn follow_bottom(
+        &mut self,
+        tracker: impl Into<Option<StickToBottom>>,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_scroll();
-        let mut tracker = tracker;
-        if !tracker.get().following {
-            tracker.positioned(self.model.offset());
-        }
-        self.following = Some(tracker);
-        self.apply_following(0.0);
-        self.axis.write(&self.handle, self.model.offset());
+        self.observe_native_scroll();
+        self.following = tracker.into();
+        self.attach_tracker();
+        self.hide_offscreen_match();
+        self.write_position();
         self.publish_snapshot(cx);
         cx.notify();
     }
 
-    /// Reads the bottom-following state if enabled.
-    pub fn bottom_state(&self) -> Option<StickToBottomState> {
-        self.following.as_ref().map(StickToBottom::get)
+    fn attach_tracker(&mut self) {
+        if let Some(tracker) = &mut self.following {
+            let offset = tracker.attach_virtual(
+                self.model.offset(),
+                self.model.size() + self.model.margin,
+                self.model.viewport,
+            );
+            self.model.set_offset(offset);
+        }
     }
 
-    /// Scrolls to the end and resumes following.
-    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
-        self.cancel_scroll();
-        if let Some(tracker) = &mut self.following {
-            self.model.set_offset(tracker.scroll_to_bottom());
-            self.axis.write(&self.handle, self.model.offset());
+    /// Runs a tracker operation against the current native position, if attached.
+    /// For example, `list.update_stick_to_bottom(StickToBottom::prepend, cx)`.
+    pub fn update_stick_to_bottom<R>(
+        &mut self,
+        update: impl FnOnce(&mut StickToBottom) -> R,
+        cx: &mut Context<Self>,
+    ) -> Option<R> {
+        let before = self.following.as_ref()?.get();
+        let previous = self.model.offset();
+        self.observe_native_scroll();
+        let tracker = self.following.as_mut()?;
+        let was_following = tracker.get().following;
+        let result = update(tracker);
+        let after = tracker.get();
+        if !was_following && after.following {
+            self.cancel_scroll();
+            self.apply_following(0.);
+            self.hide_offscreen_match();
+            self.write_position();
+        }
+        if before != after || previous != self.model.offset() {
             self.publish_snapshot(cx);
             cx.notify();
         }
+        Some(result)
     }
 
-    /// Releases bottom following and keeps the currently visible rows in place.
-    pub fn release_bottom(&mut self, cx: &mut Context<Self>) {
+    fn release_bottom(&mut self, cx: &mut Context<Self>) {
         if let Some(tracker) = &mut self.following {
             tracker.release();
             cx.notify();
-        }
-    }
-
-    /// Treats the next extent change as prepended content.
-    pub fn prepend(&mut self) {
-        if let Some(tracker) = &mut self.following {
-            tracker.positioned(self.axis.offset(&self.handle));
-            tracker.prepend();
         }
     }
 
@@ -1611,6 +1625,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn attached_tracker_uses_the_live_viewport_and_detaches_without_moving_it(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::lists::{StickToBottomOptions, create_stick_to_bottom};
+        let count = Rc::new(std::cell::Cell::new(200));
+        let rows = count.clone();
+        let handle = ScrollHandle::new();
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            let list = create_virtualizer(
+                VirtualizerOptions {
+                    count: Box::new(move || rows.get()),
+                    ..options(0, 2)
+                },
+                |_, _, _| div().h(px(20.)).into_any_element(),
+                cx,
+            );
+            list.update(cx, |list, cx| list.connect(handle.clone(), cx));
+            View(list)
+        });
+        visual.run_until_parked();
+        let list = view.read_with(visual, |view, _| view.0.clone());
+        list.update(visual, |list, cx| {
+            ScrollAxis::Vertical.write(&handle, 250.);
+            list.follow_bottom(
+                create_stick_to_bottom(StickToBottomOptions {
+                    initial: false,
+                    ..Default::default()
+                }),
+                cx,
+            );
+            assert_eq!(ScrollAxis::Vertical.offset(&handle), 250.);
+            list.update_stick_to_bottom(StickToBottom::prepend, cx)
+                .unwrap();
+            count.set(215);
+            list.refresh(cx);
+            assert_eq!(ScrollAxis::Vertical.offset(&handle), 550.);
+            let state = list.update_stick_to_bottom(|log| log.get(), cx).unwrap();
+            assert!(!state.unseen && !state.following);
+            list.scroll_to_index(170, smooth_start(), cx);
+            let bottom = list
+                .update_stick_to_bottom(StickToBottom::scroll_to_bottom, cx)
+                .unwrap();
+            assert_eq!(bottom, list.size() - f64::from(handle.bounds().size.height));
+            assert_eq!(ScrollAxis::Vertical.offset(&handle), bottom);
+            list.follow_bottom(None, cx);
+            assert!(
+                list.update_stick_to_bottom(StickToBottom::release, cx)
+                    .is_none()
+            );
+            count.set(230);
+            list.refresh(cx);
+            assert_eq!(ScrollAxis::Vertical.offset(&handle), bottom);
+        });
+        visual.run_until_parked();
+        assert_eq!(
+            ScrollAxis::Vertical.offset(&handle),
+            4300. - f64::from(handle.bounds().size.height)
+        );
+    }
+
+    #[gpui::test]
     fn programmatic_jump_near_the_end_keeps_following_paused(cx: &mut TestAppContext) {
         let (view, visual) = cx.add_window_view(|_, cx| {
             let mut list = Virtualizer::new(
@@ -1623,12 +1698,12 @@ mod tests {
         });
         visual.run_until_parked();
         view.update(visual, |list, cx| {
-            assert!(list.bottom_state().unwrap().following);
+            assert!(list.following.as_ref().unwrap().get().following);
             let target = list.model.offset() - 10.0;
             list.update_model(|model| model.set_offset(target), cx);
             assert_eq!(list.model.offset(), target);
-            assert!(!list.bottom_state().unwrap().following);
-            assert!(list.bottom_state().unwrap().at_bottom);
+            assert!(!list.following.as_ref().unwrap().get().following);
+            assert!(list.following.as_ref().unwrap().get().at_bottom);
             list.update_model(
                 |model| {
                     model.set_rows(rows(0..205));
@@ -1636,10 +1711,11 @@ mod tests {
                 cx,
             );
             assert_eq!(list.model.offset(), target);
-            assert!(list.bottom_state().unwrap().unseen);
-            list.scroll_to_bottom(cx);
-            assert!(list.bottom_state().unwrap().following);
-            assert!(!list.bottom_state().unwrap().unseen);
+            assert!(list.following.as_ref().unwrap().get().unseen);
+            list.update_stick_to_bottom(StickToBottom::scroll_to_bottom, cx)
+                .unwrap();
+            assert!(list.following.as_ref().unwrap().get().following);
+            assert!(!list.following.as_ref().unwrap().get().unseen);
         });
     }
 
@@ -2009,9 +2085,10 @@ mod tests {
                 cx,
             );
             assert_eq!(list.axis.offset(&list.handle), 160.);
-            assert!(!list.bottom_state().unwrap().unseen);
+            assert!(!list.following.as_ref().unwrap().get().unseen);
             list.axis.write(&list.handle, 250.);
-            list.prepend();
+            list.update_stick_to_bottom(StickToBottom::prepend, cx)
+                .unwrap();
             list.update_model(
                 |model| {
                     model.set_rows(rows([300, 301].into_iter().chain(0..215)));
@@ -2022,7 +2099,7 @@ mod tests {
         visual.run_until_parked();
         view.read_with(visual, |list, _| {
             assert_eq!(list.axis.offset(&list.handle), 550.);
-            assert!(!list.bottom_state().unwrap().unseen);
+            assert!(!list.following.as_ref().unwrap().get().unseen);
         });
     }
 
@@ -2211,13 +2288,13 @@ mod tests {
         visual.simulate_keystrokes("up home pageup");
         view.read_with(visual, |list, _| {
             assert_eq!(list.model.offset(), bottom);
-            assert!(list.bottom_state().unwrap().following);
+            assert!(list.following.as_ref().unwrap().get().following);
         });
         visual.focus(&view);
         visual.simulate_keystrokes("pageup");
         view.read_with(visual, |list, _| {
             assert!(list.model.offset() < bottom);
-            assert!(!list.bottom_state().unwrap().following);
+            assert!(!list.following.as_ref().unwrap().get().following);
         });
     }
 }

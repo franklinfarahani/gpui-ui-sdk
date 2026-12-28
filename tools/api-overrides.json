@@ -3766,27 +3766,12 @@
     {
       "path": "lists::Virtualizer::follow_bottom",
       "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+      "reason": "GPUI has no DOM child observers. This binds the stick-to-bottom.ts controller to a virtual viewport's measured row anchors, scroll input and layout."
     },
     {
-      "path": "lists::Virtualizer::bottom_state",
+      "path": "lists::Virtualizer::update_stick_to_bottom",
       "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::scroll_to_bottom",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::release_bottom",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
-    },
-    {
-      "path": "lists::Virtualizer::prepend",
-      "kind": "method",
-      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+      "reason": "The GPUI viewport owns the attached controller. This lends it for get, subscribe and commands while synchronizing the live offset and scheduling layout."
     },
     {
       "path": "lists::TreePosition",

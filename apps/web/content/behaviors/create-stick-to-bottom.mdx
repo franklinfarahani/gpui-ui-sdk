@@ -14,6 +14,7 @@ Follow the end of a growing view while a reader stays at the bottom, and preserv
 
 <Demo
   name="behaviors/stick-assistant"
+  height={460}
   caption="Press Send and the answer follows along as it's written. Scroll up while it writes and the text stays still, then press the arrow to jump back. With the keyboard, Tab to the conversation and press Page Up, then End."
 />
 
@@ -35,7 +36,9 @@ Create the tracker with `create_stick_to_bottom` and supply the distance from th
 
 ### Connect the Scroller
 
-Connect the app's ScrollHandle and notify the tracker when the scroll position or dimensions change.
+Pass the app’s `ScrollHandle` to `connect(Some(handle))`. Report reader input with `scrolled` and changes in content or viewport size with `resize`. Call `connect(None)` when the view unmounts.
+
+For a virtual list, `list.follow_bottom(tracker, cx)` lets the viewport report these changes and track the visible row as its neighbors resize. Use `list.update_stick_to_bottom(StickToBottom::prepend, cx)` before loading older messages and `list.update_stick_to_bottom(StickToBottom::scroll_to_bottom, cx)` to resume following. Pass `None` to `follow_bottom` to detach the tracker.
 
 <Demo
   name="behaviors/stick-to-bottom"
@@ -48,7 +51,7 @@ Call `scroll_to_bottom` to rejoin the end and apply the returned offset when usi
 
 ## Start Where the Reader Is
 
-Read the existing native scroll offset when attaching to a live viewport instead of assuming the reader is at the end.
+Set `StickToBottomOptions::initial` to `false` to keep the reader’s current position when connecting the scroll handle.
 
 <Demo
   name="behaviors/stick-chat"
@@ -86,6 +89,7 @@ Use the same tracking for comments and clear the jump indicator when the reader 
 
 <Demo
   name="behaviors/stick-comments"
+  height={460}
   caption="Press Play and a comment arrives every second. Scroll up to read, and the button at the bottom of the chat counts what you missed. Press it to catch up, or type a comment and press Enter."
 />
 

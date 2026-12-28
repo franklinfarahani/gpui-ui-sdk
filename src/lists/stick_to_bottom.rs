@@ -60,10 +60,28 @@ impl fmt::Debug for StickToBottom {
 }
 
 impl StickToBottom {
-    /// Binds a viewport. Connect `None` when the viewport unmounts.
+    /// Binds a viewport. A paused tracker adopts its current position.
+    /// Connect `None` when the viewport unmounts.
     pub fn connect(&mut self, handle: Option<ScrollHandle>) {
         self.handle = handle;
-        self.apply_offset();
+        self.prepend_distance = None;
+        self.has_layout = false;
+        self.extent = 0.;
+        self.viewport = 0.;
+        self.offset = 0.;
+        let Some(handle) = &self.handle else { return };
+        self.offset = -f64::from(handle.offset().y);
+        let viewport = f64::from(handle.bounds().size.height);
+        if viewport > 0. {
+            self.resize(viewport + f64::from(handle.max_offset().y), viewport, 0.);
+        }
+    }
+
+    /// Virtualizer supplies the active axis, measured extent and visible anchor.
+    pub(super) fn attach_virtual(&mut self, offset: f64, extent: f64, viewport: f64) -> f64 {
+        self.connect(None);
+        self.offset = offset;
+        self.resize(extent, viewport, 0.)
     }
 
     /// Observes state changes while the returned callback handle is retained.
@@ -179,7 +197,19 @@ impl StickToBottom {
 
     /// Records the next extent change as growth above the viewport.
     pub fn prepend(&mut self) {
-        self.prepend_distance = Some(self.extent - self.viewport - self.offset);
+        // A native scroll can arrive before the owner's scroll callback.
+        // The old extent is still authoritative until the next measurement.
+        let (offset, viewport) =
+            self.handle
+                .as_ref()
+                .map_or((self.offset, self.viewport), |handle| {
+                    let height = f64::from(handle.bounds().size.height);
+                    (
+                        -f64::from(handle.offset().y),
+                        if height > 0. { height } else { self.viewport },
+                    )
+                });
+        self.prepend_distance = Some(self.extent - viewport - offset);
     }
 
     /// Resumes following and returns the offset to apply.
@@ -204,6 +234,10 @@ impl StickToBottom {
     /// Observes an offset produced by reader input or an external controller.
     pub fn scrolled(&mut self, offset: f64) {
         if !offset.is_finite() {
+            return;
+        }
+        if !self.has_layout {
+            self.offset = offset.max(0.);
             return;
         }
         let before = self.state;
@@ -372,6 +406,101 @@ mod tests {
         let offset = log.resize(rows.len() as f64 * 50., 100., 0.);
         assert_eq!(row_index as f64 * 50. - offset, 0.);
         assert!(log.get().unseen);
+    }
+
+    #[gpui::test]
+    fn mounted_connect_reads_current_scroll_bounds_and_resume_moves_to_the_end(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{
+            Context, InteractiveElement, IntoElement, ParentElement, Render,
+            StatefulInteractiveElement, Styled, Window, div,
+        };
+
+        struct Log(ScrollHandle);
+        impl Render for Log {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("log")
+                    .h(px(100.))
+                    .w(px(200.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.0)
+                    .child(div().h(px(500.)).flex_none())
+            }
+        }
+        let handle = ScrollHandle::new();
+        let (_, visual) = cx.add_window_view(|_, _| Log(handle.clone()));
+        visual.run_until_parked();
+        let mut log = create_stick_to_bottom(StickToBottomOptions::default());
+        log.connect(Some(handle.clone()));
+        assert_eq!(handle.offset().y, px(-400.));
+        log.release();
+        handle.set_offset(gpui::point(px(0.), px(-200.)));
+        log.scrolled(200.);
+        assert!(!log.get().following);
+        assert!(!log.get().at_bottom);
+        log.scroll_to_bottom();
+        assert!(log.get().following);
+        assert_eq!(handle.offset().y, px(-400.));
+    }
+
+    #[test]
+    fn reconnect_does_not_use_the_previous_viewports_extent_before_layout() {
+        let mut log = create_stick_to_bottom(StickToBottomOptions::default());
+        log.resize(500., 100., 0.);
+        log.connect(None);
+        let next = ScrollHandle::new();
+        log.connect(Some(next.clone()));
+        log.scroll_to_bottom();
+        assert_eq!(next.offset().y, px(0.));
+        assert_eq!(log.resize(150., 100., 0.), 50.);
+        assert_eq!(next.offset().y, px(-50.));
+    }
+
+    #[test]
+    fn connected_prepend_samples_the_handle_before_the_scroll_event() {
+        let handle = ScrollHandle::new();
+        let mut log = create_stick_to_bottom(StickToBottomOptions {
+            initial: false,
+            ..Default::default()
+        });
+        log.connect(Some(handle.clone()));
+        log.resize(500., 100., 0.);
+        handle.set_offset(gpui::point(px(-8.), px(-100.)));
+        log.scrolled(100.);
+        handle.set_offset(gpui::point(px(-8.), px(-250.)));
+        log.prepend();
+        assert_eq!(log.resize(800., 100., 0.), 550.);
+        assert_eq!(handle.offset(), gpui::point(px(-8.), px(-550.)));
+        assert!(!log.get().following);
+        assert!(!log.get().unseen);
+    }
+
+    #[test]
+    fn paused_connect_preserves_the_reader_position_and_disconnect_drops_the_old_anchor() {
+        let mut log = create_stick_to_bottom(StickToBottomOptions {
+            initial: false,
+            ..Default::default()
+        });
+        let handle = ScrollHandle::new();
+        handle.set_offset(gpui::point(px(0.), px(-125.)));
+        log.connect(Some(handle.clone()));
+        assert_eq!(handle.offset().y, px(-125.));
+        log.scrolled(125.);
+        assert_eq!(log.resize(500., 100., 0.), 125.);
+        assert!(!log.get().following);
+        assert!(!log.get().unseen);
+        log.prepend();
+        log.connect(None);
+        let next = ScrollHandle::new();
+        next.set_offset(gpui::point(px(0.), px(-70.)));
+        log.connect(Some(next.clone()));
+        assert_eq!(log.resize(800., 100., 0.), 70.);
+        assert!(!log.get().unseen);
+        assert_eq!(handle.offset().y, px(-125.));
+        assert_eq!(log.scroll_to_bottom(), 700.);
+        assert_eq!(next.offset().y, px(-700.));
     }
 
     #[test]
