@@ -4,13 +4,14 @@ description: Pick a value by scrolling it to the center of a list, like a wheel.
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import { Fields, Methods, Variants } from "@/components/Api";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/bind-scroll-picker.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
 
-Track the option nearest the center of a native scrolling view and snap to a selectable option.
+Center a value in a native GPUI wheel.
 
 <Demo
   name="behaviors/scroll-picker-alarm"
@@ -19,27 +20,29 @@ Track the option nearest the center of a native scrolling view and snap to a sel
 
 ## What It Does
 
-Track the option nearest the center of a native scrolling view and snap to a selectable option.
+The picker tracks the option nearest the center as the wheel moves. It reports changes to the selected index and centers an enabled option when the motion ends.
 
 ## Use It
 
-Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+Keep one picker entity per wheel in the owning view. Mount the entity in a viewport with a bounded height for a vertical wheel or a bounded width for a horizontal wheel.
 
 ### Start with a Listbox
 
-Use a stable key for each option. The picker can compose with an accessible native list.
+Build an ordered list of `ScrollPickerOption` values with a label and disabled flag. The picker renders its own focusable ListBox and ListBoxOption rows. Use `set_label` to name each wheel for assistive technology. Its selection callback uses zero-based indices, so keep the option order aligned with your data.
 
 ### Bind the Picker
 
-Bind the picker to its scroll handle and deliver current option geometry so center distances reflect the rendered positions.
+Call `bind_scroll_picker` with the wheel options, items, optional selected index, and an estimated item extent in pixels. The returned entity owns the scroll handle and native event bindings. The clock example keeps separate hour and minute entities and combines their selection callbacks.
+
+<Snippet file="examples/demos/behaviors/scroll_picker.rs" item="fn example" />
 
 ### Let the List Scroll and Snap
 
-Allow native scrolling, then settle on the nearest enabled option when the motion completes.
+Wheel and drag movements report an enabled option as soon as it becomes the nearest to center. Each wheel event restarts a 100 ms idle timer before the picker centers the final enabled option. Drag release projects the recent motion and centers an enabled option from that position. Clicking an enabled option selects and centers it immediately.
 
 ## Draw a Wheel in CSS
 
-Use the native scroll offset and option centers to style distance from the wheel's center. The appearance belongs to GPUI layout.
+Use `set_option_renderer` to draw the contents of each option. The callback receives the option and its signed distance from center in item units, then returns a GPUI `Div`. The picker keeps the row’s native semantics and event handling. For a separate view, read the same distance with `option_offset(index)`. The picker does not write CSS variables.
 
 <Demo
   name="behaviors/scroll-picker"
@@ -48,7 +51,7 @@ Use the native scroll offset and option centers to style distance from the wheel
 
 ## Pick Sideways
 
-Use horizontal extents and offset when the wheel runs along the horizontal axis.
+Set `ScrollPickerOptions::orientation` to `ScrollAxis::Horizontal` and pass the estimate along that axis in pixels. The picker scrolls horizontally and responds to Left and Right.
 
 <Demo
   name="behaviors/scroll-picker-pages"
@@ -57,27 +60,27 @@ Use horizontal extents and offset when the wheel runs along the horizontal axis.
 
 ## Skip an Option
 
-Mark unavailable choices as disabled so the picker moves to the nearest selectable position.
+Set `ScrollPickerOption::disabled` for unavailable values. Direct activation ignores them, arrow keys skip them, and settling looks for an enabled option. An invalid or disabled initial index leaves the wheel without a selection.
 
 ## Set the Value from Code
 
-Call `set_selected` on the native wheel to set and reveal a new option.
+Update the picker entity and call `set_selected` with an enabled index. This centers the option immediately, cancels pending settling and does not call `on_select`. It returns false for an invalid or disabled index. Read the current index with `selected`.
 
 ## Decide What Gets Selected
 
-The selection callback identifies the option and preserves the reason and event that led to the choice.
+Use `on_select` to receive an index when user interaction changes the selection. `ScrollPickerSelectDetails` carries the option’s `FocusHandle` and an optional `InputEvent`. The picker supplies a key or click event where available. Scroll and drag selections may have no event.
 
 ## Bring Your Own List
 
-Use measured item centers for a custom layout. The picker geometry is independent of the styled option children.
+The native binding creates its own list from option data. It does not attach to arbitrary rendered lists. To use different row heights or widths within this renderer, call `set_option_extents` with one positive finite pixel extent per option along the active axis. The picker recomputes the centers, recenters the selection and rejects invalid measurements.
 
 ## Examples
 
-Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+Compose multiple picker entities and keep their application values in the owning view. Each picker handles its own native input.
 
 ### Date of Birth
 
-Use a stable option list for each date segment and update any newly invalid day when the month or year changes.
+Keep separate wheels for month, day and year. When the month or year changes, clamp the requested day to that month and keep the day wheel on a valid date.
 
 <Demo
   name="behaviors/scroll-picker-birthday"
@@ -86,7 +89,7 @@ Use a stable option list for each date segment and update any newly invalid day 
 
 ### Kitchen Timer
 
-Compose wheels for minutes and seconds, each with its own selected index and scroll handle.
+Use one horizontal wheel for minutes. Preset buttons such as Tea and Eggs call `set_selected` and update the timer value in the owning view.
 
 <Demo
   name="behaviors/scroll-picker-timer"
@@ -95,11 +98,11 @@ Compose wheels for minutes and seconds, each with its own selected index and scr
 
 ## Keyboard
 
-Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+Tab into the wheel. Use Up and Down on a vertical wheel or Left and Right on a horizontal one. Home and End choose the first and last enabled options. Page Up and Page Down move approximately one option fewer than the viewport holds. The picker leaves unsupported keys and keys already prevented by the app alone. The examples that accept typed values implement typeahead in their owning views.
 
 ## API Reference
 
-The native types expose the configuration and operations used by the app.
+Import `bind_scroll_picker`, `ScrollPicker`, `ScrollPickerOption`, and `ScrollPickerOptions` from `gpui_ui_sdk::lists`.
 
 ### Options
 
@@ -111,4 +114,6 @@ The native types expose the configuration and operations used by the app.
 
 ### Return Value
 
-The native binding returns the picker, options and subscription needed to keep the scroll geometry current.
+The binding returns an `Entity<ScrollPicker>`. Retain and mount it for the lifetime of the wheel. No separate scroll subscription or cleanup handle is needed.
+
+<Methods file="src/lists/scroll_picker.rs" of="ScrollPicker" />

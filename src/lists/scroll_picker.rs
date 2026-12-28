@@ -146,8 +146,12 @@ impl PickerDrag {
     }
 }
 
+type OptionRenderer = Box<dyn Fn(&ScrollPickerOption, f64) -> gpui::Div>;
+
 /// An accessible native wheel picker that centers the selected option.
 pub struct ScrollPicker {
+    label: Option<SharedString>,
+    render_option: Option<OptionRenderer>,
     on_select: Option<ScrollPickerSelect>,
     options: Vec<ScrollPickerOption>,
     selected: Option<usize>,
@@ -196,6 +200,8 @@ impl ScrollPicker {
             .collect();
         let option_focus = options.iter().map(|_| cx.focus_handle()).collect();
         let mut picker = Self {
+            label: None,
+            render_option: None,
             options,
             on_select: None,
             selected: None,
@@ -215,6 +221,26 @@ impl ScrollPicker {
         };
         picker.selected = selected.filter(|index| picker.enabled(*index));
         picker
+    }
+
+    /// Names the bound listbox for assistive technology.
+    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let label = label.into();
+        if self.label.as_ref() != Some(&label) {
+            self.label = Some(label);
+            cx.notify();
+        }
+    }
+
+    /// Draws each option's contents using its signed distance from the center in rows.
+    /// The picker retains focus, input handling and the accessible option name.
+    pub fn set_option_renderer(
+        &mut self,
+        render: impl Fn(&ScrollPickerOption, f64) -> gpui::Div + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.render_option = Some(Box::new(render));
+        cx.notify();
     }
 
     /// The currently selected index.
@@ -367,7 +393,7 @@ impl Focusable for ScrollPicker {
 
 impl Render for ScrollPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui::{MouseButton, ScrollEvent};
+        use gpui::{MouseButton, ScrollEvent, prelude::FluentBuilder};
 
         if self.rendered_selection != self.selected
             && let (Some(previous), Some(selected)) = (self.rendered_selection, self.selected)
@@ -407,6 +433,7 @@ impl Render for ScrollPicker {
             .id("scroll-picker")
             .size_full()
             .role(Role::ListBox)
+            .when_some(self.label.clone(), |list, label| list.aria_label(label))
             .aria_orientation(match axis {
                 ScrollAxis::Vertical => gpui::accesskit::Orientation::Vertical,
                 ScrollAxis::Horizontal => gpui::accesskit::Orientation::Horizontal,
@@ -556,24 +583,37 @@ impl Render for ScrollPicker {
             let item = div()
                 .id(index)
                 .role(Role::ListBoxOption)
-                .track_focus(&self.option_focus[index])
                 .aria_selected(self.selected == Some(index))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(option.label.clone())
-                .on_a11y_action(gpui::accesskit::Action::Click, move |_, _, cx| {
-                    let _ = entity.update(cx, |picker, cx| picker.choose(index, cx));
+                .aria_label(option.label.clone())
+                .when(option.disabled, |row| {
+                    row.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
                 })
-                .on_click(
-                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                        if !this.dragged && this.enabled(index) {
-                            this.option_focus[index].focus(window, cx);
-                            this.choose_with(index, Some(InputEvent::Click(event.clone())), cx);
-                        }
-                    }),
-                );
+                .map(|row| match &self.render_option {
+                    Some(render) => row.child(render(option, self.option_offset(index))),
+                    None => row.child(option.label.clone()),
+                })
+                .when(!option.disabled, |row| {
+                    row.track_focus(&self.option_focus[index])
+                        .on_a11y_action(gpui::accesskit::Action::Click, move |_, _, cx| {
+                            let _ = entity.update(cx, |picker, cx| picker.choose(index, cx));
+                        })
+                        .on_click(
+                            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                                if !this.dragged {
+                                    this.option_focus[index].focus(window, cx);
+                                    this.choose_with(
+                                        index,
+                                        Some(InputEvent::Click(event.clone())),
+                                        cx,
+                                    );
+                                }
+                            }),
+                        )
+                });
             match axis {
                 ScrollAxis::Vertical => item.h(extent).w_full(),
                 ScrollAxis::Horizontal => item.w(extent).h_full(),
@@ -638,6 +678,60 @@ mod tests {
         Some(Rc::new(|_, _| {
             panic!("layout or external changes must not select an option")
         }))
+    }
+
+    #[gpui::test]
+    fn custom_wheel_contents_follow_the_scroll_position_and_keep_option_semantics(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (picker, visual) = mount_picker(cx, options(4, Some(3)), 1, 36., None);
+        visual.simulate_accessibility_activation();
+        let offsets = Rc::new(std::cell::RefCell::new([0.; 4]));
+        let observed = offsets.clone();
+        picker.update(visual, |picker, cx| {
+            picker.set_label("Hours", cx);
+            picker.set_option_renderer(
+                move |option, offset| {
+                    observed.borrow_mut()[option.label.parse::<usize>().unwrap()] = offset;
+                    div().child("custom")
+                },
+                cx,
+            );
+        });
+        visual.run_until_parked();
+        assert_eq!(*offsets.borrow(), [-1., 0., 1., 2.]);
+        visual.focus(&picker);
+        visual.simulate_keystrokes("down");
+        visual.run_until_parked();
+        assert_eq!(*offsets.borrow(), [-2., -1., 0., 1.]);
+        let tree = visual.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let node = |role: &str, label: &str| {
+            nodes
+                .values()
+                .map(|node| &node["aria"])
+                .find(|aria| aria["label"] == label && aria["role"] == role)
+                .unwrap_or_else(|| panic!("missing {role} {label} in {tree}"))
+        };
+        node("ListBox", "Hours");
+        let current = node("ListBoxOption", "2");
+        assert_eq!(current["selected"], true);
+        let disabled = node("ListBoxOption", "3");
+        assert_eq!(disabled["selected"], false);
+        // GPUI's debug projection includes supported actions but omits the disabled flag.
+        for action in ["Click", "Focus"] {
+            let supports = |aria: &serde_json::Value| {
+                aria["on_action"]
+                    .as_array()
+                    .is_some_and(|actions| actions.iter().any(|item| item == action))
+            };
+            assert!(supports(current), "{current}");
+            assert!(!supports(disabled), "{disabled}");
+        }
+        visual.simulate_keystrokes("down");
+        visual.run_until_parked();
+        picker.read_with(visual, |picker, _| assert_eq!(picker.selected(), Some(2)));
     }
 
     #[gpui::test]

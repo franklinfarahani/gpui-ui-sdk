@@ -3689,6 +3689,16 @@
       "reason": "Native GPUI entity owning geometry, focus and events for the wheel binding"
     },
     {
+      "path": "lists::ScrollPicker::set_label",
+      "kind": "method",
+      "reason": "The GPUI binder owns the listbox. This sets its accessible name like aria-label on the bound list in scroll-picker.tsx."
+    },
+    {
+      "path": "lists::ScrollPicker::set_option_renderer",
+      "kind": "method",
+      "reason": "The GPUI binder owns option layout. A renderer supplies authored option children and consumes the offset that scroll-picker.ts paint exposes via CSS --picker-offset."
+    },
+    {
       "path": "lists::ScrollPickerOption",
       "kind": "struct",
       "reason": "GPUI wheel rows have explicit label and disabled state instead of DOM queries"

@@ -93,6 +93,10 @@ impl Render for Stage {
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
             "behaviors/popup-account" | "behaviors/popup-share" => 480.,
+            "behaviors/scroll-picker-alarm"
+            | "behaviors/scroll-picker-birthday"
+            | "behaviors/scroll-picker-pages"
+            | "behaviors/scroll-picker-timer" => 384.,
             "behaviors/popup-presets" => 320.,
             "behaviors/popup-controller" => 288.,
             "behaviors/popup-options" | "behaviors/popup-payload" => 384.,

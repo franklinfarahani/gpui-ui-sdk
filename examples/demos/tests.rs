@@ -6537,6 +6537,82 @@ fn collection_demo_page_wheel_moves_sideways(cx: &mut TestAppContext) {
     );
 }
 
+fn assert_wheel_summary(view: &mut VisualTestContext, expected: &str) {
+    gpui_ui_sdk::testing::settle(view);
+    let output = nodes("Status", view);
+    assert!(
+        output.iter().any(|node| node["label"] == expected),
+        "expected wheel summary {expected:?}, found {output:?}",
+    );
+}
+
+#[gpui::test]
+fn collection_demo_alarm_names_the_time_and_keeps_repeat_days(cx: &mut TestAppContext) {
+    let view = mount("behaviors/scroll-picker-alarm", cx);
+    assert_wheel_summary(view, "7:30 AM");
+    for label in ["Hour", "Minute", "AM or PM"] {
+        assert!(
+            nodes("ListBox", view)
+                .iter()
+                .any(|node| node["label"] == label)
+        );
+    }
+    for label in ["Time", "Repeat"] {
+        assert!(
+            nodes("Group", view)
+                .iter()
+                .any(|node| node["label"] == label)
+        );
+    }
+    press("tab tab tab tab end left", view);
+    assert_eq!(focused(view)["label"], "Saturday");
+    press("enter", view);
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|node| node["label"] == "Saturday" && node["toggled"] == "True")
+    );
+}
+
+#[gpui::test]
+fn collection_demo_birthday_clamps_february_and_restores_the_requested_day(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/scroll-picker-birthday", cx);
+    assert_wheel_summary(view, "March 31, 1992");
+    for (keys, expected) in [
+        ("tab up", "February 29, 1992"),
+        ("tab down", "February 29, 1992"),
+        ("shift-tab down", "March 31, 1992"),
+        ("up", "February 29, 1992"),
+        ("tab up", "February 28, 1992"),
+        ("shift-tab down", "March 28, 1992"),
+    ] {
+        press(keys, view);
+        assert_wheel_summary(view, expected);
+    }
+}
+
+#[gpui::test]
+fn collection_demo_timer_expires_typeahead_before_accepting_a_fresh_digit(cx: &mut TestAppContext) {
+    let view = mount("behaviors/scroll-picker-timer", cx);
+    assert_wheel_summary(view, "18 min");
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|node| node["label"] == "Rice" && node["toggled"] == "True")
+    );
+    press("tab home", view);
+    assert_wheel_summary(view, "1 min");
+    press("2", view);
+    assert_wheel_summary(view, "2 min");
+    wait(1000, view);
+    press("3", view);
+    assert_wheel_summary(view, "3 min");
+    press("1", view);
+    assert_wheel_summary(view, "31 min");
+}
+
 #[gpui::test]
 fn collection_demos_mount_virtual_contacts_logs_and_filmstrip(cx: &mut TestAppContext) {
     for name in ["contacts", "logs", "frames"] {

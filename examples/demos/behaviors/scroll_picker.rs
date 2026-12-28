@@ -27,11 +27,12 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             32.,
             cx,
         );
+        super::scroll_picker_examples::style_picker(&entity, "Hour", cx);
         (entity, time)
     });
     let (hour_picker, time) = hour.read(cx).clone();
     let minute = window.use_keyed_state("wheel-minute", cx, |_, cx| {
-        bind_scroll_picker(
+        let picker = bind_scroll_picker(
             ScrollPickerOptions {
                 on_select: Some(Rc::new(move |index, _| {
                     let (hour, _) = time.get();
@@ -50,7 +51,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             Some(6),
             32.,
             cx,
-        )
+        );
+        super::scroll_picker_examples::style_picker(&picker, "Minute", cx);
+        picker
     });
     div().flex().gap_2().children(
         [("Hour", hour_picker), ("Minute", minute.read(cx).clone())]
