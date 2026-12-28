@@ -374,6 +374,25 @@ type MenuActionFuture = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
 type MenuActionHandler = Box<dyn Fn(&MenuSelection) -> MenuActionFuture>;
 type MenuSelectHandler = Box<dyn Fn(&MenuSelection, &mut bool) -> MenuActionFuture>;
 
+// Item slots have distinct identities. Automatic data chords belong to the
+// root menu and share a key across all occurrences of the same value.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum ActionKey {
+    Row(usize),
+    Shortcut(SharedString),
+}
+
+impl ActionKey {
+    fn panel(&self, rows: &[Row]) -> Option<usize> {
+        match self {
+            Self::Row(id) => rows[*id].parent,
+            Self::Shortcut(_) => None,
+        }
+    }
+}
+
+type ActionDone = Box<dyn FnOnce(&mut App)>;
+
 #[derive(Debug)]
 struct PendingAction {
     id: u64,
@@ -409,6 +428,7 @@ impl Default for MenuOptions {
 
 #[derive(Debug, Clone)]
 struct Row {
+    parent: Option<usize>,
     controlled_open: Option<bool>,
     pending_pointer_open: bool,
     item: MenuItem,
@@ -455,8 +475,13 @@ fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
                     MenuItemKind::Submenu(entries) => build_panel(std::mem::take(entries), rows),
                     _ => Vec::new(),
                 };
-                result.push(PanelRow::Item(rows.len()));
+                let id = rows.len();
+                for child in items(&children) {
+                    rows[child].parent = Some(id);
+                }
+                result.push(PanelRow::Item(id));
                 rows.push(Row {
+                    parent: None,
                     item,
                     children,
                     controlled_open: None,
@@ -709,8 +734,8 @@ pub struct Menu {
     shortcuts: HashMap<usize, (String, ShortcutPlatform)>,
     async_action: Option<MenuActionHandler>,
     async_select: HashMap<Vec<SharedString>, MenuSelectHandler>,
-    pending_actions: HashMap<usize, PendingAction>,
-    action_errors: HashMap<usize, SharedString>,
+    pending_actions: HashMap<ActionKey, PendingAction>,
+    action_errors: HashMap<ActionKey, SharedString>,
     next_action: u64,
     // A session ends on actual close, including an owner-applied close.
     // Opening can adopt work that started while waiting for the owner.
@@ -1017,45 +1042,34 @@ impl Menu {
         done: impl FnOnce(&mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(row) = self.action_row(path) else {
+        let Some(key) = self.action_key(path) else {
             return false;
         };
-        self.wait_for_row(row, task, done, cx)
+        self.wait_for_action(key, task, Some(Box::new(done)), cx)
     }
 
-    fn wait_for_row(
+    fn wait_for_action(
         &mut self,
-        row: usize,
+        key: ActionKey,
         task: Task<Result<(), SharedString>>,
-        done: impl FnOnce(&mut App) + 'static,
+        done: Option<ActionDone>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.pending_actions.contains_key(&row) {
+        if self.pending_actions.contains_key(&key) {
             return false;
         }
-        let id = self.next_action;
-        self.next_action += 1;
         let session = self.open_session;
-        self.pending_actions.insert(
-            row,
-            PendingAction {
-                id,
-                remaining: 1,
-                dismiss_session: None,
-                completion: None,
-            },
-        );
-        self.action_errors.remove(&row);
+        let id = self.begin_action(key.clone(), 1, None);
         cx.spawn(async move |menu, cx| {
             let result = task.await;
             _ = menu.update(cx, |menu, cx| {
                 let run = result.is_ok()
                     && menu
                         .pending_actions
-                        .get(&row)
+                        .get(&key)
                         .is_some_and(|pending| pending.id == id);
-                menu.finish_action(row, id, result, cx);
-                if run {
+                menu.finish_action(key, id, result, cx);
+                if run && let Some(done) = done {
                     // Pending-state observers can close the menu before delivery.
                     let menu = cx.weak_entity();
                     cx.defer(move |cx| {
@@ -1119,10 +1133,10 @@ impl Menu {
     }
 
     pub(crate) fn clear_error(&mut self, path: &[&str], cx: &mut Context<Self>) -> bool {
-        let Some(row) = self.action_row(path) else {
+        let Some(key) = self.action_key(path) else {
             return false;
         };
-        let cleared = self.action_errors.remove(&row).is_some();
+        let cleared = self.action_errors.remove(&key).is_some();
         if cleared {
             cx.notify();
         }
@@ -1731,17 +1745,27 @@ impl Menu {
         self
     }
 
-    /// Reports whether an item action is still running.
+    /// Reports whether an item path or a single `shortcut:<value>` key is pending.
     #[must_use]
     pub fn action_pending(&self, path: &[&str]) -> bool {
-        self.action_row(path)
-            .is_some_and(|id| self.pending_actions.contains_key(&id))
+        self.action_key(path)
+            .is_some_and(|key| self.pending_actions.contains_key(&key))
     }
 
-    /// Returns the latest failure for the item, until its next activation.
+    /// Returns the panel's latest failure if it belongs to this item path or
+    /// single `shortcut:<value>` key. Retrying the failed action clears it.
     #[must_use]
     pub fn action_error(&self, path: &[&str]) -> Option<&SharedString> {
-        self.action_errors.get(&self.action_row(path)?)
+        self.action_errors.get(&self.action_key(path)?)
+    }
+
+    fn action_key(&self, path: &[&str]) -> Option<ActionKey> {
+        if let [key] = path {
+            return key
+                .strip_prefix("shortcut:")
+                .map(|value| ActionKey::Shortcut(value.to_owned().into()));
+        }
+        self.action_row(path).map(ActionKey::Row)
     }
 
     fn action_row(&self, path: &[&str]) -> Option<usize> {
@@ -2631,7 +2655,7 @@ impl Menu {
             || depth > self.trail.len()
             || !items(self.panel(depth)).any(|item| item == id)
             || self.rows[id].item.disabled
-            || self.pending_actions.contains_key(&id)
+            || self.pending_actions.contains_key(&ActionKey::Row(id))
         {
             return;
         }
@@ -2692,10 +2716,10 @@ impl Menu {
         event: Option<InputEvent>,
         cx: &mut Context<Self>,
     ) {
-        if self.pending_actions.contains_key(&id) {
+        if self.pending_actions.contains_key(&ActionKey::Row(id)) {
             return;
         }
-        self.action_errors.remove(&id);
+        self.action_errors.remove(&ActionKey::Row(id));
         let change_source = event.as_ref().map_or(
             match source {
                 MenuSource::Keyboard => crate::kernel::ChangeSource::Keyboard,
@@ -2820,21 +2844,13 @@ impl Menu {
                 self.close_with_reason(ChangeReason::ItemPress, event, cx);
             }
         } else {
-            let action = self.next_action;
-            self.next_action += 1;
-            self.pending_actions.insert(
-                id,
-                PendingAction {
-                    id: action,
-                    remaining: futures.len(),
-                    completion: None,
-                    dismiss_session,
-                },
-            );
+            let action = self.begin_action(ActionKey::Row(id), futures.len(), dismiss_session);
             for future in futures {
                 cx.spawn(async move |view, cx| {
                     let result = future.await;
-                    _ = view.update(cx, |this, cx| this.finish_action(id, action, result, cx));
+                    _ = view.update(cx, |this, cx| {
+                        this.finish_action(ActionKey::Row(id), action, result, cx)
+                    });
                 })
                 .detach();
             }
@@ -2842,16 +2858,36 @@ impl Menu {
         cx.notify();
     }
 
+    fn begin_action(
+        &mut self,
+        key: ActionKey,
+        remaining: usize,
+        dismiss_session: Option<u64>,
+    ) -> u64 {
+        let id = self.next_action;
+        self.next_action += 1;
+        self.pending_actions.insert(
+            key,
+            PendingAction {
+                id,
+                remaining,
+                dismiss_session,
+                completion: None,
+            },
+        );
+        id
+    }
+
     fn finish_action(
         &mut self,
-        row: usize,
+        key: ActionKey,
         action: u64,
         result: Result<(), SharedString>,
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self
             .pending_actions
-            .get_mut(&row)
+            .get_mut(&key)
             .filter(|pending| pending.id == action)
         else {
             return;
@@ -2864,10 +2900,14 @@ impl Menu {
             let _ = send.send(result.clone().map_err(|err| err.to_string()));
         }
         let dismiss_session = pending.dismiss_session;
-        self.pending_actions.remove(&row);
+        self.pending_actions.remove(&key);
         match result {
             Err(error) => {
-                self.action_errors.insert(row, error);
+                // Each core menu (including each submenu) has one last error.
+                let panel = key.panel(&self.rows);
+                self.action_errors
+                    .retain(|other, _| other.panel(&self.rows) != panel);
+                self.action_errors.insert(key, error);
             }
             Ok(()) if dismiss_session == Some(self.open_session) => {
                 self.close_with_reason(ChangeReason::ItemPress, None, cx)
@@ -3252,6 +3292,9 @@ impl Menu {
             _ => (Role::MenuItem, None),
         };
         let disabled = item.disabled;
+        let key = ActionKey::Row(id);
+        let pending = self.pending_actions.contains_key(&key);
+        let error = self.action_errors.get(&key);
         let geometry = self.state.geometry.clone();
         let entity = cx.entity_id();
         let element = self.parts.as_ref().map_or_else(
@@ -3269,8 +3312,8 @@ impl Menu {
                     highlighted: active,
                     expanded,
                     disabled,
-                    pending: self.pending_actions.contains_key(&id),
-                    error: self.action_errors.get(&id).cloned(),
+                    pending,
+                    error: error.cloned(),
                     checked,
                 })
             },
@@ -3335,43 +3378,30 @@ impl Menu {
                             },
                         ))
                     })
-                    .when(self.pending_actions.contains_key(&id), |d| {
+                    .when(pending, |d| {
                         d.aria_description(self.pending_announcement.clone())
                     })
-                    .when_some(self.action_errors.get(&id).cloned(), |d, error| {
-                        d.aria_description(error)
-                    })
-                    .when(
-                        !inert && !item.disabled && !self.pending_actions.contains_key(&id),
-                        |d| {
-                            let view = cx.weak_entity();
-                            d.cursor_pointer()
-                                .on_click(cx.listener(
-                                    move |this, event: &ClickEvent, window, cx| {
-                                        if !window.default_prevented() {
-                                            this.activate(
-                                                depth,
-                                                id,
-                                                MenuSource::Pointer,
-                                                Some(InputEvent::Click(event.clone())),
-                                                cx,
-                                            );
-                                        }
-                                    },
-                                ))
-                                .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
-                                    _ = view.update(cx, |this, cx| {
-                                        this.activate(
-                                            depth,
-                                            id,
-                                            MenuSource::Accessibility,
-                                            None,
-                                            cx,
-                                        )
-                                    });
-                                })
-                        },
-                    ),
+                    .when_some(error.cloned(), |d, error| d.aria_description(error))
+                    .when(!inert && !disabled && !pending, |d| {
+                        let view = cx.weak_entity();
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                if !window.default_prevented() {
+                                    this.activate(
+                                        depth,
+                                        id,
+                                        MenuSource::Pointer,
+                                        Some(InputEvent::Click(event.clone())),
+                                        cx,
+                                    );
+                                }
+                            }))
+                            .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                                _ = view.update(cx, |this, cx| {
+                                    this.activate(depth, id, MenuSource::Accessibility, None, cx)
+                                });
+                            })
+                    }),
             )
             .into_any_element()
     }
@@ -4139,7 +4169,8 @@ impl Menu {
                         let item = &self.rows[id].item;
                         Item {
                             label: item.label.to_string(),
-                            disabled: item.disabled || self.pending_actions.contains_key(&id),
+                            disabled: item.disabled
+                                || self.pending_actions.contains_key(&ActionKey::Row(id)),
                         }
                     })
                     .collect();

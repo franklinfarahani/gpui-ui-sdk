@@ -145,10 +145,11 @@ impl Menu {
     // Data shortcuts call onAction directly, even with the menu open. The key
     // was pressed outside the item, so only its source reaches the callback.
     fn item_shortcut(&mut self, row: usize, cx: &mut Context<Self>) {
-        if self.pending_actions.contains_key(&row) {
+        let key = ActionKey::Shortcut(self.rows[row].item.value.clone());
+        if self.pending_actions.contains_key(&key) {
             return;
         }
-        if self.action_errors.remove(&row).is_some() {
+        if self.action_errors.remove(&key).is_some() {
             cx.notify();
         }
         if let Some(action) = &self.on_action
@@ -160,7 +161,7 @@ impl Menu {
                 },
             )
         {
-            self.wait_for_row(row, task, |_| {}, cx);
+            self.wait_for_action(key, task, None, cx);
         }
     }
 

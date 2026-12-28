@@ -1351,7 +1351,7 @@ impl MenuController {
         self.focus(window, cx);
     }
 
-    /// Whether a pending item action has yet to settle.
+    /// Whether an item path or a single `shortcut:<value>` key is pending.
     #[must_use]
     #[doc(alias = "isPending")]
     pub fn is_pending(&self, path: &[&str], cx: &gpui::App) -> bool {
@@ -1359,7 +1359,7 @@ impl MenuController {
         menu.is_some_and(|menu| menu.read(cx).action_pending(path))
     }
 
-    /// Clears a previous action failure from an item.
+    /// Clears the failure for an item path or a single `shortcut:<value>` key.
     #[doc(alias = "clearError")]
     pub fn clear_error(&self, path: &[&str], cx: &mut gpui::App) -> bool {
         let menu = self.target();
@@ -1720,8 +1720,9 @@ impl MenuController {
         }
     }
 
-    /// Marks an item pending until a task settles. Runs the completion only
-    /// when the same menu session is still current and the task succeeded.
+    /// Marks an item path or single `shortcut:<value>` key pending until a task
+    /// settles. Runs the completion only when the same menu session is still
+    /// current and the task succeeded.
     pub fn wait(
         &self,
         path: &[&str],

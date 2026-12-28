@@ -675,3 +675,241 @@ fn inline_shortcut_reads_enabled_state_before_repaint(cx: &mut TestAppContext) {
         assert!(menu.read(cx).is_open());
     });
 }
+
+type SaveCalls = Rc<RefCell<Vec<futures_channel::oneshot::Sender<Result<(), SharedString>>>>>;
+
+fn deferred_save(
+    cx: &mut TestAppContext,
+) -> (crate::testing::Mounted<Page>, MenuController, SaveCalls) {
+    let executor = cx.executor();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let shortcut = |keys: &'static str| {
+        let mut item = MenuItem::action("save", "Save");
+        item.shortcut = Some(keys.into());
+        item
+    };
+    let mut disabled = shortcut("ctrl+d");
+    disabled.disabled = true;
+    let mut folder = MenuItem::submenu("folder", "Folder", vec![shortcut("ctrl+h").into()]);
+    folder.disabled = true;
+    let mut view = page(
+        cx,
+        true,
+        Some("ctrl+f"),
+        MenuOptions {
+            items: vec![
+                shortcut("ctrl+s").into(),
+                shortcut("ctrl+j").into(),
+                disabled.into(),
+                folder.into(),
+            ],
+            on_action: Some(Rc::new({
+                let calls = calls.clone();
+                move |value, details| {
+                    assert_eq!(value, "save");
+                    assert_eq!(details.source, ChangeSource::Keyboard);
+                    let (send, receive) = futures_channel::oneshot::channel();
+                    calls.borrow_mut().push(send);
+                    Some(executor.spawn(async move { receive.await.unwrap() }))
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    let controller = view.read(|page, _, _| page.button.as_ref().unwrap().0.clone());
+    (view, controller, calls)
+}
+
+const SAVE_ROW: &[&str] = &["File", "save"];
+const SAVE_SHORTCUT: &[&str] = &["shortcut:save"];
+
+#[gpui::test]
+fn data_shortcuts_deduplicate_by_value_until_settlement(cx: &mut TestAppContext) {
+    let (mut view, controller, calls) = deferred_save(cx);
+    view.keys("ctrl-d ctrl-h");
+    assert!(calls.borrow().is_empty());
+    view.keys("ctrl-s ctrl-s ctrl-j");
+    view.settle();
+    assert_eq!(calls.borrow().len(), 1);
+    view.read(|page, _, cx| {
+        assert!(!controller.is_open());
+        assert_eq!(page.menu.read(cx).pending_actions.len(), 1);
+        assert!(controller.is_pending(SAVE_SHORTCUT, cx));
+        assert!(!controller.is_pending(SAVE_ROW, cx));
+    });
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.settle();
+    view.read(|page, _, cx| {
+        assert!(page.menu.read(cx).pending_actions.is_empty());
+        assert!(!controller.is_pending(SAVE_SHORTCUT, cx));
+    });
+    view.keys("ctrl-j");
+    assert_eq!(calls.borrow().len(), 1);
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.settle();
+}
+
+#[gpui::test]
+fn data_shortcut_and_row_wait_independently_in_either_order(cx: &mut TestAppContext) {
+    for shortcut_first in [true, false] {
+        let (mut view, controller, calls) = deferred_save(cx);
+        if shortcut_first {
+            view.keys("ctrl-s ctrl-f");
+            view.settle();
+            view.keys("enter");
+        } else {
+            view.keys("ctrl-f");
+            view.settle();
+            view.keys("enter ctrl-s");
+        }
+        view.settle();
+        view.keys("ctrl-s enter");
+        assert_eq!(calls.borrow().len(), 2);
+        view.read(|_, _, cx| {
+            assert!(controller.is_pending(SAVE_ROW, cx));
+            assert!(controller.is_pending(SAVE_SHORTCUT, cx));
+        });
+        calls.borrow_mut().remove(0).send(Ok(())).unwrap();
+        view.settle();
+        view.read(|_, _, cx| {
+            assert_eq!(controller.is_open(), shortcut_first);
+            assert_eq!(controller.is_pending(SAVE_ROW, cx), shortcut_first);
+            assert_eq!(controller.is_pending(SAVE_SHORTCUT, cx), !shortcut_first);
+        });
+        if !shortcut_first {
+            view.keys("ctrl-f");
+            view.settle();
+            assert!(controller.is_open());
+        }
+        calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+        view.settle();
+        assert_eq!(controller.is_open(), !shortcut_first);
+        view.read(|page, _, cx| assert!(page.menu.read(cx).pending_actions.is_empty()));
+    }
+}
+
+#[gpui::test]
+fn rejected_data_shortcut_settles_without_failing_the_row(cx: &mut TestAppContext) {
+    let (mut view, controller, calls) = deferred_save(cx);
+    let reject = |view: &mut crate::testing::Mounted<Page>, reason: &'static str| {
+        calls
+            .borrow_mut()
+            .pop()
+            .unwrap()
+            .send(Err(reason.into()))
+            .unwrap();
+        view.settle();
+    };
+    view.keys("ctrl-s");
+    reject(&mut view, "offline");
+    view.read(|page, _, cx| {
+        let menu = page.menu.read(cx);
+        assert!(!controller.is_pending(SAVE_SHORTCUT, cx));
+        assert_eq!(menu.action_error(SAVE_ROW), None);
+        assert_eq!(menu.action_error(SAVE_SHORTCUT).unwrap(), "offline");
+    });
+    view.keys("ctrl-f");
+    view.settle();
+    view.keys("enter");
+    view.read(|page, _, cx| {
+        assert_eq!(
+            page.menu.read(cx).action_error(SAVE_SHORTCUT).unwrap(),
+            "offline"
+        );
+    });
+    reject(&mut view, "row error");
+    view.keys("ctrl-j");
+    view.read(|page, _, cx| {
+        let menu = page.menu.read(cx);
+        assert_eq!(menu.action_error(SAVE_SHORTCUT), None);
+        assert_eq!(menu.action_error(SAVE_ROW).unwrap(), "row error");
+    });
+    reject(&mut view, "still offline");
+    view.read(|page, _, cx| {
+        let menu = page.menu.read(cx);
+        assert_eq!(menu.action_error(SAVE_SHORTCUT).unwrap(), "still offline");
+        assert_eq!(menu.action_error(SAVE_ROW), None);
+    });
+    view.keys("ctrl-s");
+    view.read(|page, _, cx| assert_eq!(page.menu.read(cx).action_error(SAVE_SHORTCUT), None));
+    reject(&mut view, "last failure");
+    view.context().update(|_, cx| {
+        assert!(!controller.clear_error(SAVE_ROW, cx));
+        assert!(controller.clear_error(SAVE_SHORTCUT, cx));
+        assert!(!controller.clear_error(SAVE_SHORTCUT, cx));
+    });
+    assert!(controller.is_open());
+}
+
+#[gpui::test]
+fn data_shortcut_settles_after_unbind_without_retaining_the_menu(cx: &mut TestAppContext) {
+    let (mut view, controller, calls) = deferred_save(cx);
+    view.keys("ctrl-s");
+    change(&mut view, |page, _| page.show = false);
+    view.context().update(|window, cx| {
+        assert!(
+            SHORTCUTS(window, cx)
+                .read(cx)
+                .list(Default::default())
+                .is_empty()
+        );
+        assert!(controller.is_pending(SAVE_SHORTCUT, cx));
+    });
+    change(&mut view, |page, _| page.show = true);
+    view.keys("ctrl-j");
+    assert_eq!(calls.borrow().len(), 1);
+    change(&mut view, |page, _| page.show = false);
+    calls
+        .borrow_mut()
+        .pop()
+        .unwrap()
+        .send(Err("late".into()))
+        .unwrap();
+    view.settle();
+    view.read(|page, _, cx| {
+        assert!(!controller.is_pending(SAVE_SHORTCUT, cx));
+        assert_eq!(
+            page.menu.read(cx).action_error(SAVE_SHORTCUT).unwrap(),
+            "late"
+        );
+    });
+
+    change(&mut view, |page, _| page.show = true);
+    view.keys("ctrl-j");
+    let weak = view.read(|page, _, _| page.menu.downgrade());
+    drop(view);
+    assert!(weak.upgrade().is_none());
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn data_shortcut_uses_the_root_error_slot_and_controller_key(cx: &mut TestAppContext) {
+    let (mut view, controller, calls) = deferred_save(cx);
+    let child = &["File", "folder", "save"];
+    view.context().update(|_, cx| {
+        assert!(controller.wait(child, Task::ready(Err("child".into())), |_| panic!(), cx));
+        assert!(controller.wait(
+            SAVE_SHORTCUT,
+            Task::ready(Err("root".into())),
+            |_| panic!(),
+            cx
+        ));
+        assert!(controller.is_pending(SAVE_SHORTCUT, cx));
+        assert!(!controller.is_pending(SAVE_ROW, cx));
+    });
+    view.settle();
+    view.read(|page, _, cx| {
+        let menu = page.menu.read(cx);
+        assert_eq!(menu.action_error(child).unwrap(), "child");
+        assert_eq!(menu.action_error(SAVE_SHORTCUT).unwrap(), "root");
+    });
+    view.keys("ctrl-j");
+    view.context().update(|_, cx| {
+        assert!(!controller.wait(SAVE_SHORTCUT, Task::ready(Ok(())), |_| panic!(), cx));
+        assert!(!controller.clear_error(SAVE_SHORTCUT, cx));
+        assert!(controller.clear_error(child, cx));
+    });
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.settle();
+}
