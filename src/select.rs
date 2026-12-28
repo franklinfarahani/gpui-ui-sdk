@@ -1066,12 +1066,8 @@ parts! {
     /// An icon inside an item. [`SelectValueIcon`] shows the selected item's.
     SelectItemIcon = ItemIconPart { SelectItemIconProps, SelectItemIconState, slots::item_icon(),
         fn bind(part: &Part<SelectItemIconProps>, _: SharedString, _: &mut Window, cx: &mut App) {
-            if let (Some(item), Some(icon)) = (part.around.find::<AroundItem>(), &part.props.icon) {
-                let mut icons = part.instance.icons.borrow_mut();
-                let first = icons.insert(item.key.clone(), icon.clone()).is_none();
-                if first && part.instance.selected(&part.instance.value(), &item.value) {
-                    part.instance.context.notify(cx);
-                }
+            if let Some(item) = part.around.find::<AroundItem>() && part.props.icon.is_some() {
+                part.instance.remember_icon(&item.key, part.props.clone(), cx);
             }
         }
 
@@ -1080,16 +1076,15 @@ parts! {
         }
     }
 
-    /// The selected item's icon, in the trigger.
+    /// The selected item's icon, in the trigger, while exactly one item is selected.
     SelectValueIcon = ValueIconPart { (), SelectItemIconState, slots::value_icon(),
         fn bind(part: &Part<()>, _: SharedString, _: &mut Window, _: &mut App) {
             part.instance.shows_icon.set(true);
         }
 
         fn children(part: &Part<()>, _: &SelectItemIconState) -> Option<AnyElement> {
-            let value = part.instance.value();
-            let icon = part.instance.icons.borrow().get(&part.instance.to_key(value.first()?)).cloned();
-            icon.map(|icon| icon())
+            let props = part.instance.selected_icon(&part.instance.value())?;
+            props.icon.as_ref().map(|icon| icon())
         }
     }
 

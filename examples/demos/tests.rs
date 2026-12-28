@@ -6602,6 +6602,32 @@ fn carousel_rtl_demo_advances_to_the_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn combobox_status_icons_leave_search_and_selection_labels_intact(cx: &mut TestAppContext) {
+    let view = mount("combobox/icons", cx);
+    press("tab down", view);
+    let mut names = labels(view);
+    names.sort();
+    assert_eq!(names, ["Backlog", "Canceled", "Done", "In progress"]);
+    press("down down enter", view);
+    assert_eq!(focused(view)["value"], "Done");
+    assert!(!is_open(view));
+    press("down", view);
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .any(|row| row["label"] == "Done" && row["selected"] == true)
+    );
+    press("escape", view);
+    assert_eq!(focused(view)["value"], "Done");
+
+    let fresh = mount("combobox/icons", cx);
+    press("tab", fresh);
+    fresh.simulate_input("prog");
+    fresh.run_until_parked();
+    assert_eq!(labels(fresh), ["In progress"]);
+}
+
+#[gpui::test]
 fn autocomplete_and_combobox_keep_the_editor_and_query_on_stage_refresh(cx: &mut TestAppContext) {
     for demo in ["autocomplete/demo", "combobox/demo"] {
         let view = mount(demo, cx);

@@ -1,7 +1,7 @@
 //! Select without elements: options, state, API and slots. Values and opening
 //! live here, keys and the pointer in `input.rs`, and parts in `slots.rs`.
 
-use super::slots::SelectTriggerProps;
+use super::slots::{SelectItemIconProps, SelectTriggerProps};
 use crate::{
     field::FieldProps,
     foundation::{
@@ -409,7 +409,7 @@ pub struct SelectApi {
     pub(super) pointer: Cell<Option<Point<Pixels>>>,
     pub(super) label: RefCell<Option<SharedString>>,
     headings: crate::lists::group_labels::Headings,
-    pub(super) icons: RefCell<HashMap<SharedString, IconRender>>,
+    icons: RefCell<HashMap<SharedString, Rc<SelectItemIconProps>>>,
     // What each item says, and which items each group has, searched or not.
     pub(super) texts: RefCell<HashMap<SharedString, SharedString>>,
     pub(super) members:
@@ -773,6 +773,30 @@ impl SelectApi {
 
     pub(super) fn selected(&self, values: &[Value], item: &Value) -> bool {
         self.options().list.selected(values, item)
+    }
+
+    // Retain the rendering function and its direction setting when an item leaves.
+    // GPUI rebuilds closures each frame, so pointer identity cannot signal a change.
+    pub(super) fn remember_icon(
+        &self,
+        key: &SharedString,
+        icon: Rc<SelectItemIconProps>,
+        cx: &mut App,
+    ) {
+        let mirror = icon.mirror;
+        let previous = self.icons.borrow_mut().insert(key.clone(), icon);
+        if previous.is_none_or(|old| old.mirror != mirror)
+            && let [value] = self.value().as_slice()
+            && self.to_key(value) == *key
+        {
+            self.context.notify(cx);
+        }
+    }
+
+    pub(super) fn selected_icon(&self, values: &[Value]) -> Option<Rc<SelectItemIconProps>> {
+        let [value] = values else { return None };
+        let key = self.to_key(value);
+        self.icons.borrow().get(&key).cloned()
     }
 
     pub(super) fn label_of(&self, value: &Value) -> Option<SharedString> {

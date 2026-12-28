@@ -81,7 +81,7 @@ Put related items inside `SelectGroup` and name each group with `SelectGroupLabe
 
 ## Icons
 
-`SelectItemIcon` keeps an icon separate from the item's text, so it doesn't affect its accessible name, typeahead, or search. Add `SelectValueIcon` to the trigger to show the selected item's icon there too.
+`SelectItemIcon` keeps an icon separate from the item's text, so it doesn't affect its accessible name, typeahead, or search. Add `SelectValueIcon` to the trigger to show an icon when exactly one item is selected. It keeps the item's icon and mirror setting when the list closes.
 
 ```rust
 SelectTrigger::new()

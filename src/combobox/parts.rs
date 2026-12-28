@@ -895,10 +895,13 @@ impl ComboboxValue {
 #[derive(Debug)]
 pub struct ComboboxValueIcon;
 impl ComboboxValueIcon {
-    /// Renders the icon of the first selected item when the application has one.
+    /// Renders an icon only when exactly one item is selected and the application supplies one.
     #[must_use]
     pub fn bind(combo: &Combobox, render: impl FnOnce(&Value) -> Option<Div>) -> Option<Div> {
-        render(combo.selected.values().first()?)
+        let [value] = combo.selected.values() else {
+            return None;
+        };
+        render(value)
     }
 }
 

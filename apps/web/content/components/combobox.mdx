@@ -451,7 +451,7 @@ The chip renderer receives a binding for the removal action. Use it on the app-d
 
 ### ComboboxValueIcon
 
-Use `ComboboxValueIcon::bind` with an app renderer for the first selected value.
+`ComboboxValueIcon::bind` calls your renderer only when exactly one item is selected. Return `None` if that item has no icon.
 
 ### ComboboxContent
 

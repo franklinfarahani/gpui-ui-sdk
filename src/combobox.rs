@@ -1874,32 +1874,25 @@ impl ComboboxApi {
                 ComboboxInput::bind(Input::new(), state)
                     .native_editor(text.clone())
                     .when(open_on_input_press, |input| {
-                        input.render(move |props, _, _, _| {
-                            props
-                                .apply(div())
-                                .debug_selector(|| "combobox-editor-part".to_string())
-                                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                                    _ = press.update(cx, |combo, cx| {
-                                        if !combo.options.read_only
-                                            && !combo
-                                                .editor
-                                                .as_ref()
-                                                .is_some_and(|e| e.read(cx).is_composing())
-                                        {
-                                            combo.set_open(
-                                                true,
-                                                ComboboxChangeOptions {
-                                                    reason: Some(ChangeReason::TriggerPress),
-                                                    event: Some(InputEvent::MouseDown(
-                                                        event.clone(),
-                                                    )),
-                                                },
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    });
-                                })
+                        input.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                            _ = press.update(cx, |combo, cx| {
+                                if !combo.options.read_only
+                                    && !combo
+                                        .editor
+                                        .as_ref()
+                                        .is_some_and(|e| e.read(cx).is_composing())
+                                {
+                                    combo.set_open(
+                                        true,
+                                        ComboboxChangeOptions {
+                                            reason: Some(ChangeReason::TriggerPress),
+                                            event: Some(InputEvent::MouseDown(event.clone())),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            });
                         })
                     })
                     .controller(&controller)

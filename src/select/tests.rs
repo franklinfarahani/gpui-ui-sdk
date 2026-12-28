@@ -1529,6 +1529,109 @@ fn late_icon_appears_only_while_its_value_is_selected(cx: &mut TestAppContext) {
     assert!(!page.shows("apple-icon"));
 }
 
+// Closed lists may still lay out their items. Only the trigger should paint an icon.
+#[derive(Clone, Default)]
+struct ValueIconProbe {
+    painted: Rc<std::cell::Cell<Option<&'static str>>>,
+    mirror: Rc<std::cell::Cell<Option<bool>>>,
+}
+
+impl ValueIconProbe {
+    fn trigger(&self) -> SelectTrigger {
+        self.painted.set(None);
+        self.mirror.set(None);
+        let mirror = self.mirror.clone();
+        trigger().child(SelectValueIcon::new().with_state(move |icon, state| {
+            mirror.set(Some(state.mirror));
+            icon
+        }))
+    }
+
+    fn item(&self, key: &'static str, glyph: &'static str, mirror: bool) -> SelectItem {
+        let painted = self.painted.clone();
+        item(key, key).child(
+            SelectItemIcon::new(move || {
+                let painted = painted.clone();
+                gpui::canvas(|_, _, _| (), move |_, _, _, _| painted.set(Some(glyph))).size(px(4.))
+            })
+            .mirror(mirror),
+        )
+    }
+
+    fn check(&self, cx: &mut VisualTestContext, expected: Option<(&str, bool)>) {
+        crate::testing::settle(cx);
+        assert_eq!(self.painted.get(), expected.map(|(glyph, _)| glyph));
+        assert_eq!(self.mirror.get(), expected.map(|(_, mirror)| mirror));
+    }
+}
+
+#[gpui::test]
+fn multiple_select_copies_only_the_single_selected_icon_and_its_mirror(cx: &mut TestAppContext) {
+    let controller = SelectController::<SharedString, Multiple>::new();
+    let root = controller.clone();
+    let probe = ValueIconProbe::default();
+    let icons = probe.clone();
+    let (view, ..) = mount_any(cx, move |_| {
+        Select::new()
+            .multiple()
+            .default_value(["apple"])
+            .controller(&root)
+            .child(icons.trigger())
+            .child(
+                SelectContent::new()
+                    .keep_mounted(true)
+                    .child(icons.item("apple", "A", true))
+                    .child(icons.item("pear", "P", false)),
+            )
+    });
+    probe.check(view, Some(("A", true)));
+    for (values, expected) in [
+        (&["apple", "pear"][..], None),
+        (&["pear"][..], Some(("P", false))),
+        (&[][..], None),
+    ] {
+        view.update(|window, cx| {
+            let keys = values.iter().copied().map(SharedString::from).collect();
+            assert!(controller.set_value(keys, Default::default(), window, cx));
+        });
+        probe.check(view, expected);
+        assert!(!controller.is_open());
+    }
+}
+
+#[gpui::test]
+fn select_keeps_removed_item_icon_and_replaces_it_with_late_registration(cx: &mut TestAppContext) {
+    let variant = Rc::new(std::cell::Cell::new(Some(("first", true))));
+    let visible = variant.clone();
+    let probe = ValueIconProbe::default();
+    let icons = probe.clone();
+    let build = |select: Select, icons: &ValueIconProbe, variant: Option<(&'static str, bool)>| {
+        select.default_value("apple").child(icons.trigger()).child(
+            SelectContent::new()
+                .keep_mounted(true)
+                .children(variant.map(|(glyph, mirror)| icons.item("apple", glyph, mirror)))
+                .child(item("pear", "Pear")),
+        )
+    };
+    let page = mount(cx, move |select| build(select, &icons, visible.get()));
+    probe.check(page.cx, Some(("first", true)));
+    for (next, expected) in [
+        (None, ("first", true)),
+        (Some(("second", true)), ("second", true)),
+        (Some(("last", false)), ("last", false)),
+    ] {
+        variant.set(next);
+        page.cx.update(|window, _| window.refresh());
+        probe.check(page.cx, Some(expected));
+        assert_eq!(page.select.get_value().as_deref(), Some("apple"));
+    }
+    let icons = probe.clone();
+    let fresh = mount(cx, move |select| {
+        build(select, &icons, Some(("last", false)))
+    });
+    probe.check(fresh.cx, Some(("last", false)));
+}
+
 // ---- Search ----
 
 fn searchable(select: Select) -> Select {

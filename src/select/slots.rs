@@ -736,18 +736,16 @@ pub(super) fn item_icon() -> SlotDefinition<SelectApi, SelectItemIconProps, Sele
 }
 
 pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectItemIconState> {
-    SlotDefinition::new("value-icon", |_, _: &Part<()>| SelectItemIconState {
-        mirror: false,
-        highlighted: false,
+    SlotDefinition::new("value-icon", |state: &SelectState, part: &Part<()>| {
+        SelectItemIconState {
+            mirror: part
+                .instance
+                .selected_icon(&state.value)
+                .is_some_and(|icon| icon.mirror),
+            highlighted: false,
+        }
     })
-    .present(|state, part| {
-        state.value.first().is_some_and(|value| {
-            part.instance
-                .icons
-                .borrow()
-                .contains_key(&part.instance.to_key(value))
-        })
-    })
+    .present(|state, part| part.instance.selected_icon(&state.value).is_some())
 }
 
 pub(super) fn group() -> SlotDefinition<SelectApi, (), ()> {

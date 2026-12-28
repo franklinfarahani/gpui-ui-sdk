@@ -2241,9 +2241,32 @@ fn combobox_field_label_focuses_inline_editor_and_only_editor_press_opens(cx: &m
     }
 
     for nested in [false, true] {
+        let presses = Rc::new(Cell::new(0));
+        let seen = presses.clone();
         let (view, cx) = cx.add_window_view(|_, cx| {
             Labeled(
-                cx.new(|cx| Combobox::new(ComboboxOptions::default().items(frameworks()), cx)),
+                cx.new(|cx| {
+                    let mut combo =
+                        Combobox::new(ComboboxOptions::default().items(frameworks()), cx);
+                    combo.set_parts(
+                        ComboboxParts {
+                            input: Rc::new(move |input| {
+                                let seen = seen.clone();
+                                div().flex().child(
+                                    input
+                                        .w(px(164.))
+                                        .h(px(36.))
+                                        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                            seen.set(seen.get() + 1)
+                                        }),
+                                )
+                            }),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    combo
+                }),
                 nested,
             )
         });
@@ -2260,8 +2283,11 @@ fn combobox_field_label_focuses_inline_editor_and_only_editor_press_opens(cx: &m
                 assert!(!combo.is_open());
             });
         }
-        let editor = cx.debug_bounds("combobox-editor-part").unwrap().center();
-        cx.simulate_click(editor, gpui::Modifiers::default());
+        let editor = cx.debug_bounds("input").unwrap();
+        assert_eq!(editor.size.width, px(164.));
+        assert_eq!(editor.size.height, px(36.));
+        cx.simulate_click(editor.center(), gpui::Modifiers::default());
+        assert_eq!(presses.get(), 1);
         crate::testing::settle(cx);
         view.read_with(cx, |view, cx| {
             assert!(view.0.read(cx).is_open(), "{nested}")
@@ -2468,6 +2494,44 @@ fn public_combobox_writes_distinguish_restore_reset_clear_and_query(cx: &mut Tes
             });
             root.read_with(cx, |combo, _| assert_eq!(combo.get_query(), "abc"));
         }
+    }
+}
+
+#[gpui::test]
+fn combobox_value_icon_only_requests_the_one_selected_item(cx: &mut TestAppContext) {
+    let selection = |keys: &[&'static str]| {
+        ComboboxSelection::Multiple(keys.iter().copied().map(Value::from).collect())
+    };
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default().items(frameworks());
+        options.multiple = true;
+        options.default_value = Some(selection(&["next"]));
+        Combobox::new(options, cx)
+    });
+    let check = |cx: &mut gpui::VisualTestContext, expected: Option<&str>| {
+        crate::testing::settle(cx);
+        view.read_with(cx, |combo, _| {
+            let icon = ComboboxValueIcon::bind(combo, |value| {
+                assert_eq!(
+                    value.get::<SharedString>().map(|key| key.as_ref()),
+                    expected
+                );
+                Some(div())
+            });
+            assert_eq!(icon.is_some(), expected.is_some());
+            assert!(ComboboxValueIcon::bind(combo, |_| None).is_none());
+        });
+    };
+    check(cx, Some("next"));
+    for (keys, expected) in [
+        (&["next", "astro"][..], None),
+        (&["astro"][..], Some("astro")),
+        (&[][..], None),
+    ] {
+        view.update(cx, |combo, cx| {
+            assert!(combo.set_value(selection(keys), Default::default(), cx));
+        });
+        check(cx, expected);
     }
 }
 
