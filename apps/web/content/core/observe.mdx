@@ -3,7 +3,7 @@ title: Observe Changes
 description: Watch typed UI changes and retain the origin of asynchronous work.
 ---
 
-import Demo from "@/components/Demo";
+import Source from "@/components/Source";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -11,24 +11,63 @@ Adapted from <Upstream path="apps/docs/content/docs/core/observe.mdx">UI SDK’s
 
 ## Listen for Changes
 
-Subscribe to kernel observation at the app or mounted-instance boundary. Retain the returned subscription for the scope of the observer.
+Create a page with `page::create_agent` and register the controls you want to observe. Subscribe once when you set up the view. Keep the returned subscription as long as you want to receive changes.
+
+```rust
+use gpui_ui_sdk::{agent::Observation, page::observe};
+
+let subscription = observe(&page, Observation::Committed, None, |change, _cx| {
+    println!("{} changed {}", change.label, change.key);
+}, cx);
+
+// When you finish listening
+drop(subscription);
+```
+
+Use `page.subscribe` for committed changes from visible controls, including open and close transitions. The free `observe` function also hears registered controls in hidden sections.
 
 ## Read a Change
 
-Read the changed path or component, the before and after state, and the source reported by the change.
+| Field on `ObservedChange` | Meaning                                                                |
+| ------------------------- | ---------------------------------------------------------------------- |
+| `component`, `id`         | Control kind and GPUI entity ID                                        |
+| `label`, `row`            | Accessible name and optional row text                                  |
+| `key`                     | Property such as `value` or `checked`                                  |
+| `previous`, `value`       | Values before and after the change                                     |
+| `reason`                  | What happened, such as a drag or an item press                         |
+| `source`                  | Keyboard, mouse, touch, pen, virtual input, programmatic call or agent |
+| `r#ref`                   | Reference for agent steps and `element_of`                             |
+
+A canceled request produces no notification. A controlled checkbox or text field reports a request before its owner commits the value. Read the control to check whether the owner accepted it. Private fields report `[redacted]` for both values.
 
 ## Watch Part of a Page
 
-Scope a subscription or filter the reported identity to the relevant part of the page.
+Pass `Some("Settings > Notifications".into())` instead of `None` to `observe` to hear changes in that registered section and its descendants. Use the section path assigned by your host, including for controls displayed in a popup.
 
 ## Wait for an Interaction to Finish
 
-Use interaction boundaries and commit observations for work that must wait until a gesture ends.
+For a slider that moves from 0 through 20 to 40, `Observation::Committed` reports one change from 0 to 40 on release. `Observation::Live` reports both steps and skips the extra commit. The <Source file="tests/agent/page_drag.rs" item="fn page_history_records_slider_drag_as_one_commit_or_each_live_step">mounted slider test</Source> records both streams during the same drag.
+
+Discrete text edits arrive in both streams. An unfinished input method composition stays out of the history.
 
 ## Keep the Source After an Await
 
-Carry an explicit origin through the async callback and restore that origin around the follow-up mutation.
+Capture the source while handling the press. After the save finishes, wrap just the follow-up edit in `with_source`.
+
+```rust
+use gpui_ui_sdk::kernel::{Cause, with_source};
+
+let source = Cause::current().source;
+save().await?;
+status.update(cx, |field, cx| {
+    with_source(source, || field.set_value("saved", cx));
+});
+```
+
+In the <Source file="tests/agent/page_save.rs" item="fn page_save_keeps_the_agent_source_across_await_and_undo_leaves_the_keyboard_edit">Save example</Source>, an agent starts the save and a person checks Weekly digest while it runs. Undoing the agent's work restores Status and keeps the keyboard edit.
 
 ## Find the Element
 
-Resolve a mounted part through its stable key and use its GPUI focus handle or native bounds.
+Call `page::element_of(&page, &change.r#ref, cx)` to find the visible control's GPUI entity ID. It returns `None` if the control has left the page. Match that ID to the view your host registered to focus it or scroll it into view.
+
+See [Observe Changes](/agents/connect-an-agent/observe-changes/) for agent subscriptions and [History and Undo](/agents/connect-an-agent/history-and-undo/) to record a timeline.

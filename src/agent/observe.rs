@@ -140,24 +140,8 @@ impl Agent {
         let key = self.next;
         let subscription = cx.subscribe(
             view,
-            move |agent, _, event: &crate::text::PasswordEdit, cx| {
-                agent.report_request(
-                    key,
-                    RequestedChange {
-                        mode: None,
-                        key: "value",
-                        previous: Value::Null,
-                        value: Value::Null,
-                        thumb: None,
-                        reason: if event.user {
-                            ChangeReason::InputChange
-                        } else {
-                            ChangeReason::Imperative
-                        },
-                        input: event.source,
-                    },
-                    cx,
-                );
+            move |agent, _, event: &crate::text::TextRequest, cx| {
+                agent.report_request(key, event.0.clone(), cx);
             },
         );
         self.entries.get_mut(&key).unwrap().requests = Some(subscription);

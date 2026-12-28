@@ -68,12 +68,8 @@ pub type PasswordEditor = TextField<true>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextChanged(pub String);
 
-/// The agent needs the cause of each edit, including filled-to-filled changes,
-/// without sending a password to the observer.
-pub(crate) struct PasswordEdit {
-    pub source: crate::kernel::ChangeSource,
-    pub user: bool,
-}
+/// Captured before the initiating cause leaves scope. Passwords carry no values.
+pub(crate) struct TextRequest(pub crate::agent::RequestedChange);
 
 /// What initiated a text value change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +104,16 @@ impl FormSubmission {
 pub(crate) type TextChangeHandler =
     Box<dyn Fn(&str, &mut ChangeDetails<TextChangeReason, InputEvent>)>;
 
+fn change_reason(reason: TextChangeReason) -> ChangeReason {
+    match reason {
+        TextChangeReason::InputChange => ChangeReason::InputChange,
+        TextChangeReason::HistoryKey => ChangeReason::HistoryKey,
+        TextChangeReason::ClearPress => ChangeReason::ClearPress,
+        TextChangeReason::Reset => ChangeReason::Reset,
+        TextChangeReason::Imperative => ChangeReason::Imperative,
+    }
+}
+
 pub(crate) fn allows_text_change(
     handler: Option<&TextChangeHandler>,
     value: &str,
@@ -115,13 +121,7 @@ pub(crate) fn allows_text_change(
     event: Option<InputEvent>,
 ) -> bool {
     let Some(handler) = handler else { return true };
-    let change = match reason {
-        TextChangeReason::InputChange => ChangeReason::InputChange,
-        TextChangeReason::HistoryKey => ChangeReason::HistoryKey,
-        TextChangeReason::ClearPress => ChangeReason::ClearPress,
-        TextChangeReason::Reset => ChangeReason::Reset,
-        TextChangeReason::Imperative => ChangeReason::Imperative,
-    };
+    let change = change_reason(reason);
     let source = change.source(event.as_ref().map(InputEvent::source), Cause::current());
     !dispatch(
         value,
@@ -430,6 +430,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         if !allows_text_change(self.value_change.as_ref(), value, reason, None) {
             return false;
         }
+        Self::emit_request(self.committed_value(), value, change_reason(reason), cx);
         if !self.controlled {
             self.install_value(value.to_owned());
             self.changed(false, cx);
@@ -466,7 +467,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
 
     pub(crate) fn accept_preview(&mut self, cx: &mut Context<Self>) {
         if let Some(original) = self.inline_original.take() {
-            if self.accepts_input(&self.edit.text) {
+            if self.accepts_input(&original.text, &self.edit.text, cx) {
                 self.push_undo(original);
                 self.edit.collapse(self.edit.text.len());
                 self.changed(true, cx);
@@ -515,14 +516,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     fn changed(&mut self, user: bool, cx: &mut Context<Self>) {
         self.note_editor_edit(user);
         self.geometry = None;
-        if PASSWORD {
-            let source = crate::kernel::Cause::current().source.unwrap_or(if user {
-                crate::kernel::ChangeSource::Keyboard
-            } else {
-                crate::kernel::ChangeSource::Programmatic
-            });
-            cx.emit(PasswordEdit { source, user });
-        }
         cx.emit(TextChanged(self.edit.text.clone()));
         cx.notify();
     }
@@ -547,6 +540,35 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         PASSWORD && !self.revealed
     }
 
+    fn emit_request(previous: &str, value: &str, reason: ChangeReason, cx: &mut Context<Self>) {
+        if previous == value {
+            return;
+        }
+        let display = |text: &str| {
+            if PASSWORD {
+                serde_json::Value::Null
+            } else {
+                text.into()
+            }
+        };
+        let input = Cause::current().source.unwrap_or(
+            if matches!(reason, ChangeReason::InputChange | ChangeReason::HistoryKey) {
+                crate::kernel::ChangeSource::Keyboard
+            } else {
+                crate::kernel::ChangeSource::Programmatic
+            },
+        );
+        cx.emit(TextRequest(crate::agent::RequestedChange {
+            mode: None,
+            key: "value",
+            previous: display(previous),
+            value: display(value),
+            reason,
+            input,
+            thumb: None,
+        }));
+    }
+
     fn push_undo(&mut self, edit: Edit) {
         const LIMIT: usize = 100;
         if self.undo.len() == LIMIT {
@@ -556,20 +578,24 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.redo.clear();
     }
 
-    fn accepts_input(&self, value: &str) -> bool {
-        allows_text_change(
+    fn accepts_input(&self, previous: &str, value: &str, cx: &mut Context<Self>) -> bool {
+        if !allows_text_change(
             self.value_change.as_ref(),
             value,
             TextChangeReason::InputChange,
             None,
-        ) && !self.controlled
+        ) {
+            return false;
+        }
+        Self::emit_request(previous, value, ChangeReason::InputChange, cx);
+        !self.controlled
     }
 
     fn finish_composition(&mut self, cx: &mut Context<Self>) {
         if let Some(composition) = self.composition.take()
             && composition.before.text != self.edit.text
         {
-            if self.accepts_input(&self.edit.text) {
+            if self.accepts_input(&composition.before.text, &self.edit.text, cx) {
                 self.push_undo(composition.before);
                 self.note_editor_edit(true);
                 if self.value_change.is_some() {
@@ -599,7 +625,9 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         if marked_selection.is_none() || text.is_empty() {
             let mut proposed = self.edit.text.clone();
             proposed.replace_range(range.clone(), &text);
-            if proposed != self.committed_value() && !self.accepts_input(&proposed) {
+            if proposed != self.committed_value()
+                && !self.accepts_input(self.committed_value(), &proposed, cx)
+            {
                 if let Some(composition) = self.composition.take() {
                     self.edit = composition.before;
                     self.geometry = None;
@@ -675,7 +703,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     fn move_caret(&mut self, at: usize, extend: bool, window: &Window, cx: &mut Context<Self>) {
         self.finish_composition(cx);
         if let Some(original) = self.inline_original.take() {
-            if self.accepts_input(&self.edit.text) {
+            if self.accepts_input(&original.text, &self.edit.text, cx) {
                 self.push_undo(original);
                 self.changed(true, cx);
             } else {
@@ -770,6 +798,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                 else {
                     return;
                 };
+                Self::emit_request(&current.text, &value, ChangeReason::HistoryKey, cx);
                 if !self.controlled {
                     let previous = self
                         .inline_original
@@ -811,7 +840,9 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                     self.clear_preview(cx);
                     let redo = stroke.key == "y" || modifiers.shift;
                     let target = if redo { &self.redo } else { &self.undo }.last();
-                    if target.is_some_and(|target| self.accepts_input(&target.text)) {
+                    if target
+                        .is_some_and(|target| self.accepts_input(&self.edit.text, &target.text, cx))
+                    {
                         let (from, to) = if redo {
                             (&mut self.redo, &mut self.undo)
                         } else {
@@ -970,7 +1001,7 @@ fn from_utf16(text: &str, offset: usize) -> usize {
 }
 
 impl<const PASSWORD: bool> EventEmitter<TextChanged> for TextField<PASSWORD> {}
-impl<const PASSWORD: bool> EventEmitter<PasswordEdit> for TextField<PASSWORD> {}
+impl<const PASSWORD: bool> EventEmitter<TextRequest> for TextField<PASSWORD> {}
 
 impl<const PASSWORD: bool> Focusable for TextField<PASSWORD> {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1467,6 +1498,16 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
 }
 
 impl crate::agent::Control for TextInput {
+    fn observe_requests(
+        view: &Entity<Self>,
+        mut notify: impl FnMut(crate::agent::RequestedChange, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Option<gpui::Subscription> {
+        Some(cx.subscribe(view, move |_, event: &TextRequest, cx| {
+            notify(event.0.clone(), cx)
+        }))
+    }
+
     fn name(&self) -> (&str, &str) {
         ("input", &self.label)
     }

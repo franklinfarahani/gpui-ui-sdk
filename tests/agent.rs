@@ -2607,10 +2607,14 @@ mod history;
 
 #[path = "agent/page.rs"]
 mod page;
+#[path = "agent/page_drag.rs"]
+mod page_drag;
 #[path = "agent/page_observers.rs"]
 mod page_observers;
 #[path = "agent/page_restores.rs"]
 mod page_restores;
+#[path = "agent/page_save.rs"]
+mod page_save;
 
 #[path = "agent/controls.rs"]
 mod controls;
