@@ -93,6 +93,17 @@ examples(
 );
 examples(["combobox/infinite"], "combobox/async", "combobox/variant");
 
+examples(
+  ["demo", "inline", "auto-highlight", "disabled", "groups", "data"].map(
+    (name) => `autocomplete/${name}`,
+  ),
+  "autocomplete/variant",
+  "search_popup",
+);
+
 export function sharedSources(name: string): readonly string[] {
-  return shared.get(name) ?? [];
+  const sources = shared.get(name) ?? [];
+  return sources.includes("examples/demos/combobox/variant.rs")
+    ? [...sources, "examples/demos/search_popup.rs"]
+    : sources;
 }

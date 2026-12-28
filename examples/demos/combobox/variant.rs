@@ -1,14 +1,14 @@
+pub(super) use crate::shared::search_popup::SearchPopup;
 use crate::shared::styles;
 use gpui::{
-    App, Bounds, Div, Pixels, RenderOnce, SharedString, Styled as _, WeakEntity, Window, div,
-    prelude::*, px,
+    App, Div, RenderOnce, SharedString, Styled as _, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_ui_sdk::{
     button::Button,
     combobox::{Combobox, ComboboxItemState, ComboboxOptions, ComboboxParts, ComboboxValue},
     lists::{ListData, ListEntry, ListItem},
 };
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
 const FRAMEWORKS: [(&str, &str); 7] = [
     ("next", "Next.js"),
@@ -149,40 +149,6 @@ pub(super) fn keyword_countries() -> ListData {
 
 pub(super) fn filter_countries() -> ListData {
     country_list(|id| id != "au")
-}
-
-// The popover follows the field even when the demo frame is narrower than 20rem.
-#[derive(Clone, Default)]
-pub(super) struct SearchPopup(Rc<Cell<Option<(Pixels, Pixels)>>>);
-
-impl SearchPopup {
-    pub(super) fn measure(&self, field: &Bounds<Pixels>, window: &Window) {
-        self.measure_with_clearance(field, window, px(12.));
-    }
-
-    pub(super) fn measure_with_clearance(
-        &self,
-        field: &Bounds<Pixels>,
-        window: &Window,
-        clearance: Pixels,
-    ) {
-        let below = window.viewport_size().height - field.bottom();
-        let available = below.max(field.top()) - clearance;
-        self.0
-            .set(Some((field.size.width, available.clamp(px(40.), px(288.)))));
-    }
-
-    pub(super) fn content(&self) -> Div {
-        let (width, height) = self.0.get().unwrap_or((px(320.), px(180.)));
-        div()
-            .w(width)
-            .max_h(height)
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(styles::colors().input_edge)
-            .bg(styles::colors().paper)
-    }
 }
 
 pub(super) fn country_parts() -> ComboboxParts {

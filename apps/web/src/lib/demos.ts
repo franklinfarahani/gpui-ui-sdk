@@ -16,6 +16,7 @@ const minHeights: Record<string, number> = {
   // when all thirteen selected timezones wrap onto five lines.
   "combobox/select-all": 31,
   "combobox/disabled": 31,
+  "autocomplete/disabled": 31,
   "combobox/form": 31,
   "select/controlled": 24,
   "select/modal": 24,

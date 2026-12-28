@@ -7431,6 +7431,82 @@ fn combobox_status_icons_leave_search_and_selection_labels_intact(cx: &mut TestA
 }
 
 #[gpui::test]
+fn autocomplete_popup_follows_the_field_at_both_demo_widths(cx: &mut TestAppContext) {
+    for (width, expected) in [(326., 310.), (662., 320.)] {
+        let view = mount("autocomplete/inline", cx);
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(320.)));
+        view.run_until_parked();
+        press("tab", view);
+        view.simulate_input("bl");
+        view.run_until_parked();
+        let field = view.debug_bounds("autocomplete-field").unwrap();
+        let popup = view.debug_bounds("autocomplete-popup").unwrap();
+        assert_eq!(field.size.width, gpui::px(expected));
+        assert_eq!(popup.size.width, field.size.width);
+        assert_eq!(popup.left(), field.left());
+        assert_eq!(focused(view)["value"], "blackberry");
+    }
+}
+
+#[gpui::test]
+fn autocomplete_grouped_and_data_sources_filter_the_same_rows(cx: &mut TestAppContext) {
+    for name in ["autocomplete/groups", "autocomplete/data"] {
+        let view = mount(name, cx);
+        press("tab", view);
+        assert!(!is_open(view), "{name}");
+        press("down", view);
+        assert_eq!(labels(view).len(), 14, "{name}");
+        assert_eq!(nodes("Heading", view).len(), 3);
+        assert_eq!(nodes("Splitter", view).len(), 2);
+        view.simulate_input("an");
+        view.run_until_parked();
+        assert_eq!(labels(view), ["Banana", "Mango"], "{name}");
+        let headings = nodes("Heading", view);
+        assert_eq!(headings.len(), 1);
+        assert_eq!(headings[0]["label"], "Tropical");
+        assert!(nodes("Splitter", view).is_empty());
+        press("down enter", view);
+        assert_eq!(focused(view)["value"], "Banana");
+    }
+}
+
+#[gpui::test]
+fn autocomplete_disabled_suggestions_skip_every_third_fruit(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/disabled", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Read-only");
+    view.simulate_input("x");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "Cherry");
+    press("tab down", view);
+    assert_eq!(labels(view).len(), 15);
+    press("enter", view);
+    assert_eq!(focused(view)["value"], "Apricot");
+    press("ctrl-a", view);
+    view.simulate_input("b");
+    view.run_until_parked();
+    assert_eq!(
+        labels(view),
+        ["Banana", "Blackberry", "Blueberry", "Strawberry"]
+    );
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Blackberry");
+}
+
+#[gpui::test]
+fn autocomplete_automatic_highlight_accepts_first_match_and_stops_at_last(cx: &mut TestAppContext) {
+    for (keys, expected) in [("enter", "Blackberry"), ("down down enter", "Blueberry")] {
+        let view = mount("autocomplete/auto-highlight", cx);
+        press("tab", view);
+        view.simulate_input("bl");
+        view.run_until_parked();
+        assert_eq!(labels(view), ["Blackberry", "Blueberry"]);
+        press(keys, view);
+        assert_eq!(focused(view)["value"], expected);
+    }
+}
+
+#[gpui::test]
 fn autocomplete_and_combobox_keep_the_editor_and_query_on_stage_refresh(cx: &mut TestAppContext) {
     for demo in ["autocomplete/demo", "combobox/demo"] {
         let view = mount(demo, cx);

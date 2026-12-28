@@ -1,32 +1,12 @@
-use crate::shared::styles;
+use super::variant::{fruit_parts, fruits};
 use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{autocomplete::*, combobox::ComboboxParts, lists::ListItem};
-use std::rc::Rc;
+use gpui_ui_sdk::autocomplete::{Autocomplete, AutocompleteOptions};
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let field = window.use_state(cx, |_, cx| {
         let mut field = Autocomplete::new(
             AutocompleteOptions {
-                items: [
-                    "Apple",
-                    "Apricot",
-                    "Avocado",
-                    "Banana",
-                    "Blackberry",
-                    "Blueberry",
-                    "Cherry",
-                    "Grape",
-                    "Lemon",
-                    "Mango",
-                    "Orange",
-                    "Peach",
-                    "Pear",
-                    "Pineapple",
-                    "Strawberry",
-                ]
-                .into_iter()
-                .map(|fruit| ListItem::new(fruit, fruit).into())
-                .collect::<Vec<_>>()
-                .into(),
+                items: fruits(),
                 label: Some("Fruit".into()),
                 placeholder: Some("Type “bl”".into()),
                 inline_complete: true,
@@ -34,44 +14,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             },
             cx,
         );
-
-        field.set_parts(
-            ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    div().flex().flex_col().gap_2().child("Fruit").child(
-                        input
-                            .border_1()
-                            .border_color(styles::colors().input_edge)
-                            .rounded_md()
-                            .px_3()
-                            .py_2(),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(230.))
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .bg(styles::colors().paper)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().p_2().child("No fruits found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                }),
-
-                ..Default::default()
-            },
-            cx,
-        );
+        field.set_parts(fruit_parts("Fruit"), cx);
         field
     });
-    div().w(px(330.)).max_w_full().child(field)
+    div().w(px(320.)).max_w_full().child(field)
 }

@@ -89,8 +89,16 @@ test("shared demo modules are real source files behind the same example", () => 
   expect(sharedSources("combobox/form")).toEqual([
     "examples/demos/combobox/multi.rs",
     "examples/demos/combobox/variant.rs",
+    "examples/demos/search_popup.rs",
   ]);
-  expect(sharedSources("combobox/recent")).toEqual(["examples/demos/combobox/variant.rs"]);
+  expect(sharedSources("combobox/recent")).toEqual([
+    "examples/demos/combobox/variant.rs",
+    "examples/demos/search_popup.rs",
+  ]);
+  expect(sharedSources("autocomplete/inline")).toEqual([
+    "examples/demos/autocomplete/variant.rs",
+    "examples/demos/search_popup.rs",
+  ]);
   expect(sharedSources("behaviors/listbox")).toEqual([]);
   for (const page of mdxPages()) {
     const text = readFileSync(new URL(page, content), "utf8");

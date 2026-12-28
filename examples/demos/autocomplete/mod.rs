@@ -23,3 +23,5 @@ demos!(
     form,
     r#async
 );
+
+mod variant;

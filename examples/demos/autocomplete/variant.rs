@@ -1,0 +1,87 @@
+use crate::shared::{search_popup::SearchPopup, styles};
+use gpui::{div, prelude::*, px};
+use gpui_ui_sdk::{
+    combobox::ComboboxParts,
+    lists::{ListData, ListItem},
+};
+use std::rc::Rc;
+
+pub(super) const FRUITS: [&str; 15] = [
+    "Apple",
+    "Apricot",
+    "Avocado",
+    "Banana",
+    "Blackberry",
+    "Blueberry",
+    "Cherry",
+    "Grape",
+    "Lemon",
+    "Mango",
+    "Orange",
+    "Peach",
+    "Pear",
+    "Pineapple",
+    "Strawberry",
+];
+
+pub(super) fn fruits() -> ListData {
+    FRUITS
+        .into_iter()
+        .map(|fruit| ListItem::new(fruit, fruit).into())
+        .collect()
+}
+
+pub(super) fn fruit_parts(label: &'static str) -> ComboboxParts {
+    let popup = SearchPopup::default();
+    let anchor = popup.clone();
+    ComboboxParts {
+        input: Rc::new(move |input| {
+            let anchor = anchor.clone();
+            div()
+                .flex()
+                .flex_col()
+                .debug_selector(|| "autocomplete-field".into())
+                .gap_2()
+                .on_children_prepainted(move |children, window, _| {
+                    if let Some(field) = children.last() {
+                        anchor.measure(field, window);
+                    }
+                })
+                .child(label)
+                .child(
+                    input
+                        .w_full()
+                        .border_1()
+                        .border_color(styles::colors().input_edge)
+                        .rounded_md()
+                        .px_3()
+                        .py_2()
+                        .focus_visible(styles::search_focus),
+                )
+        }),
+        content: Rc::new(move || {
+            popup
+                .content()
+                .debug_selector(|| "autocomplete-popup".into())
+        }),
+        group_label: Rc::new(|label| {
+            div()
+                .px_2()
+                .text_sm()
+                .text_color(styles::colors().muted)
+                .child(label)
+        }),
+        separator: Rc::new(|| div().my_1().h(px(1.)).bg(styles::colors().line_faint)),
+        empty: Some(Rc::new(|_| div().p_2().child("No fruits found."))),
+        item: Rc::new(|item| {
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .map(|row| styles::search_option(row, item.highlighted))
+                .when(item.disabled, |row| row.opacity(0.5))
+                .child(item.label)
+        }),
+        ..Default::default()
+    }
+}

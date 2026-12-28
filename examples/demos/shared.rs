@@ -6,6 +6,8 @@ use gpui::{
     AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent, Window, div, prelude::*, px,
 };
 
+#[path = "search_popup.rs"]
+mod search_popup;
 #[path = "styles.rs"]
 pub(crate) mod styles;
 
@@ -130,7 +132,13 @@ impl Render for Stage {
             "combobox/positioning" => {
                 (f32::from(window.viewport_size().width) - 32.).clamp(0., 320.)
             }
-            "combobox/animation"
+            "autocomplete/demo"
+            | "autocomplete/auto-highlight"
+            | "autocomplete/inline"
+            | "autocomplete/data"
+            | "autocomplete/groups"
+            | "autocomplete/disabled"
+            | "combobox/animation"
             | "combobox/clear"
             | "combobox/demo"
             | "combobox/disabled"
