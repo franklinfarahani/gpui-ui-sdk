@@ -16,6 +16,10 @@ pub(super) const LAST: [&str; 10] = [
     "Ash", "Birch", "Bram", "Clay", "Elder", "Fern", "Hazel", "Marsh", "Oak", "Thorn",
 ];
 
+pub(super) const ENDINGS: [&str; 10] = [
+    "brook", "by", "combe", "field", "ford", "gate", "ley", "more", "wick", "wood",
+];
+
 pub(super) const TEAMS: [&str; 8] = [
     "Design",
     "Engineering",

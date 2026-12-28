@@ -1,5 +1,4 @@
-use super::virtualizer_names::{FIRST, LAST, TEAMS};
-use crate::shared::{log, styles};
+use crate::shared::styles;
 use gpui::{
     App, Context, Entity, FocusHandle, Render, ScrollHandle, SharedString, Subscription, Window,
     div, prelude::*, px,
@@ -15,7 +14,6 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
-    Contacts,
     Logs,
     Frames,
 }
@@ -75,36 +73,8 @@ const FAILURES: [(&str, &[&str]); 2] = [
 
 #[derive(Clone)]
 enum Line {
-    Heading(char),
-    Contact {
-        name: String,
-        initials: String,
-        team: &'static str,
-    },
     Log(usize),
     Frame(usize),
-}
-
-fn contacts() -> Vec<Line> {
-    let mut entries = Vec::new();
-    let mut previous = None;
-    for (row, first) in FIRST.into_iter().enumerate() {
-        let initial = first.chars().next().unwrap();
-        if previous != Some(initial) {
-            entries.push(Line::Heading(initial));
-            previous = Some(initial);
-        }
-        entries.extend(
-            LAST.into_iter()
-                .enumerate()
-                .map(|(column, last)| Line::Contact {
-                    name: format!("{first} {last}"),
-                    initials: format!("{initial}{}", last.chars().next().unwrap()),
-                    team: TEAMS[((row * LAST.len() + column) * 7) % TEAMS.len()],
-                }),
-        );
-    }
-    entries
 }
 
 fn level(index: usize) -> usize {
@@ -154,8 +124,6 @@ impl Line {
 
     fn extent(&self, wrap: bool) -> f64 {
         match self {
-            Self::Heading(_) => 28.,
-            Self::Contact { .. } => 48.,
             Self::Frame(_) => 104.,
             Self::Log(index) => {
                 let (message, trace) = detail(*index);
@@ -190,8 +158,6 @@ impl Workbench {
         self.current.set(index);
         if let Some(entry) = entries.get(index) {
             self.status = match entry {
-                Line::Contact { name, .. } => format!("Picked {name}"),
-                Line::Heading(letter) => letter.to_string(),
                 Line::Frame(frame) => format!("Frame {}", frame + 1),
                 Line::Log(line) => format!("Line {}", line + 1),
             };
@@ -238,17 +204,6 @@ impl Workbench {
         cx.notify();
     }
 
-    fn letter(&mut self, value: char, cx: &mut Context<Self>) {
-        let next = self
-            .entries
-            .borrow()
-            .iter()
-            .position(|line| matches!(line, Line::Heading(letter) if *letter == value));
-        if let Some(index) = next {
-            self.select(index, VirtualAlign::Start, cx);
-        }
-    }
-
     fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let index = if self.kind == Example::Logs {
@@ -265,38 +220,7 @@ impl Workbench {
             "pagedown" => (index + 6).min(limit),
             "up" | "left" => index.saturating_sub(amount),
             "down" | "right" => (index + amount).min(limit),
-            "enter" if self.kind == Example::Contacts => {
-                if let Some(Line::Contact { name, .. }) = self.entries.borrow().get(index) {
-                    self.status = format!("Picked {name}");
-                    log(self.status.clone());
-                }
-                index
-            }
-            text if self.kind == Example::Contacts
-                && text.len() == 1
-                && !stroke.modifiers.modified() =>
-            {
-                self.letter(char::from(text.as_bytes()[0]).to_ascii_uppercase(), cx);
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
-            }
             _ => return,
-        };
-        let next = if self.kind == Example::Contacts && next != index {
-            let rows = self.entries.borrow();
-            if next > index {
-                (next..=limit)
-                    .find(|index| matches!(rows.get(*index), Some(Line::Contact { .. })))
-                    .unwrap_or(next)
-            } else {
-                (0..=next)
-                    .rev()
-                    .find(|index| matches!(rows.get(*index), Some(Line::Contact { .. })))
-                    .unwrap_or(next)
-            }
-        } else {
-            next
         };
         self.select(next, VirtualAlign::Auto, cx);
         window.prevent_default();
@@ -318,7 +242,6 @@ impl Render for Workbench {
         let kind = self.kind;
         let height = match kind {
             Example::Frames => 74.,
-            Example::Contacts => 286.,
             Example::Logs => 221.,
         };
         let viewport = div()
@@ -326,7 +249,6 @@ impl Render for Workbench {
             .debug_selector(|| "virtual-workbench".to_owned())
             .role(gpui::Role::List)
             .aria_label(match kind {
-                Example::Contacts => "Contacts",
                 Example::Logs => "Output log",
                 Example::Frames => "Filmstrip",
             })
@@ -341,51 +263,6 @@ impl Render for Workbench {
             .capture_key_down(cx.listener(|this, event, window, cx| this.key(event, window, cx)));
         let mut shell = styles::stack();
         match kind {
-            Example::Contacts => {
-                let rail = styles::stack()
-                    .w(px(24.))
-                    .flex_none()
-                    .gap_0()
-                    .h(px(height))
-                    .children(
-                        self.entries
-                            .borrow()
-                            .iter()
-                            .filter_map(|entry| match entry {
-                                Line::Heading(letter) => Some(*letter),
-                                _ => None,
-                            })
-                            .map(|letter| {
-                                div()
-                                    .id(("jump-letter", letter as usize))
-                                    .role(gpui::Role::Button)
-                                    .aria_label(format!("Jump to {letter}"))
-                                    .text_size(px(10.))
-                                    .line_height(px(11.))
-                                    .text_center()
-                                    .h(px(11.))
-                                    .child(letter.to_string())
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| this.letter(letter, cx)),
-                                    )
-                                    .on_mouse_move(cx.listener(
-                                        move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                                            if event.pressed_button == Some(gpui::MouseButton::Left)
-                                            {
-                                                this.letter(letter, cx);
-                                            }
-                                        },
-                                    ))
-                            }),
-                    );
-                shell = shell.child(
-                    styles::row()
-                        .items_start()
-                        .child(viewport.flex_1().min_w_0())
-                        .child(rail),
-                );
-            }
             Example::Logs => {
                 shell = shell
                     .child(
@@ -453,11 +330,10 @@ impl Render for Workbench {
 pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<impl Render> {
     window.use_state(cx, |_, cx| {
         let entries = Rc::new(RefCell::new(match kind {
-            Example::Contacts => contacts(),
             Example::Logs => logs(0),
             Example::Frames => (0..SCENES.len() * SCENE_LENGTH).map(Line::Frame).collect(),
         }));
-        let current = Rc::new(Cell::new(if kind == Example::Contacts { 1 } else { 0 }));
+        let current = Rc::new(Cell::new(0));
         let wrap = Rc::new(Cell::new(true));
         let colors = styles::colors();
         let count = entries.clone();
@@ -486,18 +362,6 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     .rounded_md()
                     .when(row_current.get() == index, |row| row.bg(colors.option_fill));
                 match rows.borrow()[index].clone() {
-                    Line::Heading(letter) => row = row.h(px(28.)).p_1().child(letter.to_string()),
-                    Line::Contact {
-                        name,
-                        initials,
-                        team,
-                    } => {
-                        row = row
-                            .h(px(48.))
-                            .p_1()
-                            .child(div().truncate().child(format!("{initials} · {name}")))
-                            .child(div().text_xs().truncate().child(team))
-                    }
                     Line::Frame(frame) => {
                         row = row
                             .w(px(104.))

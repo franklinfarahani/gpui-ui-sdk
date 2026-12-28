@@ -261,6 +261,7 @@ impl Render for Stage {
                         | "behaviors/tree-reorder-outline"
                         | "behaviors/tree-reorder-folders"
                         | "behaviors/tree-reorder-layers"
+                        | "behaviors/virtualizer-contacts"
                         | "behaviors/popup-share"
                         | "behaviors/drag-preview-cart"
                         | "behaviors/drag-preview-files"

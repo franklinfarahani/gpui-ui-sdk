@@ -6744,13 +6744,17 @@ fn invoice_find_marks_only_the_current_match_outside_the_initial_view(cx: &mut T
 
 #[gpui::test]
 fn collection_demos_mount_virtual_contacts_logs_and_filmstrip(cx: &mut TestAppContext) {
-    for name in ["contacts", "logs", "frames"] {
+    for (name, row_role) in [
+        ("contacts", "ListBoxOption"),
+        ("logs", "ListItem"),
+        ("frames", "ListItem"),
+    ] {
         let view = mount(&format!("behaviors/virtualizer-{name}"), cx);
         let viewport = view
             .debug_bounds("virtual-workbench")
             .expect("list viewport");
         assert!(viewport.size.width >= gpui::px(300.), "{name} {viewport:?}");
-        assert!(!nodes("ListItem", view).is_empty(), "{name}");
+        assert!(!nodes(row_role, view).is_empty(), "{name}");
     }
 }
 
@@ -7914,4 +7918,137 @@ fn listbox_all_reactions_keep_the_search_results_in_reach(cx: &mut TestAppContex
     );
     let after = view.debug_bounds("picker-results").unwrap();
     assert!(after.top() <= top + gpui::px(30.), "{top:?} to {after:?}");
+}
+
+fn contacts_status(view: &mut VisualTestContext, name: &str) {
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|status| status["label"] == name)
+    );
+}
+
+#[gpui::test]
+fn virtualizer_contacts_highlights_separately_from_pointer_and_keyboard_selection(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/virtualizer-contacts", cx);
+    contacts_status(view, "10,000 people");
+    let list = view.debug_bounds("virtual-workbench").unwrap();
+    let heading = gpui::point(list.center().x, list.top() + gpui::px(12.));
+    view.simulate_click(heading, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(focused(view)["label"], "Contacts");
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .all(|row| row["selected"] != true)
+    );
+    click("contact-Ada Ashbrook", view);
+    contacts_status(view, "Ada Ashbrook");
+    assert!(listbox_demo_is_selected(view, "Ada Ashbrook"));
+
+    press("b", view);
+    next_frame(view);
+    contacts_status(view, "Ada Ashbrook");
+    press("enter", view);
+    contacts_status(view, "Bea Ashbrook");
+    assert!(listbox_demo_is_selected(view, "Bea Ashbrook"));
+    press("up space", view);
+    contacts_status(view, "Asher Thornwood");
+    assert!(listbox_demo_is_selected(view, "Asher Thornwood"));
+}
+
+#[gpui::test]
+fn virtualizer_contacts_letter_rail_jumps_and_list_home_returns_to_the_start(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/virtualizer-contacts", cx);
+    assert!(
+        nodes("Toolbar", view)
+            .iter()
+            .any(|rail| rail["label"] == "Jump to letter")
+    );
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Jump to A");
+    press("end", view);
+    assert_eq!(focused(view)["label"], "Jump to Z");
+    complete_key("enter", view);
+    next_frame(view);
+    wait(110, view);
+    contacts_status(view, "300 contacts under Z");
+    contacts_status(view, "10,000 people");
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "Contacts");
+    press("enter", view);
+    let first_z = nodes("ListBoxOption", view)
+        .into_iter()
+        .find(|option| option["selected"] == true)
+        .expect("first Z contact selected");
+    assert_eq!(first_z["label"], "Zara Ashbrook");
+
+    press("end enter", view);
+    next_frame(view);
+    let last = nodes("ListBoxOption", view)
+        .into_iter()
+        .find(|option| option["selected"] == true)
+        .expect("last contact selected");
+    assert_eq!(last["label"], "Zoe Thornwood");
+    assert_eq!(last["position_in_set"], 10_000);
+    assert_eq!(last["size_of_set"], 10_000);
+    press("home enter", view);
+    next_frame(view);
+    contacts_status(view, "Ada Ashbrook");
+}
+
+#[gpui::test]
+fn virtualizer_contacts_page_counts_people_and_a_captured_rail_drag_crosses_the_list(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/virtualizer-contacts", cx);
+    press("tab b pageup enter", view);
+    contacts_status(view, "Asher Thornley");
+    press("pagedown ctrl-end right enter", view);
+    contacts_status(view, "Bea Ashbrook");
+    let a = view.debug_bounds("jump-A").unwrap().center();
+    let z = view.debug_bounds("jump-Z").unwrap().center();
+    let outside = gpui::point(z.x - gpui::px(100.), z.y + gpui::px(6.));
+    view.simulate_mouse_down(a, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    view.simulate_mouse_move(outside, Some(gpui::MouseButton::Left), Modifiers::none());
+    view.run_until_parked();
+    view.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::none());
+    next_frame(view);
+    wait(110, view);
+    contacts_status(view, "300 contacts under Z");
+    contacts_status(view, "Bea Ashbrook");
+    press("enter", view);
+    contacts_status(view, "Zara Ashbrook");
+}
+
+#[gpui::test]
+fn virtualizer_contacts_initial_focus_uses_the_viewport_then_keeps_the_active_row(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/virtualizer-contacts", cx);
+    let list = view.debug_bounds("virtual-workbench").unwrap();
+    let scroll = |delta, view: &mut VisualTestContext| {
+        view.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(delta))),
+            modifiers: Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        next_frame(view);
+    };
+    scroll(-24028., view);
+    press("tab enter", view);
+    contacts_status(view, "Bea Ashbrook");
+    scroll(24028., view);
+    assert!(view.debug_bounds("contact-Ada Ashbrook").is_some());
+    assert!(view.debug_bounds("contact-Bea Ashbrook").is_some());
+    assert!(view.debug_bounds("contact-Asher Thornwood").is_none());
+    press("down enter", view);
+    contacts_status(view, "Bea Ashby");
 }
