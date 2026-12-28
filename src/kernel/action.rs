@@ -10,7 +10,10 @@
 
 use super::ChangeSource;
 use gpui::{SharedString, Task};
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Duration};
+
+pub(crate) const DEFAULT_PENDING_ANNOUNCEMENT: &str = "Loading";
+pub(crate) const PENDING_ANNOUNCE_DELAY: Duration = Duration::from_secs(1);
 
 /// How the user invoked an action.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

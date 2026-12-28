@@ -24,8 +24,8 @@ use crate::{
     foundation::forms::{Control, ControlKind, announcement},
     kernel::{
         ActionDetails, ActionResult, Attrs, CanceledAction, Cause, ChangeReason, ChangeSource,
-        Focusable, PartContext, Pending, Press, Primitive, PrimitiveContext, PrimitiveInstance,
-        Scope, SlotDefinition,
+        DEFAULT_PENDING_ANNOUNCEMENT, Focusable, PENDING_ANNOUNCE_DELAY, PartContext, Pending,
+        Press, Primitive, PrimitiveContext, PrimitiveInstance, Scope, SlotDefinition,
     },
     parts::{PartSpec, Root, RootPart},
 };
@@ -36,7 +36,6 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    time::Duration,
 };
 
 /// What a button does in a form.
@@ -123,10 +122,6 @@ pub struct ButtonState {
     /// the next press.
     pub error: Option<SharedString>,
 }
-
-// What a pending button says by default, once it has been pending a second.
-const DEFAULT_PENDING_ANNOUNCEMENT: &str = "Loading";
-const PENDING_ANNOUNCE_DELAY: Duration = Duration::from_millis(1000);
 
 /// The button's API.
 #[derive(Debug)]
@@ -543,7 +538,7 @@ impl Button {
 mod tests {
     use super::*;
     use gpui::{Context, IntoElement, Render, TestAppContext, div, prelude::*};
-    use std::cell::Cell;
+    use std::{cell::Cell, time::Duration};
 
     #[cfg(debug_assertions)]
     #[gpui::test]

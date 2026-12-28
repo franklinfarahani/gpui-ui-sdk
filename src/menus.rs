@@ -391,6 +391,13 @@ impl ActionKey {
     }
 }
 
+fn mark_disabled_item(node: &mut gpui::accesskit::Node, pending: bool) {
+    node.set_disabled();
+    if pending {
+        node.set_busy();
+    }
+}
+
 type ActionDone = Box<dyn FnOnce(&mut App)>;
 
 #[derive(Debug)]
@@ -947,6 +954,7 @@ pub struct Menu {
     async_action: Option<MenuActionHandler>,
     async_select: HashMap<Vec<SharedString>, MenuSelectHandler>,
     pending_actions: HashMap<ActionKey, PendingAction>,
+    pending_announcements: HashMap<Option<usize>, Task<()>>,
     action_errors: HashMap<ActionKey, SharedString>,
     next_action: u64,
     // A session ends on actual close, including an owner-applied close.
@@ -974,14 +982,13 @@ pub struct Menu {
     on_action: Option<Rc<OnMenuAction>>,
     on_checked_change: Option<Rc<OnMenuCheckedChange>>,
     on_value_change: Option<Rc<OnMenuValueChange>>,
-    pending_announcement: SharedString,
     presentation: crate::popups::Presentation,
     resolved_sheet: bool,
     pending_presentation: Option<crate::popups::Presentation>,
     content_props: Option<crate::menu::MenuContentProps>,
     content_arrow: Option<crate::menu::MenuArrow>,
     viewport: Option<crate::menu::MenuViewport>,
-    original_options: Option<crate::menu::MenuOptions>,
+    original_options: crate::menu::MenuOptions,
     radio_memory: HashMap<SharedString, SharedString>,
     trigger_props: crate::menu::MenuTriggerProps,
     on_payload_change: Option<Rc<crate::menu::OnMenuPayloadChange>>,
@@ -1067,14 +1074,14 @@ impl Menu {
             items: items.clone(),
             ..Default::default()
         };
-        let mut menu = Self::build(
+        let menu = Self::build(
             label.clone(),
             vec![MenuSection::new(label.clone(), label, items)],
+            original,
             window,
             cx,
         )
         .parts(MenuParts::default());
-        menu.original_options = Some(original);
         menu.collect_item_keys();
         menu
     }
@@ -1100,7 +1107,7 @@ impl Menu {
                 }
             }
         }
-        menu.original_options = Some(original);
+        menu.original_options = original;
         menu.options.wrap = options.r#loop;
         menu.options.rtl = options.rtl;
         menu.submenu_delay = options.delay;
@@ -1109,7 +1116,6 @@ impl Menu {
         menu.on_action = options.on_action;
         menu.on_checked_change = options.on_checked_change;
         menu.on_value_change = options.on_value_change;
-        menu.pending_announcement = options.pending_announcement;
         menu.presentation = options.presentation;
         menu.on_payload_change = options.on_payload_change;
         menu.dismissible = options.dismissible;
@@ -1181,7 +1187,7 @@ impl Menu {
     }
 
     pub(crate) fn options_snapshot(&self) -> crate::menu::MenuOptions {
-        self.original_options.clone().unwrap_or_default()
+        self.original_options.clone()
     }
 
     fn inline_trigger(&self, cx: &App) -> FocusHandle {
@@ -1321,7 +1327,7 @@ impl Menu {
             return false;
         }
         let session = self.open_session;
-        let id = self.begin_action(key.clone(), 1, None);
+        let id = self.begin_action(key.clone(), 1, None, cx);
         cx.spawn(async move |menu, cx| {
             let result = task.await;
             _ = menu.update(cx, |menu, cx| {
@@ -1851,6 +1857,7 @@ impl Menu {
     fn build(
         label: SharedString,
         mut sections: Vec<MenuSection>,
+        original_options: crate::menu::MenuOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1945,6 +1952,7 @@ impl Menu {
             async_action: None,
             async_select: HashMap::new(),
             pending_actions: HashMap::new(),
+            pending_announcements: HashMap::new(),
             action_errors: HashMap::new(),
             next_action: 0,
             open_session: 0,
@@ -1970,14 +1978,13 @@ impl Menu {
             on_action: None,
             on_checked_change: None,
             on_value_change: None,
-            pending_announcement: "In progress".into(),
             presentation: crate::popups::Presentation::Popover,
             resolved_sheet: false,
             pending_presentation: None,
             content_props: None,
             content_arrow: None,
             viewport: None,
-            original_options: None,
+            original_options,
             radio_memory: HashMap::new(),
             trigger_props: Default::default(),
             on_payload_change: None,
@@ -3214,7 +3221,7 @@ impl Menu {
                 self.close_with_reason(ChangeReason::ItemPress, event, cx);
             }
         } else {
-            let action = self.begin_action(ActionKey::Row(id), futures.len(), dismiss_session);
+            let action = self.begin_action(ActionKey::Row(id), futures.len(), dismiss_session, cx);
             for future in futures {
                 cx.spawn(async move |view, cx| {
                     let result = future.await;
@@ -3233,7 +3240,29 @@ impl Menu {
         key: ActionKey,
         remaining: usize,
         dismiss_session: Option<u64>,
+        cx: &mut Context<Self>,
     ) -> u64 {
+        // Each panel represents a separate core Menu. Keep even a completed
+        // timer until the last action settles so overlap cannot restart it.
+        let panel = key.panel(&self.rows);
+        self.pending_announcements.entry(panel).or_insert_with(|| {
+            let delay = cx
+                .background_executor()
+                .timer(crate::kernel::PENDING_ANNOUNCE_DELAY);
+            cx.spawn(async move |menu, cx| {
+                delay.await;
+                _ = menu.update(cx, |menu, cx| {
+                    crate::platform::announce(
+                        menu.original_options.pending_announcement.clone(),
+                        crate::platform::AnnounceOptions {
+                            window: Some(menu.window),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                });
+            })
+        });
         let id = self.next_action;
         self.next_action += 1;
         self.pending_actions.insert(
@@ -3271,10 +3300,17 @@ impl Menu {
         }
         let dismiss_session = pending.dismiss_session;
         self.pending_actions.remove(&key);
+        let panel = key.panel(&self.rows);
+        if !self
+            .pending_actions
+            .keys()
+            .any(|other| other.panel(&self.rows) == panel)
+        {
+            self.pending_announcements.remove(&panel);
+        }
         match result {
             Err(error) => {
                 // Each core menu (including each submenu) has one last error.
-                let panel = key.panel(&self.rows);
                 self.action_errors
                     .retain(|other, _| other.panel(&self.rows) != panel);
                 self.action_errors.insert(key, error);
@@ -3719,7 +3755,11 @@ impl Menu {
                             Toggled::False
                         })
                     })
-                    .when(item.disabled, |d| d.aria_description("Unavailable"))
+                    .when(!inert && (disabled || pending), |d| {
+                        d.a11y_synthetic_children(move |tree| {
+                            mark_disabled_item(tree.parent_node(), pending);
+                        })
+                    })
                     .when_some(hover.cloned(), |d, hover| {
                         d.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                             if *hovered {
@@ -3754,9 +3794,6 @@ impl Menu {
                                 }
                             },
                         ))
-                    })
-                    .when(pending, |d| {
-                        d.aria_description(self.pending_announcement.clone())
                     })
                     .when_some(error.cloned(), |d, error| d.aria_description(error))
                     .when(!inert && !disabled && !pending, |d| {
@@ -4635,6 +4672,9 @@ impl Menu {
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod modality_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod pending_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod payload_tests;

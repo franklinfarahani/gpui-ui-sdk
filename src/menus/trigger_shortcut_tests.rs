@@ -1,3 +1,4 @@
+use super::pending_tests::announcement_regions;
 use super::*;
 use crate::kernel::ChangeSource;
 use crate::menu::{MenuController, MenuOpenOptions, MenuOptions, MenuTrigger, MenuTriggerProps};
@@ -347,7 +348,11 @@ impl Render for Page {
                 |_, _, _, _| {},
             ));
         }
-        bind_shortcuts(content, SHORTCUTS(window, cx), |_, _| Default::default())
+        bind_shortcuts(
+            content.child(crate::platform::prepare_announcements(window, cx)),
+            SHORTCUTS(window, cx),
+            |_, _| Default::default(),
+        )
     }
 }
 
@@ -845,6 +850,87 @@ const SAVE_ROW: &[&str] = &["File", "save"];
 const SAVE_SHORTCUT: &[&str] = &["shortcut:save"];
 
 #[gpui::test]
+fn closed_data_shortcut_announces_only_after_continuous_pending(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    let (mut view, controller, calls) = deferred_save(cx);
+    assert!(view.accessibility_tree().is_some());
+    let empty = (String::new(), String::new());
+    assert_eq!(announcement_regions(&mut view), empty);
+
+    view.keys("ctrl-s ctrl-s ctrl-j");
+    assert_eq!(calls.borrow().len(), 1);
+    assert!(!controller.is_open());
+    view.read(|_, _, cx| assert!(controller.is_pending(SAVE_SHORTCUT, cx)));
+    clock.advance_clock(Duration::from_millis(500));
+    calls
+        .borrow_mut()
+        .pop()
+        .unwrap()
+        .send(Err("offline".into()))
+        .unwrap();
+    view.context().run_until_parked();
+    view.read(|page, _, cx| {
+        assert!(!controller.is_pending(SAVE_SHORTCUT, cx));
+        assert_eq!(
+            page.menu.read(cx).action_error(SAVE_SHORTCUT).unwrap(),
+            "offline"
+        );
+    });
+
+    view.keys("ctrl-j");
+    assert_eq!(calls.borrow().len(), 1);
+    view.read(|page, _, cx| {
+        assert!(controller.is_pending(SAVE_SHORTCUT, cx));
+        assert_eq!(page.menu.read(cx).action_error(SAVE_SHORTCUT), None);
+    });
+    clock.advance_clock(Duration::from_millis(999));
+    assert_eq!(announcement_regions(&mut view), empty);
+    clock.advance_clock(Duration::from_millis(1));
+    clock.advance_clock(Duration::from_millis(99));
+    assert_eq!(announcement_regions(&mut view), empty);
+    clock.advance_clock(Duration::from_millis(1));
+    assert_eq!(
+        announcement_regions(&mut view),
+        ("Loading".into(), String::new())
+    );
+
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.context().run_until_parked();
+    assert!(!controller.is_open());
+    view.read(|_, _, cx| assert!(!controller.is_pending(SAVE_SHORTCUT, cx)));
+}
+
+#[gpui::test]
+fn released_closed_data_shortcut_cannot_announce_in_its_old_window(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    let (mut view, controller, calls) = deferred_save(cx);
+    assert!(view.accessibility_tree().is_some());
+    view.keys("ctrl-s");
+    view.read(|_, _, cx| assert!(controller.is_pending(SAVE_SHORTCUT, cx)));
+    let weak = view.read(|page, _, _| page.menu.downgrade());
+    clock.advance_clock(Duration::from_millis(500));
+    let root = view.root().clone();
+    view.context().update(|window, cx| {
+        root.update(cx, |page, cx| {
+            page.show = false;
+            page.button = None;
+            page.menu = cx.new(|cx| Menu::new("Replacement", vec![], window, cx));
+            cx.notify();
+        });
+    });
+    view.settle();
+    assert!(weak.upgrade().is_none());
+    clock.advance_clock(Duration::from_millis(500));
+    clock.advance_clock(Duration::from_millis(100));
+    assert_eq!(
+        announcement_regions(&mut view),
+        (String::new(), String::new())
+    );
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.context().run_until_parked();
+}
+
+#[gpui::test]
 fn data_shortcuts_deduplicate_by_value_until_settlement(cx: &mut TestAppContext) {
     let (mut view, controller, calls) = deferred_save(cx);
     view.keys("ctrl-d ctrl-h");
@@ -868,6 +954,32 @@ fn data_shortcuts_deduplicate_by_value_until_settlement(cx: &mut TestAppContext)
     assert_eq!(calls.borrow().len(), 1);
     calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
     view.settle();
+}
+
+#[gpui::test]
+fn a_closed_shortcut_keeps_the_root_deadline_when_the_row_settles(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    let (mut view, controller, calls) = deferred_save(cx);
+    view.accessibility_tree().unwrap();
+    view.keys("ctrl-f");
+    view.settle();
+    view.keys("enter");
+    clock.advance_clock(Duration::from_millis(500));
+    view.keys("ctrl-s");
+    calls.borrow_mut().remove(0).send(Ok(())).unwrap();
+    view.context().run_until_parked();
+    assert!(!controller.is_open());
+    view.read(|_, _, cx| {
+        assert!(!controller.is_pending(SAVE_ROW, cx));
+        assert!(controller.is_pending(SAVE_SHORTCUT, cx));
+    });
+    clock.advance_clock(Duration::from_millis(600));
+    let loading = ("Loading".to_owned(), String::new());
+    assert_eq!(announcement_regions(&mut view), loading);
+    clock.advance_clock(Duration::from_millis(400));
+    assert_eq!(announcement_regions(&mut view), loading);
+    calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
+    view.context().run_until_parked();
 }
 
 #[gpui::test]

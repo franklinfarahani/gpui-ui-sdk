@@ -471,7 +471,9 @@ pub struct MenuOptions {
     /// Receives cancelable radio selection proposals.
     #[doc(alias = "onValueChange")]
     pub on_value_change: Option<Rc<OnMenuValueChange>>,
-    /// Text reported while an action is pending.
+    /// Polite announcement after one second of continuous pending work in a
+    /// menu or submenu. Defaults to "Loading". Use an empty string for silence.
+    /// Mount [`crate::platform::prepare_announcements`] once in the window.
     #[doc(alias = "pendingAnnouncement")]
     pub pending_announcement: SharedString,
     /// Whether an uncontrolled menu starts open.
@@ -514,7 +516,7 @@ impl Default for MenuOptions {
             on_payload_change: None,
             on_checked_change: None,
             on_value_change: None,
-            pending_announcement: "Loading".into(),
+            pending_announcement: crate::kernel::DEFAULT_PENDING_ANNOUNCEMENT.into(),
             default_open: false,
             open: None,
             r#loop: true,

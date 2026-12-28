@@ -149,3 +149,19 @@ fn shortcuts_follow_the_platform_set_for_them(cx: &mut TestAppContext) {
         assert!(!initial_apple(cx));
     });
 }
+
+#[test]
+fn announcement_nodes_are_atomic_and_set_their_live_priority() {
+    use gpui::Element;
+    for (role, live) in [(Role::Status, Live::Polite), (Role::Alert, Live::Assertive)] {
+        let region = live_region("region", role, "Loading".into());
+        let mut node = Node::new(region.a11y_role().unwrap());
+        region.write_a11y_info(&mut node);
+        // The GPUI debug tree omits live properties. Apply the prepaint hook directly.
+        set_region_liveness(&mut node);
+        assert_eq!(node.role(), role);
+        assert_eq!(node.label(), Some("Loading"));
+        assert_eq!(node.live(), Some(live));
+        assert!(node.is_live_atomic());
+    }
+}

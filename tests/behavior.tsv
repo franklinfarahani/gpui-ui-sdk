@@ -2047,6 +2047,8 @@ menu-long-press.test.ts	34	touch_opens_at_the_press_origin_then_takes_over_witho
 menu-long-press.test.ts	42	context_hold_opens_at_press_origin_and_cancels_on_release_or_drag
 menu-long-press.test.ts	51	context_hold_opens_at_press_origin_and_cancels_on_release_or_drag
 menu-pending.test.ts	17	async_menu_waits_and_runs_only_once_while_pending
+menu-pending.test.ts	17	pending_menu_item_blocks_reentry_without_a_spoken_description
+menu-pending.test.ts	17	unavailable_menu_items_only_report_busy_while_pending
 menu-pending.test.ts	41	async_menu_waits_for_both_and_exposes_late_failure
 menu-pending.test.ts	58	async_menu_old_success_leaves_reopened_menu_open
 menu-pending.test.ts	71	async_menu_prevented_select_skips_action_and_keeps_open

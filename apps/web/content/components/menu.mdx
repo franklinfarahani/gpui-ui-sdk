@@ -30,6 +30,10 @@ gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
 
 Create a `Menu` entity and give it ordered menu entries. `MenuParts` provides renderers for the trigger, content, items, group labels and separators. Submenu entries use the same renderers at the next depth.
 
+Return `Some(task)` from `on_action` or an item’s `on_select` to keep the menu open while the command runs. The item’s `pending` state becomes true. Accessibility tools see it as busy and disabled, and choosing it again does nothing. Success closes the menu by default. A failure leaves it open with the reason in the item’s `error` state until the next try.
+
+Render `platform::prepare_announcements(window, cx)` once in the window. After a second of continuous pending work, the menu sends “Loading” to the polite live region. Set `MenuOptions::pending_announcement` to a message in your app’s language or an empty string for silence. Each submenu tracks its own delay and uses the root menu’s message.
+
 ## Usage
 
 <Snippet file="examples/demos/menu/basic.rs" item="fn example" />
@@ -140,7 +144,7 @@ Set `disabled` on a row to stop activation. Disabled options keep their accessib
 
 ## Keeping the Menu Open
 
-Set `close_on_select` to false for actions that should leave the menu open. A pending native task also holds the menu open. When the task rejects, the row’s `error` state carries the reason.
+Set `close_on_select` to false to leave the menu open after a successful action.
 
 ## Container
 

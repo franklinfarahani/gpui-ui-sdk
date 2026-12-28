@@ -2,10 +2,7 @@
 //! and form they belong to. A browser keeps these on its elements. GPUI has
 //! none, so controls join their field and form as they render.
 
-use gpui::{
-    AnyElement, App, Bounds, InteractiveElement, IntoElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
-};
+use gpui::{AnyElement, App, Bounds, IntoElement, Pixels, SharedString, Window, accesskit::Role};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -154,14 +151,7 @@ pub(crate) enum ControlKind {
 /// Says `text` to screen readers. GPUI has no announcer, so it is a status
 /// node, which is a polite live region, that never shows.
 pub(crate) fn announcement(id: &'static str, text: SharedString) -> AnyElement {
-    div()
-        .id(id)
-        .role(Role::Status)
-        .aria_label(text)
-        .absolute()
-        .size_0()
-        .overflow_hidden()
-        .into_any_element()
+    crate::platform::live_region(id, Role::Status, text).into_any_element()
 }
 
 /// A control as its form and field see it.

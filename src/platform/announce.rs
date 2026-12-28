@@ -3,7 +3,9 @@
 
 use gpui::{
     AnyWindowHandle, App, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, WindowId, accesskit::Role, div,
+    StatefulInteractiveElement, Styled, Window, WindowId,
+    accesskit::{Live, Node, Role},
+    div,
 };
 use std::{collections::HashMap, time::Duration};
 
@@ -131,35 +133,55 @@ pub fn announce(text: impl Into<SharedString>, options: AnnounceOptions, cx: &mu
     .detach();
 }
 
+// AccessKit inherits liveness from the parent, even for Status and Alert.
+fn set_region_liveness(node: &mut Node) {
+    node.set_live(if node.role() == Role::Alert {
+        Live::Assertive
+    } else {
+        Live::Polite
+    });
+    node.set_live_atomic();
+}
+
+pub(crate) fn live_region(
+    id: &'static str,
+    role: Role,
+    text: SharedString,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(text)
+        .a11y_synthetic_children(|tree| set_region_liveness(tree.parent_node()))
+        .absolute()
+        .size_0()
+        .overflow_hidden()
+}
+
 /// The polite and the assertive live region, which [`announce`] writes to.
 /// Render it once in each window, ahead of the first announcement, so screen
 /// readers that only notice regions present before a change don't miss it.
 #[doc(alias = "prepareAnnouncements")]
 pub fn prepare_announcements(window: &Window, cx: &App) -> impl IntoElement {
-    let region = |id: &'static str, role, text: Option<&SharedString>| {
-        div()
-            .id(id)
-            .role(role)
-            .aria_label(text.cloned().unwrap_or_default())
-            .absolute()
-            .size_0()
-            .overflow_hidden()
-    };
     let regions = cx
         .try_global::<WindowRegions>()
         .and_then(|regions| regions.0.get(&window.window_handle().window_id()));
     div()
         .absolute()
         .size_0()
-        .child(region(
+        .child(live_region(
             "ui-sdk-announcer-polite",
             Role::Status,
-            regions.map(|regions| &regions.polite.text),
+            regions
+                .map(|regions| regions.polite.text.clone())
+                .unwrap_or_default(),
         ))
-        .child(region(
+        .child(live_region(
             "ui-sdk-announcer-assertive",
             Role::Alert,
-            regions.map(|regions| &regions.assertive.text),
+            regions
+                .map(|regions| regions.assertive.text.clone())
+                .unwrap_or_default(),
         ))
 }
 
