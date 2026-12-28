@@ -597,6 +597,57 @@ mod tests {
     use crate::lists::ListItem;
     use gpui::TestAppContext;
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn diagnostics_report_controlled_text_as_value_even_without_debug(cx: &mut TestAppContext) {
+        use crate::kernel::dev::events::take;
+        take("autocomplete");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    value: Some("initial".into()),
+                    ..Default::default()
+                }
+                .on_value_change(|value, details| {
+                    if value == "reject" {
+                        details.cancel();
+                    }
+                }),
+                cx,
+            )
+        });
+        view.update_in(cx, |field, window, cx| {
+            assert!(!field.set_value("reject", Default::default(), window, cx));
+            assert!(field.set_value("accept", Default::default(), window, cx));
+            assert_eq!(field.get_value(cx), "initial");
+            assert!(field.set_open(true, Default::default(), window, cx));
+        });
+        let events = take("autocomplete");
+        if !crate::kernel::dev::enabled() {
+            assert!(events.is_empty());
+            return;
+        }
+        assert_eq!(events.len(), 4, "{events:?}");
+        assert_eq!(events[0]["controlled"], serde_json::json!(["value"]));
+        for (event, (value, canceled)) in events[1..3]
+            .iter()
+            .zip([("reject", true), ("accept", false)])
+        {
+            assert_eq!(event["id"], events[0]["id"]);
+            assert_eq!(event["key"], "value");
+            assert_eq!(event["value"], value);
+            assert_eq!(event["canceled"], canceled);
+            assert_eq!(event["controlled"], true);
+        }
+        assert_eq!(events[3]["id"], events[0]["id"]);
+        assert_eq!(events[3]["key"], "open");
+        assert_eq!(events[3]["controlled"], false);
+        view.update_in(cx, |field, window, cx| {
+            assert!(field.set_open(false, Default::default(), window, cx));
+        });
+        assert!(take("popover").is_empty());
+    }
+
     #[gpui::test]
     fn autocomplete_controller_reports_only_distinct_value_writes(cx: &mut TestAppContext) {
         let controller = create_autocomplete_controller();

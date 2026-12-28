@@ -16,6 +16,101 @@ fn single(value: impl Into<Value>) -> ComboboxSelection {
     ComboboxSelection::Single(Some(value.into()))
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn diagnostics_follow_the_selection_label_and_popup_on_one_root(cx: &mut TestAppContext) {
+    use crate::kernel::dev::events::take;
+    take("combobox");
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let options = ComboboxOptions::default()
+            .items(frameworks())
+            .debug(true)
+            .on_open_change(|_, details| details.cancel());
+        Combobox::new(options, cx)
+    });
+    let id = view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_value(single("astro"), Default::default(), cx));
+        assert!(!combo.set_value(single("astro"), Default::default(), cx));
+        assert!(!combo.set_open(true, Default::default(), window, cx));
+        combo.id().clone()
+    });
+    let events = take("combobox");
+    if !crate::kernel::dev::enabled() {
+        assert!(events.is_empty());
+        return;
+    }
+    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events[0]["action"], "create");
+    for (event, (key, value, canceled)) in events[1..].iter().zip([
+        ("value", serde_json::json!("astro"), false),
+        ("query", serde_json::json!("Astro"), false),
+        ("open", serde_json::json!(true), true),
+    ]) {
+        assert_eq!(
+            *event,
+            serde_json::json!({
+                "type":"change", "component":"combobox", "id":id.as_str(), "key":key,
+                "value":value, "reason":"imperative", "source":"programmatic",
+                "canceled":canceled, "controlled":false
+            })
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn controlled_proposals_use_public_keys_and_end_with_the_owner(cx: &mut TestAppContext) {
+    use crate::kernel::dev::events::take;
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    take("combobox");
+    let view = cx.new(|cx| {
+        let mut options = ComboboxOptions::default()
+            .item_to_value(|item| item.get::<SharedString>().unwrap().to_lowercase().into());
+        options.multiple = true;
+        options.value = Some(ComboboxSelection::Multiple(Vec::new()));
+        options.open = Some(false);
+        Combobox::new(options, cx)
+    });
+    view.update(cx, |combo, cx| {
+        let request = ComboboxSelection::Multiple(vec!["Next".into(), "Astro".into()]);
+        assert!(combo.set_value(request, Default::default(), cx));
+        assert!(combo.get_value().values().is_empty());
+    });
+    cx.update(|_, _| drop(view));
+    let events = take("combobox");
+    if !crate::kernel::dev::enabled() {
+        assert!(events.is_empty());
+        return;
+    }
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert_eq!(
+        events[0]["controlled"],
+        serde_json::json!(["open", "value"])
+    );
+    assert_eq!(events[1]["controlled"], true);
+    assert_eq!(events[1]["value"], serde_json::json!(["next", "astro"]));
+    assert_eq!(events[2]["action"], "destroy");
+    assert_eq!(events[2]["id"], events[0]["id"]);
+    assert_eq!(events[2]["controlled"], events[0]["controlled"]);
+}
+
+#[gpui::test]
+fn agent_keeps_the_configured_mode_when_a_controlled_selection_changes_shape(
+    cx: &mut TestAppContext,
+) {
+    use crate::agent::Control;
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default().items(frameworks());
+        options.multiple = true;
+        Combobox::new(options, cx)
+    });
+    view.update_in(cx, |combo, window, cx| {
+        combo.sync(Some(single("astro")), None, None, window, cx);
+        let state = combo.inspect();
+        assert_eq!(state.value, serde_json::json!(["astro"]));
+    });
+}
+
 #[gpui::test]
 fn a_canceled_choice_keeps_the_previous_label_in_the_native_editor(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {

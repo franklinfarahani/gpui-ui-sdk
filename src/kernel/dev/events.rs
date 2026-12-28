@@ -48,6 +48,24 @@ pub(crate) struct Write<'a> {
 }
 
 impl Write<'_> {
+    pub(crate) fn trace(&self, debug: bool, value: &Value) {
+        if debug && super::enabled() {
+            let display = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+            let text = match value {
+                Value::Array(values) => values.iter().map(display).collect::<Vec<_>>().join(","),
+                other => display(other),
+            };
+            eprintln!(
+                "[ui-sdk] {}#{} {}: {text} ({}, {})",
+                self.component,
+                self.id,
+                self.key,
+                self.reason.as_str(),
+                format!("{:?}", self.source).to_lowercase()
+            );
+        }
+    }
+
     fn event(&self, value: Value, kind: &str) -> Value {
         json!({"type":kind, "component":self.component, "id":self.id, "key":self.key,
             "value":value, "reason":self.reason.as_str(), "source":format!("{:?}", self.source).to_lowercase()})

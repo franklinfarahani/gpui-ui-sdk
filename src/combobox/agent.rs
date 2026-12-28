@@ -120,18 +120,8 @@ impl Control for ComboboxApi {
     }
 
     fn inspect(&self) -> State {
-        let keys = self
-            .selected
-            .values()
-            .iter()
-            .map(|v| json!(self.options.control.to_key(v).as_str()))
-            .collect::<Vec<_>>();
         let mut state = State {
-            value: if self.options.multiple {
-                Json::Array(keys)
-            } else {
-                keys.into_iter().next().unwrap_or_default()
-            },
+            value: self.options.selection_keys(&self.selected),
             ..Default::default()
         };
         let rows = self.agent_rows();

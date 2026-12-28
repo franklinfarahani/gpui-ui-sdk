@@ -474,9 +474,18 @@ struct OutsidePress {
     _fallback: gpui::Task<()>,
 }
 
+#[cfg(debug_assertions)]
+#[derive(Clone)]
+struct PopupDiagnostic {
+    component: &'static str,
+    id: gpui::SharedString,
+    debug: bool,
+    standalone: bool,
+}
+
 struct Popup<P, R> {
     #[cfg(debug_assertions)]
-    diagnostic: (&'static str, String),
+    diagnostic: PopupDiagnostic,
     drawer: Option<Rc<crate::drawer::Model>>,
     rules: Option<Rc<PopupRules<R>>>,
     state: PopupState<P>,
@@ -524,16 +533,18 @@ struct Popup<P, R> {
 impl<P, R> Drop for Popup<P, R> {
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
-        crate::kernel::dev::events::instance(
-            self.diagnostic.0,
-            &self.diagnostic.1,
-            "destroy",
-            if self.options.open.is_some() {
-                &["open"]
-            } else {
-                &[]
-            },
-        );
+        if self.diagnostic.standalone {
+            crate::kernel::dev::events::instance(
+                self.diagnostic.component,
+                &self.diagnostic.id,
+                "destroy",
+                if self.options.open.is_some() {
+                    &["open"]
+                } else {
+                    &[]
+                },
+            );
+        }
         for waiter in self.waiters.drain(..) {
             let _ = waiter.send(result(ChangeReason::Unmount, None, None));
         }
@@ -669,6 +680,23 @@ pub fn create_popup<P, R>(
     open: Option<bool>,
     default_open: Option<bool>,
 ) -> PopupController<P, R> {
+    create_popup_for(
+        preset,
+        open,
+        default_open,
+        #[cfg(debug_assertions)]
+        None,
+    )
+}
+
+// An embedded popup writes to its owner's timeline. The owner reports its
+// own lifetime and full set of controlled keys.
+pub(crate) fn create_popup_for<P, R>(
+    preset: PopupPreset,
+    open: Option<bool>,
+    default_open: Option<bool>,
+    #[cfg(debug_assertions)] owner: Option<(&'static str, gpui::SharedString, bool)>,
+) -> PopupController<P, R> {
     let mut state = popup_state(open, default_open);
     state.modal = preset.modal.unwrap_or_default();
     state.presentation = if preset.behavior == PopupBehavior::Dialog && preset.presentation {
@@ -677,7 +705,14 @@ pub fn create_popup<P, R>(
         Presentation::Popover
     };
     #[cfg(debug_assertions)]
-    let diagnostic = {
+    let diagnostic = if let Some((component, id, debug)) = owner {
+        PopupDiagnostic {
+            component,
+            id,
+            debug,
+            standalone: false,
+        }
+    } else {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
         let component = match preset.behavior {
             PopupBehavior::Popover => "popover",
@@ -695,7 +730,12 @@ pub fn create_popup<P, R>(
             "create",
             if open.is_some() { &["open"] } else { &[] },
         );
-        (component, id)
+        PopupDiagnostic {
+            component,
+            id: id.into(),
+            debug: false,
+            standalone: true,
+        }
     };
     PopupController(Rc::new(RefCell::new(Popup {
         #[cfg(debug_assertions)]
@@ -1322,6 +1362,18 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             options.event.as_ref().map(InputEvent::source),
             Cause::default(),
         );
+        #[cfg(debug_assertions)]
+        let diagnostic = self.0.borrow().diagnostic.clone();
+        #[cfg(debug_assertions)]
+        let write = crate::kernel::dev::events::Write {
+            component: diagnostic.component,
+            id: &diagnostic.id,
+            key: "open",
+            reason,
+            source,
+        };
+        #[cfg(debug_assertions)]
+        write.trace(diagnostic.debug, &open.into());
         let canceled = callbacks.on_open_change.is_some_and(|callback| {
             let details = EventDetails {
                 reason,
@@ -1333,17 +1385,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             })
         });
         #[cfg(debug_assertions)]
-        {
-            let (component, id) = self.0.borrow().diagnostic.clone();
-            crate::kernel::dev::events::Write {
-                component,
-                id: &id,
-                key: "open",
-                reason,
-                source,
-            }
-            .change(open.into(), canceled, callbacks.open.is_some());
-        }
+        write.change(open.into(), canceled, callbacks.open.is_some());
         !canceled
     }
 

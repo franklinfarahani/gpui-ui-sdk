@@ -30,7 +30,7 @@ use crate::{
     platform::{Anchor, VirtualAnchor},
     popups::{
         Modal, POPOVER_PRESET, PopupChangeOptions, PopupContentProps, PopupController,
-        PopupFocusTarget, PopupLease, PopupOptions, Presentation, create_popup, popup_content,
+        PopupFocusTarget, PopupLease, PopupOptions, Presentation, create_popup_for, popup_content,
     },
 };
 use gpui::{
@@ -773,6 +773,50 @@ pub struct ComboboxApi {
 /// The mounted unstyled combobox root.
 pub type Combobox = ComboboxApi;
 
+impl ComboboxOptions {
+    fn selection_keys(&self, selection: &ComboboxSelection) -> serde_json::Value {
+        let mut keys = selection
+            .values()
+            .iter()
+            .map(|value| serde_json::json!(self.control.to_key(value).as_str()));
+        if self.multiple {
+            serde_json::Value::Array(keys.collect())
+        } else {
+            keys.next().unwrap_or_default()
+        }
+    }
+
+    fn component(&self) -> &'static str {
+        if self.text_value {
+            "autocomplete"
+        } else {
+            "combobox"
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn report(&self, id: &str, action: &str) {
+        let mut controlled = Vec::new();
+        if self.open.is_some() {
+            controlled.push("open");
+        }
+        if self.query.is_some() {
+            controlled.push(if self.text_value { "value" } else { "query" });
+        }
+        if self.value.is_some() {
+            controlled.push("value");
+        }
+        crate::kernel::dev::events::instance(self.component(), id, action, &controlled);
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for ComboboxApi {
+    fn drop(&mut self) {
+        self.options.report(&self.id, "destroy");
+    }
+}
+
 impl ComboboxApi {
     /// Starts the native combobox. Mount the root by rendering its GPUI entity.
     pub fn new(mut options: ComboboxOptions, cx: &mut Context<Self>) -> Self {
@@ -781,7 +825,7 @@ impl ComboboxApi {
             item_to_label: options.item_to_label.clone(),
             is_item_equal_to_value: options.is_item_equal_to_value.clone(),
         };
-        let id: SharedString = format!("combobox-{:?}", cx.entity_id()).into();
+        let id: SharedString = format!("{}-{:?}", options.component(), cx.entity_id()).into();
         if let Some(controller) = &options.controller {
             controller.0.replace(Some(cx.weak_entity()));
         }
@@ -890,7 +934,15 @@ impl ComboboxApi {
             let reveal = reveal.clone();
             engine.connect_with_reveal(content_focus.clone(), move |index| reveal.set(Some(index)));
         });
-        let popup = create_popup(POPOVER_PRESET, options.open, Some(options.default_open));
+        #[cfg(debug_assertions)]
+        options.report(&id, "create");
+        let popup = create_popup_for(
+            POPOVER_PRESET,
+            options.open,
+            Some(options.default_open),
+            #[cfg(debug_assertions)]
+            Some((options.component(), id.clone(), options.debug)),
+        );
         Self {
             _popup_lease: popup.mount(),
             popup,
@@ -1256,7 +1308,12 @@ impl ComboboxApi {
                     .map(|value| value_label(&self.options, value))
                     .unwrap_or_default();
                 if label != self.get_query()
-                    && !self.notify_query(&label, None, false, ComboboxChangeOptions::default())
+                    && !self.notify_query(
+                        &label,
+                        None,
+                        false,
+                        ChangeOptions::default().resolve(ChangeReason::Imperative),
+                    )
                 {
                     self.query.replace(label);
                     self.dirty.set(false);
@@ -1544,11 +1601,19 @@ impl ComboboxApi {
             return false;
         }
         let interaction = how.resolve(ChangeReason::Imperative);
-        if dispatch(&value, interaction.clone(), |value, details| {
+        #[cfg(debug_assertions)]
+        let proposal = crate::kernel::dev::enabled()
+            .then(|| self.proposal("value", self.options.selection_keys(&value), &interaction));
+        let canceled = dispatch(&value, interaction.clone(), |value, details| {
             if let Some(callback) = &self.options.on_value_change {
                 callback(value, details);
             }
-        }) {
+        });
+        #[cfg(debug_assertions)]
+        if let Some((write, keys)) = proposal {
+            write.change(keys, canceled, self.options.value.is_some());
+        }
+        if canceled {
             return false;
         }
         if self.options.value.is_none() {
@@ -1566,15 +1631,7 @@ impl ComboboxApi {
                 {
                     let label = value_label(&self.options, new);
                     if label != self.get_query()
-                        && !crate::kernel::TextChangeDetails::dispatch(
-                            interaction,
-                            false,
-                            |details| {
-                                if let Some(callback) = &self.options.on_query_change {
-                                    callback(&label, details);
-                                }
-                            },
-                        )
+                        && !self.notify_query(&label, None, false, interaction)
                         && self.options.query.is_none()
                     {
                         self.query.replace(label);
@@ -1622,14 +1679,40 @@ impl ComboboxApi {
         crate::lists::defer_marked_text(editor, value, window, cx)
     }
 
+    #[cfg(debug_assertions)]
+    fn proposal(
+        &self,
+        key: &'static str,
+        value: serde_json::Value,
+        interaction: &crate::kernel::EventDetails<ChangeReason, InputEvent>,
+    ) -> (crate::kernel::dev::events::Write<'_>, serde_json::Value) {
+        let write = crate::kernel::dev::events::Write {
+            component: self.options.component(),
+            id: &self.id,
+            key,
+            reason: interaction.reason,
+            source: interaction.source,
+        };
+        write.trace(self.options.debug, &value);
+        (write, value)
+    }
+
     fn notify_query(
         &self,
         value: &SharedString,
         item: Option<crate::autocomplete::AutocompleteSuggestion>,
         composing: bool,
-        how: ChangeOptions,
+        interaction: crate::kernel::EventDetails<ChangeReason, InputEvent>,
     ) -> bool {
-        let interaction = how.resolve(ChangeReason::Imperative);
+        #[cfg(debug_assertions)]
+        let proposal = crate::kernel::dev::enabled().then(|| {
+            let key = if self.options.text_value {
+                "value"
+            } else {
+                "query"
+            };
+            self.proposal(key, value.as_str().into(), &interaction)
+        });
         let text_canceled = self
             .options
             .on_text_change
@@ -1647,14 +1730,20 @@ impl ComboboxApi {
                     }
                 })
             });
-        crate::kernel::TextChangeDetails::dispatch(interaction, composing, |details| {
-            if text_canceled {
-                details.cancel();
-            }
-            if let Some(callback) = &self.options.on_query_change {
-                callback(value, details);
-            }
-        })
+        let canceled =
+            crate::kernel::TextChangeDetails::dispatch(interaction, composing, |details| {
+                if text_canceled {
+                    details.cancel();
+                }
+                if let Some(callback) = &self.options.on_query_change {
+                    callback(value, details);
+                }
+            });
+        #[cfg(debug_assertions)]
+        if let Some((write, text)) = proposal {
+            write.change(text, canceled, self.options.query.is_some());
+        }
+        canceled
     }
 
     fn change_query(
@@ -1694,7 +1783,12 @@ impl ComboboxApi {
         let reason = how.reason;
         let event = how.event.clone();
         let composing = self.defer_marked_text(&value, window, cx);
-        if self.notify_query(&value, item, composing, how) {
+        if self.notify_query(
+            &value,
+            item,
+            composing,
+            how.resolve(ChangeReason::Imperative),
+        ) {
             return false;
         }
         if composing && self.composition.borrow().is_none() {
@@ -1884,10 +1978,7 @@ impl ComboboxApi {
                                 &combo.get_query(),
                                 None,
                                 false,
-                                ComboboxChangeOptions {
-                                    reason: Some(ChangeReason::InputChange),
-                                    event: None,
-                                },
+                                ChangeOptions::default().resolve(ChangeReason::InputChange),
                             );
                             if let Some((source, _)) = &combo.source {
                                 let query = combo.get_query().to_string();
