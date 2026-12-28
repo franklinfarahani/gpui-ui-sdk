@@ -1730,8 +1730,8 @@ impl Render for Command {
                 this.engine.update(cx, |e, cx| e.key_down(event, w, cx));
             }))
             .child(input)
-            .child(list)
             .children(status)
+            .child(list)
             .children(
                 pending.map(|text| crate::foundation::forms::announcement("command-pending", text)),
             )

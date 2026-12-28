@@ -716,6 +716,122 @@ fn command_filter_switches_live_between_fuzzy_words_and_keyword_search(cx: &mut 
 }
 
 #[gpui::test]
+fn command_issues_debounce_and_abort_stale_requests(cx: &mut TestAppContext) {
+    let view = mount("command/async", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search issues");
+    assert_eq!(focused(view)["placeholder"], "Search issues…");
+    let status = |view: &mut VisualTestContext| {
+        assert!(!nodes("Status", view).is_empty());
+        nodes("Label", view)
+            .into_iter()
+            .find_map(|label| {
+                let text = label["label"].as_str()?;
+                (text == "Searching…" || text.ends_with(" issue") || text.ends_with(" issues"))
+                    .then(|| text.to_owned())
+            })
+            .expect("visible issue count or searching message")
+    };
+    assert_eq!(status(view), "Searching…");
+    wait(399, view);
+    assert!(labels(view).is_empty());
+    wait(1, view);
+    let all = labels(view);
+    assert_eq!(
+        all,
+        [
+            "Fix login redirect",
+            "Dark mode flicker",
+            "Add billing page",
+            "Search is slow",
+            "Update dependencies",
+            "Crash on upload",
+            "Export to CSV",
+            "Keyboard shortcuts help"
+        ]
+    );
+    assert_eq!(status(view), "8 issues");
+    assert!(
+        view.debug_bounds("issues-status").unwrap().bottom()
+            <= view.debug_bounds("issues-list").unwrap().top()
+    );
+    view.simulate_input("login");
+    view.run_until_parked();
+    wait(250, view);
+    wait(130, view);
+    press("shift-home", view);
+    view.simulate_input("  cSv ");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "  cSv ");
+    wait(250, view);
+    wait(399, view);
+    assert_eq!(labels(view), all);
+    assert_eq!(status(view), "Searching…");
+    wait(1, view);
+    assert_eq!(labels(view), ["Export to CSV"]);
+    assert_eq!(status(view), "1 issue");
+    press("escape z z z", view);
+    wait(250, view);
+    wait(400, view);
+    assert_eq!(status(view), "0 issues");
+    assert!(labels(view).is_empty());
+    assert!(
+        nodes("Label", view)
+            .iter()
+            .any(|label| label["label"] == "No issues match “zzz”.")
+    );
+}
+
+#[gpui::test]
+fn command_pending_rows_run_independently_and_retry(cx: &mut TestAppContext) {
+    let view = mount("command/pending", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search actions");
+    assert_eq!(focused(view)["placeholder"], "Search actions…");
+    press("enter enter", view);
+    assert_eq!(selected_options(view), ["Deploy to production"]);
+    press("down enter enter", view);
+    wait(599, view);
+    assert!(LOGGED.take().is_empty());
+    wait(1, view);
+    assert_eq!(LOGGED.take(), ["Couldn't sync: offline"]);
+    assert!(view.debug_bounds("retry-sync").is_some());
+    press("enter", view);
+    assert!(view.debug_bounds("retry-sync").is_none());
+    wait(599, view);
+    assert!(LOGGED.take().is_empty());
+    wait(1, view);
+    let mut logged = LOGGED.take();
+    logged.sort();
+    assert_eq!(logged, ["Couldn't sync: offline", "Deployed to production"]);
+}
+
+#[gpui::test]
+fn command_virtualized_reveals_the_final_row_and_refilters(cx: &mut TestAppContext) {
+    let view = mount("command/virtualized", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search 10,000 commands");
+    assert_eq!(focused(view)["placeholder"], "Search 10,000 commands…");
+    assert_eq!(selected_options(view), ["Command 1"]);
+    assert!(labels(view).len() <= 16);
+    press("end", view);
+    gpui_ui_sdk::testing::settle(view);
+    let mounted = nodes("ListBoxOption", view);
+    assert!(mounted.len() <= 16);
+    let last = mounted.iter().find(|row| row["selected"] == true).unwrap();
+    assert_eq!(last["label"], "Command 10000");
+    assert_eq!(last["position_in_set"], 10000);
+    assert_eq!(last["size_of_set"], 10000);
+    view.simulate_input("9999");
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(labels(view), ["Command 9999"]);
+    assert_eq!(selected_options(view), ["Command 9999"]);
+    press("escape", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(selected_options(view), ["Command 1"]);
+}
+
+#[gpui::test]
 fn command_controlled_accepts_keyboard_changes_and_reports_reasons(cx: &mut TestAppContext) {
     let view = mount("command/controlled", cx);
     press("tab", view);

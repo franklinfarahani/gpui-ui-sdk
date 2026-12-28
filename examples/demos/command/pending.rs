@@ -1,70 +1,68 @@
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
+use super::variant;
+use crate::shared::{log, styles};
+use gpui::{App, TimedTransformation, Window, div, prelude::*, px, svg};
 use gpui_ui_sdk::command::*;
+use std::{rc::Rc, time::Duration};
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
     let command = window.use_state(cx, |window, cx| {
         let executor = cx.background_executor().clone();
-        let items = vec!["Deploy to production".into(), "Sync with server".into()];
-        Command::new(
-            "Search commands…",
-            CommandOptions {
-                items,
-                on_action: Some(std::rc::Rc::new(move |key, _| {
-                    let key = key.to_string();
-                    let wait = executor.timer(std::time::Duration::from_secs(2));
-                    Box::pin(async move {
-                        wait.await;
-                        if key == "Sync with server" {
-                            crate::shared::log("Sync failed");
-                            Err("Try again".into())
-                        } else {
-                            crate::shared::log("Deployed");
-                            Ok(())
-                        }
+        let deploy_executor = executor.clone();
+        let mut deploy = variant::page_item("deploy", "Deploy to production");
+        deploy.0.on_select = Some(Rc::new(move |_, _| {
+            let wait = deploy_executor.timer(Duration::from_millis(1200));
+            Some(Box::pin(async move {
+                wait.await;
+                log("Deployed to production");
+                Ok(())
+            }))
+        }));
+        let mut sync = variant::page_item("sync", "Sync with server");
+        sync.0.on_select = Some(Rc::new(move |_, _| {
+            let wait = executor.timer(Duration::from_millis(600));
+            Some(Box::pin(async move {
+                wait.await;
+                log("Couldn't sync: offline");
+                Err("Offline".into())
+            }))
+        }));
+        Command::new("Search actions", CommandOptions::default(), window, cx)
+            .compose(
+                vec![CommandPage(Default::default(), vec![deploy, sync])],
+                cx,
+            )
+            .input(variant::input("Search actions…"))
+            .list(CommandList::new(|_| div().p_1()))
+            .item(move |props, state| {
+                div()
+                    .h(px(32.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded_sm()
+                    .when(state.highlighted, |row| row.bg(colors.option_fill))
+                    .child(props.label.clone())
+                    .when(state.pending, |row| {
+                        row.child(svg()
+                            .data(br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9" stroke="black" fill="none" stroke-width="2" stroke-linecap="round"/></svg>"#)
+                            .size(px(14.))
+                            .text_color(colors.muted)
+                            .with_timed_transformation(TimedTransformation::rotation(
+                                Duration::from_millis(650), Default::default()
+                            )))
                     })
-                })),
-                pending_announcement: Some("Running command".into()),
-                ..Default::default()
-            },
-            window,
-            cx,
-        )
-        .input(CommandInput::new(move |_, editor| {
-            div()
-                .p_3()
-                .border_b_1()
-                .border_color(colors.line)
-                .child(editor)
-        }))
-        .empty(CommandEmpty::new(|_| {
-            div().p_4().child("No results found.")
-        }))
-        .item(move |props, state| {
-            div()
-                .px_2()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .rounded_sm()
-                .when(state.highlighted, |row| row.bg(colors.surface_2))
-                .when(state.disabled, |row| row.opacity(0.5))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(props.label.clone())
-                        .when(state.pending, |d| d.child("Running…"))
-                        .children(state.error.clone()),
-                )
-        })
+                    .when(!state.pending && state.error.is_some(), |row| {
+                        row.child(
+                            div()
+                                .debug_selector(|| "retry-sync".into()).text_xs()
+                                .text_color(colors.muted)
+                                .child("Failed, try again"),
+                        )
+                    })
+            })
     });
-    div()
-        .w(px(360.))
-        .max_w_full()
-        .bg(colors.paper)
-        .border_1()
-        .border_color(colors.line)
-        .rounded_lg()
-        .child(command)
+    variant::frame(command)
 }

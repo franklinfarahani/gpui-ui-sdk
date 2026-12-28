@@ -185,8 +185,15 @@ impl Render for Stage {
                 // Leave the same edge clearance as the popup collision padding.
                 (f32::from(window.viewport_size().width) - 16.).clamp(0., 320.)
             }
-            "command/demo" | "command/shortcuts" | "command/data" | "command/controller"
-            | "command/controlled" | "command/pages" => {
+            "command/demo"
+            | "command/shortcuts"
+            | "command/data"
+            | "command/controller"
+            | "command/controlled"
+            | "command/pages"
+            | "command/async"
+            | "command/pending"
+            | "command/virtualized" => {
                 (f32::from(window.viewport_size().width) - 16.).clamp(0., 384.)
             }
             "behaviors/inline-edit-prices" | "behaviors/inline-edit-profile" => 416.,

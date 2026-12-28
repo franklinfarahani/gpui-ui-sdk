@@ -1,86 +1,138 @@
+use super::variant;
 use crate::shared::styles;
-use gpui::{App, Task, Window, div, prelude::*, px};
+use gpui::{App, Role, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
-    command::{Command, CommandData, CommandInput, CommandOptions, CommandStatus},
-    lists::{AsyncOptionsStatus, ListFilter},
+    command::*,
+    lists::{AsyncOptionsOptions, ListFilter, create_async_options},
 };
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 const ISSUES: [&str; 8] = [
-    "Show error for an expired login",
-    "Login dialog retains focus",
-    "Add login with a security key",
-    "Improve loading indicators",
-    "Announce keyboard shortcuts",
-    "Focus main content after login",
-    "Remember selected workspace",
-    "Update settings search",
+    "Fix login redirect",
+    "Dark mode flicker",
+    "Add billing page",
+    "Search is slow",
+    "Update dependencies",
+    "Crash on upload",
+    "Export to CSV",
+    "Keyboard shortcuts help",
 ];
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-    let root = window.use_state(cx, |window, cx| {
-        let weak: gpui::WeakEntity<Command> = cx.weak_entity();
-        let outstanding = Rc::new(RefCell::new(None::<Task<()>>));
-        let asynchronous = window.to_async(cx);
+    let command = window.use_state(cx, |window, cx| {
         let executor = cx.background_executor().clone();
-        Command::new(
-            "Search issues…",
-            CommandOptions {
-                filter: Some(ListFilter::Off.into()),
-                on_query_change: Some(Rc::new(move |query, _| {
-                    let command = weak.clone();
-                    let query = query.to_lowercase();
-                    let timer = executor.timer(Duration::from_millis(360));
-                    outstanding.replace(Some(asynchronous.spawn(async move |cx| {
-                        _ = cx.update(|_, cx| {
-                            if let Some(command) = command.upgrade() {
-                                command.update(cx, |command, cx| {
-                                    command.set_items(vec![], AsyncOptionsStatus::Loading, cx)
-                                });
-                            }
-                        });
+        let issues = create_async_options(
+            AsyncOptionsOptions::<CommandEntry> {
+                debounce: Duration::from_millis(250),
+                immediate: true,
+                load: Box::new(move |query, context| {
+                    let timer = executor.timer(Duration::from_millis(400));
+                    Box::pin(async move {
                         timer.await;
+                        if context.signal.aborted() {
+                            return Err("Aborted".into());
+                        }
+                        let needle = query.trim().to_lowercase();
                         let items: CommandData = ISSUES
                             .into_iter()
-                            .filter(|issue| issue.to_lowercase().contains(&query))
-                            .map(Into::into)
+                            .filter(|label| label.to_lowercase().contains(&needle))
+                            .map(|label| {
+                                CommandDataItem {
+                                    label: label.into(),
+                                    ..CommandDataItem::new(label.to_lowercase().replace(' ', "-"))
+                                }
+                                .into()
+                            })
                             .collect();
-                        _ = cx.update(|_, cx| {
-                            if let Some(command) = command.upgrade() {
-                                command.update(cx, |command, cx| {
-                                    command.set_items(items, AsyncOptionsStatus::Idle, cx)
-                                });
-                            }
-                        });
-                    })));
+                        Ok(items.into())
+                    })
+                }),
+                ..Default::default()
+            },
+            cx,
+        );
+        let owner = cx.weak_entity();
+        window
+            .observe(&issues, cx, move |issues, _, cx| {
+                let state = issues.read(cx).get_state();
+                let items = state.items.to_vec();
+                let status = state.status;
+                _ = owner.update(cx, |command: &mut Command, cx| {
+                    command.set_items(items, status, cx)
+                });
+            })
+            .detach();
+        let more = issues.downgrade();
+        let app = window.to_async(cx);
+        let load = app.clone();
+        let command = Command::new(
+            "Search issues",
+            CommandOptions {
+                status: issues.read(cx).get_state().status,
+                filter: Some(ListFilter::Off.into()),
+                on_query_change: Some(Rc::new(move |query, details| {
+                    let query = query.to_owned();
+                    let composing = details.composing;
+                    let issues = issues.clone();
+                    app.spawn(async move |cx| {
+                        issues.update(cx, |issues, cx| issues.set_query(query, composing, cx));
+                    })
+                    .detach();
+                })),
+                on_load_more: Some(Rc::new(move || {
+                    let more = more.clone();
+                    load.spawn(async move |cx| {
+                        _ = more.update(cx, |issues, cx| issues.load_more(cx));
+                    })
+                    .detach();
                 })),
                 ..Default::default()
             },
             window,
             cx,
         )
-        .input(CommandInput::new(move |_, editor| {
+        .input(variant::input("Search issues…"))
+        .status(CommandStatus::new(move |state| {
+            let text = if state.loading {
+                "Searching…".to_owned()
+            } else if state.count == 1 {
+                "1 issue".to_owned()
+            } else {
+                format!("{} issues", state.count)
+            };
             div()
-                .p_3()
+                .debug_selector(|| "issues-status".into())
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(colors.muted)
                 .border_b_1()
                 .border_color(colors.line)
-                .child(editor)
+                .child(
+                    div()
+                        .id("issue-count")
+                        .role(Role::Label)
+                        .aria_label(text.clone())
+                        .child(text),
+                )
         }))
-        .status(CommandStatus::new(|state| {
-            let text = if state.loading {
-                "Searching issues…"
-            } else {
-                "Issue search"
-            };
-            div().px_2().py_1().text_sm().child(text)
+        .empty(CommandEmpty::new(|state| {
+            let message = format!("No issues match “{}”.", state.query);
+            div().p_3().child(
+                div()
+                    .id("no-issues")
+                    .role(Role::Label)
+                    .aria_label(message.clone())
+                    .child(message),
+            )
+        }));
+        variant::plain_rows(command, cx).list(CommandList::new(|_| {
+            div()
+                .debug_selector(|| "issues-list".into())
+                .p_1()
+                .max_h(px(224.))
         }))
     });
-    div()
-        .w(px(370.))
-        .max_w_full()
-        .rounded_md()
-        .border_1()
-        .border_color(colors.line)
-        .child(root)
+    variant::frame(command)
 }

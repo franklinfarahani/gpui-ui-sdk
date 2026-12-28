@@ -123,9 +123,19 @@ examples(
 );
 
 examples(
-  ["demo", "dialog", "popover", "shortcuts", "controlled", "controller", "data", "pages"].map(
-    (name) => `command/${name}`,
-  ),
+  [
+    "demo",
+    "dialog",
+    "popover",
+    "shortcuts",
+    "controlled",
+    "controller",
+    "data",
+    "async",
+    "pending",
+    "virtualized",
+    "pages",
+  ].map((name) => `command/${name}`),
   "command/variant",
   "command/icons",
 );

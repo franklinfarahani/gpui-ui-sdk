@@ -108,6 +108,9 @@ test("shared demo modules are real source files behind the same example", () => 
     "controlled",
     "controller",
     "data",
+    "async",
+    "pending",
+    "virtualized",
     "pages",
   ]) {
     expect(sharedSources(`command/${name}`)).toEqual([

@@ -1,8 +1,7 @@
-use crate::shared::styles;
+use super::variant;
 use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::command::*;
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
     let command = window.use_state(cx, |window, cx| {
         let items = (1..=10_000)
             .map(|n| {
@@ -14,45 +13,18 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .into()
             })
             .collect();
-        Command::new(
-            "Search commands…",
+        let command = Command::new(
+            "Search 10,000 commands",
             CommandOptions {
                 items,
-
                 ..Default::default()
             },
             window,
             cx,
         )
         .virtualized(px(256.))
-        .input(CommandInput::new(move |_, editor| {
-            div()
-                .p_3()
-                .border_b_1()
-                .border_color(colors.line)
-                .child(editor)
-        }))
-        .empty(CommandEmpty::new(|_| {
-            div().p_4().child("No results found.")
-        }))
-        .item(move |props, state| {
-            div()
-                .px_2()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .rounded_sm()
-                .when(state.highlighted, |row| row.bg(colors.surface_2))
-                .when(state.disabled, |row| row.opacity(0.5))
-                .child(props.label.clone())
-        })
+        .input(variant::input("Search 10,000 commands…"));
+        variant::plain_rows(command, cx).list(CommandList::new(|_| div().px_1()))
     });
-    div()
-        .w(px(360.))
-        .max_w_full()
-        .bg(colors.paper)
-        .border_1()
-        .border_color(colors.line)
-        .rounded_lg()
-        .child(command)
+    variant::frame(command)
 }
