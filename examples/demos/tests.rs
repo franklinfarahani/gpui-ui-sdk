@@ -6822,6 +6822,137 @@ fn carousel_rtl_demo_advances_to_the_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn combobox_framework_trigger_lists_the_frameworks_and_accepts_search(cx: &mut TestAppContext) {
+    let view = mount("combobox/demo", cx);
+    click("search-trigger", view);
+    assert_eq!(
+        labels(view),
+        [
+            "Astro",
+            "Next.js",
+            "Nuxt",
+            "Qwik City",
+            "Remix",
+            "SolidStart",
+            "SvelteKit"
+        ]
+    );
+    view.simulate_input("qw");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Qwik City"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Qwik City");
+}
+
+#[gpui::test]
+fn combobox_clear_controls_the_value_and_returns_to_the_input(cx: &mut TestAppContext) {
+    let view = mount("combobox/clear", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["value"], "SvelteKit");
+    click("clear-framework", view);
+    assert_eq!(LOGGED.take(), ["Cleared (clear-press)"]);
+    assert_eq!(focused(view)["value"], "");
+    assert!(view.debug_bounds("clear-framework").is_none());
+    view.simulate_input("nu");
+    view.run_until_parked();
+    assert!(view.debug_bounds("clear-framework").is_some());
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "Nuxt");
+    assert_eq!(LOGGED.take(), ["Nuxt (item-press)"]);
+    press("down", view);
+    assert!(is_open(view));
+    let width = view.debug_bounds("clear-field").unwrap().size.width;
+    assert_eq!(
+        view.debug_bounds("clear-results").unwrap().size.width,
+        width
+    );
+    let at = view.debug_bounds("clear-framework").unwrap().center();
+    view.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(focused(view)["label"], "Framework");
+    view.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert!(is_open(view));
+    assert_eq!(focused(view)["value"], "");
+    assert_eq!(labels(view).len(), 7);
+    assert_eq!(
+        view.debug_bounds("clear-results").unwrap().size.width,
+        width
+    );
+}
+
+#[gpui::test]
+fn combobox_popup_resets_search_and_returns_to_country_trigger(cx: &mut TestAppContext) {
+    let view = mount("combobox/popup", cx);
+    press("tab enter", view);
+    assert_eq!(focused(view)["label"], "Search countries");
+    assert_eq!(focused(view)["value"], "");
+    view.simulate_input("sw");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Sweden", "Switzerland"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["label"], "Country");
+    press("enter", view);
+    assert_eq!(focused(view)["value"], "");
+    assert_eq!(labels(view).len(), 17);
+    press("escape", view);
+    assert_eq!(focused(view)["label"], "Country");
+}
+
+#[gpui::test]
+fn combobox_sheet_moves_focus_between_the_trigger_and_editor(cx: &mut TestAppContext) {
+    let view = mount("combobox/presentation", cx);
+    press("tab enter", view);
+    assert_eq!(focused(view)["label"], "Framework");
+    view.simulate_input("astro");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Astro"]);
+    press("down enter", view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["label"], "Show frameworks");
+}
+
+#[gpui::test]
+fn combobox_positioning_can_change_sides_and_anchor_to_the_card(cx: &mut TestAppContext) {
+    let view = mount("combobox/positioning", cx);
+    press("tab enter home enter tab enter end enter tab", view);
+    assert_eq!(focused(view)["label"], "Anchor to the box");
+    complete_key("space", view);
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Framework");
+    assert_eq!(labels(view).len(), 7);
+    // The full list flips below the card. One match fits on the requested side.
+    view.simulate_input("as");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Astro"]);
+    let card = view.debug_bounds("framework-card").unwrap();
+    let panel = view.debug_bounds("framework-popup").unwrap();
+    assert!(
+        (card.top() - panel.bottom() - gpui::px(10.)).abs() < gpui::px(1.),
+        "{panel:?} {card:?}"
+    );
+    assert!(
+        (card.right() - panel.right()).abs() < gpui::px(1.),
+        "{panel:?} {card:?}"
+    );
+}
+
+#[gpui::test]
+fn combobox_animation_logs_after_enter_and_exit(cx: &mut TestAppContext) {
+    let view = mount("combobox/animation", cx);
+    press("tab down", view);
+    wait(100, view);
+    assert!(LOGGED.take().is_empty());
+    wait(60, view);
+    assert_eq!(LOGGED.take(), ["Finished opening"]);
+    press("escape", view);
+    wait(100, view);
+    assert!(LOGGED.take().is_empty());
+    wait(60, view);
+    assert_eq!(LOGGED.take(), ["Finished closing"]);
+}
+
+#[gpui::test]
 fn combobox_custom_value_accepts_an_unlisted_title_and_a_listed_replacement(
     cx: &mut TestAppContext,
 ) {

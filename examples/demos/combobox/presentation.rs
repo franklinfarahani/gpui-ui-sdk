@@ -1,85 +1,49 @@
+use super::variant::{TriggerValue, framework_options, framework_parts};
 use crate::shared::styles;
 use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{
-    combobox::{
-        Combobox, ComboboxOptions, ComboboxParts, ComboboxPresentation, create_combobox_controller,
-    },
-    lists::ListItem,
-};
-use std::rc::Rc;
+use gpui_ui_sdk::combobox::{Combobox, ComboboxPresentation};
+use std::{cell::Cell, rc::Rc};
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let height = window
+        .use_state(cx, |_, _| Rc::new(Cell::new(px(0.))))
+        .read(cx)
+        .clone();
+    height.set((window.viewport_size().height * 0.85 - px(40.)).max(px(40.)));
     window.use_state(cx, |_, cx| {
-        let controller = create_combobox_controller();
-        let mut options = ComboboxOptions::default();
-        options.controller = Some(controller.clone());
-        options.label = Some("Framework".into());
-        options.placeholder = Some("Select a framework".into());
-        options.items = [
-            ("next", "Next.js"),
-            ("sveltekit", "SvelteKit"),
-            ("nuxt", "Nuxt"),
-            ("remix", "Remix"),
-            ("astro", "Astro"),
-            ("solidstart", "SolidStart"),
-            ("qwik", "Qwik City"),
-        ]
-        .into_iter()
-        .map(|(value, label)| ListItem::new(value, label).into())
-        .collect::<Vec<_>>()
-        .into();
+        let mut options = framework_options();
         options.presentation = Some(ComboboxPresentation::Sheet);
-
+        let owner = cx.weak_entity();
         let mut combo = Combobox::new(options, cx);
-        combo.set_parts(
-            ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    let controller = controller.clone();
-                    div().flex().flex_col().gap_2().child("Framework").child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .border_1()
-                            .rounded_md()
-                            .border_color(styles::colors().input_edge)
-                            .child(input.flex_1().min_w(px(60.)).px_2().py_2())
-                            .child(
-                                gpui_ui_sdk::button::Button::new()
-                                    .aria_label("Show options")
-                                    .px_2()
-                                    .child("⌄")
-                                    .on_click(move |_, window, cx| {
-                                        controller.toggle(Default::default(), window, cx);
-                                    }),
-                            ),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(320.))
-                        .p_1()
-                        .bg(styles::colors().paper)
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().px_2().child("No frameworks found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .h(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_2()
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                        .when(item.selected, |item| item.child("✓"))
-                }),
-                ..Default::default()
-            },
-            cx,
-        );
+        let mut parts = framework_parts();
+        parts.trigger = Some(Rc::new(move |_, button| {
+            div().flex().flex_col().gap_2().child("Framework").child(
+                styles::button(button, false)
+                    .w_full()
+                    .justify_between()
+                    .child(TriggerValue(owner.clone(), "Select a framework"))
+                    .child(styles::chevron_down_icon()),
+            )
+        }));
+        parts.input = Rc::new(|input| {
+            div().flex().bg(styles::colors().paper).child(
+                input
+                    .flex_1()
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .focus_visible(styles::search_focus),
+            )
+        });
+        parts.content = Rc::new(move || {
+            div()
+                .w_full()
+                .max_h(height.get())
+                .p_1()
+                .bg(styles::colors().paper)
+                .rounded_md()
+        });
+        combo.set_parts(parts, cx);
         combo
     })
 }

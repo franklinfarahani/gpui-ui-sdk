@@ -695,6 +695,38 @@ fn closed_enter_uses_custom_text_without_choosing_a_hidden_highlight(cx: &mut Te
 }
 
 #[gpui::test]
+fn clear_part_follows_the_locked_root_and_keep_mounted(cx: &mut TestAppContext) {
+    let controller = create_combobox_controller();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default()
+            .items(frameworks())
+            .read_only(true);
+        options.controller = Some(controller.clone());
+        options.default_value = Some(single("astro"));
+        Combobox::new(options, cx)
+    });
+    let visible = |keep_mounted, disabled, cx: &App| {
+        ComboboxClear::bind(
+            crate::button::Button::new(),
+            ComboboxClearState { disabled },
+            ComboboxClearProps { keep_mounted },
+            controller.clone(),
+            cx,
+        )
+        .is_some()
+    };
+    cx.update(|_, cx| {
+        assert!(!visible(false, false, cx));
+        assert!(visible(true, false, cx));
+        view.update(cx, |combo, _| combo.options.read_only = false);
+        assert!(visible(false, false, cx));
+        assert!(!visible(false, true, cx));
+        view.update(cx, |combo, cx| combo.set_disabled(true, cx));
+        assert!(!visible(false, false, cx));
+    });
+}
+
+#[gpui::test]
 fn clear_respects_read_only_and_vetoed_selection(cx: &mut TestAppContext) {
     let veto = Rc::new(Cell::new(false));
     let guard = veto.clone();

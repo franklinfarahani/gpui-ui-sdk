@@ -52,6 +52,12 @@ examples(
 examples(
   [
     "combobox/async",
+    "combobox/animation",
+    "combobox/clear",
+    "combobox/demo",
+    "combobox/popup",
+    "combobox/positioning",
+    "combobox/presentation",
     "combobox/auto-highlight",
     "combobox/chips-overflow",
     "combobox/controlled",

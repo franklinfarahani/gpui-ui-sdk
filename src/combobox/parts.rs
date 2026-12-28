@@ -558,15 +558,16 @@ impl ComboboxClear {
         controller: ComboboxController,
         cx: &App,
     ) -> Option<crate::button::Button> {
-        let has_value = controller
-            .get_value(cx)
-            .is_some_and(|value| !value.values().is_empty());
-        let has_query = controller
-            .get_query(cx)
-            .is_some_and(|query| !query.is_empty());
-        (props.keep_mounted || has_value || has_query).then(|| {
+        let root = controller.entity();
+        let root = root.as_ref().map(|combo| combo.read(cx));
+        let disabled = state.disabled || root.is_some_and(|combo| !combo.editable());
+        let present = root.is_some_and(|combo| {
+            !combo.get_value().values().is_empty() || !combo.get_query().is_empty()
+        });
+        (props.keep_mounted || (!disabled && present)).then(|| {
             button
-                .disabled(state.disabled)
+                .disabled(disabled)
+                .capture_any_mouse_down(|_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| {
                     controller.clear(
                         ComboboxChangeOptions {

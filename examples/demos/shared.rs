@@ -127,7 +127,15 @@ impl Render for Stage {
             "behaviors/inline-edit" | "behaviors/inline-edit-fields" => 320.,
             "behaviors/inline-edit-files" => 480.,
             "combobox/async" | "combobox/infinite" => 304.,
-            "combobox/auto-highlight"
+            "combobox/positioning" => {
+                (f32::from(window.viewport_size().width) - 32.).clamp(0., 320.)
+            }
+            "combobox/animation"
+            | "combobox/clear"
+            | "combobox/demo"
+            | "combobox/popup"
+            | "combobox/presentation"
+            | "combobox/auto-highlight"
             | "combobox/chips-overflow"
             | "combobox/controlled"
             | "combobox/controller"

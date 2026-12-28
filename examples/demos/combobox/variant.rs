@@ -1,11 +1,67 @@
 use crate::shared::styles;
-use gpui::{Bounds, Div, Pixels, SharedString, Styled as _, Window, div, prelude::*, px};
+use gpui::{
+    App, Bounds, Div, Pixels, RenderOnce, SharedString, Styled as _, WeakEntity, Window, div,
+    prelude::*, px,
+};
 use gpui_ui_sdk::{
     button::Button,
-    combobox::{ComboboxController, ComboboxItemState, ComboboxParts},
+    combobox::{
+        Combobox, ComboboxController, ComboboxItemState, ComboboxOptions, ComboboxParts,
+        ComboboxValue,
+    },
     lists::{ListData, ListItem},
 };
 use std::{cell::Cell, rc::Rc};
+
+const FRAMEWORKS: [(&str, &str); 7] = [
+    ("next", "Next.js"),
+    ("sveltekit", "SvelteKit"),
+    ("nuxt", "Nuxt"),
+    ("remix", "Remix"),
+    ("astro", "Astro"),
+    ("solidstart", "SolidStart"),
+    ("qwik", "Qwik City"),
+];
+
+pub(super) fn frameworks() -> ListData {
+    FRAMEWORKS
+        .into_iter()
+        .map(|(value, label)| ListItem::new(value, label).into())
+        .collect()
+}
+
+pub(super) fn framework_options() -> ComboboxOptions {
+    let mut options = ComboboxOptions::default().items(frameworks());
+    options.label = Some("Framework".into());
+    options.placeholder = Some("Select a framework".into());
+    options
+}
+
+pub(super) fn framework_parts() -> ComboboxParts {
+    framework_parts_with_actions(1)
+}
+
+pub(super) fn framework_parts_with_actions(actions: usize) -> ComboboxParts {
+    ComboboxParts {
+        empty: Some(Rc::new(|_| div().p_2().child("No frameworks found."))),
+        ..search_parts_with_actions("Framework", Some("Show frameworks"), actions)
+    }
+}
+
+// Resolve the label after the root has finished building its trigger.
+#[derive(IntoElement)]
+pub(super) struct TriggerValue(pub(super) WeakEntity<Combobox>, pub(super) &'static str);
+
+impl RenderOnce for TriggerValue {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(combo) = self.0.upgrade() else {
+            return div().child(self.1);
+        };
+        ComboboxValue::bind(combo.read(cx), &Default::default(), |state| {
+            div().child(state.label.unwrap_or_else(|| self.1.into()))
+        })
+    }
+}
 
 const COUNTRIES: &[(&str, &str, &[&str])] = &[
     ("ar", "Argentina", &["república argentina"]),
@@ -58,8 +114,17 @@ pub(super) struct SearchPopup(Rc<Cell<Option<(Pixels, Pixels)>>>);
 
 impl SearchPopup {
     pub(super) fn measure(&self, field: &Bounds<Pixels>, window: &Window) {
+        self.measure_with_clearance(field, window, px(12.));
+    }
+
+    pub(super) fn measure_with_clearance(
+        &self,
+        field: &Bounds<Pixels>,
+        window: &Window,
+        clearance: Pixels,
+    ) {
         let below = window.viewport_size().height - field.bottom();
-        let available = below.max(field.top()) - px(12.);
+        let available = below.max(field.top()) - clearance;
         self.0
             .set(Some((field.size.width, available.clamp(px(40.), px(288.)))));
     }
@@ -85,6 +150,14 @@ pub(super) fn country_parts() -> ComboboxParts {
 }
 
 pub(super) fn search_parts(label: &'static str, trigger: Option<&'static str>) -> ComboboxParts {
+    search_parts_with_actions(label, trigger, usize::from(trigger.is_some()))
+}
+
+fn search_parts_with_actions(
+    label: &'static str,
+    trigger: Option<&'static str>,
+    actions: usize,
+) -> ComboboxParts {
     let popup = SearchPopup::default();
     let anchor = popup.clone();
     let mut parts = ComboboxParts {
@@ -113,13 +186,7 @@ pub(super) fn search_parts(label: &'static str, trigger: Option<&'static str>) -
                                 .flex_1()
                                 .min_w_0()
                                 .pl_3()
-                                .map(|input| {
-                                    if trigger.is_some() {
-                                        input.pr_10()
-                                    } else {
-                                        input.pr_3()
-                                    }
-                                })
+                                .pr(px(12. + actions as f32 * 36.))
                                 .py_2()
                                 .focus_visible(styles::search_focus),
                         ),

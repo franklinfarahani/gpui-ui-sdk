@@ -1,101 +1,105 @@
+// Adapted from UI SDK's clear example (Apache-2.0).
+use super::variant::{framework_options, framework_parts_with_actions};
 use crate::shared::{log, styles};
-use gpui::{App, Window, div, prelude::*, px};
+use gpui::{App, RenderOnce, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
+    button::Button,
     combobox::{
-        Combobox, ComboboxOptions, ComboboxParts, ComboboxSelection, create_combobox_controller,
+        Combobox, ComboboxClear, ComboboxClearState, ComboboxController, ComboboxSelection,
+        create_combobox_controller,
     },
-    lists::ListItem,
+    lists::ListEntry,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
-pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_state(cx, |_, cx| {
-        let controller = create_combobox_controller();
-        let mut options = ComboboxOptions::default().on_value_change(|selection, details| {
-            log(format!("{selection:?} ({:?})", details.reason))
-        });
-        options.controller = Some(controller.clone());
-        options.label = Some("Framework".into());
-        options.placeholder = Some("Select a framework".into());
-        options.items = [
-            ("next", "Next.js"),
-            ("sveltekit", "SvelteKit"),
-            ("nuxt", "Nuxt"),
-            ("remix", "Remix"),
-            ("astro", "Astro"),
-            ("solidstart", "SolidStart"),
-            ("qwik", "Qwik City"),
-        ]
-        .into_iter()
-        .map(|(value, label)| ListItem::new(value, label).into())
-        .collect::<Vec<_>>()
-        .into();
-        options.default_value = Some(ComboboxSelection::Single(Some("sveltekit".into())));
+#[derive(IntoElement)]
+struct Clear(ComboboxController);
 
-        let mut combo = Combobox::new(options, cx);
-        combo.set_parts(
-            ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    let controller = controller.clone();
-                    div().flex().flex_col().gap_2().child("Framework").child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .border_1()
-                            .rounded_md()
-                            .border_color(styles::colors().input_edge)
-                            .child(input.flex_1().min_w(px(60.)).px_2().py_2())
-                            .child(
-                                gpui_ui_sdk::button::Button::new()
-                                    .aria_label("Clear selection")
-                                    .px_2()
-                                    .child("×")
-                                    .on_click({
-                                        let controller = controller.clone();
-                                        move |_, window, cx| {
-                                            controller.clear(Default::default(), window, cx);
-                                        }
-                                    }),
-                            )
-                            .child(
-                                gpui_ui_sdk::button::Button::new()
-                                    .aria_label("Show options")
-                                    .px_2()
-                                    .child("⌄")
-                                    .on_click(move |_, window, cx| {
-                                        controller.focus(window, cx);
-                                        controller.toggle(Default::default(), window, cx);
-                                    }),
-                            ),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(260.))
-                        .p_1()
-                        .bg(styles::colors().paper)
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().px_2().child("No options found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .h(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_2()
-                        .when(item.disabled, |item| item.opacity(0.5))
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                        .when(item.selected, |item| item.child("✓"))
-                }),
-                ..Default::default()
-            },
+impl RenderOnce for Clear {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let clear = ComboboxClear::bind(
+            Button::new()
+                .aria_label("Clear framework")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(36.))
+                .focus_visible(styles::search_focus)
+                .child(styles::x_icon()),
+            ComboboxClearState { disabled: false },
+            Default::default(),
+            self.0,
             cx,
         );
-        combo
-    })
+        div()
+            .absolute()
+            .right(px(36.))
+            .bottom_0()
+            .when_some(clear, |slot, button| {
+                slot.block_mouse_except_scroll()
+                    .debug_selector(|| "clear-framework".into())
+                    .child(button)
+            })
+    }
+}
+
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window
+        .use_state(cx, |window, cx| {
+            let controller = create_combobox_controller();
+            let pending = Rc::new(RefCell::new(None));
+            let options = framework_options();
+            let items = options.items.clone();
+            let mut options = options.on_value_change({
+                let pending = pending.clone();
+                move |selection, details| {
+                    let label = if let ComboboxSelection::Single(Some(key)) = selection {
+                        items
+                            .iter()
+                            .find_map(|entry| match entry {
+                                ListEntry::Item(item) if item.value == *key => {
+                                    Some(item.label.as_ref())
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or("Cleared")
+                    } else {
+                        "Cleared"
+                    };
+                    log(format!("{label} ({})", details.reason.as_str()));
+                    pending.replace(Some(selection.clone()));
+                }
+            });
+            options.controller = Some(controller.clone());
+            options.value = Some(ComboboxSelection::Single(Some("sveltekit".into())));
+
+            let mut parts = framework_parts_with_actions(2);
+            let input = parts.input.clone();
+            parts.input = Rc::new(move |editor| {
+                div()
+                    .relative()
+                    .debug_selector(|| "clear-field".into())
+                    .child(input(editor))
+                    .child(Clear(controller.clone()))
+            });
+            let content = parts.content.clone();
+            parts.content = Rc::new(move || content().debug_selector(|| "clear-results".into()));
+            let combo = cx.new(|cx| {
+                let mut combo = Combobox::new(options, cx);
+                combo.set_parts(parts, cx);
+                combo
+            });
+            window
+                .observe(&combo, cx, move |combo, window, cx| {
+                    combo.update(cx, |combo, cx| {
+                        if let Some(value) = pending.take() {
+                            combo.sync(Some(value), None, None, window, cx);
+                        }
+                    });
+                })
+                .detach();
+            combo
+        })
+        .read(cx)
+        .clone()
 }
