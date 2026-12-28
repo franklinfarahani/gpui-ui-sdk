@@ -18,6 +18,7 @@ const minHeights: Record<string, number> = {
   "combobox/disabled": 31,
   "autocomplete/disabled": 31,
   "autocomplete/positioning": 26,
+  "command/popover": 24,
   "combobox/form": 31,
   "select/controlled": 24,
   "select/modal": 24,

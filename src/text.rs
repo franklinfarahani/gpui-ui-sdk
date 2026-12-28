@@ -506,6 +506,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         cx.notify();
     }
 
+    pub(crate) fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
     /// Prevents focus and editing while disabled.
     pub(crate) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled == disabled {

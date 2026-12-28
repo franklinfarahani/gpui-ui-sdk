@@ -716,7 +716,11 @@ pub struct CommandEmpty(Option<Slot<CommandEmptyState>>);
 pub struct CommandStatus(Option<Slot<CommandStatusState>>);
 /// Search editor host.
 #[derive(Clone, Default)]
-pub struct CommandInput(Option<InputSlot>);
+pub struct CommandInput {
+    render: Option<InputSlot>,
+    placeholder: Option<Prompt>,
+}
+type Prompt = Rc<dyn Fn(&CommandInputState) -> SharedString>;
 macro_rules! host {
     ($part:ident,$state:ty) => {
         impl std::fmt::Debug for $part {
@@ -740,8 +744,9 @@ host!(CommandEmpty, CommandEmptyState);
 host!(CommandStatus, CommandStatusState);
 impl std::fmt::Debug for CommandInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("CommandInput")
-            .field(&self.0.is_some())
+        f.debug_struct("CommandInput")
+            .field("render", &self.render.is_some())
+            .field("placeholder", &self.placeholder.is_some())
             .finish()
     }
 }
@@ -751,7 +756,20 @@ impl CommandInput {
     pub fn new<E: IntoElement>(
         render: impl Fn(&CommandInputState, Entity<crate::text::TextInput>) -> E + 'static,
     ) -> Self {
-        Self(Some(Rc::new(move |s, e| render(s, e).into_any_element())))
+        Self {
+            render: Some(Rc::new(move |s, e| render(s, e).into_any_element())),
+            placeholder: None,
+        }
+    }
+
+    /// Show a prompt for the active page without changing the field's accessible name.
+    #[must_use]
+    pub fn placeholder(
+        mut self,
+        prompt: impl Fn(&CommandInputState) -> SharedString + 'static,
+    ) -> Self {
+        self.placeholder = Some(Rc::new(prompt));
+        self
     }
 }
 
@@ -1384,6 +1402,17 @@ impl Render for Command {
         self.bind_shortcuts(window, cx);
         let engine = self.engine.read(cx);
         let page = engine.pages().last().cloned();
+        let input_state = CommandInputState { page: page.clone() };
+        if let Some(prompt) = &self.input.placeholder {
+            let text = prompt(&input_state);
+            if engine.input.read(cx).placeholder() != text.as_ref() {
+                engine
+                    .input
+                    .clone()
+                    .update(cx, |editor, cx| editor.set_placeholder(text, cx));
+            }
+        }
+        let engine = self.engine.read(cx);
         let rows = engine.visible();
         let count = rows.len();
         let platform = ShortcutPlatform::current(cx);
@@ -1396,14 +1425,9 @@ impl Render for Command {
             items: displayed_entries(level.map_or(&[], Vec::as_slice), &rows, engine.filtering()),
             status: self.options.status,
         };
-        let input = self.input.0.as_ref().map_or_else(
+        let input = self.input.render.as_ref().map_or_else(
             || engine.input.clone().into_any_element(),
-            |render| {
-                render(
-                    &CommandInputState { page: page.clone() },
-                    engine.input.clone(),
-                )
-            },
+            |render| render(&input_state, engine.input.clone()),
         );
         let list = self
             .list

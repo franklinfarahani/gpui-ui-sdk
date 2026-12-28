@@ -122,6 +122,12 @@ examples(
   "search_popup",
 );
 
+examples(
+  ["demo", "dialog", "popover", "shortcuts"].map((name) => `command/${name}`),
+  "command/variant",
+  "command/icons",
+);
+
 export function sharedSources(name: string): readonly string[] {
   const sources = shared.get(name) ?? [];
   return sources.includes("examples/demos/combobox/variant.rs")

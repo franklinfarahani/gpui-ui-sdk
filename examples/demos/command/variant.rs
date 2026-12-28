@@ -1,0 +1,153 @@
+use super::icons::icon;
+use crate::shared::styles;
+use gpui::{App, Div, Entity, Window, div, prelude::*, px};
+use gpui_ui_sdk::{
+    command::*,
+    platform::{ShortcutPlatform, is_apple},
+};
+use std::rc::Rc;
+
+pub(super) fn suggestions() -> Vec<CommandDataItem> {
+    vec![
+        command("calendar", "Calendar"),
+        command("emoji", "Search Emoji"),
+        CommandDataItem {
+            disabled: true,
+            ..command("calculator", "Calculator")
+        },
+    ]
+}
+
+fn command(value: &str, label: &'static str) -> CommandDataItem {
+    CommandDataItem {
+        label: label.into(),
+        ..CommandDataItem::new(value)
+    }
+}
+
+pub(super) fn settings(shortcuts: bool) -> Vec<CommandDataItem> {
+    [
+        ("profile", "Profile", "mod+p"),
+        ("billing", "Billing", "mod+b"),
+        ("settings", "Settings", "mod+s"),
+    ]
+    .into_iter()
+    .map(|(key, label, keys)| CommandDataItem {
+        shortcut: shortcuts.then(|| keys.to_owned()),
+        ..command(key, label)
+    })
+    .collect()
+}
+
+pub(super) fn group(label: &'static str, items: Vec<CommandDataItem>) -> CommandEntry {
+    CommandEntry::Group(CommandDataGroup {
+        label: label.into(),
+        items,
+        ..Default::default()
+    })
+}
+
+pub(super) fn frame(command: Entity<Command>) -> Div {
+    let colors = styles::colors();
+    div()
+        .w_full()
+        .bg(colors.paper)
+        .border_1()
+        .border_color(colors.line)
+        .rounded_lg()
+        .child(command)
+}
+
+pub(super) fn search(prompt: &'static str) -> CommandInput {
+    let colors = styles::colors();
+    CommandInput::new(move |_, editor| {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(colors.line)
+            .child(icon("search"))
+            .child(div().flex_1().min_w_0().child(editor))
+    })
+    .placeholder(move |_| prompt.into())
+}
+
+pub(super) fn rows(command: Command, cx: &App) -> Command {
+    let colors = styles::colors();
+    let platform = if is_apple(cx) {
+        ShortcutPlatform::Apple
+    } else {
+        ShortcutPlatform::Other
+    };
+    command
+        .list(CommandList::new(|_| div().p_1().max_h(px(312.))))
+        .separator(move || div().my_1().h(px(1.)).bg(colors.line))
+        .item(move |props, state| {
+            let shortcut =
+                CommandShortcut::state(&CommandShortcutProps::default(), props, platform);
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .h(px(32.))
+                .rounded_sm()
+                .when(state.highlighted, |row| {
+                    row.bg(colors.option_fill).text_color(colors.ink)
+                })
+                .when(state.disabled, |row| row.opacity(0.45))
+                .child(CommandItemIcon::default().bind(|_| icon(&props.value)))
+                .child(div().flex_1().child(props.label.clone()))
+                .when(!shortcut.text.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.muted)
+                            .child(shortcut.text),
+                    )
+                })
+        })
+}
+
+pub(super) fn empty() -> CommandEmpty {
+    CommandEmpty::new(|_| div().p_4().child("No results found."))
+}
+
+pub(super) fn popup(
+    label: &'static str,
+    prompt: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    run: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Entity<Command> {
+    let app = window.to_async(cx);
+    let run = Rc::new(run);
+    cx.new(|cx| {
+        let mut items = suggestions();
+        items.extend(settings(false));
+        let command = Command::new(
+            label,
+            CommandOptions {
+                items: vec![group("Suggestions", items)],
+                on_action: Some(Rc::new(move |key, _| {
+                    let key = key.to_owned();
+                    let run = run.clone();
+                    app.spawn(async move |cx| {
+                        let _ = cx.update(|window, cx| run(&key, window, cx));
+                    })
+                    .detach();
+                    Box::pin(async { Ok(()) })
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .input(search(prompt))
+        .empty(empty());
+        rows(command, cx)
+    })
+}

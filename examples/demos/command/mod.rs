@@ -1,3 +1,6 @@
+mod icons;
+mod variant;
+
 use gpui::IntoElement;
 
 demos!(

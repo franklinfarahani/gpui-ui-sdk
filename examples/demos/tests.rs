@@ -716,10 +716,38 @@ fn command_filter_switches_live_between_fuzzy_words_and_keyword_search(cx: &mut 
 }
 
 #[gpui::test]
+fn command_demo_filters_and_restores_the_groups(cx: &mut TestAppContext) {
+    let view = mount("command/demo", cx);
+    press("tab", view);
+    let input = focused(view);
+    assert_eq!(input["label"], "Search commands");
+    assert_eq!(input["placeholder"], "Type a command or search…");
+    let all = labels(view);
+    assert_eq!(
+        all,
+        [
+            "Calendar",
+            "Search Emoji",
+            "Calculator",
+            "Profile",
+            "Billing",
+            "Settings"
+        ]
+    );
+    press("b i l", view);
+    assert_eq!(labels(view), ["Billing"]);
+    press("escape", view);
+    assert_eq!(labels(view), all);
+    assert_eq!(focused(view)["label"], "Search commands");
+}
+
+#[gpui::test]
 fn command_popover_runs_an_action_and_closes(cx: &mut TestAppContext) {
     let cx = mount("command/popover", cx);
     press("tab enter", cx);
-    assert!(!nodes("ListBox", cx).is_empty());
+    let input = focused(cx);
+    assert_eq!(input["label"], "Search actions");
+    assert_eq!(input["placeholder"], "Search actions…");
     press("enter", cx);
     assert!(nodes("ListBox", cx).is_empty());
     assert!(LOGGED.take().iter().any(|line| line == "Ran calendar"));
@@ -728,12 +756,52 @@ fn command_popover_runs_an_action_and_closes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn command_dialog_clears_the_search_before_escape_dismisses_it(cx: &mut TestAppContext) {
     let cx = mount("command/dialog", cx);
-    press("tab ctrl-k", cx);
-    assert!(!nodes("ListBox", cx).is_empty());
-    press("b i l escape", cx);
-    assert!(!nodes("ListBox", cx).is_empty());
+    let shortcut = command_demo_shortcut(cx, "cmd-k", "ctrl-k");
+    press(shortcut, cx);
+    let input = focused(cx);
+    assert_eq!(input["label"], "Search commands");
+    assert_eq!(input["placeholder"], "Type a command or search…");
+    let all = labels(cx);
+    assert!(all.iter().any(|label| label == "Billing"));
+    press("b i l", cx);
+    assert_eq!(labels(cx), ["Billing"]);
+    press("escape", cx);
+    assert_eq!(labels(cx), all);
     press("escape", cx);
     assert!(nodes("ListBox", cx).is_empty());
+    press(shortcut, cx);
+    press("b i l enter", cx);
+    assert!(nodes("ListBox", cx).is_empty());
+    assert!(LOGGED.take().iter().any(|line| line == "Ran billing"));
+}
+
+fn command_demo_shortcut<'a>(
+    cx: &mut VisualTestContext,
+    apple: &'a str,
+    other: &'a str,
+) -> &'a str {
+    cx.update(|_, cx| {
+        if gpui_ui_sdk::platform::is_apple(cx) {
+            apple
+        } else {
+            other
+        }
+    })
+}
+
+#[gpui::test]
+fn command_shortcuts_runs_a_filtered_out_command(cx: &mut TestAppContext) {
+    let view = mount("command/shortcuts", cx);
+    press("tab", view);
+    let input = focused(view);
+    assert_eq!(input["label"], "Search settings");
+    assert_eq!(input["placeholder"], "Search settings…");
+    press("b i l", view);
+    assert_eq!(labels(view), ["Billing"]);
+    let shortcut = command_demo_shortcut(view, "cmd-p", "ctrl-p");
+    press(shortcut, view);
+    assert_eq!(labels(view), ["Billing"]);
+    assert!(LOGGED.take().iter().any(|line| line == "Ran profile"));
 }
 
 #[gpui::test]

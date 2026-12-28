@@ -185,6 +185,9 @@ impl Render for Stage {
                 // Leave the same edge clearance as the popup collision padding.
                 (f32::from(window.viewport_size().width) - 16.).clamp(0., 320.)
             }
+            "command/demo" | "command/shortcuts" => {
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., 384.)
+            }
             "behaviors/inline-edit-prices" | "behaviors/inline-edit-profile" => 416.,
             "behaviors/grid-focus-range" => 224.,
             "behaviors/grid-focus-budget" | "behaviors/grid-focus-month" => 520.,
@@ -263,7 +266,7 @@ impl Render for Stage {
             }
             _ => 192.,
         };
-        let stage = if self.id == "command/dialog"
+        let stage = if self.id.starts_with("command/")
             || self.id.starts_with("dialog/")
             || self.id.starts_with("drawer/")
             || self.id.starts_with("alert-dialog/")
@@ -302,7 +305,8 @@ impl Render for Stage {
                     .child((self.example)(window, cx)),
             )
             .when(
-                self.id.starts_with("autocomplete/")
+                self.id.starts_with("command/")
+                    || self.id.starts_with("autocomplete/")
                     || self.id.starts_with("combobox/")
                     || matches!(
                         self.id.as_str(),

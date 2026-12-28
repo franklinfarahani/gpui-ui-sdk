@@ -160,3 +160,37 @@ fn plain_shortcut_alternatives_leave_text_entry_to_the_editor(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(api.get_query(cx), "p"));
 }
+
+#[gpui::test]
+fn page_prompt_changes_without_renaming_or_replacing_the_focused_editor(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        Command::new("Search commands", Default::default(), window, cx).input(
+            CommandInput::default().placeholder(|state| {
+                if state.page.is_some() {
+                    "Search this page…"
+                } else {
+                    "Choose a command…"
+                }
+                .into()
+            }),
+        )
+    });
+    let api = CommandApi::new(&view);
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| api.focus(window, cx));
+    let prompt = |cx: &mut VisualTestContext, expected: &str| {
+        crate::testing::settle(cx);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let id = tree["gpui_focus"].as_str().unwrap();
+        let field = &tree["nodes"][id]["aria"];
+        assert_eq!(field["label"], "Search commands");
+        assert_eq!(field["placeholder"], expected);
+        id.to_owned()
+    };
+    let field = prompt(cx, "Choose a command…");
+    cx.update(|_, cx| assert!(api.push("theme", Default::default(), cx)));
+    assert_eq!(prompt(cx, "Search this page…"), field);
+    cx.update(|_, cx| assert!(api.pop(Default::default(), cx)));
+    assert_eq!(prompt(cx, "Choose a command…"), field);
+}

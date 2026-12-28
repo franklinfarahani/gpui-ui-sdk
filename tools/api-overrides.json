@@ -5734,6 +5734,11 @@
       "reason": "foundation/lists/field-name.ts observes aria-label changes (list-named-by-field.test.ts:56). GPUI has no mutable DOM attributes. Command owns the search editor and needs a live name update without replacing the palette or losing its query."
     },
     {
+      "path": "command::CommandInput::placeholder",
+      "kind": "method",
+      "reason": "The Command root retains its GPUI editor. The input slot supplies the page-dependent placeholder from examples/components/command/react/pages.tsx independently of the accessible name."
+    },
+    {
       "path": "command::CommandSelectEvent",
       "kind": "struct",
       "reason": "components/command/command.ts:301 passes a cancelable selection event to onSelect. GPUI has no DOM Event for a controller invocation. This type holds the cancellation state independently of the optional input."
