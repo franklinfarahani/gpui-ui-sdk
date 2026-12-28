@@ -494,18 +494,7 @@ impl Agent {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
-        self.call_in_with(name, input, self.default_allow(), window, cx)
-    }
-
-    /// Like [`Self::call_in`], with a host approval callback for each write.
-    pub fn call_in_with(
-        &mut self,
-        name: &str,
-        input: &Value,
-        allow: impl Fn(&Component, &AgentStep) -> bool + 'static,
-        window: &gpui::Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<Value> {
+        let allow = self.default_allow();
         self.call_in_with_approval(
             name,
             input,
@@ -517,8 +506,9 @@ impl Agent {
     }
 
     /// Ask the host before each write, including actions that reveal the target.
-    /// The host can approve ordinary writes immediately and show a prompt for
-    /// `Component::confirm`. Approval expires if the component or request changes.
+    /// Return `std::future::ready` for an immediate decision. A pending decision
+    /// shares the timeout with the page policy. The shorter deadline applies.
+    /// Approval expires if the component or request changes.
     /// A remounted control must be approved again even if it reuses the same ref.
     /// Dropping this task cancels the pending decision and releases the queue.
     pub fn call_in_with_approval<F: Future<Output = bool> + 'static>(

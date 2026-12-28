@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{FocusHandle, Window, div};
 use gpui_ui_sdk::select::{SelectInput, SelectModal};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, future::ready, rc::Rc, time::Duration};
 
 struct DiscoveryPage {
     select: SelectController,
@@ -202,7 +202,14 @@ async fn select_discovery_query_stays_closed_and_preflight_denial_never_opens(
     let request = json!({"steps":[{"ref":"Plan","action":"setValue","args":["Free plan"]}]});
     let denied = agent
         .update_in(cx, |agent, window, cx| {
-            agent.call_in_with("act", &request, |_, _| false, window, cx)
+            agent.call_in_with_approval(
+                "act",
+                &request,
+                Duration::ZERO,
+                |_, _| ready(false),
+                window,
+                cx,
+            )
         })
         .await;
     assert_eq!(denied["ok"], false);
@@ -212,12 +219,13 @@ async fn select_discovery_query_stays_closed_and_preflight_denial_never_opens(
     let accepted = agent
         .update_in(cx, |agent, window, cx| {
             let steps = steps.clone();
-            agent.call_in_with(
+            agent.call_in_with_approval(
                 "act",
                 &request,
+                Duration::ZERO,
                 move |_, step| {
-                    steps.borrow_mut().push(step.args.clone());
-                    true
+                    steps.borrow_mut().push(step.args);
+                    ready(true)
                 },
                 window,
                 cx,
@@ -472,7 +480,14 @@ async fn combobox_empty_suggestions_and_filtered_marks_are_resolved_safely(
             ]});
             let result = agent
                 .update_in(cx, |agent, window, cx| {
-                    agent.call_in_with("act", &select, |_, _| true, window, cx)
+                    agent.call_in_with_approval(
+                        "act",
+                        &select,
+                        Duration::ZERO,
+                        |_, _| ready(true),
+                        window,
+                        cx,
+                    )
                 })
                 .await;
             assert_eq!(result["ok"], true, "{result}");
@@ -852,14 +867,15 @@ async fn numeric_render_on_open_select_asks_once_for_the_canonical_number(cx: &m
     let approved = Rc::new(RefCell::new(Vec::new()));
     let result = agent
         .update_in(cx, |agent, window, cx| {
-            agent.call_in_with(
+            agent.call_in_with_approval(
                 "act",
                 &json!({"steps":[{"ref":"Project","action":"setValue","args":["2"]}]}),
+                Duration::ZERO,
                 {
                     let approved = approved.clone();
                     move |_, step| {
-                        approved.borrow_mut().push(step.args.clone());
-                        true
+                        approved.borrow_mut().push(step.args);
+                        ready(true)
                     }
                 },
                 window,
@@ -991,7 +1007,6 @@ async fn nonopening_stepper_resolves_numeric_labels_and_rejects_unknown_text(
 
 #[gpui::test]
 async fn pending_numeric_choice_preserves_its_ambiguity_warning(cx: &mut TestAppContext) {
-    use std::time::Duration;
     let clock = cx.executor();
     let (_view, cx) = cx.add_window_view(|_, cx| gpui_ui_sdk::button::AgentButton::new("Root", cx));
     let stepper = cx.new(|_| Stepper {
@@ -1129,7 +1144,7 @@ async fn combobox_discovery_waits_for_a_late_option_mark_before_applying(cx: &mu
         combobox::{Combobox, ComboboxOptions, ComboboxParts, ComboboxSelection},
         lists::ListItem,
     };
-    use std::{cell::Cell, time::Duration};
+    use std::cell::Cell;
 
     let clock = cx.executor();
     let ready = Rc::new(Cell::new(false));
@@ -1263,10 +1278,11 @@ async fn clearing_a_closed_select_checks_the_held_options_mark(cx: &mut TestAppC
     let (page, agent, cx) = mount_discovery(cx, true, false, false, false);
     let accepted = agent
         .update_in(cx, |agent, window, cx| {
-            agent.call_in_with(
+            agent.call_in_with_approval(
                 "act",
                 &json!({"steps":[{"ref":"Plan","action":"setValue","args":["pro"]}]}),
-                |_, _| true,
+                Duration::ZERO,
+                |_, _| ready(true),
                 window,
                 cx,
             )

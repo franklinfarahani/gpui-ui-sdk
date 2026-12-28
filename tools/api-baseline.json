@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2386
+  "extra": 2385
  },
  "present": [
   "accordion",
@@ -7568,7 +7568,6 @@
   "agent::Agent::bind [method]",
   "agent::Agent::call [method]",
   "agent::Agent::call_in [method]",
-  "agent::Agent::call_in_with [method]",
   "agent::Agent::call_in_with_approval [method]",
   "agent::Agent::call_with [method]",
   "agent::Agent::clear_history [method]",

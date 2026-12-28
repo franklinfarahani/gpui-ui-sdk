@@ -259,9 +259,11 @@ cancels the remaining steps. A control's owner has about one second to
 acknowledge a change. If a button or menu action takes more than 15 seconds,
 the agent reports it as pending. The action can still finish on its own.
 
-Use `call_in_with` to approve each write, including navigation steps. For
-asynchronous approval, `call_in_with_approval` gives your app the requested
-step and its current target. Cancellation or timeout frees the queue.
+Use `call_in_with_approval` to approve each write, including navigation steps.
+Your callback receives the current target and requested step. Return
+`std::future::ready(true)` to approve immediately or a future that waits for
+a decision. The page and host share the shorter of their two timeouts.
+Cancellation or timeout frees the queue.
 
 ### Observe changes and undo edits
 

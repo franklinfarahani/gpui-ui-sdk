@@ -146,6 +146,54 @@ fn check_request(target: &str) -> Value {
 }
 
 #[gpui::test]
+async fn immediate_window_answers_precede_the_deadline_and_pending_ones_expire(
+    app: &mut TestAppContext,
+) {
+    let clock = app.executor();
+    let (fixture, cx) = Fixture::mount(app, Access::Confirm("Save edits".into()));
+    for answer in [None, Some(false), Some(true)] {
+        let result = fixture.agent.update_in(cx, |agent, window, cx| {
+            agent.call_in_with_approval(
+                "act",
+                &check_request("@2"),
+                Duration::ZERO,
+                move |info, step| {
+                    assert_eq!(info.id, "@2");
+                    assert_eq!(step.r#ref, info.id);
+                    assert_eq!(info.confirm.as_deref(), Some("Save edits"));
+                    async move {
+                        match answer {
+                            Some(allowed) => allowed,
+                            None => std::future::pending().await,
+                        }
+                    }
+                },
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        clock.advance_clock(Duration::from_millis(1));
+        let outcome = result.await;
+        match answer {
+            None => assert!(
+                outcome["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("No answer to setChecked on @2 in 0 ms")
+            ),
+            Some(false) => assert_eq!(outcome["error"]["message"], "Needs a person"),
+            Some(true) => assert_eq!(outcome["ok"], true),
+        }
+        if answer != Some(true) {
+            fixture.assert_untouched(cx);
+        }
+    }
+    assert_eq!(fixture.writes.each_ref().map(|w| w.get()), [0, 1]);
+    assert_eq!(fixture.changes.borrow().len(), 1);
+}
+
+#[gpui::test]
 async fn pending_approval_cannot_follow_a_reused_reference(app: &mut TestAppContext) {
     // Public controls can reuse a ref. The host asks for approval on every write.
     let (fixture, cx) = Fixture::mount(app, Access::Interactive);
@@ -197,10 +245,11 @@ async fn duplicate_labels_require_an_explicit_approval_for_each_attempt(app: &mu
     let (fixture, cx) = Fixture::mount(app, Access::Confirm("Save edits".into()));
     let ambiguous = cx.update(|window, app| {
         fixture.agent.update(app, |a, cx| {
-            a.call_in_with(
+            a.call_in_with_approval(
                 "act",
                 &check_request("Save"),
-                |_, _| panic!("ambiguous request prompted"),
+                Duration::ZERO,
+                |_, _| -> std::future::Ready<bool> { panic!("ambiguous request prompted") },
                 window,
                 cx,
             )
@@ -355,10 +404,11 @@ async fn canceling_a_queued_call_keeps_the_first_approval_and_drops_only_the_wai
     let first = fixture.prompt(cx, Some("Save"));
     let (queued, invalid) = cx.update(|window, app| {
         fixture.agent.update(app, |agent, cx| {
-            let queued = agent.call_in_with(
+            let queued = agent.call_in_with_approval(
                 "act",
                 &check_request("@1"),
-                |_, _| panic!("canceled request ran"),
+                Duration::ZERO,
+                |_, _| -> std::future::Ready<bool> { panic!("canceled request ran") },
                 window,
                 cx,
             );
