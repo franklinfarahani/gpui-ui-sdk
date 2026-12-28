@@ -412,3 +412,256 @@ fn menu_zero_duration_open_and_close_report_completion_synchronously(cx: &mut Te
         assert_eq!(completed.borrow().as_slice(), &[true, false]);
     });
 }
+
+fn controlled_menu(
+    cx: &mut TestAppContext,
+    open: bool,
+    on_open_change: Option<Rc<OnMenuOpenChange>>,
+) -> (
+    crate::menu::MenuController,
+    Entity<Menu>,
+    &mut gpui::VisualTestContext,
+) {
+    let controller = create_menu_controller();
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        Menu::from_options(
+            "File",
+            RootOptions {
+                open: Some(open),
+                controller: Some(controller.clone()),
+                items: vec![MenuItem::action("save", "Save").into()],
+                on_open_change,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    (controller, menu, cx)
+}
+
+#[gpui::test]
+async fn menu_abort_before_controlled_open_keeps_the_shared_result_pending(
+    cx: &mut TestAppContext,
+) {
+    let (controller, menu, cx) = controlled_menu(cx, false, None);
+    let (abort, signal) = futures_channel::oneshot::channel();
+    let mut first = std::pin::pin!(cx.update(|window, cx| {
+        controller.open(
+            crate::menu::MenuOpenOptions {
+                signal: Some(signal),
+                payload: Some("report".into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    }));
+    abort.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    menu.update(cx, |menu, cx| menu.set_controlled_open(true, cx));
+    let mut second = std::pin::pin!(cx.update(|window, cx| {
+        let second = controller.open(Default::default(), window, cx);
+        assert_eq!(controller.get_payload(cx), Some("report".into()));
+        assert!(controller.close(
+            MenuCloseOptions {
+                reason: Some(MenuOpenChangeReason::EscapeKey),
+                return_value: Some("saved".into()),
+                ..Default::default()
+            },
+            cx
+        ));
+        assert!(controller.is_open(cx));
+        second
+    }));
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    menu.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
+    for result in [first.await, second.await] {
+        assert_eq!(
+            result.reason,
+            PopupResultReason::Closed(MenuOpenChangeReason::EscapeKey)
+        );
+        assert_eq!(result.return_value.as_deref(), Some("saved"));
+    }
+}
+
+#[gpui::test]
+async fn menu_veto_clears_an_earlier_unapplied_close_result(cx: &mut TestAppContext) {
+    let (controller, menu, cx) = controlled_menu(
+        cx,
+        true,
+        Some(Rc::new(|open, details| {
+            assert!(!open);
+            match details.return_value.map(SharedString::as_ref) {
+                Some("proposed") => assert_eq!(details.reason, MenuOpenChangeReason::EscapeKey),
+                Some("vetoed") => details.cancel(),
+                other => panic!("unexpected close value {other:?}"),
+            }
+        })),
+    );
+    let result = cx.update(|window, cx| {
+        let result = controller.open(Default::default(), window, cx);
+        for (reason, value, accepted) in [
+            (MenuOpenChangeReason::EscapeKey, "proposed", true),
+            (MenuOpenChangeReason::ClosePress, "vetoed", false),
+        ] {
+            assert_eq!(
+                controller.close(
+                    MenuCloseOptions {
+                        reason: Some(reason),
+                        return_value: Some(value.into()),
+                        ..Default::default()
+                    },
+                    cx
+                ),
+                accepted
+            );
+        }
+        assert!(controller.is_open(cx));
+        result
+    });
+    menu.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
+    let result = result.await;
+    assert_eq!(
+        result.reason,
+        PopupResultReason::Closed(MenuOpenChangeReason::Imperative)
+    );
+    assert_eq!(result.source, ChangeSource::Programmatic);
+    assert_eq!(result.return_value, None);
+}
+
+#[gpui::test]
+fn menu_wait_is_invalidated_by_owner_close_only(cx: &mut TestAppContext) {
+    let (controller, menu, cx) = controlled_menu(cx, false, None);
+    let path = &["File", "save"];
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    for open in [true, false] {
+        cx.update(|_, cx| {
+            let completions = completed.clone();
+            assert!(controller.wait(
+                path,
+                Task::ready(Ok(())),
+                move |_| completions.borrow_mut().push(open),
+                cx
+            ));
+            assert!(controller.is_pending(path, cx));
+            menu.update(cx, |menu, cx| menu.set_controlled_open(open, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(!controller.is_pending(path, cx)));
+    }
+    assert_eq!(*completed.borrow(), [true]);
+}
+
+#[gpui::test]
+fn menu_controller_open_preserves_event_and_hide_reports_the_controlled_proposal(
+    cx: &mut TestAppContext,
+) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let heard = calls.clone();
+    let (controller, menu, cx) = controlled_menu(
+        cx,
+        false,
+        Some(Rc::new(move |open, details| {
+            assert!(details.return_value.is_none());
+            if open {
+                let Some(InputEvent::Key(key)) = &details.event else {
+                    panic!("lost opening key")
+                };
+                assert_eq!(key.keystroke.key, "enter");
+            }
+            assert_eq!(details.reason, MenuOpenChangeReason::Imperative);
+            assert_eq!(details.source, ChangeSource::Programmatic);
+            heard.borrow_mut().push(open);
+        })),
+    );
+    let _result = cx.update(|window, cx| {
+        controller.open(
+            crate::menu::MenuOpenOptions {
+                event: Some(InputEvent::Key(KeyDownEvent {
+                    keystroke: Keystroke::parse("enter").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    menu.update(cx, |menu, cx| menu.set_controlled_open(true, cx));
+    cx.update(|_, cx| {
+        assert!(controller.hide(cx));
+        assert!(controller.is_open(cx));
+    });
+    assert_eq!(*calls.borrow(), [true, false]);
+}
+
+#[gpui::test]
+async fn menu_abort_after_owner_open_can_be_vetoed(cx: &mut TestAppContext) {
+    let attempts = Rc::new(Cell::new(0));
+    let heard = attempts.clone();
+    let (controller, menu, cx) = controlled_menu(
+        cx,
+        false,
+        Some(Rc::new(move |open, details| {
+            if !open {
+                assert_eq!(details.reason, MenuOpenChangeReason::Imperative);
+                assert!(details.return_value.is_none());
+                heard.set(heard.get() + 1);
+                details.cancel();
+            }
+        })),
+    );
+    let (abort, signal) = futures_channel::oneshot::channel();
+    let mut result = std::pin::pin!(cx.update(|window, cx| {
+        controller.open(
+            crate::menu::MenuOpenOptions {
+                signal: Some(signal),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    }));
+    menu.update(cx, |menu, cx| menu.set_controlled_open(true, cx));
+    abort.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(attempts.get(), 1);
+    assert!(futures_util::poll!(result.as_mut()).is_pending());
+    cx.update(|_, cx| {
+        assert!(controller.is_open(cx));
+        assert!(!controller.hide(cx));
+    });
+    assert_eq!(attempts.get(), 2);
+    menu.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
+    assert_eq!(
+        result.await.reason,
+        PopupResultReason::Closed(MenuOpenChangeReason::Imperative)
+    );
+}
+
+#[gpui::test]
+fn menu_wait_rechecks_the_session_after_pending_observers_run(cx: &mut TestAppContext) {
+    let (controller, menu, cx) = controlled_menu(cx, true, None);
+    let path = &["File", "save"];
+    let completed = Rc::new(Cell::new(false));
+    let _watch = cx.update(|_, cx| {
+        let completed = completed.clone();
+        let watch = cx.observe(&menu, move |menu, cx| {
+            if !menu.read(cx).action_pending(path) {
+                menu.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
+            }
+        });
+        assert!(controller.wait(path, Task::ready(Ok(())), move |_| completed.set(true), cx));
+        watch
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(!controller.is_pending(path, cx));
+        assert!(!controller.is_open(cx));
+    });
+    assert!(!completed.get());
+}

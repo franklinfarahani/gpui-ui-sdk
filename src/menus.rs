@@ -16,7 +16,7 @@ use crate::menubar::{
 use crate::navigation::{Item, Orientation};
 use crate::overlays::{DialogPanels, PanelOwner};
 use crate::platform::ShortcutPlatform;
-use crate::popups::{PopupResult, PopupResultReason};
+use crate::popups::{PopupOpenChangeDetails, PopupResult, PopupResultReason};
 use crate::shortcuts::{ShortcutId, ShortcutOptions, Shortcuts, shortcut_of};
 use crate::text::Typeahead;
 use gpui::{
@@ -303,7 +303,7 @@ impl MenuItem {
         callback: impl Fn(bool, &mut crate::kernel::ChangeDetails<MenuOpenChangeReason, InputEvent>)
         + 'static,
     ) -> Self {
-        self.handlers.submenu_open = Some(Rc::new(callback));
+        self.handlers.submenu_open = Some(Rc::new(move |open, details| callback(open, details)));
         self
     }
 }
@@ -597,6 +597,8 @@ pub struct Menu {
     pending_actions: HashMap<usize, PendingAction>,
     action_errors: HashMap<usize, SharedString>,
     next_action: u64,
+    // A session ends on actual close, including an owner-applied close.
+    // Opening can adopt work that started while waiting for the owner.
     open_session: u64,
     controller_anchor: Option<crate::platform::Anchor>,
     external_opener: Option<(gpui::EntityId, FocusHandle)>,
@@ -605,7 +607,6 @@ pub struct Menu {
     close_waiters: Vec<futures_channel::oneshot::Sender<MenuResult>>,
     close_result: Option<MenuResult>,
     abort_tasks: Vec<Task<()>>,
-    abort_epoch: u64,
     menubar: Weak<MenubarInstance>,
     menubar_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
     menubar_panel: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -915,14 +916,22 @@ impl Menu {
             let result = task.await;
             _ = menu.update(cx, |menu, cx| {
                 let run = result.is_ok()
-                    && menu.open_session == session
                     && menu
                         .pending_actions
                         .get(&row)
                         .is_some_and(|pending| pending.id == id);
                 menu.finish_action(row, id, result, cx);
                 if run {
-                    cx.defer(done);
+                    // Pending-state observers can close the menu before delivery.
+                    let menu = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        if menu
+                            .upgrade()
+                            .is_some_and(|menu| menu.read(cx).open_session == session)
+                        {
+                            done(cx);
+                        }
+                    });
                 }
             });
         })
@@ -1282,7 +1291,7 @@ impl Menu {
     #[doc(alias = "onOpenChange")]
     pub fn on_open_change(
         mut self,
-        callback: impl Fn(bool, &mut crate::kernel::ChangeDetails<MenuOpenChangeReason, InputEvent>)
+        callback: impl Fn(bool, &mut PopupOpenChangeDetails<'_, SharedString, MenuOpenChangeReason>)
         + 'static,
     ) -> Self {
         self.on_open_change = Some(Rc::new(callback));
@@ -1371,18 +1380,13 @@ impl Menu {
             self.close_waiters.push(send);
         }
         if let Some(signal) = signal {
-            let epoch = self.abort_epoch;
+            let session = self.open_session;
             self.abort_tasks
                 .push(cx.spawn_in(window, async move |menu, cx| {
                     if signal.await.is_ok() {
                         _ = menu.update_in(cx, |menu, _, cx| {
-                            if menu.abort_epoch != epoch {
-                                return;
-                            }
-                            if menu.open {
+                            if menu.open_session == session {
                                 menu.request_close(ChangeReason::Imperative, None, cx);
-                            } else {
-                                menu.finish_controller_close();
                             }
                         });
                     }
@@ -1550,7 +1554,6 @@ impl Menu {
             close_waiters: Vec::new(),
             close_result: None,
             abort_tasks: Vec::new(),
-            abort_epoch: 0,
             menubar: Weak::new(),
             menubar_trigger: Rc::default(),
             menubar_panel: Rc::default(),
@@ -1821,9 +1824,17 @@ impl Menu {
             return false;
         }
         let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        if self.refuses_submenu_close(0, ChangeReason::ParentClose, event.clone())
-            || self.refuses_open_change(false, reason, event)
-        {
+        if self.refuses_submenu_close(0, ChangeReason::ParentClose, event.clone()) {
+            return false;
+        }
+        if Self::open_change_veto(
+            self.on_open_change.as_deref(),
+            false,
+            reason,
+            event,
+            return_value.as_ref(),
+        ) {
+            self.close_result = None;
             return false;
         }
         self.close_result = Some(PopupResult {
@@ -1837,20 +1848,12 @@ impl Menu {
         true
     }
 
-    fn refuses_open_change(
-        &self,
-        open: bool,
-        reason: ChangeReason,
-        event: Option<InputEvent>,
-    ) -> bool {
-        Self::open_change_veto(self.on_open_change.as_deref(), open, reason, event)
-    }
-
     fn open_change_veto(
         callback: Option<&OnMenuOpenChange>,
         open: bool,
         reason: ChangeReason,
         event: Option<InputEvent>,
+        return_value: Option<&SharedString>,
     ) -> bool {
         callback.is_some_and(|callback| {
             let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
@@ -1861,7 +1864,12 @@ impl Menu {
                     event,
                     source,
                 },
-                |open, details| callback(*open, details),
+                |open, details| {
+                    callback(
+                        *open,
+                        &mut PopupOpenChangeDetails::new(details, return_value),
+                    )
+                },
             )
         })
     }
@@ -1888,6 +1896,7 @@ impl Menu {
                     false,
                     reason,
                     event.clone(),
+                    None,
                 )
             })
     }
@@ -1984,7 +1993,7 @@ impl Menu {
         self.controller_anchor = None;
         self.external_opener = None;
         self.abort_tasks.clear();
-        self.abort_epoch = self.abort_epoch.wrapping_add(1);
+        self.open_session = self.open_session.wrapping_add(1);
         let result = self.close_result.take().unwrap_or(PopupResult {
             reason: PopupResultReason::Closed(MenuOpenChangeReason::Imperative),
             source: crate::kernel::ChangeSource::Programmatic,
@@ -2077,7 +2086,15 @@ impl Menu {
         if self.open && self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, event.clone()) {
             return false;
         }
-        if !self.open && self.refuses_open_change(true, reason, event.clone()) {
+        if !self.open
+            && Self::open_change_veto(
+                self.on_open_change.as_deref(),
+                true,
+                reason,
+                event.clone(),
+                None,
+            )
+        {
             return false;
         }
         if let Some(bar) = self.menubar.upgrade()
@@ -2131,9 +2148,6 @@ impl Menu {
         self.opened_by_hover = false;
         let was_open = self.open;
         let changed = !was_open || self.root != index;
-        if changed {
-            self.open_session += 1;
-        }
         if !was_open {
             self.exit.take();
             if !self.exit_duration.is_zero() {
@@ -2339,6 +2353,7 @@ impl Menu {
                                 true,
                                 ChangeReason::TriggerHover,
                                 None,
+                                None,
                             )
                         {
                             if this.rows[id].controlled_open == Some(false) {
@@ -2394,6 +2409,7 @@ impl Menu {
                     true,
                     ChangeReason::TriggerPress,
                     event.clone(),
+                    None,
                 )
         {
             return;

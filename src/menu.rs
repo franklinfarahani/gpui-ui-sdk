@@ -89,10 +89,11 @@ impl std::fmt::Debug for MenuParts {
     }
 }
 
-/// Called before a menu opens or closes. Use `details.cancel()` to veto.
+/// Called before a menu opens or closes. A close proposal includes its
+/// optional `return_value`. Use `details.cancel()` to veto the change.
 pub type OnMenuOpenChange = dyn Fn(
     bool,
-    &mut crate::kernel::ChangeDetails<MenuOpenChangeReason, crate::kernel::InputEvent>,
+    &mut crate::popups::PopupOpenChangeDetails<'_, SharedString, MenuOpenChangeReason>,
 );
 
 /// A command menu's initial keyboard focus when it opens.
@@ -211,13 +212,17 @@ impl MenuController {
     /// ```
     pub fn open(
         &self,
-        options: MenuOpenOptions,
+        mut options: MenuOpenOptions,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> impl Future<Output = PopupResult<SharedString, PopupResultReason<MenuOpenChangeReason>>>
     + crate::kernel::ActionResult
     + use<> {
         let (send, receive) = futures_channel::oneshot::channel();
+        // A caller can forward an event without acting as a menu trigger.
+        options
+            .reason
+            .get_or_insert(MenuOpenChangeReason::Imperative);
         let menu = self.0.borrow().clone();
         if let Some(menu) = menu {
             _ = menu.update(cx, |menu, cx| {
@@ -1431,11 +1436,10 @@ impl MenuController {
         })
     }
 
-    /// Requests closing and returns whether the menu closed.
+    /// Returns whether the close request was accepted. A controlled menu
+    /// stays open until its owner applies the change.
     pub fn hide(&self, cx: &mut gpui::App) -> bool {
-        let before = self.is_open(cx);
-        self.close(Default::default(), cx);
-        before && !self.is_open(cx)
+        self.close(Default::default(), cx)
     }
 }
 
