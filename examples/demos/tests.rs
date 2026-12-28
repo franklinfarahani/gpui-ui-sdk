@@ -7447,3 +7447,119 @@ fn inline_edit_files_preserves_only_the_last_extension_on_double_click(cx: &mut 
     press("escape", view);
     assert_eq!(focused(view)["label"], "筆記.第一稿.txt");
 }
+
+#[gpui::test]
+fn inline_edit_fields_validates_tab_and_reaches_readonly_sku(cx: &mut TestAppContext) {
+    let view = mount("behaviors/inline-edit-fields", cx);
+    let field = |view: &mut VisualTestContext, label: &str, description: &str| {
+        let row = focused(view);
+        assert_eq!(row["role"], "ListItem");
+        assert_eq!(row["label"], label);
+        assert_eq!(row["description"], description);
+    };
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Rename");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Value");
+    assert_eq!(focused(view)["value"], "Desk lamp");
+    view.simulate_input("Draft lamp");
+    press("escape", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Rename");
+    press("tab", view);
+    field(view, "Name", "Desk lamp");
+    press("tab", view);
+    field(view, "Price", "$49");
+
+    press("f2", view);
+    next_frame(view);
+    view.simulate_input("invalid");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Value");
+    assert_eq!(focused(view)["value"], "invalid");
+    press("home shift-end", view);
+    view.simulate_input("52");
+    press("tab", view);
+    next_frame(view);
+    field(view, "SKU", "LMP-204");
+    press("f2 enter", view);
+    field(view, "SKU", "LMP-204");
+
+    press("shift-tab", view);
+    field(view, "Price", "$52");
+    press("enter shift-tab", view);
+    next_frame(view);
+    field(view, "Name", "Desk lamp");
+    press("tab enter", view);
+    next_frame(view);
+    view.simulate_input(" -3.5 ");
+    press("enter", view);
+    field(view, "Price", "$-3.5");
+}
+
+#[gpui::test]
+fn inline_edit_profile_requires_name_allows_empty_role_and_restores_edit_buttons(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/inline-edit-profile", cx);
+    let has_button = |view: &mut VisualTestContext, label: &str| {
+        assert!(
+            nodes("Button", view)
+                .iter()
+                .any(|button| button["label"] == label)
+        );
+    };
+    for label in ["Edit name", "Edit role", "Edit location", "Edit about"] {
+        has_button(view, label);
+    }
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Edit name");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Name");
+    assert_eq!(focused(view)["value"], "Maya");
+    has_button(view, "Edit name");
+    press("backspace enter", view);
+    assert_eq!(focused(view)["label"], "Name");
+    assert_eq!(focused(view)["value"], "");
+    press("escape", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Edit name");
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Edit role");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Role");
+    assert_eq!(focused(view)["value"], "Product designer");
+    press("backspace enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Edit role");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["value"], "");
+    press("escape", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Edit role");
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Edit location");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Location");
+    press("escape", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Edit location");
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Edit about");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "About");
+    view.simulate_input("First line");
+    press("shift-enter", view);
+    assert_eq!(focused(view)["label"], "About");
+    view.simulate_input("Second line");
+    assert_eq!(focused(view)["value"], "First line\nSecond line");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Edit about");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["value"], "First line\nSecond line");
+}
