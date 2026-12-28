@@ -574,8 +574,7 @@ pub(crate) struct MenuState {
     pub(crate) payload: RefCell<Option<crate::lists::Value>>,
     placement: RefCell<Placement>,
     content_anchor: RefCell<Option<crate::platform::Anchor>>,
-    external_opener: RefCell<Option<(gpui::EntityId, FocusHandle)>>,
-    external_trigger_bounds: external_trigger::TriggerBounds,
+    external: Rc<external_trigger::Triggers>,
     geometry: Geometry,
     trigger_id: Cell<usize>,
 }
@@ -590,7 +589,7 @@ enum Placement {
 
 struct RootOpen {
     placement: Placement,
-    opener: Option<(gpui::EntityId, FocusHandle)>,
+    opener: Option<gpui::ElementId>,
     reason: ChangeReason,
     payload_reason: ChangeReason,
     payload: Option<crate::lists::Value>,
@@ -636,14 +635,8 @@ impl MenuState {
     }
 
     fn trigger_bounds(&self) -> Option<Bounds<Pixels>> {
-        if let Some((id, _)) = &*self.external_opener.borrow() {
-            return Some(
-                self.external_trigger_bounds
-                    .borrow()
-                    .get(id)?
-                    .upgrade()?
-                    .get(),
-            );
+        if let Some(trigger) = self.external.native_part() {
+            return Some(trigger.bounds);
         }
         self.geometry.borrow().get(&self.trigger_id.get()).copied()
     }
@@ -901,7 +894,18 @@ impl Menu {
         self.original_options.clone().unwrap_or_default()
     }
 
+    pub(crate) fn controller_focus(&self, root: bool) -> Option<FocusHandle> {
+        if root && self.external_triggers {
+            self.state.external.focus()
+        } else {
+            Some(self.focus.clone())
+        }
+    }
+
     pub(crate) fn native_trigger(&self, path: &[&str]) -> Option<crate::menu::MenuNativePart> {
+        if path.is_empty() && self.external_triggers {
+            return self.state.external.native_part();
+        }
         let bounds = if path.is_empty() {
             self.state
                 .geometry
@@ -1539,7 +1543,15 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
-        cx.on_blur(&focus, window, |this, _, cx| {
+        cx.on_blur(&focus, window, |this, window, cx| {
+            if this
+                .state
+                .external
+                .native_part()
+                .is_some_and(|trigger| trigger.focus.is_focused(window))
+            {
+                return;
+            }
             if let Some(bar) = this.menubar.upgrade() {
                 bar.release(cx.entity_id());
                 if this.is_open()
@@ -1584,8 +1596,7 @@ impl Menu {
                 payload: RefCell::default(),
                 placement: RefCell::default(),
                 content_anchor: RefCell::default(),
-                external_opener: RefCell::default(),
-                external_trigger_bounds: Rc::default(),
+                external: Rc::default(),
                 geometry: Rc::default(),
                 trigger_id: Cell::new(rows.len() + root),
             }),
@@ -2002,7 +2013,7 @@ impl Menu {
         self.submenu_aim.take();
         self.submenu_rest.take();
         if self.is_open() {
-            let external_focus = self.state.external_opener.take().map(|(_, focus)| focus);
+            let external_focus = self.state.external.focus();
             let focus_target = self
                 .content_props
                 .as_ref()
@@ -2016,7 +2027,11 @@ impl Menu {
             if let Some(crate::popups::PopupFocusTarget::Handle(final_focus)) = focus_target {
                 let initial = self.focus.clone();
                 let window = self.window;
+                let state = Rc::downgrade(&self.state);
                 cx.defer(move |cx| {
+                    if state.upgrade().is_some_and(|state| state.open.get()) {
+                        return;
+                    }
                     _ = window.update(cx, |_, window, cx| {
                         if initial.contains_focused(window, cx) && final_focus.is_rendered(window) {
                             final_focus.focus(window, cx);
@@ -2164,7 +2179,7 @@ impl Menu {
                 // A trigger takes over the existing session even if its
                 // payload is unchanged or canceled. Keep open submenus.
                 self.state.placement.replace(placement);
-                self.state.external_opener.replace(opener);
+                self.state.external.selected.replace(opener);
                 self.write_payload(payload, payload_reason, event, cx);
                 cx.notify();
                 return true;
@@ -2180,7 +2195,7 @@ impl Menu {
             }
             self.state.placement.replace(placement);
             let previous_opener =
-                opener.map(|opener| self.state.external_opener.replace(Some(opener)));
+                opener.map(|opener| self.state.external.selected.replace(Some(opener)));
             let previous = self.get_payload();
             self.write_payload(payload, payload_reason, event.clone(), cx);
             if Self::open_change_veto(
@@ -2191,7 +2206,7 @@ impl Menu {
                 None,
             ) {
                 if let Some(previous) = previous_opener {
-                    self.state.external_opener.replace(previous);
+                    self.state.external.selected.replace(previous);
                 }
                 // Notify the app about rollback. A second veto cannot keep
                 // a payload belonging to an opening that never happened.
@@ -3234,7 +3249,7 @@ impl Menu {
         (first_trigger..=last_panel)
             .filter_map(|id| geometry.get(&id))
             .any(|bounds| bounds.contains(&position))
-            || external_trigger::contains(&self.state.external_trigger_bounds, position)
+            || self.state.external.contains(position)
             || self
                 .menubar
                 .upgrade()
@@ -3405,12 +3420,12 @@ impl Menu {
             let first = self.rows.len();
             let last = first + self.sections.len() + self.trail.len();
             let bar = self.menubar.clone();
-            let external = self.state.external_trigger_bounds.clone();
+            let external = self.state.external.clone();
             let contains: crate::platform::Contains = Rc::new(move |position| {
                 (first..=last)
                     .filter_map(|id| geometry.borrow().get(&id).copied())
                     .any(|bounds| bounds.contains(&position))
-                    || external_trigger::contains(&external, position)
+                    || external.contains(position)
                     || bar.upgrade().is_some_and(|bar| bar.on_trigger(position))
             });
             let menu = cx.weak_entity();
@@ -3973,6 +3988,9 @@ mod modality_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod payload_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod lease_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[path = "menus/alignment_tests.rs"]

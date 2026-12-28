@@ -262,11 +262,13 @@ impl MenuController {
             .is_some_and(|state| state.open.get())
     }
 
-    /// Focuses the trigger or currently open menu.
+    /// Focuses the current trigger, including an independently bound button.
     pub fn focus(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        use gpui::Focusable;
-        if let Some(menu) = self.entity() {
-            menu.read(cx).focus_handle(cx).focus(window, cx);
+        if let Some(focus) = self
+            .entity()
+            .and_then(|menu| menu.read(cx).controller_focus(self.1.is_empty()))
+        {
+            focus.focus(window, cx);
         }
     }
 

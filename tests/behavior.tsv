@@ -2049,6 +2049,8 @@ menu-pending.test.ts	71	async_menu_prevented_select_skips_action_and_keeps_open
 menu-pending.test.ts	91	menu_builds_rows_on_press_and_dismisses_as_a_popup_opens
 menu-pending.test.ts	107	async_menu_waits_for_both_and_exposes_late_failure
 menu-trigger-unmount.test.ts	29	menu_opener_leases_survive_another_trigger_leaving
+menu-trigger-unmount.test.ts	40	same_menu_external_trigger_can_rebind_before_teardown_runs
+menu-trigger-unmount.test.ts	50	same_menu_external_trigger_can_rebind_after_two_deferred_updates
 menu-trigger-unmount.test.ts	62	menu_opener_leases_survive_another_trigger_leaving
 menu-typeahead-reopen.test.ts	15	typing_in_a_reopened_menu_starts_a_new_search
 menu-unnamed-radio.test.ts	6	anonymous_radio_choices_stay_with_their_group_across_panel_mounts
