@@ -118,7 +118,7 @@ fn menu_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppCo
             Menu::from_options("File", options, window, cx)
         });
         view.update(|window, cx| {
-            assert!(api.is_open(cx));
+            assert!(api.is_open());
             check_layer_dismissal(
                 blocked,
                 expected,
@@ -135,7 +135,7 @@ fn menu_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppCo
                         window,
                         cx,
                     );
-                    (accepted, api.is_open(cx))
+                    (accepted, api.is_open())
                 },
             );
         });

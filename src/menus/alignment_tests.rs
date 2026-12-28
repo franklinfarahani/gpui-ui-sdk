@@ -220,7 +220,9 @@ fn menu_submenu_parent_close_preserves_keyboard_source(cx: &mut TestAppContext) 
             ),
         ]
     );
-    menu.read_with(cx, |menu, _| assert!(!menu.open && menu.trail.is_empty()));
+    menu.read_with(cx, |menu, _| {
+        assert!(!menu.is_open() && menu.trail.is_empty())
+    });
 }
 
 struct ShortcutPreview {
@@ -406,7 +408,8 @@ fn menu_zero_duration_open_and_close_report_completion_synchronously(cx: &mut Te
         )
     });
     cx.update(|window, cx| {
-        assert!(controller.show(Default::default(), window, cx));
+        drop(controller.show(Default::default(), window, cx));
+        assert!(controller.is_open());
         assert_eq!(completed.borrow().as_slice(), &[true]);
         assert!(controller.close(MenuCloseOptions::default(), cx));
         assert_eq!(completed.borrow().as_slice(), &[true, false]);
@@ -450,7 +453,7 @@ async fn menu_abort_before_controlled_open_keeps_the_shared_result_pending(
         controller.open(
             crate::menu::MenuOpenOptions {
                 signal: Some(signal),
-                payload: Some("report".into()),
+                payload: Some(Some("report".into())),
                 ..Default::default()
             },
             window,
@@ -463,7 +466,7 @@ async fn menu_abort_before_controlled_open_keeps_the_shared_result_pending(
     menu.update(cx, |menu, cx| menu.set_controlled_open(true, cx));
     let mut second = std::pin::pin!(cx.update(|window, cx| {
         let second = controller.open(Default::default(), window, cx);
-        assert_eq!(controller.get_payload(cx), Some("report".into()));
+        assert_eq!(controller.get_payload(), Some("report".into()));
         assert!(controller.close(
             MenuCloseOptions {
                 reason: Some(MenuOpenChangeReason::EscapeKey),
@@ -472,7 +475,7 @@ async fn menu_abort_before_controlled_open_keeps_the_shared_result_pending(
             },
             cx
         ));
-        assert!(controller.is_open(cx));
+        assert!(controller.is_open());
         second
     }));
     assert!(futures_util::poll!(first.as_mut()).is_pending());
@@ -519,7 +522,7 @@ async fn menu_veto_clears_an_earlier_unapplied_close_result(cx: &mut TestAppCont
                 accepted
             );
         }
-        assert!(controller.is_open(cx));
+        assert!(controller.is_open());
         result
     });
     menu.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
@@ -594,7 +597,7 @@ fn menu_controller_open_preserves_event_and_hide_reports_the_controlled_proposal
     menu.update(cx, |menu, cx| menu.set_controlled_open(true, cx));
     cx.update(|_, cx| {
         assert!(controller.hide(cx));
-        assert!(controller.is_open(cx));
+        assert!(controller.is_open());
     });
     assert_eq!(*calls.borrow(), [true, false]);
 }
@@ -632,7 +635,7 @@ async fn menu_abort_after_owner_open_can_be_vetoed(cx: &mut TestAppContext) {
     assert_eq!(attempts.get(), 1);
     assert!(futures_util::poll!(result.as_mut()).is_pending());
     cx.update(|_, cx| {
-        assert!(controller.is_open(cx));
+        assert!(controller.is_open());
         assert!(!controller.hide(cx));
     });
     assert_eq!(attempts.get(), 2);
@@ -661,7 +664,7 @@ fn menu_wait_rechecks_the_session_after_pending_observers_run(cx: &mut TestAppCo
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert!(!controller.is_pending(path, cx));
-        assert!(!controller.is_open(cx));
+        assert!(!controller.is_open());
     });
     assert!(!completed.get());
 }

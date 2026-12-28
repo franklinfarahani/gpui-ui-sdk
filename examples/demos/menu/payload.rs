@@ -136,7 +136,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 let bounds = bounds.get();
                 let closed = controller.open(
                     MenuOpenOptions {
-                        payload: Some(file.into()),
+                        payload: Some(Some(file.into())),
                         anchor: Some(VirtualAnchor::Rect(Rc::new(move || bounds)).into()),
                         ..Default::default()
                     },

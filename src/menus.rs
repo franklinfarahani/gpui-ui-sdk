@@ -566,6 +566,96 @@ impl PanelInput {
     }
 }
 
+// A controller may be read from a change callback while GPUI has leased the
+// entity for update. Keep these values on the menu and lend controllers a Weak.
+pub(crate) struct MenuState {
+    pub(crate) entity: gpui::WeakEntity<Menu>,
+    pub(crate) open: Cell<bool>,
+    pub(crate) payload: RefCell<Option<crate::lists::Value>>,
+    placement: RefCell<Placement>,
+    content_anchor: RefCell<Option<crate::platform::Anchor>>,
+    external_opener: RefCell<Option<(gpui::EntityId, FocusHandle)>>,
+    external_trigger_bounds: external_trigger::TriggerBounds,
+    geometry: Geometry,
+    trigger_id: Cell<usize>,
+}
+
+#[derive(Default)]
+enum Placement {
+    #[default]
+    Trigger,
+    Context(Point<Pixels>),
+    Anchor(crate::platform::Anchor),
+}
+
+struct RootOpen {
+    placement: Placement,
+    opener: Option<(gpui::EntityId, FocusHandle)>,
+    reason: ChangeReason,
+    payload_reason: ChangeReason,
+    payload: Option<crate::lists::Value>,
+    event: Option<InputEvent>,
+}
+
+// Value compares text by content and opaque items by identity. A payload
+// may also be a primitive, whose value matters even across fresh allocations.
+fn same_payload(a: &Option<crate::lists::Value>, b: &Option<crate::lists::Value>) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    macro_rules! primitive {
+        ($($ty:ty),*) => { $(
+            if let Some(value) = a.get::<$ty>() {
+                return b.get::<$ty>().is_some_and(|other| crate::kernel::same_value(value, other));
+            }
+        )* };
+    }
+    primitive!(
+        bool, char, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64
+    );
+    false
+}
+
+impl MenuState {
+    fn point(&self) -> Option<Point<Pixels>> {
+        match *self.placement.borrow() {
+            Placement::Context(point) => Some(point),
+            _ => None,
+        }
+    }
+
+    fn anchor(&self) -> Option<crate::platform::Anchor> {
+        match &*self.placement.borrow() {
+            Placement::Context(point) => Some((*point).into()),
+            Placement::Anchor(anchor) => Some(anchor.clone()),
+            Placement::Trigger => self.content_anchor.borrow().clone(),
+        }
+    }
+
+    fn trigger_bounds(&self) -> Option<Bounds<Pixels>> {
+        if let Some((id, _)) = &*self.external_opener.borrow() {
+            return Some(
+                self.external_trigger_bounds
+                    .borrow()
+                    .get(id)?
+                    .upgrade()?
+                    .get(),
+            );
+        }
+        self.geometry.borrow().get(&self.trigger_id.get()).copied()
+    }
+
+    pub(crate) fn registered_anchor(&self) -> Option<Bounds<Pixels>> {
+        match self.anchor() {
+            Some(anchor) => anchor.rect(),
+            None => self.trigger_bounds(),
+        }
+    }
+}
+
 /// The GPUI command menu view.
 pub struct Menu {
     label: SharedString,
@@ -575,13 +665,11 @@ pub struct Menu {
     options: MenuOptions,
     focus: FocusHandle,
     root: usize,
-    open: bool,
+    state: Rc<MenuState>,
     trail: Vec<usize>,
     panel_input: Vec<PanelInput>,
     escape_requested: Option<usize>,
     active: Option<usize>,
-    pointer_origin: Option<Point<Pixels>>,
-    geometry: Geometry,
     scroll: HashMap<usize, ScrollHandle>,
     submenu_hover: Option<(usize, Task<()>)>,
     submenu_aim: Option<(usize, Aim)>,
@@ -600,10 +688,7 @@ pub struct Menu {
     // A session ends on actual close, including an owner-applied close.
     // Opening can adopt work that started while waiting for the owner.
     open_session: u64,
-    controller_anchor: Option<crate::platform::Anchor>,
-    external_opener: Option<(gpui::EntityId, FocusHandle)>,
     external_triggers: bool,
-    external_trigger_bounds: external_trigger::TriggerBounds,
     close_waiters: Vec<futures_channel::oneshot::Sender<MenuResult>>,
     close_result: Option<MenuResult>,
     abort_tasks: Vec<Task<()>>,
@@ -635,7 +720,6 @@ pub struct Menu {
     radio_memory: HashMap<SharedString, SharedString>,
     trigger_props: crate::menu::MenuTriggerProps,
     context_props: crate::menu::MenuContextTriggerProps,
-    payload: Option<crate::lists::Value>,
     on_payload_change: Option<Rc<crate::menu::OnMenuPayloadChange>>,
     window: AnyWindowHandle,
 }
@@ -650,11 +734,11 @@ impl std::fmt::Debug for Menu {
             .field("options", &self.options)
             .field("focus", &self.focus)
             .field("root", &self.root)
-            .field("open", &self.open)
+            .field("open", &self.is_open())
             .field("trail", &self.trail)
             .field("active", &self.active)
-            .field("pointer_origin", &self.pointer_origin)
-            .field("geometry", &self.geometry)
+            .field("pointer_origin", &self.state.point())
+            .field("geometry", &self.state.geometry)
             .field("scroll", &self.scroll)
             .field("submenu_hover", &self.submenu_hover)
             .field("opened_by_hover", &self.opened_by_hover)
@@ -740,7 +824,9 @@ impl Menu {
         menu.dismissible = options.dismissible;
         menu.menubar_modal = options.modal;
         menu.controlled_open = options.open.is_some();
-        menu.open = options.open.unwrap_or(options.default_open);
+        menu.state
+            .open
+            .set(options.open.unwrap_or(options.default_open));
         menu.on_open_change = options.on_open_change;
         menu.on_open_change_complete = options.on_open_change_complete;
         menu.on_dismiss_attempt = options.on_dismiss_attempt;
@@ -766,6 +852,9 @@ impl Menu {
     /// Replaces the app's menu content and sets its placement options.
     #[must_use]
     pub fn content(mut self, content: crate::menu::MenuContent) -> Self {
+        self.state
+            .content_anchor
+            .replace(content.props.anchor.clone());
         self.content_props = Some(content.props);
         self.content_arrow = content.arrow;
         if let Some(parts) = &mut self.parts {
@@ -814,10 +903,14 @@ impl Menu {
 
     pub(crate) fn native_trigger(&self, path: &[&str]) -> Option<crate::menu::MenuNativePart> {
         let bounds = if path.is_empty() {
-            self.geometry.borrow().get(&self.panel_anchor(0)).copied()
+            self.state
+                .geometry
+                .borrow()
+                .get(&self.panel_anchor(0))
+                .copied()
         } else {
             let row = self.action_row(path)?;
-            self.geometry.borrow().get(&row).copied()
+            self.state.geometry.borrow().get(&row).copied()
         }?;
         Some(crate::menu::MenuNativePart {
             focus: self.focus.clone(),
@@ -826,7 +919,7 @@ impl Menu {
     }
 
     pub(crate) fn native_panel(&self, path: &[&str]) -> Option<crate::menu::MenuNativePart> {
-        if !self.open {
+        if !self.is_open() {
             return None;
         }
         let depth = if path.is_empty() {
@@ -839,7 +932,7 @@ impl Menu {
             return None;
         }
         let id = self.rows.len() + self.sections.len() + depth;
-        let bounds = self.geometry.borrow().get(&id).copied()?;
+        let bounds = self.state.geometry.borrow().get(&id).copied()?;
         Some(crate::menu::MenuNativePart {
             focus: self.focus.clone(),
             bounds,
@@ -986,8 +1079,12 @@ impl Menu {
 
     /// Returns the payload accepted most recently by the menu.
     #[must_use]
-    pub fn get_payload(&self) -> Option<&crate::lists::Value> {
-        self.payload.as_ref()
+    pub fn get_payload(&self) -> Option<crate::lists::Value> {
+        self.state.payload.borrow().clone()
+    }
+
+    fn is_open(&self) -> bool {
+        self.state.open.get()
     }
 
     pub(crate) fn clear_error(&mut self, path: &[&str], cx: &mut Context<Self>) -> bool {
@@ -1007,20 +1104,6 @@ impl Menu {
 
     pub(crate) fn modal_setting(&self) -> Option<MenubarModal> {
         self.menubar_modal
-    }
-
-    pub(crate) fn registered_anchor(&self) -> Option<Bounds<Pixels>> {
-        if let Some(point) = self.pointer_origin {
-            return Some(Bounds::new(point, gpui::Size::default()));
-        }
-        if let Some(anchor) = self
-            .content_props
-            .as_ref()
-            .and_then(|props| props.anchor.as_ref())
-        {
-            return anchor.rect();
-        }
-        self.geometry.borrow().get(&self.panel_anchor(0)).copied()
     }
 
     pub(crate) fn checkbox_value(&self, path: &[&str]) -> Option<bool> {
@@ -1174,11 +1257,11 @@ impl Menu {
 
     /// Applies an owner-supplied open state without issuing another proposal.
     pub fn set_controlled_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if open == self.open {
+        if open == self.is_open() {
             return;
         }
         if open {
-            self.show_root(0, None, None, cx);
+            self.show_root(0, None, cx);
         } else {
             self.close_root(cx);
         }
@@ -1251,7 +1334,7 @@ impl Menu {
             return true;
         }
         row.controlled_open = Some(open);
-        if self.open {
+        if self.is_open() {
             let depth = path.len() - 2;
             if depth <= self.trail.len()
                 && items(self.panel(depth)).any(|row| row == id)
@@ -1303,20 +1386,10 @@ impl Menu {
     pub fn controller(
         self,
         controller: crate::menu::MenuController,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Self {
-        controller.0.replace(Some(cx.weak_entity()));
+        controller.0.replace(Rc::downgrade(&self.state));
         self
-    }
-
-    pub(crate) fn open_from_controller(
-        &mut self,
-        options: crate::menu::MenuOpenOptions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let (send, _) = futures_channel::oneshot::channel();
-        self.open_for_result(options, send, window, cx)
     }
 
     pub(crate) fn open_for_result(
@@ -1325,15 +1398,13 @@ impl Menu {
         send: futures_channel::oneshot::Sender<MenuResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let reason = options.reason.unwrap_or_else(|| {
-            if options.event.is_some() {
-                MenuOpenChangeReason::TriggerPress
-            } else {
-                MenuOpenChangeReason::Imperative
-            }
-        });
-        let reason: ChangeReason = reason.into();
+    ) {
+        let default_reason = if options.event.is_some() {
+            MenuPayloadChangeReason::TriggerPress
+        } else {
+            MenuPayloadChangeReason::Imperative
+        };
+        let reason = ChangeReason::from(*options.reason.get_or_insert(default_reason));
         let source = reason.source(
             options.event.as_ref().map(InputEvent::source),
             Default::default(),
@@ -1348,24 +1419,21 @@ impl Menu {
                 source: crate::kernel::ChangeSource::Programmatic,
                 return_value: None,
             });
-            return false;
+            return;
         }
         let signal = options.signal.take();
-        let change = crate::menu::MenuChangeOptions {
-            reason: Some(reason.into()),
-            event: options.event.clone(),
-        };
-        let accepted = if self.open {
-            if let Some(payload) = options.payload.take() {
-                self.write_payload(Some(payload), reason, change.event, cx);
-            }
-            if options.anchor.is_some() {
-                self.controller_anchor = options.anchor;
-                cx.notify();
+        let accepted = if self.is_open() {
+            // An open menu keeps its trigger. Only an approved replacement
+            // payload can move it, and the proposal has no input event.
+            if let Some(payload) = options.payload
+                && self.write_payload(payload, reason, None, cx)
+                && let Some(anchor) = options.anchor
+            {
+                self.state.placement.replace(Placement::Anchor(anchor));
             }
             true
         } else {
-            self.request_controller_open(options, change, window, cx)
+            self.request_controller_open(options, reason, window, cx)
         };
         if !accepted {
             _ = send.send(PopupResult {
@@ -1373,7 +1441,7 @@ impl Menu {
                 source,
                 return_value: None,
             });
-            return false;
+            return;
         }
         self.close_waiters.retain(|waiter| !waiter.is_canceled());
         if !send.is_canceled() {
@@ -1392,18 +1460,17 @@ impl Menu {
                     }
                 }));
         }
-        true
     }
 
     pub(crate) fn request_controller_open(
         &mut self,
         options: crate::menu::MenuOpenOptions,
-        change: crate::menu::MenuChangeOptions,
+        reason: ChangeReason,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         use crate::menu::MenuInitialFocus;
-        if self.open {
+        if self.is_open() {
             return false;
         }
         let focus = match options.focus {
@@ -1411,24 +1478,21 @@ impl Menu {
             MenuInitialFocus::First => Some(true),
             MenuInitialFocus::Last => Some(false),
         };
-        let reason = change
-            .reason
-            .unwrap_or(MenuOpenChangeReason::Imperative)
-            .into();
-        if !self.can_open_root(0, reason, &change.event, cx) {
+        let request = RootOpen {
+            placement: options.anchor.map_or(Placement::Trigger, Placement::Anchor),
+            opener: None,
+            reason,
+            payload_reason: options
+                .reason
+                .unwrap_or(MenuPayloadChangeReason::Imperative)
+                .into(),
+            payload: options.payload.flatten(),
+            event: options.event,
+        };
+        if !self.request_root_open(0, focus, request, cx) {
             return false;
         }
-        let source = reason.source(
-            change.event.as_ref().map(InputEvent::source),
-            Default::default(),
-        );
-        self.reset_panel_input(0, crate::kernel::pointer_modality(source, Some(reason)));
-        self.controller_anchor = options.anchor;
-        if options.payload.is_some() {
-            self.write_payload(options.payload, reason, change.event, cx);
-        }
         if !self.controlled_open {
-            self.show_root(0, focus, None, cx);
             self.focus.focus(window, cx);
         }
         true
@@ -1478,7 +1542,7 @@ impl Menu {
         cx.on_blur(&focus, window, |this, _, cx| {
             if let Some(bar) = this.menubar.upgrade() {
                 bar.release(cx.entity_id());
-                if this.open
+                if this.is_open()
                     && this.menubar_modal.or(Some(bar.state().modal)) == Some(MenubarModal::Full)
                 {
                     let focus = this.focus.clone();
@@ -1514,6 +1578,17 @@ impl Menu {
             .position(|section| !section.disabled)
             .unwrap_or(0);
         Self {
+            state: Rc::new(MenuState {
+                entity: cx.weak_entity(),
+                open: Cell::new(false),
+                payload: RefCell::default(),
+                placement: RefCell::default(),
+                content_anchor: RefCell::default(),
+                external_opener: RefCell::default(),
+                external_trigger_bounds: Rc::default(),
+                geometry: Rc::default(),
+                trigger_id: Cell::new(rows.len() + root),
+            }),
             label,
             sections,
             panels,
@@ -1524,13 +1599,11 @@ impl Menu {
             },
             focus,
             root,
-            open: false,
+
             trail: Vec::new(),
             panel_input: vec![PanelInput::default()],
             escape_requested: None,
             active: None,
-            pointer_origin: None,
-            geometry: Rc::default(),
             scroll: HashMap::new(),
             submenu_hover: None,
             submenu_aim: None,
@@ -1547,10 +1620,7 @@ impl Menu {
             action_errors: HashMap::new(),
             next_action: 0,
             open_session: 0,
-            controller_anchor: None,
-            external_opener: None,
             external_triggers: false,
-            external_trigger_bounds: Rc::default(),
             close_waiters: Vec::new(),
             close_result: None,
             abort_tasks: Vec::new(),
@@ -1582,7 +1652,6 @@ impl Menu {
             radio_memory: HashMap::new(),
             trigger_props: Default::default(),
             context_props: Default::default(),
-            payload: None,
             on_payload_change: None,
             window: window.window_handle(),
         }
@@ -1652,7 +1721,7 @@ impl Menu {
     /// Returns the value of the open root panel.
     #[must_use]
     pub fn value(&self) -> Option<&SharedString> {
-        self.open.then(|| &self.sections[self.root].value)
+        self.is_open().then(|| &self.sections[self.root].value)
     }
 
     /// Returns the current keyboard or pointer highlight.
@@ -1675,7 +1744,7 @@ impl Menu {
         }
         if self.menubar.upgrade().is_some() {
             self.open_root(index, Some(true), None, cx);
-            if self.open && self.root == index {
+            if self.is_open() && self.root == index {
                 self.focus.focus(window, cx);
                 true
             } else {
@@ -1739,8 +1808,8 @@ impl Menu {
                         if let Some((&id, ancestors)) = trail.split_last()
                             && !matches!(this.rows[id].item.kind, MenuItemKind::Submenu(_))
                         {
-                            if this.item_shortcuts || this.open {
-                                let event = this.open.then(|| InputEvent::Key(event.clone()));
+                            if this.item_shortcuts || this.is_open() {
+                                let event = this.is_open().then(|| InputEvent::Key(event.clone()));
                                 this.commit(root, ancestors, id, MenuSource::Keyboard, event, cx);
                             }
                         } else {
@@ -1752,7 +1821,7 @@ impl Menu {
                                 ChangeReason::Shortcut,
                                 Some(InputEvent::Key(event.clone())),
                                 cx,
-                            ) || !this.open
+                            ) || !this.is_open()
                             {
                                 return;
                             }
@@ -1810,7 +1879,7 @@ impl Menu {
         return_value: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.open {
+        if !self.is_open() {
             return false;
         }
         if !crate::popups::dismissal::allows(reason, self.dismissible, None, |reason| {
@@ -1932,8 +2001,8 @@ impl Menu {
     fn close_root(&mut self, cx: &mut Context<Self>) {
         self.submenu_aim.take();
         self.submenu_rest.take();
-        if self.open {
-            let external_focus = self.external_opener.take().map(|(_, focus)| focus);
+        if self.is_open() {
+            let external_focus = self.state.external_opener.take().map(|(_, focus)| focus);
             let focus_target = self
                 .content_props
                 .as_ref()
@@ -1968,7 +2037,7 @@ impl Menu {
                 });
             }
             self.begin_exit(cx);
-            self.open = false;
+            self.state.open.set(false);
             self.reset_panel_input(0, false);
             self.finish_controller_close();
             if let Some(bar) = self.menubar.upgrade() {
@@ -1977,7 +2046,6 @@ impl Menu {
             self.submenu_hover = None;
             self.trail.clear();
             self.active = None;
-            self.pointer_origin = None;
             self.search.reset();
             cx.emit(MenuOpenChanged(None));
             if self.exit.is_none()
@@ -1990,8 +2058,6 @@ impl Menu {
     }
 
     fn finish_controller_close(&mut self) {
-        self.controller_anchor = None;
-        self.external_opener = None;
         self.abort_tasks.clear();
         self.open_session = self.open_session.wrapping_add(1);
         let result = self.close_result.take().unwrap_or(PopupResult {
@@ -2015,7 +2081,7 @@ impl Menu {
         };
         let panel_start = self.rows.len() + self.sections.len();
         let panels = {
-            let geometry = self.geometry.borrow();
+            let geometry = self.state.geometry.borrow();
             (first_depth..=self.trail.len())
                 .filter_map(|depth| {
                     Some(MenuExitPanel {
@@ -2073,34 +2139,75 @@ impl Menu {
         );
     }
 
-    fn can_open_root(
-        &self,
+    fn request_root_open(
+        &mut self,
         index: usize,
-        reason: ChangeReason,
-        event: &Option<InputEvent>,
+        first: Option<bool>,
+        request: RootOpen,
         cx: &mut Context<Self>,
     ) -> bool {
+        let RootOpen {
+            placement,
+            opener,
+            reason,
+            payload_reason,
+            payload,
+            event,
+        } = request;
         if !self.has_panel(index) {
             return false;
         }
-        if self.open && self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, event.clone()) {
-            return false;
-        }
-        if !self.open
-            && Self::open_change_veto(
+        if self.is_open() {
+            if index == self.root
+                && (opener.is_some() || matches!(placement, Placement::Context(_)))
+            {
+                // A trigger takes over the existing session even if its
+                // payload is unchanged or canceled. Keep open submenus.
+                self.state.placement.replace(placement);
+                self.state.external_opener.replace(opener);
+                self.write_payload(payload, payload_reason, event, cx);
+                cx.notify();
+                return true;
+            }
+            if self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, event.clone()) {
+                return false;
+            }
+        } else {
+            if let Some(bar) = self.menubar.upgrade()
+                && !bar.opening(cx.entity_id(), event.clone(), cx)
+            {
+                return false;
+            }
+            self.state.placement.replace(placement);
+            let previous_opener =
+                opener.map(|opener| self.state.external_opener.replace(Some(opener)));
+            let previous = self.get_payload();
+            self.write_payload(payload, payload_reason, event.clone(), cx);
+            if Self::open_change_veto(
                 self.on_open_change.as_deref(),
                 true,
                 reason,
                 event.clone(),
                 None,
-            )
-        {
-            return false;
+            ) {
+                if let Some(previous) = previous_opener {
+                    self.state.external_opener.replace(previous);
+                }
+                // Notify the app about rollback. A second veto cannot keep
+                // a payload belonging to an opening that never happened.
+                if !self.write_payload(previous.clone(), payload_reason, event, cx) {
+                    self.state.payload.replace(previous);
+                }
+                return false;
+            }
         }
-        if let Some(bar) = self.menubar.upgrade()
-            && !bar.opening(cx.entity_id(), event.clone(), cx)
-        {
-            return false;
+        let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
+        self.reset_panel_input(
+            0,
+            self.state.point().is_some() || crate::kernel::pointer_modality(source, Some(reason)),
+        );
+        if self.is_open() || !self.controlled_open {
+            self.show_root(index, first, cx);
         }
         true
     }
@@ -2114,49 +2221,43 @@ impl Menu {
         event: Option<InputEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_open_root(index, reason, &event, cx) {
-            return false;
-        }
-        let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        self.reset_panel_input(
-            0,
-            position.is_some() || crate::kernel::pointer_modality(source, Some(reason)),
-        );
-        if !self.open && self.controlled_open {
-            return true;
-        }
-        if reason != ChangeReason::Imperative {
-            let payload = if self.context_only || position.is_some() {
-                self.context_props.payload.clone()
-            } else {
-                self.trigger_props.payload.clone()
-            };
-            self.write_payload(payload, reason, event.clone(), cx);
-        }
-        self.show_root(index, first, position, cx);
-        true
+        let payload = if self.context_only || position.is_some() {
+            self.context_props.payload.clone()
+        } else {
+            self.trigger_props.payload.clone()
+        };
+        self.request_root_open(
+            index,
+            first,
+            RootOpen {
+                placement: position.map_or(Placement::Trigger, Placement::Context),
+                opener: None,
+                reason,
+                payload_reason: reason,
+                payload,
+                event,
+            },
+            cx,
+        )
     }
 
-    fn show_root(
-        &mut self,
-        index: usize,
-        first: Option<bool>,
-        position: Option<Point<Pixels>>,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_root(&mut self, index: usize, first: Option<bool>, cx: &mut Context<Self>) {
         self.submenu_hover = None;
         self.opened_by_hover = false;
-        let was_open = self.open;
+        let was_open = self.is_open();
         let changed = !was_open || self.root != index;
         if !was_open {
             self.exit.take();
             if !self.exit_duration.is_zero() {
                 let panel_start = self.rows.len() + self.sections.len();
-                self.geometry.borrow_mut().retain(|id, _| *id < panel_start);
+                self.state
+                    .geometry
+                    .borrow_mut()
+                    .retain(|id, _| *id < panel_start);
             }
         }
         self.root = index;
-        self.open = true;
+        self.state.open.set(true);
         if let Some(bar) = self.menubar.upgrade() {
             bar.changed(cx.entity_id(), true, cx);
         }
@@ -2167,7 +2268,7 @@ impl Menu {
             let mut rows = items(&self.panels[index]);
             if first { rows.next() } else { rows.next_back() }
         });
-        self.pointer_origin = position;
+        self.state.trigger_id.set(self.panel_anchor(0));
         self.search.reset();
         if changed {
             cx.emit(MenuOpenChanged(Some(self.sections[index].value.clone())));
@@ -2193,16 +2294,16 @@ impl Menu {
 
     fn content_state(&self, depth: usize) -> MenuContentState {
         MenuContentState {
-            modality: self.open.then(|| self.panel_input[depth].name()),
+            modality: self.is_open().then(|| self.panel_input[depth].name()),
             depth,
-            open: self.open,
+            open: self.is_open(),
             nested: depth > 0,
             presentation: if self.resolved_sheet {
                 crate::popups::Presentation::Sheet
             } else {
                 crate::popups::Presentation::Popover
             },
-            payload: self.payload.clone(),
+            payload: self.get_payload(),
         }
     }
 
@@ -2218,9 +2319,9 @@ impl Menu {
         reason: ChangeReason,
         event: Option<InputEvent>,
         cx: &mut Context<Self>,
-    ) {
-        if self.payload == payload {
-            return;
+    ) -> bool {
+        if same_payload(&self.state.payload.borrow(), &payload) {
+            return false;
         }
         if let Some(callback) = &self.on_payload_change {
             let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
@@ -2233,11 +2334,12 @@ impl Menu {
                 },
                 |payload, change| callback(payload.as_ref(), change),
             ) {
-                return;
+                return false;
             }
         }
-        self.payload = payload;
+        self.state.payload.replace(payload);
         cx.notify();
+        true
     }
 
     fn panel(&self, depth: usize) -> &[PanelRow] {
@@ -2264,10 +2366,10 @@ impl Menu {
             return;
         }
         let in_menubar = self.menubar.upgrade().is_some();
-        if !in_menubar || self.open && self.root == index {
+        if !in_menubar || self.is_open() && self.root == index {
             self.focus.focus(window, cx);
         }
-        if self.open && self.root == index {
+        if self.is_open() && self.root == index {
             if self.opened_by_hover && source == MenuSource::Pointer {
                 self.opened_by_hover = false;
             } else {
@@ -2282,14 +2384,14 @@ impl Menu {
                 event,
                 cx,
             );
-            if in_menubar && self.open && self.root == index {
+            if in_menubar && self.is_open() && self.root == index {
                 self.focus.focus(window, cx);
             }
         }
     }
 
     fn hover_row(&mut self, depth: usize, id: usize, window: &Window, cx: &mut Context<Self>) {
-        if !self.open
+        if !self.is_open()
             || depth > self.trail.len()
             || !items(self.panel(depth)).any(|item| item == id)
         {
@@ -2313,17 +2415,17 @@ impl Menu {
                 id,
                 cx.spawn_in(window, async move |menu, cx| {
                     delay.await;
-                    _ = menu.update_in(cx, |menu, window, cx| {
-                        menu.submenu_aim.take();
-                        let still_hovered = menu
-                            .geometry
-                            .borrow()
-                            .get(&id)
-                            .is_some_and(|bounds| bounds.contains(&window.mouse_position()));
-                        if still_hovered {
-                            menu.hover_row(depth, id, window, cx);
-                        }
-                    });
+                    _ =
+                        menu.update_in(cx, |menu, window, cx| {
+                            menu.submenu_aim.take();
+                            let still_hovered =
+                                menu.state.geometry.borrow().get(&id).is_some_and(|bounds| {
+                                    bounds.contains(&window.mouse_position())
+                                });
+                            if still_hovered {
+                                menu.hover_row(depth, id, window, cx);
+                            }
+                        });
                 }),
             ));
             return;
@@ -2344,7 +2446,7 @@ impl Menu {
                 cx.spawn_in(window, async move |view, cx| {
                     delay.await;
                     _ = view.update_in(cx, |this, _, cx| {
-                        if this.open
+                        if this.is_open()
                             && this.trail.len() == depth
                             && this.active == Some(id)
                             && !this.rows[id].item.disabled
@@ -2376,7 +2478,7 @@ impl Menu {
     fn leave_submenu_trigger(&mut self, depth: usize, id: usize, position: Point<Pixels>) {
         if self.trail.get(depth) == Some(&id) {
             let panel_id = self.rows.len() + self.sections.len() + depth + 1;
-            if let Some(bounds) = self.geometry.borrow().get(&panel_id).copied() {
+            if let Some(bounds) = self.state.geometry.borrow().get(&panel_id).copied() {
                 self.submenu_aim = Some((id, Aim::new(position, bounds)));
             }
         }
@@ -2390,7 +2492,7 @@ impl Menu {
         event: Option<InputEvent>,
         cx: &mut Context<Self>,
     ) {
-        if !self.open
+        if !self.is_open()
             || depth > self.trail.len()
             || !items(self.panel(depth)).any(|item| item == id)
             || self.rows[id].item.disabled
@@ -2573,9 +2675,11 @@ impl Menu {
             futures.push(Box::pin(task));
         }
         cx.emit(selection);
-        let dismiss_session =
-            (!prevented && self.rows[id].item.close_on_select && self.open && self.root == root)
-                .then_some(self.open_session);
+        let dismiss_session = (!prevented
+            && self.rows[id].item.close_on_select
+            && self.is_open()
+            && self.root == root)
+            .then_some(self.open_session);
         if futures.is_empty() {
             if dismiss_session.is_some() {
                 self.close_with_reason(ChangeReason::ItemPress, event, cx);
@@ -2653,7 +2757,7 @@ impl Menu {
             return;
         }
         let stroke = &event.keystroke;
-        if self.open && self.panel_input[self.trail.len()].key(stroke) {
+        if self.is_open() && self.panel_input[self.trail.len()].key(stroke) {
             cx.notify();
         }
         let modifiers = stroke.modifiers;
@@ -2673,7 +2777,7 @@ impl Menu {
             let id = cx.entity_id();
             let vertical = bar.state().orientation == MenubarOrientation::Vertical;
             let disabled = bar.state().disabled || self.sections[self.root].disabled;
-            if !self.open {
+            if !self.is_open() {
                 if MenubarApi::trigger_key(bar, id, key, event, window, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -2724,7 +2828,7 @@ impl Menu {
                 DialogPanels::tab_from_trigger(&self.focus, event, window, cx);
                 return;
             }
-            if self.open {
+            if self.is_open() {
                 if self.resolved_sheet {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -2743,7 +2847,7 @@ impl Menu {
             self.close(cx);
             return;
         }
-        if !self.open {
+        if !self.is_open() {
             match key {
                 "enter" | "space" if !self.context_only => self.press_root(
                     self.root,
@@ -2875,7 +2979,7 @@ impl Menu {
         if let Some(active) = self.active {
             let depth = self.trail.len();
             if let Some(scroll) = self.scroll.get(&self.panel_anchor(depth))
-                && let Some(bounds) = self.geometry.borrow().get(&active)
+                && let Some(bounds) = self.state.geometry.borrow().get(&active)
             {
                 crate::lists::reveal_scroll_row(scroll, *bounds);
             }
@@ -2983,7 +3087,7 @@ impl Menu {
             _ => (Role::MenuItem, None),
         };
         let disabled = item.disabled;
-        let geometry = self.geometry.clone();
+        let geometry = self.state.geometry.clone();
         let entity = cx.entity_id();
         let element = self.parts.as_ref().map_or_else(
             || {
@@ -3126,11 +3230,11 @@ impl Menu {
     pub(crate) fn contains_pointer(&self, position: Point<Pixels>) -> bool {
         let first_trigger = self.rows.len();
         let last_panel = first_trigger + self.sections.len() + self.trail.len();
-        let geometry = self.geometry.borrow();
+        let geometry = self.state.geometry.borrow();
         (first_trigger..=last_panel)
             .filter_map(|id| geometry.get(&id))
             .any(|bounds| bounds.contains(&position))
-            || external_trigger::contains(&self.external_trigger_bounds, position)
+            || external_trigger::contains(&self.state.external_trigger_bounds, position)
             || self
                 .menubar
                 .upgrade()
@@ -3183,25 +3287,16 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let bounds_id = self.panel_anchor(depth);
-        let mut bounds = self
-            .geometry
-            .borrow()
-            .get(&bounds_id)
-            .copied()
-            .unwrap_or_default();
-        if depth == 0
-            && let Some(anchor) = self
-                .controller_anchor
-                .as_ref()
-                .and_then(crate::platform::Anchor::rect)
-        {
-            bounds = anchor;
+        let bounds = if depth == 0 {
+            self.state.registered_anchor()
+        } else {
+            self.state.geometry.borrow().get(&bounds_id).copied()
         }
-        let geometry = self.geometry.clone();
+        .unwrap_or_default();
+        let geometry = self.state.geometry.clone();
         let panel_id = self.rows.len() + self.sections.len() + depth;
-        let pointer = self.pointer_origin.filter(|_| depth == 0);
-        let anchor = pointer.map_or(bounds, |p| gpui::Bounds::new(p, gpui::size(px(0.), px(0.))));
-        let owner = dialog.map_or(PanelOwner::Anchor(anchor), |d| PanelOwner::Layer(d.owner));
+        let pointer = self.state.point().filter(|_| depth == 0);
+        let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
         let bar_panel = (depth == 0).then(|| self.menubar_panel.clone());
         let full = (depth == 0 || self.resolved_sheet)
             && self.effective_modal() == Some(MenubarModal::Full);
@@ -3249,7 +3344,7 @@ impl Menu {
                                     if phase.capture()
                                         && menu.upgrade().is_some_and(|menu| {
                                             let menu = menu.read(cx);
-                                            menu.open && !menu.contains_pointer(event.position)
+                                            menu.is_open() && !menu.contains_pointer(event.position)
                                         })
                                     {
                                         window.prevent_default();
@@ -3306,11 +3401,11 @@ impl Menu {
             panel
         };
         let panel = if (depth == 0 || self.resolved_sheet) && self.parts.is_some() {
-            let geometry = self.geometry.clone();
+            let geometry = self.state.geometry.clone();
             let first = self.rows.len();
             let last = first + self.sections.len() + self.trail.len();
             let bar = self.menubar.clone();
-            let external = self.external_trigger_bounds.clone();
+            let external = self.state.external_trigger_bounds.clone();
             let contains: crate::platform::Contains = Rc::new(move |position| {
                 (first..=last)
                     .filter_map(|id| geometry.borrow().get(&id).copied())
@@ -3331,7 +3426,7 @@ impl Menu {
                 move |reason, event, window, cx| {
                     _ = menu.update(cx, |menu, cx| {
                         let reason = crate::popups::layer_reason(reason);
-                        if !menu.open {
+                        if !menu.is_open() {
                             return;
                         }
                         if let Some(InputEvent::MouseDown(event)) = &event {
@@ -3361,13 +3456,14 @@ impl Menu {
         }
         if let Some(props) = self.content_props.as_ref().filter(|_| pointer.is_none()) {
             let vertical = depth > 0 || vertical_bar;
-            let anchor = (depth == 0)
-                .then(|| self.controller_anchor.clone())
-                .flatten()
-                .or_else(|| props.anchor.clone())
-                .unwrap_or_else(|| {
-                    crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
-                });
+            let anchor = if depth == 0 {
+                self.state.anchor()
+            } else {
+                props.anchor.clone()
+            }
+            .unwrap_or_else(|| {
+                crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
+            });
             return crate::menu::PlacedMenuPanel {
                 element: panel,
                 anchor,
@@ -3403,7 +3499,9 @@ struct MenuBarMember(gpui::WeakEntity<Menu>, bool);
 
 impl MenubarMember for MenuBarMember {
     fn is_open(&self, cx: &App) -> bool {
-        self.0.upgrade().is_some_and(|entity| entity.read(cx).open)
+        self.0
+            .upgrade()
+            .is_some_and(|entity| entity.read(cx).is_open())
     }
 
     fn disabled(&self, _: &App) -> bool {
@@ -3417,14 +3515,9 @@ impl MenubarMember for MenuBarMember {
                 MenubarMemberFocus::Last => Some(false),
                 MenubarMemberFocus::Popup => None,
             };
-            let reason = match options.reason {
-                MenuPayloadChangeReason::Imperative => ChangeReason::Imperative,
-                MenuPayloadChangeReason::Shortcut => ChangeReason::Shortcut,
-                MenuPayloadChangeReason::TriggerPress => ChangeReason::TriggerPress,
-                MenuPayloadChangeReason::TriggerHover => ChangeReason::TriggerHover,
-            };
+            let reason = options.reason.into();
             menu.open_root_with_event(0, first, None, reason, options.event, cx);
-            if menu.open {
+            if menu.is_open() {
                 menu.opened_by_hover = options.reason == MenuPayloadChangeReason::TriggerHover;
                 menu.focus.focus(window, cx);
             }
@@ -3435,7 +3528,7 @@ impl MenubarMember for MenuBarMember {
         self.0
             .update(cx, |menu, cx| {
                 let accepted = menu.request_close(options.reason.into(), options.event, cx);
-                if accepted && options.focus && !menu.open {
+                if accepted && options.focus && !menu.is_open() {
                     let focus = menu.focus.clone();
                     let window = menu.window;
                     cx.defer(move |cx| {
@@ -3509,11 +3602,11 @@ impl Render for Menu {
                 cx,
             ));
         }
-        if self.open && self.presentation_session != Some(self.open_session) {
+        if self.is_open() && self.presentation_session != Some(self.open_session) {
             self.presentation_session = Some(self.open_session);
             self.resolved_sheet = self.menubar.upgrade().is_none()
                 && !self.context_only
-                && self.pointer_origin.is_none()
+                && self.state.point().is_none()
                 && (self.presentation == crate::popups::Presentation::Sheet
                     || (self.presentation == crate::popups::Presentation::Auto
                         && crate::popups::matches_sheet(
@@ -3527,12 +3620,12 @@ impl Render for Menu {
                 .map(|panel| self.render_exit_panel(panel, cx))
                 .collect::<Vec<_>>()
         });
-        let dialog = if self.open {
+        let dialog = if self.is_open() {
             DialogPanels::current(window, cx)
         } else {
             None
         };
-        let mut panels = if self.open {
+        let mut panels = if self.is_open() {
             for depth in 0..=self.trail.len() {
                 let anchor = self.panel_anchor(depth);
                 self.scroll.entry(anchor).or_default();
@@ -3602,9 +3695,9 @@ impl Render for Menu {
                     .enumerate()
                     .filter(|_| !self.external_triggers)
                     .map(|(index, section)| {
-                        let geometry = self.geometry.clone();
+                        let geometry = self.state.geometry.clone();
                         let trigger_id = self.rows.len() + index;
-                        let expanded = self.open && self.root == index;
+                        let expanded = self.is_open() && self.root == index;
                         let disabled = section.disabled || bar_disabled;
                         let bar_trigger = bar.as_ref().map(|_| self.menubar_trigger.clone());
                         let view = cx.weak_entity();
@@ -3651,7 +3744,7 @@ impl Render for Menu {
                                         })
                                     })
                                     .aria_expanded(expanded)
-                                    .when(self.root == index && !self.open, |trigger| {
+                                    .when(self.root == index && !self.is_open(), |trigger| {
                                         trigger.aria_active_descendant()
                                     })
                                     .when_some(self.shortcut(trigger_id), |d, shortcut| {
@@ -3765,12 +3858,14 @@ impl Control for Menu {
 
     fn inspect(&self) -> State {
         let mut state = State::default();
-        state.properties.insert("open".into(), json!(self.open));
+        state
+            .properties
+            .insert("open".into(), json!(self.is_open()));
         state.value = json!(self.value().map(AsRef::as_ref));
         if self.sections.iter().any(|section| !section.disabled) {
             state.actions.push("setOpen");
         }
-        if self.open {
+        if self.is_open() {
             let panel = self.panel(self.trail.len());
             state.items = items(panel)
                 .map(|id| self.rows[id].item.label.to_string())
@@ -3832,11 +3927,11 @@ impl Menu {
                     .chain(0..self.sections.len())
                     .find(|&index| self.has_panel(index))
                     .ok_or("No enabled menu section")?;
-                if !self.open {
+                if !self.is_open() {
                     self.open_root(root, Some(true), None, cx);
                 }
             }
-            ("select", [arg]) if self.open => {
+            ("select", [arg]) if self.is_open() => {
                 let depth = self.trail.len();
                 let rows: Vec<_> = items(self.panel(depth)).collect();
                 let choices: Vec<_> = rows
@@ -3875,6 +3970,9 @@ impl Menu {
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod modality_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod payload_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[path = "menus/alignment_tests.rs"]
@@ -3923,7 +4021,7 @@ mod tests {
             detached.await.reason,
             PopupResultReason::<MenuOpenChangeReason>::Unmount
         );
-        cx.update(|_, cx| assert!(!controller.is_open(cx)));
+        assert!(!controller.is_open());
 
         let (abort, signal) = futures_channel::oneshot::channel();
         let (first, second) = cx.update(|window, cx| {
@@ -3968,13 +4066,13 @@ mod tests {
         // Either way, the old signal has no authority over the new session.
         let _ = abort.send(());
         cx.run_until_parked();
-        cx.update(|_, cx| assert!(controller.is_open(cx)));
+        assert!(controller.is_open());
         send.send(()).unwrap();
         assert_eq!(
             fresh.await.reason,
             PopupResultReason::Closed(MenuOpenChangeReason::Imperative)
         );
-        cx.update(|_, cx| assert!(!controller.is_open(cx)));
+        assert!(!controller.is_open());
     }
 
     #[gpui::test]
@@ -4018,8 +4116,9 @@ mod tests {
             )
         });
         cx.update(|window, cx| {
-            assert!(controller.show(Default::default(), window, cx));
-            let menu = controller.0.borrow().as_ref().unwrap().upgrade().unwrap();
+            drop(controller.show(Default::default(), window, cx));
+            assert!(controller.is_open());
+            let menu = controller.target().unwrap().upgrade().unwrap();
             let root = menu.read(cx).sections[0].value.clone();
             let path = &[root.as_ref(), "grid"];
             for blocked_by in [Some("item"), Some("root"), None] {
@@ -4080,17 +4179,17 @@ mod tests {
             )
         });
         cx.update(|window, cx| {
-            assert!(controller.show(Default::default(), window, cx));
-            assert!(controller.is_open(cx));
+            drop(controller.show(Default::default(), window, cx));
+            assert!(controller.is_open());
             assert!(controller.close(Default::default(), cx));
-            assert!(!controller.is_open(cx));
+            assert!(!controller.is_open());
             assert!(controller.toggle(Default::default(), window, cx));
-            assert!(controller.is_open(cx));
+            assert!(controller.is_open());
             assert!(controller.toggle(Default::default(), window, cx));
-            assert!(!controller.is_open(cx));
-            controller.show(Default::default(), window, cx);
+            assert!(!controller.is_open());
+            drop(controller.show(Default::default(), window, cx));
             controller.action(Some("copy".into()), None, cx);
-            assert!(!controller.is_open(cx));
+            assert!(!controller.is_open());
             controller.action(Some("closed".into()), None, cx);
         });
         assert_eq!(
@@ -4132,7 +4231,7 @@ mod tests {
             )
         });
         cx.update(|window, cx| {
-            assert!(controller.is_open(cx));
+            assert!(controller.is_open());
             assert!(!controller.close(
                 crate::menu::MenuCloseOptions {
                     reason: Some(MenuOpenChangeReason::FocusOut),
@@ -4152,7 +4251,7 @@ mod tests {
             assert!(!controller.close(close.clone().into(), cx));
             veto.set(false);
             assert!(controller.set_open(false, close, window, cx));
-            assert!(controller.is_open(cx));
+            assert!(controller.is_open());
             assert_eq!(calls.get(), 2);
         });
     }
@@ -4317,7 +4416,7 @@ mod tests {
         cx.focus(&menu);
         cx.simulate_keystrokes("shift-f10");
         menu.update(cx, |menu, cx| {
-            assert!(menu.open);
+            assert!(menu.is_open());
             menu.close(cx);
         });
         let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
@@ -4408,7 +4507,7 @@ mod tests {
         let item = cx.debug_bounds("menu-item-0").unwrap().center();
         cx.simulate_click(item, Modifiers::default());
         menu.read_with(cx, |menu, _| {
-            assert!(!menu.open);
+            assert!(!menu.is_open());
             assert!(!menu.action_pending(&["File", "rename"]));
         });
         assert!(popup.is_open());
@@ -4450,12 +4549,12 @@ mod tests {
             cx.focus(&menu);
             cx.simulate_keystrokes("down");
             cx.simulate_keystrokes(key);
-            menu.read_with(cx, |menu, _| assert!(menu.open));
+            menu.read_with(cx, |menu, _| assert!(menu.is_open()));
             assert_eq!(*log.borrow(), ["select"]);
             veto.set(false);
             cx.simulate_keystrokes(key);
             assert_eq!(*log.borrow(), ["select", "select", "action"]);
-            menu.read_with(cx, |menu, _| assert!(!menu.open));
+            menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         }
     }
 
@@ -4489,7 +4588,7 @@ mod tests {
         cx.simulate_keystrokes("enter down space");
         let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
         cx.simulate_click(trigger, Modifiers::default());
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
     }
 
     #[gpui::test]
@@ -4510,7 +4609,7 @@ mod tests {
         cx.focus(&menu);
         cx.simulate_keystrokes("down down enter escape down");
         menu.read_with(cx, |menu, _| {
-            assert!(menu.open);
+            assert!(menu.is_open());
             assert_eq!(menu.radio_value(&["View", "name"]).as_deref(), Some("date"));
             assert_eq!(
                 menu.radio_value(&["View", "comfortable"]).as_deref(),
@@ -4546,7 +4645,7 @@ mod tests {
         cx.focus(&menu);
         cx.simulate_keystrokes("down right enter");
         menu.read_with(cx, |menu, _| {
-            assert!(menu.open && menu.trail.is_empty());
+            assert!(menu.is_open() && menu.trail.is_empty());
             assert!(menu.highlighted().unwrap().disabled);
         });
         cx.simulate_keystrokes("down right");
@@ -4604,7 +4703,7 @@ mod tests {
             assert_eq!(menu.trail, [share]);
             assert_eq!(menu.active, active);
             menu.close(cx);
-            assert!(menu.open);
+            assert!(menu.is_open());
             assert_eq!(menu.trail, [share]);
         });
         assert_eq!(
@@ -4618,7 +4717,7 @@ mod tests {
         );
         cx.simulate_keystrokes("escape");
         menu.read_with(cx, |menu, _| {
-            assert!(menu.open && menu.trail.is_empty());
+            assert!(menu.is_open() && menu.trail.is_empty());
             assert_eq!(menu.highlighted().unwrap().value.as_ref(), "share");
         });
     }
@@ -4654,12 +4753,14 @@ mod tests {
             }
             cx.simulate_keystrokes("escape");
             assert_eq!(requests.get(), attempt);
-            menu.read_with(cx, |menu, _| assert!(menu.open && menu.trail.len() == 1));
+            menu.read_with(cx, |menu, _| {
+                assert!(menu.is_open() && menu.trail.len() == 1)
+            });
             if attempt == 3 {
                 cx.simulate_keystrokes("down");
             }
             cx.simulate_keystrokes("escape");
-            menu.read_with(cx, |menu, _| assert!(!menu.open));
+            menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         }
     }
 
@@ -4694,13 +4795,17 @@ mod tests {
         });
         cx.focus(&menu);
         cx.simulate_keystrokes("down right escape escape");
-        menu.read_with(cx, |menu, _| assert!(menu.open && menu.trail.len() == 1));
+        menu.read_with(cx, |menu, _| {
+            assert!(menu.is_open() && menu.trail.len() == 1)
+        });
         assert_eq!(attempts.get(), 2);
         veto.set(false);
         cx.simulate_keystrokes("escape");
-        menu.read_with(cx, |menu, _| assert!(menu.open && menu.trail.is_empty()));
+        menu.read_with(cx, |menu, _| {
+            assert!(menu.is_open() && menu.trail.is_empty())
+        });
         cx.simulate_keystrokes("escape");
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         assert_eq!(attempts.get(), 3);
     }
 
@@ -5192,7 +5297,7 @@ mod tests {
         cx.update(|window, cx| {
             menu.update(cx, |menu, cx| {
                 assert_eq!(menu.trail, [1]);
-                menu.geometry.borrow_mut().insert(
+                menu.state.geometry.borrow_mut().insert(
                     2,
                     Bounds::new(point(190., 130.), gpui::size(px(10.), px(20.))),
                 );
@@ -5294,7 +5399,7 @@ mod tests {
                     .iter()
                     .position(|row| row.item.value.as_ref() == value)
                     .unwrap();
-                menu.geometry.borrow().get(&id).copied()
+                menu.state.geometry.borrow().get(&id).copied()
             })
         };
         let copy = row(cx, "copy").unwrap();
@@ -5774,7 +5879,7 @@ mod tests {
             });
             executor.advance_clock(Duration::from_millis(20));
         }
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         assert_eq!(result.get(), Some(MenuOpenChangeReason::Swipe));
     }
 
@@ -5799,6 +5904,12 @@ mod tests {
                     details.cancel();
                 }
             }));
+        });
+        menus[1].update(cx, |menu, _| {
+            menu.trigger_props.payload = Some("Edit".into());
+            menu.on_payload_change =
+                Some(Rc::new(|_, _| panic!("blocked member proposed a payload")));
+            menu.on_open_change = Some(Rc::new(|_, _| panic!("blocked member proposed opening")));
         });
         cx.update(|window, cx| controller.focus(window, cx));
         cx.simulate_keystrokes("down right");
@@ -6272,23 +6383,23 @@ mod tests {
         cx.simulate_mouse_move(origin, None, mods);
         cx.simulate_click(origin, mods);
         clock.advance_clock(Duration::from_millis(500));
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
 
         cx.simulate_mouse_down(origin, MouseButton::Left, mods);
         cx.simulate_mouse_move(origin + point(px(11.), px(0.)), MouseButton::Left, mods);
         clock.advance_clock(Duration::from_millis(500));
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         cx.simulate_mouse_up(origin, MouseButton::Left, mods);
 
         cx.simulate_mouse_down(origin, MouseButton::Left, mods);
         while clock.tick() {}
         clock.advance_clock(Duration::from_millis(499));
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         clock.advance_clock(Duration::from_millis(1));
         while clock.tick() {}
         cx.simulate_mouse_up(origin, MouseButton::Left, mods);
         menu.read_with(cx, |menu, _| {
-            assert!(!menu.open);
+            assert!(!menu.is_open());
         });
 
         let touch = |phase, position, window: &mut Window, cx: &mut App| {
@@ -6307,14 +6418,14 @@ mod tests {
         while clock.tick() {}
         clock.advance_clock(Duration::from_millis(501));
         while clock.tick() {}
-        menu.read_with(cx, |menu, _| assert!(menu.open));
+        menu.read_with(cx, |menu, _| assert!(menu.is_open()));
         cx.update(|window, cx| touch(gpui::TouchPhase::Ended, origin, window, cx));
         menu.read_with(cx, |menu, _| {
-            assert!(menu.open);
-            assert_eq!(menu.pointer_origin, Some(origin));
+            assert!(menu.is_open());
+            assert_eq!(menu.state.point(), Some(origin));
         });
         cx.simulate_keystrokes("escape");
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         cx.update(|window, cx| {
             touch(gpui::TouchPhase::Started, origin, window, cx);
             touch(
@@ -6327,7 +6438,7 @@ mod tests {
         while clock.tick() {}
         clock.advance_clock(Duration::from_millis(501));
         while clock.tick() {}
-        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
         cx.update(|window, cx| {
             touch(
                 gpui::TouchPhase::Ended,
@@ -6392,13 +6503,13 @@ mod tests {
             ));
         });
         menu.update(cx, |menu, cx| {
-            assert!(!menu.open);
+            assert!(!menu.is_open());
             assert!(menu.apply("select", &[json!("Copy")], cx).is_err());
             menu.apply("setOpen", &[json!(true)], cx).unwrap();
             menu.apply("select", &[json!("Options")], cx).unwrap();
             assert_eq!(menu.inspect().items, ["Copy"]);
             menu.apply("select", &[json!("Copy")], cx).unwrap();
-            assert!(!menu.open);
+            assert!(!menu.is_open());
         });
         let events = events.borrow();
         assert_eq!(events.len(), 2);

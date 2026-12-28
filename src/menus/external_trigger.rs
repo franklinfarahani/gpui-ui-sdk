@@ -1,7 +1,7 @@
 //! A trigger mounted independently of its menu content.
 
 use super::*;
-use crate::menu::{MenuChangeOptions, MenuController, MenuOpenOptions, MenuTrigger};
+use crate::menu::{MenuController, MenuTrigger};
 use gpui::{Div, ElementId, EntityId, Subscription, canvas};
 
 pub(super) type TriggerBounds = Rc<RefCell<HashMap<EntityId, Weak<Cell<Bounds<Pixels>>>>>>;
@@ -31,42 +31,39 @@ impl Menu {
         self
     }
 
+    fn opened_by(&self, opener: EntityId) -> bool {
+        self.state
+            .external_opener
+            .borrow()
+            .as_ref()
+            .is_some_and(|(id, _)| *id == opener)
+    }
+
     fn press_external_trigger(
         &mut self,
         opener: EntityId,
         focus: FocusHandle,
-        options: MenuOpenOptions,
+        payload: Option<crate::lists::Value>,
+        event: Option<InputEvent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.open
-            && self
-                .external_opener
-                .as_ref()
-                .is_some_and(|(id, _)| *id == opener)
-        {
-            self.request_close(ChangeReason::TriggerPress, options.event, cx);
+        if self.is_open() && self.opened_by(opener) {
+            self.request_close(ChangeReason::TriggerPress, event, cx);
             return;
         }
-        if self.open {
-            self.write_payload(
-                options.payload,
-                ChangeReason::TriggerPress,
-                options.event,
-                cx,
-            );
-            self.controller_anchor = options.anchor;
-        } else {
-            let change = MenuChangeOptions {
-                reason: Some(MenuOpenChangeReason::TriggerPress),
-                event: options.event.clone(),
-            };
-            if !self.request_controller_open(options, change, window, cx) {
-                return;
-            }
+        let was_open = self.is_open();
+        let request = RootOpen {
+            placement: Placement::Trigger,
+            opener: Some((opener, focus)),
+            payload,
+            reason: ChangeReason::TriggerPress,
+            payload_reason: ChangeReason::TriggerPress,
+            event,
+        };
+        if self.request_root_open(0, None, request, cx) && !was_open && self.is_open() {
+            self.focus.focus(window, cx);
         }
-        self.external_opener = Some((opener, focus));
-        cx.notify();
     }
 }
 
@@ -90,12 +87,11 @@ impl MenuTrigger {
                     let opener = binding.id;
                     cx.defer(move |cx| {
                         _ = menu.update(cx, |menu, cx| {
-                            menu.external_trigger_bounds.borrow_mut().remove(&opener);
-                            if menu
-                                .external_opener
-                                .as_ref()
-                                .is_some_and(|(id, _)| *id == opener)
-                            {
+                            menu.state
+                                .external_trigger_bounds
+                                .borrow_mut()
+                                .remove(&opener);
+                            if menu.opened_by(opener) {
                                 menu.request_close(ChangeReason::AnchorHidden, None, cx);
                             }
                         });
@@ -111,12 +107,13 @@ impl MenuTrigger {
                 watch: None,
             }
         });
-        let target = controller.0.borrow().clone();
+        let target = controller.target();
         let (opener, focus, bounds) = binding.update(cx, |binding, cx| {
             if binding.menu != target {
                 if let Some(previous) = binding.menu.as_ref().and_then(gpui::WeakEntity::upgrade) {
                     previous
                         .read(cx)
+                        .state
                         .external_trigger_bounds
                         .borrow_mut()
                         .remove(&binding.id);
@@ -126,6 +123,7 @@ impl MenuTrigger {
                     .and_then(gpui::WeakEntity::upgrade)
                     .map(|menu| {
                         menu.read(cx)
+                            .state
                             .external_trigger_bounds
                             .borrow_mut()
                             .insert(binding.id, Rc::downgrade(&binding.bounds));
@@ -137,11 +135,7 @@ impl MenuTrigger {
         });
         let open = target.and_then(|menu| menu.upgrade()).is_some_and(|menu| {
             let menu = menu.read(cx);
-            menu.open
-                && menu
-                    .external_opener
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == opener)
+            menu.is_open() && menu.opened_by(opener)
         });
         let disabled = self.props.disabled;
         let focused = focus.is_focused(window);
@@ -149,19 +143,17 @@ impl MenuTrigger {
         let controller = controller.clone();
         let payload = self.props.payload.clone();
         let activate = Rc::new(move |event, window: &mut Window, cx: &mut App| {
-            let menu = controller.0.borrow().clone();
+            let menu = controller.target();
             if let Some(menu) = menu {
-                let bounds = bounds.clone();
-                let options = MenuOpenOptions {
-                    payload: payload.clone(),
-                    anchor: Some(
-                        crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds.get())).into(),
-                    ),
-                    event,
-                    ..Default::default()
-                };
                 _ = menu.update(cx, |menu, cx| {
-                    menu.press_external_trigger(opener, focus.clone(), options, window, cx);
+                    menu.press_external_trigger(
+                        opener,
+                        focus.clone(),
+                        payload.clone(),
+                        event,
+                        window,
+                        cx,
+                    );
                 });
             }
         });
@@ -248,6 +240,75 @@ mod tests {
     }
 
     #[gpui::test]
+    fn menu_trigger_takeover_moves_before_payload_veto(cx: &mut TestAppContext) {
+        let controller = crate::menu::create_menu_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let mut view = crate::testing::mount(cx, |window, cx| {
+            let menu = cx.new(|cx| {
+                Menu::from_options(
+                    "External",
+                    MenuOptions {
+                        controller: Some(controller.clone()),
+                        items: vec![MenuItem::action("copy", "Copy").into()],
+                        on_payload_change: Some(Rc::new({
+                            let controller = controller.clone();
+                            let proposals = proposals.clone();
+                            move |payload, details| {
+                                if payload == Some(&"Second".into()) {
+                                    assert!(controller.is_open());
+                                    assert_eq!(
+                                        details.reason,
+                                        MenuPayloadChangeReason::TriggerPress
+                                    );
+                                    assert!(matches!(details.event, Some(InputEvent::Click(_))));
+                                    proposals.borrow_mut().push(controller.anchor().unwrap());
+                                    details.cancel();
+                                }
+                            }
+                        })),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+                .external_triggers()
+            });
+            Fixture {
+                menu,
+                controller: controller.clone(),
+                first: true,
+                second: true,
+            }
+        });
+        let first = view.part("First").unwrap();
+        let second = view.part("Second").unwrap();
+        view.click(first, Modifiers::default());
+        view.settle();
+        assert!(controller.anchor().unwrap().contains(&first));
+        view.context().update(|window, cx| {
+            drop(controller.open(
+                crate::menu::MenuOpenOptions {
+                    anchor: Some(point(px(180.), px(200.)).into()),
+                    payload: Some(Some("temporary".into())),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+        });
+        view.settle();
+        assert_eq!(controller.anchor().unwrap().origin.x, px(180.));
+        view.click(second, Modifiers::default());
+        view.settle();
+        assert!(controller.anchor().unwrap().contains(&second));
+        assert_eq!(*proposals.borrow(), [controller.anchor().unwrap()]);
+        assert_eq!(controller.get_payload(), Some("temporary".into()));
+        view.click(second, Modifiers::default());
+        view.settle();
+        assert!(!controller.is_open());
+    }
+
+    #[gpui::test]
     fn menu_opener_leases_survive_another_trigger_leaving(cx: &mut TestAppContext) {
         let controller = crate::menu::create_menu_controller();
         let changes = Rc::new(RefCell::new(Vec::new()));
@@ -280,10 +341,8 @@ mod tests {
         let first = view.part("First").unwrap();
         view.click(first, Modifiers::default());
         view.settle();
-        view.context().update(|_, cx| {
-            assert!(controller.is_open(cx));
-            assert_eq!(controller.get_payload(cx), Some("First".into()));
-        });
+        assert!(controller.is_open());
+        assert_eq!(controller.get_payload(), Some("First".into()));
 
         let root = view.root().clone();
         root.update(view.context(), |root, cx| {
@@ -291,15 +350,13 @@ mod tests {
             cx.notify();
         });
         view.settle();
-        view.context()
-            .update(|_, cx| assert!(controller.is_open(cx)));
+        assert!(controller.is_open());
         root.update(view.context(), |root, cx| {
             root.first = false;
             cx.notify();
         });
         view.settle();
-        view.context()
-            .update(|_, cx| assert!(!controller.is_open(cx)));
+        assert!(!controller.is_open());
         assert_eq!(
             *changes.borrow(),
             [

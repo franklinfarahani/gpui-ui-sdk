@@ -113,10 +113,12 @@ pub enum MenuInitialFocus {
 pub struct MenuOpenOptions {
     /// Which item, if any, receives the initial highlight.
     pub focus: MenuInitialFocus,
-    /// Data for the content renderer.
-    pub payload: Option<crate::lists::Value>,
-    /// Why the menu opens.
-    pub reason: Option<MenuOpenChangeReason>,
+    /// Data for the content renderer. `Some(Some(value))` supplies a payload
+    /// and `Some(None)` explicitly clears it. Omitting this field clears the
+    /// payload on initial open and preserves it when the menu is already open.
+    pub payload: Option<Option<crate::lists::Value>>,
+    /// Why this payload and open were requested.
+    pub reason: Option<MenuPayloadChangeReason>,
     /// Input initiating the request.
     pub event: Option<crate::kernel::InputEvent>,
     /// An alternate anchor for this session.
@@ -186,7 +188,7 @@ impl<R, T> Future for MenuClosed<R, T> {
 /// Imperative access to one menu entity.
 #[derive(Clone, Debug, Default)]
 pub struct MenuController(
-    pub(crate) Rc<std::cell::RefCell<Option<gpui::WeakEntity<Menu>>>>,
+    pub(crate) Rc<std::cell::RefCell<std::rc::Weak<crate::menus::MenuState>>>,
     Vec<SharedString>,
 );
 
@@ -218,31 +220,22 @@ impl MenuController {
     ) -> impl Future<Output = PopupResult<SharedString, PopupResultReason<MenuOpenChangeReason>>>
     + crate::kernel::ActionResult
     + use<> {
-        let (send, receive) = futures_channel::oneshot::channel();
-        // A caller can forward an event without acting as a menu trigger.
         options
             .reason
-            .get_or_insert(MenuOpenChangeReason::Imperative);
-        let menu = self.0.borrow().clone();
-        if let Some(menu) = menu {
-            _ = menu.update(cx, |menu, cx| {
-                menu.open_for_result(options, send, window, cx)
-            });
-        }
-        MenuClosed(receive)
+            .get_or_insert(MenuPayloadChangeReason::Imperative);
+        self.show(options, window, cx)
     }
 
-    /// The last payload accepted by the menu.
+    /// The last accepted payload, also readable during change callbacks.
     #[must_use]
     #[doc(alias = "getPayload")]
-    pub fn get_payload(&self, cx: &gpui::App) -> Option<crate::lists::Value> {
-        let menu = self.0.borrow().as_ref()?.upgrade()?;
-        menu.read(cx).get_payload().cloned()
+    pub fn get_payload(&self) -> Option<crate::lists::Value> {
+        self.0.borrow().upgrade()?.payload.borrow().clone()
     }
 
     /// Closes the menu.
     pub fn close(&self, options: MenuCloseOptions, cx: &mut gpui::App) -> bool {
-        let menu = self.0.borrow().clone();
+        let menu = self.target();
         menu.is_some_and(|menu| {
             menu.update(cx, |menu, cx| {
                 menu.request_close_with_result(
@@ -262,18 +255,17 @@ impl MenuController {
     /// Whether the menu is open.
     #[must_use]
     #[doc(alias = "isOpen")]
-    pub fn is_open(&self, cx: &gpui::App) -> bool {
+    pub fn is_open(&self) -> bool {
         self.0
             .borrow()
-            .as_ref()
-            .and_then(gpui::WeakEntity::upgrade)
-            .is_some_and(|menu| menu.read(cx).value().is_some())
+            .upgrade()
+            .is_some_and(|state| state.open.get())
     }
 
     /// Focuses the trigger or currently open menu.
     pub fn focus(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
         use gpui::Focusable;
-        if let Some(menu) = self.0.borrow().as_ref().and_then(gpui::WeakEntity::upgrade) {
+        if let Some(menu) = self.entity() {
             menu.read(cx).focus_handle(cx).focus(window, cx);
         }
     }
@@ -288,10 +280,21 @@ impl MenuController {
         cx: &mut gpui::App,
     ) -> bool {
         if open {
-            let menu = self.0.borrow().clone();
+            let menu = self.target();
             menu.is_some_and(|menu| {
                 menu.update(cx, |menu, cx| {
-                    menu.request_controller_open(MenuOpenOptions::default(), options, window, cx)
+                    menu.request_controller_open(
+                        MenuOpenOptions {
+                            event: options.event,
+                            ..Default::default()
+                        },
+                        options
+                            .reason
+                            .unwrap_or(MenuOpenChangeReason::Imperative)
+                            .into(),
+                        window,
+                        cx,
+                    )
                 })
                 .unwrap_or(false)
             })
@@ -307,7 +310,7 @@ impl MenuController {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> bool {
-        self.set_open(!self.is_open(cx), options, window, cx)
+        self.set_open(!self.is_open(), options, window, cx)
     }
 }
 
@@ -1148,6 +1151,17 @@ pub enum MenuPayloadChangeReason {
     TriggerPress,
 }
 
+impl From<MenuPayloadChangeReason> for crate::kernel::ChangeReason {
+    fn from(reason: MenuPayloadChangeReason) -> Self {
+        match reason {
+            MenuPayloadChangeReason::Imperative => Self::Imperative,
+            MenuPayloadChangeReason::Shortcut => Self::Shortcut,
+            MenuPayloadChangeReason::TriggerHover => Self::TriggerHover,
+            MenuPayloadChangeReason::TriggerPress => Self::TriggerPress,
+        }
+    }
+}
+
 impl From<crate::kernel::ChangeReason> for MenuPayloadChangeReason {
     fn from(reason: crate::kernel::ChangeReason) -> Self {
         match reason {
@@ -1316,11 +1330,7 @@ impl MenuController {
     /// Entity identity of the mounted menu.
     #[must_use]
     pub fn id(&self) -> Option<gpui::EntityId> {
-        self.0
-            .borrow()
-            .as_ref()?
-            .upgrade()
-            .map(|menu| menu.entity_id())
+        self.entity().map(|menu| menu.entity_id())
     }
 
     /// Whether the menu entity still exists.
@@ -1340,14 +1350,14 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "isPending")]
     pub fn is_pending(&self, path: &[&str], cx: &gpui::App) -> bool {
-        let menu = self.0.borrow().as_ref().and_then(gpui::WeakEntity::upgrade);
+        let menu = self.entity();
         menu.is_some_and(|menu| menu.read(cx).action_pending(path))
     }
 
     /// Clears a previous action failure from an item.
     #[doc(alias = "clearError")]
     pub fn clear_error(&self, path: &[&str], cx: &mut gpui::App) -> bool {
-        let menu = self.0.borrow().clone();
+        let menu = self.target();
         menu.is_some_and(|menu| {
             menu.update(cx, |menu, cx| menu.clear_error(path, cx))
                 .unwrap_or(false)
@@ -1358,21 +1368,21 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "treeContains")]
     pub fn tree_contains(&self, point: gpui::Point<gpui::Pixels>, cx: &gpui::App) -> bool {
-        let menu = self.0.borrow().as_ref().and_then(gpui::WeakEntity::upgrade);
+        let menu = self.entity();
         menu.is_some_and(|menu| menu.read(cx).contains_pointer(point))
     }
 
     /// The current native anchor bounds.
     #[must_use]
-    pub fn anchor(&self, cx: &gpui::App) -> Option<gpui::Bounds<gpui::Pixels>> {
-        let menu = self.0.borrow().as_ref()?.upgrade()?;
-        menu.read(cx).registered_anchor()
+    pub fn anchor(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let state = self.0.borrow().upgrade()?;
+        state.registered_anchor()
     }
 
     /// Presentation resolved for this open session.
     #[must_use]
     pub fn presentation(&self, cx: &gpui::App) -> Option<crate::popups::Presentation> {
-        let menu = self.0.borrow().as_ref()?.upgrade()?;
+        let menu = self.entity()?;
         Some(menu.read(cx).presentation())
     }
 
@@ -1380,7 +1390,7 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "modalSetting")]
     pub fn modal_setting(&self, cx: &gpui::App) -> Option<crate::menubar::MenubarModal> {
-        let menu = self.0.borrow().as_ref()?.upgrade()?;
+        let menu = self.entity()?;
         menu.read(cx).modal_setting()
     }
 
@@ -1388,14 +1398,14 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "checkboxValue")]
     pub fn checkbox_value(&self, path: &[&str], cx: &gpui::App) -> Option<bool> {
-        let menu = self.0.borrow().as_ref()?.upgrade()?;
+        let menu = self.entity()?;
         menu.read(cx).checkbox_value(path)
     }
 
     /// Replaces a checkbox state and notifies the mounted menu.
     #[doc(alias = "setCheckbox")]
     pub fn set_checkbox(&self, path: &[&str], checked: bool, cx: &mut gpui::App) -> bool {
-        let menu = self.0.borrow().clone();
+        let menu = self.target();
         menu.is_some_and(|menu| {
             menu.update(cx, |menu, cx| menu.set_checkbox(path, checked, cx))
                 .unwrap_or(false)
@@ -1406,34 +1416,37 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "radioValue")]
     pub fn radio_value(&self, path: &[&str], cx: &gpui::App) -> Option<SharedString> {
-        let menu = self.0.borrow().as_ref()?.upgrade()?;
+        let menu = self.entity()?;
         menu.read(cx).radio_value(path)
     }
 
     /// Selects an item in its radio group or clears the group.
     #[doc(alias = "setRadio")]
     pub fn set_radio(&self, path: &[&str], selected: bool, cx: &mut gpui::App) -> bool {
-        let menu = self.0.borrow().clone();
+        let menu = self.target();
         menu.is_some_and(|menu| {
             menu.update(cx, |menu, cx| menu.set_radio(path, selected, cx))
                 .unwrap_or(false)
         })
     }
 
-    /// Requests opening with a specific initial focus and payload.
+    /// Opens the menu and returns the same close result as [`Self::open`].
+    /// An event without a reason implies a trigger press here.
     pub fn show(
         &self,
         options: MenuOpenOptions,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
-    ) -> bool {
-        let menu = self.0.borrow().clone();
-        menu.is_some_and(|menu| {
-            menu.update(cx, |menu, cx| {
-                menu.open_from_controller(options, window, cx)
-            })
-            .unwrap_or(false)
-        })
+    ) -> impl Future<Output = PopupResult<SharedString, PopupResultReason<MenuOpenChangeReason>>>
+    + crate::kernel::ActionResult
+    + use<> {
+        let (send, receive) = futures_channel::oneshot::channel();
+        if let Some(menu) = self.target() {
+            _ = menu.update(cx, |menu, cx| {
+                menu.open_for_result(options, send, window, cx)
+            });
+        }
+        MenuClosed(receive)
     }
 
     /// Returns whether the close request was accepted. A controlled menu
@@ -1585,8 +1598,12 @@ pub struct MenuNativePart {
 }
 
 impl MenuController {
+    pub(crate) fn target(&self) -> Option<gpui::WeakEntity<Menu>> {
+        Some(self.0.borrow().upgrade()?.entity.clone())
+    }
+
     fn entity(&self) -> Option<gpui::Entity<Menu>> {
-        self.0.borrow().as_ref()?.upgrade()
+        self.target()?.upgrade()
     }
 
     /// Creates a scoped handle for a mounted submenu identified by its data path.
