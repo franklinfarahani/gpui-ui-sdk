@@ -66,14 +66,12 @@ impl ComboboxApi {
         );
 
         let changed_mode = self.options.multiple != next.multiple;
-        let changed_policy = self.options.auto_highlight != next.auto_highlight;
         let changed_status = self.options.status != next.status;
         let changed_items = !Rc::ptr_eq(&self.options.items, &next.items);
         let changed_value = next
             .value
             .as_ref()
             .is_some_and(|value| *value != self.selected);
-        let was_open = self.is_open();
         if changed_mode {
             self.initial_selection.reshape(next.multiple);
             if next.value.is_none() {
@@ -101,7 +99,7 @@ impl ComboboxApi {
         // Install all dependencies before processing a controlled selection.
         // Its callback and its label must both come from the incoming options.
         if changed_mode || changed_items || !self.options.filter.same_filter(&next.filter) {
-            self.select_all_highlighted = None;
+            self.select_all_highlighted.take();
             self.select_all_bounds.borrow_mut().clear();
         }
         self.data.replace(ComboboxData {
@@ -136,9 +134,6 @@ impl ComboboxApi {
             cx,
         );
         if self.is_open() {
-            if was_open && changed_policy && self.highlight.borrow().is_none() {
-                self.initial_highlight(None, window, cx);
-            }
             if changed_status {
                 self.schedule_result_announcement(cx);
             }

@@ -893,7 +893,7 @@ impl ComboboxSelectAll {
                         .options
                         .max_selected
                         .is_some_and(|max| combo.selected.values().len() + count - selected > max)),
-            highlighted: combo.select_all_highlighted.as_ref() == Some(scope),
+            highlighted: combo.select_all_highlighted.borrow().as_ref() == Some(scope),
         }
     }
 

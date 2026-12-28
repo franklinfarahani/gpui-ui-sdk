@@ -779,8 +779,9 @@ pub struct ComboboxApi {
     create_task: Option<Task<()>>,
     pending_announcement: Option<Task<()>>,
     create_error: Option<SharedString>,
-    create_highlighted: bool,
-    select_all_highlighted: Option<SelectAllScope>,
+    auto_placed: Rc<Cell<bool>>,
+    create_highlighted: Cell<bool>,
+    select_all_highlighted: RefCell<Option<SelectAllScope>>,
     select_all_bounds: SelectAllBounds,
     scroll: ScrollHandle,
     reveal: Rc<Cell<Option<usize>>>,
@@ -878,6 +879,8 @@ impl ComboboxApi {
         let highlight = Rc::new(RefCell::new(None));
         let highlights = Rc::new(RefCell::new(Vec::new()));
         let events = highlights.clone();
+        let auto_placed = Rc::new(Cell::new(false));
+        let placement = auto_placed.clone();
         let filter = Rc::new(RefCell::new(options.filter.clone()));
         let more_requested = Rc::new(Cell::new(false));
         let list = create_listbox_with_control(
@@ -929,6 +932,7 @@ impl ComboboxApi {
                     move || requested.set(true)
                 })),
                 on_highlight: Some(Rc::new(move |key, details| {
+                    placement.set(false);
                     events
                         .borrow_mut()
                         .push((key.map(|key| key.to_owned().into()), details));
@@ -953,6 +957,7 @@ impl ComboboxApi {
             #[cfg(debug_assertions)]
             Some((options.component(), id.clone(), options.debug)),
         );
+        popup.notify_on_open_change(cx.entity_id());
         Self {
             _popup_lease: popup.mount(),
             popup,
@@ -997,8 +1002,9 @@ impl ComboboxApi {
             create_task: None,
             pending_announcement: None,
             create_error: None,
-            create_highlighted: false,
-            select_all_highlighted: None,
+            auto_placed,
+            create_highlighted: Cell::new(false),
+            select_all_highlighted: RefCell::default(),
             select_all_bounds: Rc::default(),
             scroll,
             reveal,
@@ -1132,11 +1138,16 @@ impl ComboboxApi {
         }) {
             return false;
         }
+        let had_action =
+            self.create_highlighted.replace(false) || self.select_all_highlighted.take().is_some();
+        if had_action {
+            self.auto_placed.set(false);
+        }
         self.list
             .update(cx, |list, cx| list.highlight(key, None, window, cx));
         self.emit_highlights(cx);
         cx.notify();
-        *self.highlight.borrow() != before
+        had_action || *self.highlight.borrow() != before
     }
 
     /// Reads the current value.
@@ -1240,36 +1251,81 @@ impl ComboboxApi {
     }
 
     fn initial_highlight(&self, event: Option<InputEvent>, window: &mut Window, cx: &mut App) {
-        let scope = self.options.auto_highlight;
-        let while_typing = scope == ComboboxAutoHighlight::OnQuery
-            && self.dirty.get()
-            && !self.get_query().trim().is_empty();
-        if !while_typing
-            && !matches!(
-                scope,
-                ComboboxAutoHighlight::Always | ComboboxAutoHighlight::Selected
-            )
-        {
+        self.settle_highlight(false, event, window, cx);
+        self.dispatch_highlights(cx);
+    }
+
+    // A new search can move a manual highlight. Replacing results or changing
+    // policy only moves it if its row disappeared or we placed it ourselves.
+    fn settle_highlight(
+        &self,
+        fresh: bool,
+        event: Option<InputEvent>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        use ComboboxAutoHighlight::{Always, Off, Selected};
+
+        if !self.is_open() {
             return;
         }
-        let selected = self
-            .selected
-            .values()
-            .first()
-            .map(|value| self.options.control.to_key(value));
-        self.list.update(cx, |list, cx| {
-            if let Some(key) = selected
-                && list
-                    .visible_rows()
-                    .iter()
-                    .any(|row| row.key == key && !row.disabled)
-            {
-                list.highlight(Some(key), event, window, cx);
-            } else if scope == ComboboxAutoHighlight::Always || while_typing {
-                list.r#move(ListMove::First, event, window, cx);
-            }
-        });
-        self.dispatch_highlights(cx);
+        let list = self.list.read(cx);
+        let rows = list.visible_rows();
+        let searching = !list.filter_query().is_empty();
+        let current = self.highlight.borrow().clone();
+        let kept = current
+            .as_ref()
+            .is_some_and(|key| rows.iter().any(|row| row.key == *key));
+        let keep_create = self.create_highlighted.get() && self.create_state().is_some();
+        let mode = self.options.auto_highlight;
+        let enabled = || rows.iter().filter(|row| !row.disabled);
+        let selected = if !searching && matches!(mode, Always | Selected) {
+            enabled().find(|row| {
+                self.options
+                    .control
+                    .selected(self.selected.values(), &row.value)
+            })
+        } else {
+            None
+        };
+        let automatic = mode == Always || (searching && mode != Off) || selected.is_some();
+        let follow = automatic
+            && (fresh
+                || self.auto_placed.get()
+                || (!kept && !keep_create && self.select_all_highlighted.borrow().is_none()));
+        let next = if follow {
+            selected
+                .or_else(|| enabled().next())
+                .map(|row| row.key.clone())
+        } else {
+            current.clone().filter(|_| kept)
+        };
+        let create = if follow {
+            searching && next.is_none() && self.create_state().is_some()
+        } else {
+            keep_create
+        };
+        if create && !self.create_highlighted.get() {
+            self.scroll.scroll_to_bottom();
+        }
+        if follow {
+            self.select_all_highlighted.take();
+        }
+        self.create_highlighted.set(create);
+        if current != next {
+            self.list
+                .update(cx, |list, cx| list.highlight(next, event, window, cx));
+        } else if current.is_none()
+            && !follow
+            && !create
+            && self.select_all_highlighted.borrow().is_none()
+        {
+            // Arrow-open can request the first or last row before an async page arrives.
+            self.list.update(cx, |list, cx| list.refresh(window, cx));
+        }
+        if follow {
+            self.auto_placed.set(true);
+        }
     }
 
     /// Enables or disables editing and excludes a disabled field from form submission.
@@ -1301,7 +1357,7 @@ impl ComboboxApi {
             .as_ref()
             .is_some_and(|query| *query != self.get_query());
         if query_changed {
-            self.select_all_highlighted = None;
+            self.select_all_highlighted.take();
             self.select_all_bounds.borrow_mut().clear();
         }
         if let Some(value) = &value {
@@ -1348,34 +1404,19 @@ impl ComboboxApi {
     }
 
     fn refresh_query_list(&self, query_changed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.list.update(cx, |list, cx| {
-            if query_changed
-                && self.is_open()
-                && (matches!(
-                    self.options.auto_highlight,
-                    ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
-                ) || (self.options.auto_highlight == ComboboxAutoHighlight::Selected
-                    && self.dirty.get()
-                    && !self.get_query().trim().is_empty()))
-            {
-                list.r#move(ListMove::First, None, window, cx);
-            } else {
-                list.refresh(window, cx);
-            }
-        });
+        self.settle_highlight(query_changed, None, window, cx);
         self.emit_highlights(cx);
     }
 
     /// Updates suggestions while retaining an unfinished query.
     pub fn set_items(&mut self, items: ListData, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_all_highlighted = None;
+        self.select_all_highlighted.take();
         self.select_all_bounds.borrow_mut().clear();
         self.options.items = items.clone();
         self.data.borrow_mut().items = items;
         self.fill_restored_selection();
         self.refresh_display_label();
-        self.list.update(cx, |list, cx| list.refresh(window, cx));
-        self.emit_highlights(cx);
+        self.refresh_query_list(false, window, cx);
         if self
             .input
             .editor()
@@ -1419,21 +1460,18 @@ impl ComboboxApi {
     ) {
         if self.options.auto_highlight != policy {
             self.options.auto_highlight = policy;
-            if self.is_open() {
-                self.initial_highlight(None, window, cx);
-            }
+            self.refresh_query_list(false, window, cx);
             cx.notify();
         }
     }
 
     /// Changes the native filter while keeping the current query.
     pub fn set_filter(&mut self, filter: ListFilter, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_all_highlighted = None;
+        self.select_all_highlighted.take();
         self.select_all_bounds.borrow_mut().clear();
         self.options.filter = filter.clone();
         self.filter.replace(filter);
-        self.list.update(cx, |list, cx| list.refresh(window, cx));
-        self.emit_highlights(cx);
+        self.refresh_query_list(false, window, cx);
         cx.notify();
     }
 
@@ -1849,8 +1887,8 @@ impl ComboboxApi {
             self.dirty.set(dirty);
             self.query.replace(value);
             self.create_error = None;
-            self.create_highlighted = false;
-            self.select_all_highlighted = None;
+            self.create_highlighted.set(false);
+            self.select_all_highlighted.take();
             self.select_all_bounds.borrow_mut().clear();
             if composing {
                 cx.notify();
@@ -2241,8 +2279,8 @@ impl ComboboxApi {
         self.list
             .update(cx, |list, cx| list.highlight(None, None, window, cx));
         self.emit_highlights(cx);
-        self.select_all_highlighted = None;
-        self.create_highlighted = false;
+        self.select_all_highlighted.take();
+        self.create_highlighted.set(false);
         if self.options.text_value {
             return;
         }
@@ -2514,7 +2552,7 @@ impl ComboboxApi {
             .any(|item| crate::text::normalize(&item.label) == needle);
         (!exact_match).then(|| ComboboxCreateState {
             query: query.trim().to_owned().into(),
-            highlighted: self.create_highlighted,
+            highlighted: self.create_highlighted.get(),
             pending: self.create_task.is_some(),
             error: self.create_error.clone(),
         })
@@ -2709,9 +2747,10 @@ impl ComboboxApi {
     }
 
     fn highlight_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.create_highlighted {
-            self.select_all_highlighted = None;
-            self.create_highlighted = true;
+        if !self.create_highlighted.get() {
+            self.select_all_highlighted.take();
+            self.auto_placed.set(false);
+            self.create_highlighted.set(true);
             self.list
                 .update(cx, |list, cx| list.highlight(None, None, window, cx));
             self.emit_highlights(cx);
@@ -2727,7 +2766,7 @@ impl ComboboxApi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.select_all_highlighted.as_ref() == Some(&scope) {
+        if self.select_all_highlighted.borrow().as_ref() == Some(&scope) {
             return;
         }
         if matches!(event, InputEvent::Key(_)) {
@@ -2749,8 +2788,9 @@ impl ComboboxApi {
                 self.scroll.set_offset(gpui::Point::default());
             }
         }
-        self.select_all_highlighted = Some(scope);
-        self.create_highlighted = false;
+        self.auto_placed.set(false);
+        self.select_all_highlighted.replace(Some(scope));
+        self.create_highlighted.set(false);
         self.list
             .update(cx, |list, cx| list.highlight(None, Some(event), window, cx));
         self.emit_highlights(cx);
@@ -2766,7 +2806,7 @@ impl ComboboxApi {
         let key = event.keystroke.key.as_str();
         if !matches!(key, "down" | "up")
             || event.keystroke.modifiers.modified()
-            || self.create_highlighted
+            || self.create_highlighted.get()
             || (self.parts.select_all.is_none() && self.parts.group_select_all.is_none())
             || !self.options.multiple
         {
@@ -2803,7 +2843,7 @@ impl ComboboxApi {
         }
         let highlighted = self.highlight.borrow().clone();
         let current = targets.iter().position(|target| match target {
-            Target::Bulk(scope) => self.select_all_highlighted.as_ref() == Some(scope),
+            Target::Bulk(scope) => self.select_all_highlighted.borrow().as_ref() == Some(scope),
             Target::Item(key) => highlighted.as_ref() == Some(*key),
         });
         let boundary = || {
@@ -2835,7 +2875,7 @@ impl ComboboxApi {
                 });
                 true
             }
-            None => self.select_all_highlighted.is_some(),
+            None => self.select_all_highlighted.borrow().is_some(),
             _ => false,
         }
     }
@@ -2850,9 +2890,9 @@ impl ComboboxApi {
         if !matches!(key, "down" | "up") || self.create_state().is_none() {
             return false;
         }
-        if self.create_highlighted {
+        if self.create_highlighted.get() {
             if key == "up" || self.options.r#loop {
-                self.create_highlighted = false;
+                self.create_highlighted.set(false);
                 let direction = if key == "up" {
                     ListMove::Last
                 } else {
@@ -2964,10 +3004,13 @@ impl ComboboxApi {
         let input = Some(InputEvent::Key(event.clone()));
         match key {
             "enter"
-                if self.is_open() && self.select_all_highlighted.is_some() && !event.is_held =>
+                if self.is_open()
+                    && self.select_all_highlighted.borrow().is_some()
+                    && !event.is_held =>
             {
                 let scope = self
                     .select_all_highlighted
+                    .borrow()
                     .clone()
                     .expect("highlighted scope");
                 self.toggle_scoped_all(&scope, input, cx);
@@ -3021,7 +3064,7 @@ impl ComboboxApi {
                             && self.options.allow_custom_value
                             && !self.get_query().trim().is_empty())) =>
             {
-                if self.is_open() && self.create_highlighted {
+                if self.is_open() && self.create_highlighted.get() {
                     self.create(input, window, cx);
                 } else if self.is_open()
                     && let Some(value) = self.get_highlighted(cx)
@@ -3485,12 +3528,12 @@ impl RowRenderer {
                 .when(!row.state.disabled, |item| {
                     item.on_mouse_move(move |event, window, cx| {
                         _ = hover.update(cx, |combo, cx| {
-                            if combo.create_highlighted
-                                || combo.select_all_highlighted.is_some()
+                            if combo.create_highlighted.get()
+                                || combo.select_all_highlighted.borrow().is_some()
                                 || combo.highlight.borrow().as_ref() != Some(&key)
                             {
-                                combo.create_highlighted = false;
-                                combo.select_all_highlighted = None;
+                                combo.create_highlighted.set(false);
+                                combo.select_all_highlighted.take();
                                 combo.list.update(cx, |list, cx| {
                                     list.highlight(
                                         Some(key.clone()),

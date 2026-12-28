@@ -369,7 +369,19 @@ fn selection_limit_blocks_only_unchosen_rows_and_survives_replacement(cx: &mut T
         );
         combo
     });
+    // A forced frame alone could hide a missing entity notification.
+    let notified = Rc::new(Cell::new(false));
+    let _watch = cx.update(|_, cx| {
+        let notified = notified.clone();
+        cx.observe(&view, move |_, _| notified.set(true))
+    });
     let draw = |cx: &mut gpui::VisualTestContext| {
+        if view.read_with(cx, |combo, _| combo.is_open()) {
+            assert!(
+                notified.replace(false),
+                "open control did not signal the change"
+            );
+        }
         rendered.borrow_mut().clear();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         rendered.take()
@@ -383,6 +395,19 @@ fn selection_limit_blocks_only_unchosen_rows_and_survives_replacement(cx: &mut T
     assert_eq!(start.len(), 3);
     assert_eq!(start["Apple"], (false, false, false, true));
     view.update_in(cx, |combo, window, cx| {
+        assert!(combo.highlight(Some(&"banana".into()), window, cx));
+        assert!(!combo.highlight(Some(&"grape".into()), window, cx));
+        assert!(!combo.highlight(Some(&"gone".into()), window, cx));
+        assert_eq!(combo.get_highlighted(cx), Some("banana".into()));
+    });
+    let moved = draw(cx);
+    assert_eq!(moved["Apple"], AVAILABLE);
+    assert_eq!(moved["Banana"], (false, false, false, true));
+    assert_eq!(moved["Grape"], start["Grape"]);
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.highlight(None, window, cx));
+        assert_eq!(combo.get_highlighted(cx), None);
+        assert!(combo.highlight(Some(&"apple".into()), window, cx));
         assert!(combo.set_query("a", Default::default(), window, cx));
     });
     assert_eq!(draw(cx), start);
@@ -391,7 +416,19 @@ fn selection_limit_blocks_only_unchosen_rows_and_survives_replacement(cx: &mut T
     });
     let filtered = draw(cx);
     assert_eq!(filtered.len(), 1);
-    assert!(filtered.contains_key("Banana"));
+    assert_eq!(filtered["Banana"], AVAILABLE);
+    view.update_in(cx, |combo, window, cx| {
+        assert_eq!(combo.get_highlighted(cx), None);
+        assert!(combo.set_query("p", Default::default(), window, cx));
+    });
+    let visible = draw(cx);
+    assert_eq!(visible.len(), 2);
+    assert_eq!(visible["Apple"], AVAILABLE);
+    assert_eq!(visible["Grape"], start["Grape"]);
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_query("", Default::default(), window, cx));
+    });
+    assert_eq!(draw(cx).len(), 3);
     view.update_in(cx, |combo, window, cx| {
         assert!(combo.set_query("a", Default::default(), window, cx));
         combo.choose("apple".into(), None, window, cx);
@@ -455,6 +492,33 @@ fn selection_limit_blocks_only_unchosen_rows_and_survives_replacement(cx: &mut T
     assert_eq!(released["Banana"], replaced["Banana"]);
     assert_eq!(released["Grape"], (false, true, false, false));
     assert_eq!(released["Mango"], AVAILABLE);
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_items(items(false), window, cx);
+    });
+    assert!(!draw(cx).contains_key("Mango"));
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_items(items(true), window, cx);
+        assert!(combo.set_query("e", Default::default(), window, cx));
+    });
+    assert_eq!(draw(cx), visible);
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_query("an", Default::default(), window, cx));
+    });
+    view.read_with(cx, |combo, cx| {
+        assert_eq!(
+            combo.input_controller().editor().unwrap().read(cx).value(),
+            "an"
+        );
+    });
+    let late = draw(cx);
+    assert_eq!(late.len(), 2);
+    assert_eq!(late["Mango"], AVAILABLE);
+    assert_eq!(late["Banana"], SELECTED);
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_open(false, Default::default(), window, cx));
+    });
+    crate::testing::settle(cx);
+    assert!(draw(cx).is_empty());
 }
 
 #[gpui::test]
@@ -1072,7 +1136,7 @@ fn group_toggle_limits_changes_to_enabled_search_matches(cx: &mut TestAppContext
         let citrus = SelectAllScope::Group("group-0".into());
         let orchard = SelectAllScope::Group("group-1".into());
         let rows = combo.list.read(cx).visible_rows();
-        assert_eq!(combo.select_all_highlighted, Some(citrus.clone()));
+        assert_eq!(*combo.select_all_highlighted.borrow(), Some(citrus.clone()));
         assert!(ComboboxSelectAll::scoped_state(combo, &citrus, &rows).checked);
         assert!(ComboboxSelectAll::scoped_state(combo, &orchard, &rows).disabled);
         assert_eq!(
@@ -1593,6 +1657,124 @@ fn external_autocomplete_text_replaces_the_filter(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn projection_create_yields_to_late_results_and_can_be_cleared_by_the_controller(
+    cx: &mut TestAppContext,
+) {
+    let controller = create_combobox_controller();
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default()
+            .default_open(true)
+            .auto_highlight(ComboboxAutoHighlight::OnQuery);
+        options.controller = Some(controller.clone());
+        let mut combo = Combobox::new(options, cx);
+        combo.set_parts(
+            ComboboxParts {
+                create: Some((
+                    ComboboxCreateProps {
+                        min_length: 2,
+                        on_create: Rc::new(|_| panic!("creation must not run")),
+                    },
+                    Rc::new(|state| div().child(state.query)),
+                )),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    });
+    cx.update(|window, cx| {
+        assert!(controller.set_query("ap", Default::default(), window, cx));
+        assert_eq!(controller.get_highlighted(cx), None);
+        assert!(controller.highlight(None, window, cx));
+        assert!(!controller.highlight(None, window, cx));
+    });
+    root.update_in(cx, |combo, window, cx| {
+        assert!(!combo.create_state().unwrap().highlighted);
+        assert!(combo.set_query("app", Default::default(), window, cx));
+        assert!(combo.create_state().unwrap().highlighted);
+        combo.set_items(Rc::from(["Apple".into()]), window, cx);
+        assert_eq!(combo.get_highlighted(cx), Some("Apple".into()));
+        assert!(!combo.create_state().unwrap().highlighted);
+    });
+}
+
+#[gpui::test]
+fn projection_policy_changes_keep_manual_highlights_and_stop_tracking_when_off(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        Combobox::new(
+            ComboboxOptions::default()
+                .items(frameworks())
+                .default_open(true),
+            cx,
+        )
+    });
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.highlight(Some(&"astro".into()), window, cx));
+        combo.set_auto_highlight(ComboboxAutoHighlight::Always, window, cx);
+        assert_eq!(combo.get_highlighted(cx), Some("astro".into()));
+        combo.set_items(Rc::from(["Apple".into(), "Pear".into()]), window, cx);
+        assert_eq!(combo.get_highlighted(cx), Some("Apple".into()));
+        combo.set_auto_highlight(ComboboxAutoHighlight::Off, window, cx);
+        combo.set_items(Rc::from(["Orange".into(), "Apple".into()]), window, cx);
+        assert_eq!(combo.get_highlighted(cx), Some("Apple".into()));
+    });
+}
+
+#[gpui::test]
+fn projection_selected_uses_list_order_and_prefers_the_search_result(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default()
+            .default_open(true)
+            .auto_highlight(ComboboxAutoHighlight::Selected);
+        options.multiple = true;
+        options.default_value = Some(ComboboxSelection::Multiple(vec![
+            "Apricot".into(),
+            "Apple".into(),
+        ]));
+        Combobox::new(options, cx)
+    });
+    view.update_in(cx, |combo, window, cx| {
+        assert_eq!(combo.get_highlighted(cx), None);
+        combo.set_items(
+            Rc::from(["Apex".into(), "Apple".into(), "Apricot".into()]),
+            window,
+            cx,
+        );
+        assert_eq!(combo.get_highlighted(cx), Some("Apple".into()));
+        assert!(combo.set_query("ap", Default::default(), window, cx));
+        assert_eq!(combo.get_highlighted(cx), Some("Apex".into()));
+        assert!(combo.set_query("", Default::default(), window, cx));
+        assert_eq!(combo.get_highlighted(cx), Some("Apple".into()));
+    });
+}
+
+#[gpui::test]
+fn projection_opening_a_filtered_list_picks_the_first_match_before_the_selection(
+    cx: &mut TestAppContext,
+) {
+    for mode in [
+        ComboboxAutoHighlight::OnQuery,
+        ComboboxAutoHighlight::Selected,
+        ComboboxAutoHighlight::Always,
+    ] {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .items(Rc::from(["Apple".into(), "Apricot".into()]))
+                .query("ap")
+                .default_open(true)
+                .auto_highlight(mode);
+            options.default_value = Some(single("Apricot"));
+            Combobox::new(options, cx)
+        });
+        view.read_with(cx, |combo, cx| {
+            assert_eq!(combo.get_highlighted(cx), Some("Apple".into()), "{mode:?}")
+        });
+    }
+}
+
+#[gpui::test]
 fn combobox_retries_automatic_highlight_but_retains_keyboard_highlight(cx: &mut TestAppContext) {
     let (root, cx) = cx.add_window_view(|_, cx| {
         Combobox::new(
@@ -1605,29 +1787,35 @@ fn combobox_retries_automatic_highlight_but_retains_keyboard_highlight(cx: &mut 
     });
     root.update_in(cx, |combo, window, cx| combo.focus(window, cx));
     cx.simulate_keystrokes("a");
+    let replace = |cx: &mut gpui::VisualTestContext, values: &[&'static str], expected: &str| {
+        root.update_in(cx, |combo, window, cx| {
+            combo.set_items(
+                values.iter().map(|&value| value.into()).collect(),
+                window,
+                cx,
+            );
+            assert_eq!(
+                combo.get_highlighted(cx),
+                Some(Value::from(expected.to_owned()))
+            );
+        });
+    };
     root.update_in(cx, |combo, window, cx| {
-        combo.set_items(
-            Rc::from([
-                ListItem::new("ava", "Ava").into(),
-                ListItem::new("ada", "Ada").into(),
-            ]),
-            window,
-            cx,
-        );
-        assert_eq!(combo.get_highlighted(cx), Some("ava".into()));
+        combo.set_items(Rc::from(["Bob".into()]), window, cx);
+        assert_eq!(combo.get_highlighted(cx), None);
     });
-    cx.simulate_keystrokes("down up");
-    root.update_in(cx, |combo, window, cx| {
-        combo.set_items(
-            Rc::from([
-                ListItem::new("grace", "Grace").into(),
-                ListItem::new("ava", "Ava").into(),
-            ]),
-            window,
-            cx,
-        );
-        assert_eq!(combo.get_highlighted(cx), Some("ava".into()));
+    replace(cx, &["Ada", "Anna"], "Ada");
+    replace(cx, &["Ava", "Ada"], "Ava");
+    cx.simulate_keystrokes("down");
+    root.read_with(cx, |combo, cx| {
+        assert_eq!(combo.get_highlighted(cx), Some("Ada".into()))
     });
+    replace(cx, &["Ava", "Ada", "Anna"], "Ada");
+    cx.simulate_keystrokes("up");
+    root.read_with(cx, |combo, cx| {
+        assert_eq!(combo.get_highlighted(cx), Some("Ava".into()))
+    });
+    replace(cx, &["Grace", "Ava"], "Ava");
 }
 
 #[gpui::test]

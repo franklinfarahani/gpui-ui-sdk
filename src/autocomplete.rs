@@ -616,6 +616,9 @@ mod disabled;
 mod live_options;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
+mod projections;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
 mod tests {
     use super::*;
     use crate::lists::ListItem;

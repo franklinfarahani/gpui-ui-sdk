@@ -486,6 +486,7 @@ struct PopupDiagnostic {
 struct Popup<P, R> {
     #[cfg(debug_assertions)]
     diagnostic: PopupDiagnostic,
+    open_observer: Option<gpui::EntityId>,
     drawer: Option<Rc<crate::drawer::Model>>,
     rules: Option<Rc<PopupRules<R>>>,
     state: PopupState<P>,
@@ -740,6 +741,7 @@ pub(crate) fn create_popup_for<P, R>(
     PopupController(Rc::new(RefCell::new(Popup {
         #[cfg(debug_assertions)]
         diagnostic,
+        open_observer: None,
         drawer: None,
         rules: None,
         initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
@@ -852,6 +854,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     #[cfg(debug_assertions)]
     pub(crate) fn set_owner_debug(&self, debug: bool) {
         self.0.borrow_mut().diagnostic.debug = debug;
+    }
+
+    // An embedded popup can also change outside the owner's event handlers.
+    // Window refresh repaints it but does not signal observers of the owner.
+    pub(crate) fn notify_on_open_change(&self, owner: gpui::EntityId) {
+        self.0.borrow_mut().open_observer = Some(owner);
     }
 
     pub(crate) fn set_enter_duration(&self, duration: std::time::Duration) {
@@ -1420,6 +1428,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         };
         let exiting = !open && !duration.is_zero() && popup.content_bounds.get().is_some();
         popup.state.open = open;
+        if let Some(owner) = popup.open_observer {
+            cx.notify(owner);
+        }
         popup.pressed_trigger = None;
         popup.last_pointer = None;
         popup.pointer_modality =
