@@ -267,7 +267,6 @@ impl AutocompleteOptions {
 #[derive(Debug)]
 pub struct Autocomplete {
     suggestions: Entity<Combobox>,
-    controller: AutocompleteController,
     label: SharedString,
     snapshot: agent::Snapshot,
     window: Option<gpui::AnyWindowHandle>,
@@ -277,9 +276,29 @@ pub struct Autocomplete {
 impl Autocomplete {
     /// Makes an autocomplete with shared popup navigation and native text editing.
     pub fn new(options: AutocompleteOptions, cx: &mut Context<Self>) -> Self {
+        let combo = Self::suggestion_options(options);
+        let label = combo.label.clone().unwrap_or_default();
+        let suggestions = cx.new(|cx| Combobox::new(combo, cx));
+        let snapshot = agent::Snapshot::read(suggestions.read(cx));
+        let changes = cx.observe(&suggestions, |input, editor, cx| {
+            let next = agent::Snapshot::read(editor.read(cx));
+            if next != input.snapshot {
+                input.snapshot = next;
+                cx.notify();
+            }
+        });
+        Self {
+            suggestions,
+            label,
+            snapshot,
+            window: None,
+            _changes: changes,
+        }
+    }
+
+    fn suggestion_options(options: AutocompleteOptions) -> ComboboxOptions {
         let mut combo = ComboboxOptions::default();
-        let controller = options.controller.unwrap_or_default();
-        combo.controller = Some(controller.0.clone());
+        combo.controller = options.controller.map(|controller| controller.0);
         combo.submit = options.on_submit.map(|callback| {
             Rc::new(move |text: &SharedString, event| {
                 callback(text, AutocompleteSubmitDetails { event })
@@ -332,24 +351,24 @@ impl Autocomplete {
                 );
             });
         }
-        let label = combo.label.clone().unwrap_or_default();
-        let suggestions = cx.new(|cx| Combobox::new(combo, cx));
-        let snapshot = agent::Snapshot::read(suggestions.read(cx));
-        let changes = cx.observe(&suggestions, |input, editor, cx| {
-            let next = agent::Snapshot::read(editor.read(cx));
-            if next != input.snapshot {
-                input.snapshot = next;
-                cx.notify();
-            }
-        });
-        Self {
-            controller,
-            suggestions,
-            label,
-            snapshot,
-            window: None,
-            _changes: changes,
-        }
+        combo
+    }
+
+    /// Replaces a mounted field's complete options while keeping its editor and API.
+    /// Uncontrolled text stays in place until edited or reset.
+    #[doc(alias = "setOptions")]
+    pub fn set_options(
+        &mut self,
+        options: AutocompleteOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.label = options.label.clone().unwrap_or_default();
+        let next = Self::suggestion_options(options);
+        self.suggestions
+            .update(cx, |combo, cx| combo.set_options(next, window, cx));
+        self.snapshot = agent::Snapshot::read(self.suggestions.read(cx));
+        cx.notify();
     }
 
     /// Supplies presentation for the editor and suggestion rows.
@@ -461,7 +480,10 @@ impl Autocomplete {
     /// Get a handle that does not keep the field alive.
     #[must_use]
     pub fn api(&self) -> AutocompleteApi {
-        AutocompleteApi(self.controller.0.clone(), self.suggestions.entity_id())
+        AutocompleteApi(
+            ComboboxController::for_root(&self.suggestions),
+            self.suggestions.entity_id(),
+        )
     }
 }
 impl AutocompleteApi {
@@ -589,6 +611,9 @@ impl Render for Autocomplete {
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
 mod disabled;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
+mod live_options;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
 mod tests {

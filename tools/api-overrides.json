@@ -4364,6 +4364,11 @@
       "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
     },
     {
+      "path": "autocomplete::Autocomplete::set_options",
+      "kind": "method",
+      "reason": "foundation/kernel/primitive.ts setOptions updates the same root. GPUI retains the Autocomplete entity and its editor across renders, so the owner needs one operation to replace focus policy, suggestions and callbacks."
+    },
+    {
       "path": "autocomplete::AutocompleteArrow::bind",
       "kind": "method",
       "reason": "The GPUI adapter needs a binding to omit the arrow for sheet presentation."
@@ -5697,6 +5702,11 @@
       "path": "carousel::CarouselViewportProps",
       "kind": "struct",
       "reason": "Carousel viewport props carry scroll padding to native page placement. GPUI has no computed CSS scroll-padding."
+    },
+    {
+      "path": "combobox::ComboboxApi::set_options",
+      "kind": "method",
+      "reason": "foundation/kernel/primitive.ts setOptions updates a retained root. GPUI stores Combobox directly in an Entity, so its owner must hand over data, current callbacks and controlled values together without replacing the editor."
     },
     {
       "path": "combobox::ComboboxApi::set_locale",

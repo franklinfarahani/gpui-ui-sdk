@@ -60,7 +60,7 @@ impl ListFilter {
         }
     }
 
-    fn same_filter(&self, other: &Self) -> bool {
+    pub(crate) fn same_filter(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Rank(a), Self::Rank(b)) => Rc::ptr_eq(a, b),
             (Self::Custom(a), Self::Custom(b)) => Rc::ptr_eq(a, b),
@@ -372,6 +372,19 @@ impl ListboxBehavior {
         }
         self.refresh(window, cx);
     }
+    pub(crate) fn set_control(&mut self, control: ListControlOptions) {
+        // Cached row keys also depend on the owner's item-to-value function.
+        let same_keys = match (&self.control.item_to_value, &control.item_to_value) {
+            (Some(old), Some(next)) => Rc::ptr_eq(old, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_keys {
+            self.visible.take();
+        }
+        self.control = control;
+    }
+
     /// Reconcile the highlight after replacing the data or query.
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(placement) = self.placed {

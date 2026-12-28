@@ -9,6 +9,7 @@ mod agent;
 mod cases;
 mod chips;
 mod form;
+mod options;
 mod parts;
 mod reasons;
 mod touch;
@@ -719,6 +720,7 @@ impl Default for ComboboxParts {
 
 #[derive(Debug)]
 struct ComboboxData {
+    wrap: bool,
     items: ListData,
     empty_items: Option<ListData>,
 }
@@ -761,6 +763,8 @@ pub struct ComboboxApi {
     source: Option<(Entity<AsyncOptions<ListEntry>>, Subscription)>,
     more_requested: Rc<Cell<bool>>,
     selected: ComboboxSelection,
+    initial_selection: ComboboxSelection,
+    initial_text: SharedString,
     highlights: HighlightQueue,
     highlight: Rc<RefCell<Option<SharedString>>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -835,26 +839,23 @@ impl Drop for ComboboxApi {
 impl ComboboxApi {
     /// Starts the native combobox. Mount the root by rendering its GPUI entity.
     pub fn new(mut options: ComboboxOptions, cx: &mut Context<Self>) -> Self {
-        options.control = ListControlOptions {
-            item_to_value: options.item_to_value.clone(),
-            item_to_label: options.item_to_label.clone(),
-            is_item_equal_to_value: options.is_item_equal_to_value.clone(),
-        };
+        options.prepare();
         let id: SharedString = format!("{}-{:?}", options.component(), cx.entity_id()).into();
         if let Some(controller) = &options.controller {
             controller.0.replace(Some(cx.weak_entity()));
         }
+        let initial_selection = options.default_value.clone().unwrap_or_else(|| {
+            if options.multiple {
+                ComboboxSelection::Multiple(Vec::new())
+            } else {
+                ComboboxSelection::Single(None)
+            }
+        });
         let selected = options
             .value
             .clone()
-            .or_else(|| options.default_value.clone())
-            .unwrap_or_else(|| {
-                if options.multiple {
-                    ComboboxSelection::Multiple(Vec::new())
-                } else {
-                    ComboboxSelection::Single(None)
-                }
-            });
+            .unwrap_or_else(|| initial_selection.clone());
+        let initial_text = options.default_query.clone().unwrap_or_default();
         let query = Rc::new(RefCell::new(
             options
                 .query
@@ -869,6 +870,7 @@ impl ComboboxApi {
                 || options.default_query.is_some(),
         ));
         let data = Rc::new(RefCell::new(ComboboxData {
+            wrap: options.r#loop,
             items: options.items.clone(),
             empty_items: options.empty_items.clone(),
         }));
@@ -919,8 +921,8 @@ impl ComboboxApi {
                     }
                 })),
                 r#loop: Some(Rc::new({
-                    let wrap = options.r#loop;
-                    move || wrap
+                    let data = data.clone();
+                    move || data.borrow().wrap
                 })),
                 on_end: Some(Rc::new({
                     let requested = more_requested.clone();
@@ -979,6 +981,8 @@ impl ComboboxApi {
             source: None,
             more_requested,
             selected,
+            initial_selection,
+            initial_text,
             highlight,
             highlights,
             bounds: Rc::default(),
@@ -1309,22 +1313,17 @@ impl ComboboxApi {
                 && !self.options.multiple
                 && !self.options.text_value
             {
-                let label = self
-                    .selected
-                    .values()
-                    .first()
-                    .map(|value| value_label(&self.options, value))
-                    .unwrap_or_default();
-                if label != self.get_query()
-                    && !self.notify_query(
+                let label = selection_query(&self.options, &self.selected);
+                if label != self.get_query() {
+                    // The owner already supplied this value. Its label is a
+                    // report, so canceling cannot roll the display back.
+                    self.query.replace(label.clone());
+                    self.notify_query(
                         &label,
                         None,
                         false,
                         ChangeOptions::default().resolve(ChangeReason::Imperative),
-                    )
-                {
-                    self.query.replace(label);
-                    self.dirty.set(false);
+                    );
                 }
             }
         }
@@ -1373,6 +1372,21 @@ impl ComboboxApi {
         self.select_all_bounds.borrow_mut().clear();
         self.options.items = items.clone();
         self.data.borrow_mut().items = items;
+        self.fill_restored_selection();
+        self.refresh_display_label();
+        self.list.update(cx, |list, cx| list.refresh(window, cx));
+        self.emit_highlights(cx);
+        if self
+            .input
+            .editor()
+            .is_some_and(|input| input.read(cx).has_preview())
+        {
+            self.preview(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn fill_restored_selection(&mut self) {
         if self.options.value.is_none() && self.selected.values().iter().any(Value::is_restored_key)
         {
             let rows = crate::lists::flatten_data(&self.options.items, |value| {
@@ -1384,22 +1398,16 @@ impl ComboboxApi {
             };
             crate::lists::fill_restored(values, &rows);
         }
-        if !self.dirty.get()
+    }
+
+    fn refresh_display_label(&self) {
+        if !self.options.multiple
+            && !self.dirty.get()
             && self.options.query.is_none()
             && let Some(value) = self.selected.values().first()
         {
             self.query.replace(value_label(&self.options, value));
         }
-        self.list.update(cx, |list, cx| list.refresh(window, cx));
-        self.emit_highlights(cx);
-        if self
-            .input
-            .editor()
-            .is_some_and(|input| input.read(cx).has_preview())
-        {
-            self.preview(false, window, cx);
-        }
-        cx.notify();
     }
 
     /// Updates automatic highlighting without changing the current query.

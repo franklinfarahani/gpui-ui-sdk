@@ -120,9 +120,9 @@ impl Control for Member {
         if let Some(root) = self.root.upgrade() {
             root.update(cx, |combo, cx| {
                 if combo.options.text_value {
-                    if combo.options.query.is_none() {
+                    if combo.options.query.is_none() || combo.options.default_query.is_some() {
                         combo.change_query(
-                            combo.options.default_query.clone().unwrap_or_default(),
+                            combo.initial_text.clone(),
                             QueryWrite::Search,
                             ComboboxChangeOptions {
                                 reason: Some(ChangeReason::Reset),
@@ -134,13 +134,7 @@ impl Control for Member {
                         self.refresh(combo, &combo.field);
                     }
                 } else if combo.options.value.is_none() || combo.options.default_value.is_some() {
-                    let value = combo.options.default_value.clone().unwrap_or_else(|| {
-                        if combo.options.multiple {
-                            ComboboxSelection::Multiple(Vec::new())
-                        } else {
-                            ComboboxSelection::Single(None)
-                        }
-                    });
+                    let value = combo.initial_selection.clone();
                     let how = ComboboxChangeOptions {
                         reason: Some(ChangeReason::Reset),
                         event: None,

@@ -849,6 +849,11 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         self.0.borrow_mut().preset = preset;
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn set_owner_debug(&self, debug: bool) {
+        self.0.borrow_mut().diagnostic.debug = debug;
+    }
+
     pub(crate) fn set_enter_duration(&self, duration: std::time::Duration) {
         self.0.borrow_mut().enter_duration = duration;
     }
