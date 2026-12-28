@@ -28,6 +28,10 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc};
 
+#[cfg(all(test, debug_assertions, any(not(sdk_focus), sdk_focus = "command")))]
+mod diagnostic_tests;
+#[cfg(debug_assertions)]
+mod diagnostics;
 mod schema;
 
 type Engine = search::Command<String>;
@@ -755,6 +759,8 @@ impl CommandInput {
 
 /// Command root and native interaction owner.
 pub struct Command {
+    #[cfg(debug_assertions)]
+    id: SharedString,
     label: SharedString,
     // Control::inspect has no App. Keep just the active path and query here,
     // and read choices from the app's existing data on inspection.
@@ -879,59 +885,87 @@ impl CommandOptions {
         engine: &mut Engine,
         details: &Rc<RefCell<CommandActionDetails>>,
         cause: &Rc<std::cell::Cell<CommandValueChangeReason>>,
+        #[cfg(debug_assertions)] id: &SharedString,
     ) {
         if let Some(action) = self.on_action.clone() {
             let details = details.clone();
             engine.set_action(move |key| action(&key, &details.borrow()));
         }
+        #[cfg(debug_assertions)]
+        let field = |key, controlled| diagnostics::Field {
+            id: id.clone(),
+            key,
+            debug: self.debug,
+            controlled,
+        };
         engine.set_proposals(search::CommandProposals {
             query: Box::new({
                 let cause = cause.clone();
                 let details = details.clone();
                 let notify = self.on_query_change.clone();
+                #[cfg(debug_assertions)]
+                let diagnostic = field("query", self.query.is_some());
                 move |query, composing, from_editor| {
-                    let Some(notify) = &notify else { return true };
                     let current = details.borrow().clone();
                     let reason = if from_editor {
                         CommandQueryChangeReason::InputChange
                     } else {
                         cause.get().query_reason()
                     };
-                    !TextChangeDetails::dispatch(
-                        EventDetails {
-                            reason,
-                            event: current.event,
-                            source: current.source,
-                        },
-                        composing,
-                        |details| notify(query, details),
-                    )
+                    #[cfg(debug_assertions)]
+                    let report = diagnostic
+                        .proposal(reason.into(), current.source, || serde_json::json!(query));
+                    let canceled = notify.as_ref().is_some_and(|notify| {
+                        TextChangeDetails::dispatch(
+                            EventDetails {
+                                reason,
+                                event: current.event,
+                                source: current.source,
+                            },
+                            composing,
+                            |details| notify(query, details),
+                        )
+                    });
+                    #[cfg(debug_assertions)]
+                    report(canceled);
+                    !canceled
                 }
             }),
             pages: Box::new({
                 let cause = cause.clone();
                 let details = details.clone();
                 let notify = self.on_pages_change.clone();
+                #[cfg(debug_assertions)]
+                let diagnostic = field("pages", self.pages.is_some());
                 move |pages| {
-                    let Some(notify) = &notify else { return true };
                     let current = details.borrow().clone();
-                    !dispatch(
-                        pages,
-                        EventDetails {
-                            reason: cause.get().pages_reason(),
-                            event: current.event,
-                            source: current.source,
-                        },
-                        |pages, details| notify(pages, details),
-                    )
+                    let reason = cause.get().pages_reason();
+                    #[cfg(debug_assertions)]
+                    let report = diagnostic
+                        .proposal(reason.into(), current.source, || serde_json::json!(pages));
+                    let canceled = notify.as_ref().is_some_and(|notify| {
+                        dispatch(
+                            pages,
+                            EventDetails {
+                                reason,
+                                event: current.event,
+                                source: current.source,
+                            },
+                            |pages, details| notify(pages, details),
+                        )
+                    });
+                    #[cfg(debug_assertions)]
+                    report(canceled);
+                    !canceled
                 }
             }),
             highlight: Box::new({
                 let cause = cause.clone();
                 let details = details.clone();
                 let notify = self.on_value_change.clone();
+                #[cfg(debug_assertions)]
+                let diagnostic = field("value", self.value.is_some());
                 move |key, index| {
-                    let Some(notify) = &notify else { return true };
                     let current = details.borrow().clone();
                     let mut details = CommandValueChangeDetails {
                         index,
@@ -940,9 +974,16 @@ impl CommandOptions {
                         source: current.source,
                         canceled: false,
                     };
-                    with_source(current.source, || {
-                        notify(key.map(String::as_str), &mut details)
-                    });
+                    #[cfg(debug_assertions)]
+                    let report = diagnostic
+                        .proposal(details.reason, current.source, || serde_json::json!(key));
+                    if let Some(notify) = &notify {
+                        with_source(current.source, || {
+                            notify(key.map(String::as_str), &mut details)
+                        });
+                    }
+                    #[cfg(debug_assertions)]
+                    report(details.canceled());
                     !details.canceled()
                 }
             }),
@@ -958,6 +999,10 @@ impl Command {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(debug_assertions)]
+        let id: SharedString = format!("command-{:?}", cx.entity_id()).into();
+        #[cfg(debug_assertions)]
+        options.instance(&id, "create");
         let platform = cx.platform_info().os;
         let label = label.into();
         let details = Rc::new(RefCell::new(CommandActionDetails {
@@ -994,7 +1039,13 @@ impl Command {
             } else if let Some(value) = options.default_value.clone() {
                 engine.highlighted = value;
             }
-            options.install_handlers(&mut engine, &details, &cause);
+            options.install_handlers(
+                &mut engine,
+                &details,
+                &cause,
+                #[cfg(debug_assertions)]
+                &id,
+            );
             engine
         });
         let observe = cx.observe(&engine, |this, engine, cx| {
@@ -1042,6 +1093,8 @@ impl Command {
         });
         Self {
             label,
+            #[cfg(debug_assertions)]
+            id,
             agent_query: engine.read(cx).query().to_owned(),
             agent_pages: engine.read(cx).pages().to_vec(),
             agent_highlight: engine.read(cx).highlighted().cloned(),
@@ -1230,8 +1283,13 @@ impl Command {
                 self.options.status,
                 self.options.on_load_more.is_some(),
             );
-            self.options
-                .install_handlers(engine, &self.details, &self.cause);
+            self.options.install_handlers(
+                engine,
+                &self.details,
+                &self.cause,
+                #[cfg(debug_assertions)]
+                &self.id,
+            );
             engine.apply_owner(
                 self.options.pages.as_deref(),
                 self.options.query.as_deref(),
@@ -1504,16 +1562,16 @@ impl Render for Command {
                 query: engine.query().to_owned().into(),
             }));
         }
-        let status = if let Some(message) = self.options.pending_announcement.clone().filter(|_| {
-            engine
-                .highlighted()
-                .is_some_and(|key| engine.is_pending(key))
-        }) {
-            Some(
-                crate::foundation::forms::announcement("command-pending", message)
-                    .into_any_element(),
-            )
-        } else if let Some(render) = &self.status.0 {
+        let pending = engine
+            .announce_pending
+            .then(|| {
+                self.options
+                    .pending_announcement
+                    .clone()
+                    .unwrap_or_else(|| "Loading".into())
+            })
+            .filter(|text| !text.is_empty());
+        let status = if let Some(render) = &self.status.0 {
             Some(
                 render(&CommandStatusState {
                     count,
@@ -1575,6 +1633,9 @@ impl Render for Command {
             .child(input)
             .child(list)
             .children(status)
+            .children(
+                pending.map(|text| crate::foundation::forms::announcement("command-pending", text)),
+            )
     }
 }
 
@@ -1887,6 +1948,8 @@ mod composed_tests;
 mod list_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod live_options;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod pending_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod tests {

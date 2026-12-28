@@ -202,6 +202,8 @@ pub(crate) struct Command<K = String> {
     command_select_listener: Option<CommandSelectListener<K>>,
     action: Option<Box<dyn Fn(K) -> ActionFuture>>,
     pending: Vec<(K, Task<()>)>,
+    pending_timer: Option<Task<()>>,
+    pub(crate) announce_pending: bool,
     action_error: Option<(K, SharedString)>,
     _input_subscription: Subscription,
 }
@@ -314,6 +316,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
             command_select_listener: None,
             action: None,
             pending: Vec::new(),
+            pending_timer: None,
+            announce_pending: false,
             action_error: None,
             _input_subscription: input_subscription,
         };
@@ -1097,6 +1101,10 @@ impl<K: Clone + Eq + 'static> Command<K> {
                 };
                 let _ = entity.update(cx, |state, cx| {
                     state.pending.retain(|(current, _)| *current != running);
+                    if state.pending.is_empty() {
+                        state.pending_timer = None;
+                        state.announce_pending = false;
+                    }
                     if let Err(error) = result {
                         state.action_error = Some((running, error));
                     }
@@ -1104,6 +1112,19 @@ impl<K: Clone + Eq + 'static> Command<K> {
                     cx.notify();
                 });
             });
+            // The interval belongs to the palette, independent of which
+            // command is highlighted or which task completes first.
+            if self.pending.is_empty() {
+                self.pending_timer = Some(cx.spawn(async move |entity, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let _ = entity.update(cx, |state, cx| {
+                        state.announce_pending = true;
+                        cx.notify();
+                    });
+                }));
+            }
             self.pending.push((key, task));
         }
         self.reconcile(cx);
