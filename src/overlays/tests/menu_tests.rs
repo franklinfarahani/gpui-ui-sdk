@@ -489,3 +489,69 @@ fn tab_from_open_menu_wraps_at_dialog_edges(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-tab");
     cx.update(|window, _| assert!(middle.is_focused(window)));
 }
+
+#[gpui::test]
+fn detached_menu_tabs_from_the_trigger_at_both_dialog_edges(cx: &mut TestAppContext) {
+    use crate::menu::{MenuOpenChangeReason, MenuTrigger, create_menu_controller};
+
+    let (host, cx) = cx.add_window_view(OverlayHost::empty);
+    let controller = create_menu_controller();
+    let (id, first, last) = cx.update(|window, cx| {
+        let menu = cx.new(|cx| {
+            Menu::new(
+                "File",
+                vec![MenuItem::action("save", "Save").into()],
+                window,
+                cx,
+            )
+            .controller(controller.clone(), cx)
+            .external_triggers()
+            .on_open_change(|open, details| {
+                if !open {
+                    assert_eq!(details.reason, MenuOpenChangeReason::FocusOut);
+                }
+            })
+        });
+        let first = cx.focus_handle().tab_stop(true);
+        let last = cx.focus_handle().tab_stop(true);
+        let edges = [first.clone(), last.clone()];
+        let buttons = controller.clone();
+        let dialog = Popup::centered("Editor", gpui::Role::Dialog, move |window, cx| {
+            let button = |id: &'static str, window: &mut Window, cx: &mut App| {
+                MenuTrigger::new(Default::default(), move |_| div().child(id))
+                    .bind(id, id, &buttons, window, cx)
+            };
+            div()
+                .child(button("Start", window, cx))
+                .child(div().track_focus(&edges[0]).child("Previous"))
+                .child(menu.clone())
+                .child(div().track_focus(&edges[1]).child("Next"))
+                .child(button("End", window, cx))
+                .into_any_element()
+        });
+        let (id, _) = host.update(cx, |host, cx| host.open(dialog, window, cx));
+        (id, first, last)
+    });
+    settle_dialog(cx);
+    let (start, end) = cx.update(|window, cx| {
+        first.focus(window, cx);
+        window.focus_prev(cx);
+        let start = window.focused(cx).unwrap();
+        last.focus(window, cx);
+        window.focus_next(cx);
+        (start, window.focused(cx).unwrap())
+    });
+    assert_ne!(start, end);
+    for (key, origin, destination) in [("tab", &end, &start), ("shift-tab", &start, &end)] {
+        cx.simulate_keystrokes("down");
+        assert!(controller.is_open());
+        cx.update(|_, cx| assert_eq!(&controller.trigger_element(cx).unwrap().focus, origin));
+        cx.simulate_keystrokes(key);
+        settle_dialog(cx);
+        assert!(!controller.is_open());
+        cx.update(|window, cx| {
+            assert!(destination.is_focused(window), "{key}");
+            assert_eq!(host.read(cx).top(), Some(id));
+        });
+    }
+}

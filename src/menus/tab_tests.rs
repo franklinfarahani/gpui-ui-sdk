@@ -1,0 +1,410 @@
+use super::*;
+use crate::kernel::ChangeSource;
+use crate::menu::{
+    MenuContent, MenuContentProps, MenuContextTrigger, MenuController, MenuFinalFocus, MenuOptions,
+    MenuTrigger, create_menu_controller,
+};
+use crate::testing::{Mounted, mount};
+use futures_util::FutureExt;
+use gpui::TestAppContext;
+
+struct Fixture {
+    menu: Entity<Menu>,
+    controller: MenuController,
+    context_area: bool,
+    before: FocusHandle,
+    after: FocusHandle,
+    before_panel: FocusHandle,
+    after_panel: FocusHandle,
+}
+
+impl Render for Fixture {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let anchor = if self.context_area {
+            MenuContextTrigger::new(Default::default(), |_| div().size(px(48.))).bind(
+                "anchor",
+                &self.controller,
+                window,
+                cx,
+            )
+        } else {
+            MenuTrigger::new(Default::default(), |_| div().size(px(48.)))
+                .bind("anchor", "Open menu", &self.controller, window, cx)
+                .into_any_element()
+        };
+        div()
+            .child(div().track_focus(&self.before).child("Before trigger"))
+            .child(anchor)
+            .child(div().track_focus(&self.after).child("After trigger"))
+            .child(div().track_focus(&self.before_panel).child("Before panel"))
+            .child(self.menu.clone())
+            .child(div().track_focus(&self.after_panel).child("After panel"))
+    }
+}
+
+fn fixture(
+    cx: &mut TestAppContext,
+    context_area: bool,
+    options: MenuOptions,
+) -> (Mounted<Fixture>, MenuController) {
+    let controller = create_menu_controller();
+    let mut view = mount(cx, |window, cx| Fixture {
+        menu: cx.new(|cx| {
+            Menu::from_options(
+                "Detached menu",
+                MenuOptions {
+                    controller: Some(controller.clone()),
+                    ..options
+                },
+                window,
+                cx,
+            )
+            .external_triggers()
+            .content(MenuContent::new(
+                MenuContentProps {
+                    final_focus: Some(MenuFinalFocus::Trigger),
+                    ..Default::default()
+                },
+                |_| div().w(px(80.)),
+            ))
+        }),
+        controller: controller.clone(),
+        context_area,
+        before: cx.focus_handle().tab_stop(true),
+        after: cx.focus_handle().tab_stop(true),
+        before_panel: cx.focus_handle().tab_stop(true),
+        after_panel: cx.focus_handle().tab_stop(true),
+    });
+    view.context().simulate_accessibility_activation();
+    view.context().update(|window, _| window.activate_window());
+    view.settle();
+    (view, controller)
+}
+
+fn options() -> MenuOptions {
+    MenuOptions {
+        items: vec![MenuItem::action("copy", "Copy").into()],
+        ..Default::default()
+    }
+}
+
+fn assert_tab_exit(cx: &mut TestAppContext, context_area: bool, backwards: bool) {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let (mut view, controller) = fixture(
+        cx,
+        context_area,
+        MenuOptions {
+            on_open_change: Some(Rc::new({
+                let changes = changes.clone();
+                move |open, details| {
+                    if !open {
+                        changes.borrow_mut().push(details.interaction.clone());
+                    }
+                }
+            })),
+            ..options()
+        },
+    );
+    view.context().update(|window, cx| {
+        let trigger = controller.trigger_element(cx).unwrap().focus;
+        trigger.focus(window, cx);
+        assert!(trigger.is_focused(window));
+    });
+
+    view.keys(if context_area { "shift-f10" } else { "enter" });
+    view.settle();
+    assert!(controller.is_open());
+    view.read(|_, window, cx| {
+        assert!(
+            controller
+                .popup_element(cx)
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+        assert!(
+            !controller
+                .trigger_element(cx)
+                .unwrap()
+                .focus
+                .is_focused(window)
+        );
+    });
+
+    let key = if backwards { "shift-tab" } else { "tab" };
+    view.keys(key);
+    assert!(!controller.is_open());
+    let assert_destination = |fixture: &Fixture, window: &Window, _: &App| {
+        let destination = if backwards {
+            &fixture.before
+        } else {
+            &fixture.after
+        };
+        assert!(
+            destination.is_focused(window),
+            "{key} should move from the trigger"
+        );
+    };
+    view.read(assert_destination);
+    view.settle();
+    view.read(assert_destination);
+
+    let changes = changes.borrow();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].reason, MenuOpenChangeReason::FocusOut);
+    assert_eq!(changes[0].source, ChangeSource::Keyboard);
+    assert!(matches!(
+        &changes[0].event,
+        Some(InputEvent::Key(event))
+            if event.keystroke.key == "tab" && event.keystroke.modifiers.shift == backwards
+    ));
+}
+
+#[gpui::test]
+fn tab_exits_from_detached_menu_button(cx: &mut TestAppContext) {
+    assert_tab_exit(cx, false, false);
+}
+
+#[gpui::test]
+fn shift_tab_exits_from_detached_menu_button(cx: &mut TestAppContext) {
+    assert_tab_exit(cx, false, true);
+}
+
+#[gpui::test]
+fn tab_exits_from_detached_menu_context_area(cx: &mut TestAppContext) {
+    assert_tab_exit(cx, true, false);
+}
+
+#[gpui::test]
+fn shift_tab_exits_from_detached_menu_context_area(cx: &mut TestAppContext) {
+    assert_tab_exit(cx, true, true);
+}
+
+#[gpui::test]
+fn programmatic_focus_outside_is_not_a_menu_dismissal(cx: &mut TestAppContext) {
+    for context in [false, true] {
+        let (mut view, controller) = fixture(cx, context, options());
+        view.context().update(|window, cx| {
+            drop(controller.open(Default::default(), window, cx));
+        });
+        view.settle();
+        let outside = view.read(|host, window, cx| {
+            assert!(
+                controller
+                    .popup_element(cx)
+                    .unwrap()
+                    .focus
+                    .is_focused(window)
+            );
+            host.after.clone()
+        });
+        view.context()
+            .update(|window, cx| outside.focus(window, cx));
+        view.settle();
+        assert!(controller.is_open());
+        view.read(|_, window, _| assert!(outside.is_focused(window)));
+    }
+}
+
+#[gpui::test]
+fn tab_moves_once_even_when_the_owner_keeps_the_menu_open(cx: &mut TestAppContext) {
+    for policy in ["delayed", "veto", "locked", "sheet"] {
+        let calls = Rc::new(Cell::new(0));
+        let (mut view, controller) = fixture(
+            cx,
+            false,
+            MenuOptions {
+                open: (policy == "delayed").then_some(false),
+                dismissible: policy != "locked",
+                presentation: if policy == "sheet" {
+                    crate::popups::Presentation::Sheet
+                } else {
+                    crate::popups::Presentation::Popover
+                },
+                on_dismiss_attempt: Some(Rc::new(|_| panic!("focus dismissal must be silent"))),
+                on_open_change: Some(Rc::new({
+                    let calls = calls.clone();
+                    move |open, details| {
+                        if !open {
+                            assert_eq!(details.reason, MenuOpenChangeReason::FocusOut, "{policy}");
+                            assert_eq!(details.source, ChangeSource::Keyboard);
+                            calls.set(calls.get() + 1);
+                            if policy == "veto" {
+                                details.cancel();
+                            }
+                        }
+                    }
+                })),
+                ..options()
+            },
+        );
+        let menu = view.read(|host, _, _| host.menu.clone());
+        let mut result = Box::pin(
+            view.context()
+                .update(|window, cx| controller.open(Default::default(), window, cx)),
+        );
+        if policy == "delayed" {
+            menu.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(true, cx)
+            });
+        }
+        view.settle();
+        view.read(|_, window, cx| {
+            assert!(
+                controller
+                    .popup_element(cx)
+                    .unwrap()
+                    .focus
+                    .is_focused(window)
+            );
+            assert_eq!(menu.read(cx).resolved_sheet, policy == "sheet");
+        });
+        view.keys("tab");
+        view.settle();
+        view.read(|host, window, _| assert!(host.after.is_focused(window), "{policy}"));
+        assert_eq!(calls.get(), usize::from(policy != "locked"), "{policy}");
+        assert_eq!(controller.is_open(), policy != "sheet");
+        if policy != "sheet" {
+            assert!((&mut result).now_or_never().is_none());
+        }
+        if policy == "delayed" {
+            // Moving back to the panel while waiting must not arm a late return.
+            view.context().update(|window, cx| {
+                controller
+                    .popup_element(cx)
+                    .unwrap()
+                    .focus
+                    .focus(window, cx)
+            });
+            view.settle();
+            menu.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(false, cx)
+            });
+            view.settle();
+            view.read(|_, window, cx| {
+                assert!(
+                    !controller
+                        .trigger_element(cx)
+                        .unwrap()
+                        .focus
+                        .is_focused(window)
+                )
+            });
+        }
+        if matches!(policy, "sheet" | "delayed") {
+            let closed = result.now_or_never().unwrap();
+            assert_eq!(
+                closed.reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::FocusOut)
+            );
+            assert_eq!(closed.source, ChangeSource::Keyboard);
+        }
+    }
+}
+
+#[gpui::test]
+fn submenu_tab_asks_children_before_the_root_and_moves_from_its_trigger(cx: &mut TestAppContext) {
+    for veto in [None, Some("child"), Some("root")] {
+        let order = Rc::new(RefCell::new(Vec::new()));
+        let child = MenuItem::submenu(
+            "more",
+            "More",
+            vec![MenuItem::action("copy", "Copy").into()],
+        )
+        .on_submenu_open_change({
+            let order = order.clone();
+            move |open, details| {
+                if !open {
+                    assert_eq!(details.reason, MenuOpenChangeReason::ParentClose);
+                    assert_eq!(details.source, ChangeSource::Keyboard);
+                    assert!(details.event.is_none());
+                    order.borrow_mut().push("child");
+                    if veto == Some("child") {
+                        details.cancel();
+                    }
+                }
+            }
+        });
+        let (mut view, controller) = fixture(
+            cx,
+            false,
+            MenuOptions {
+                items: vec![child.into()],
+                on_open_change: Some(Rc::new({
+                    let order = order.clone();
+                    move |open, details| {
+                        if !open {
+                            assert_eq!(details.reason, MenuOpenChangeReason::FocusOut);
+                            assert!(
+                                matches!(&details.event, Some(InputEvent::Key(key)) if key.keystroke.modifiers.shift)
+                            );
+                            order.borrow_mut().push("root");
+                            if veto == Some("root") {
+                                details.cancel();
+                            }
+                        }
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+        view.context()
+            .update(|window, cx| drop(controller.open(Default::default(), window, cx)));
+        view.keys("right");
+        view.settle();
+        let child =
+            view.read(|_, _, cx| controller.submenu(&["Detached menu", "more"], cx).unwrap());
+        assert!(view.read(|_, _, cx| child.popup_element(cx).is_some()));
+        view.keys("shift-tab");
+        view.settle();
+        view.read(|host, window, cx| {
+            assert!(host.before.is_focused(window));
+            assert_eq!(child.popup_element(cx).is_some(), veto == Some("child"));
+        });
+        assert_eq!(controller.is_open(), veto.is_some());
+        if veto == Some("child") {
+            assert_eq!(*order.borrow(), ["child"]);
+        } else {
+            assert_eq!(*order.borrow(), ["child", "root"]);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_vetoed_sheet_keeps_the_page_out_of_tab_order(cx: &mut TestAppContext) {
+    let calls = Rc::new(Cell::new(0));
+    let (mut view, controller) = fixture(
+        cx,
+        false,
+        MenuOptions {
+            presentation: crate::popups::Presentation::Sheet,
+            on_open_change: Some(Rc::new({
+                let calls = calls.clone();
+                move |open, details| {
+                    if !open {
+                        assert_eq!(details.reason, MenuOpenChangeReason::FocusOut);
+                        calls.set(calls.get() + 1);
+                        details.cancel();
+                    }
+                }
+            })),
+            ..options()
+        },
+    );
+    view.context()
+        .update(|window, cx| drop(controller.open(Default::default(), window, cx)));
+    view.settle();
+    view.keys("shift-tab");
+    view.settle();
+    assert_eq!(calls.get(), 1);
+    assert!(controller.is_open());
+    view.read(|_, window, cx| {
+        assert!(
+            controller
+                .trigger_element(cx)
+                .unwrap()
+                .focus
+                .is_focused(window)
+        )
+    });
+}

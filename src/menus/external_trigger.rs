@@ -61,13 +61,6 @@ impl Triggers {
         trigger.focusable.get().then(|| trigger.focus.clone())
     }
 
-    pub(super) fn contains_focus(&self, window: &Window, cx: &App) -> bool {
-        self.mounted
-            .borrow()
-            .iter()
-            .any(|trigger| trigger.focus.contains_focused(window, cx))
-    }
-
     pub(super) fn native_part(&self) -> Option<crate::menu::MenuNativePart> {
         let trigger = self.active().element?;
         Some(crate::menu::MenuNativePart {

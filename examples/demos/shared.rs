@@ -53,31 +53,17 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
-    // Tab onto the sentinel in the direction of travel leaves the demo; onto the
-    // other one means focus came from the stage itself, so it steps past it.
-    fn tab(&mut self, backwards: bool, window: &mut Window, cx: &mut App) {
-        let step = |window: &mut Window, cx: &mut App, back: bool| {
-            if back {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
-        };
-        step(window, cx, backwards);
-        let Some((first, last)) = &self.ends else {
-            return;
-        };
-        let (exit, entry) = if backwards {
-            (first, last)
+    fn tab_direction(event: &KeyDownEvent) -> Option<bool> {
+        let stroke = &event.keystroke;
+        let m = stroke.modifiers;
+        (stroke.key == "tab" && !m.alt && !m.control && !m.platform).then_some(m.shift)
+    }
+
+    fn step(backwards: bool, window: &mut Window, cx: &mut App) {
+        if backwards {
+            window.focus_prev(cx);
         } else {
-            (last, first)
-        };
-        if exit.is_focused(window) {
-            #[cfg(target_family = "wasm")]
-            crate::preview_leave(backwards);
-            step(window, cx, !backwards);
-        } else if entry.is_focused(window) {
-            step(window, cx, backwards);
+            window.focus_next(cx);
         }
     }
 
@@ -291,11 +277,32 @@ impl Render for Stage {
             .flex()
             .justify_center()
             .pt(px(24.))
+            // A popup may move focus itself and consume Tab. Check the
+            // destination after dispatch even if the key never bubbles here.
+            .when_some(self.ends.clone(), |stage, (first, last)| {
+                stage.capture_key_down(move |event, window, cx| {
+                    let Some(backwards) = Self::tab_direction(event) else {
+                        return;
+                    };
+                    let exit = if backwards { &first } else { &last }.clone();
+                    window.defer(cx, move |window, cx| {
+                        if exit.is_focused(window) {
+                            #[cfg(target_family = "wasm")]
+                            crate::preview_leave(backwards);
+                            Self::step(!backwards, window, cx);
+                        }
+                    });
+                })
+            })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let stroke = &event.keystroke;
-                let m = stroke.modifiers;
-                if stroke.key == "tab" && !m.alt && !m.control && !m.platform {
-                    this.tab(m.shift, window, cx);
+                if let Some(backwards) = Self::tab_direction(event) {
+                    Self::step(backwards, window, cx);
+                    // Entering the demo from the stage skips the near sentinel.
+                    if let Some((first, last)) = &this.ends
+                        && (if backwards { last } else { first }).is_focused(window)
+                    {
+                        Self::step(backwards, window, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))

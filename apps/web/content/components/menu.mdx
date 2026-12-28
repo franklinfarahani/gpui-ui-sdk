@@ -121,7 +121,7 @@ Use arrows to change the highlight. Home and End reach the available ends, Enter
 
 ## Focus After Closing
 
-Focus returns to the menu trigger when leaving a nested dialog placement. Use Tab or Shift+Tab to leave an ordinary menu in the tab order.
+Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.
 
 ## Disabled Items
 

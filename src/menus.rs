@@ -712,18 +712,8 @@ impl ContextGesture {
         let hold = window.use_keyed_state(("menu-context", menu.entity_id()), cx, |window, cx| {
             let hold = Rc::new(ContextHold::default());
             let blur = cx.on_focus_out(focus, window, {
-                let menu = menu.clone();
                 let hold = hold.clone();
-                move |_, _, window, cx| {
-                    hold.cancel();
-                    _ = menu.update(cx, |menu, cx| {
-                        if !menu.focus.contains_focused(window, cx)
-                            && !menu.state.external.contains_focus(window, cx)
-                        {
-                            menu.close(cx);
-                        }
-                    });
-                }
+                move |_, _, _, _| hold.cancel()
             });
             let activation = cx.observe_window_activation(window, {
                 let hold = hold.clone();
@@ -1794,31 +1784,16 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
+        // Menu dismisses on Tab and window deactivation. Moving focus
+        // programmatically, including to a different trigger, isn't a close.
         cx.on_blur(&focus, window, |this, window, cx| {
-            if this
-                .context_area
-                .as_ref()
-                .is_some_and(|area| area.focus(cx).contains_focused(window, cx))
-            {
-                return;
-            }
-            if this.state.external.contains_focus(window, cx) {
-                return;
-            }
             if let Some(bar) = this.menubar.upgrade() {
                 bar.release(cx.entity_id());
-                if this.is_open()
-                    && this.menubar_modal.or(Some(bar.state().modal)) == Some(MenubarModal::Full)
-                {
+                if this.is_open() && this.effective_modal() == Some(MenubarModal::Full) {
                     let focus = this.focus.clone();
-                    let window = this.window;
-                    cx.defer(move |cx| {
-                        let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
-                    });
-                    return;
+                    window.defer(cx, move |window, cx| focus.focus(window, cx));
                 }
             }
-            this.close(cx);
         })
         .detach();
         cx.on_focus_in(&focus, window, |this, _, cx| {
@@ -2190,16 +2165,38 @@ impl Menu {
             return false;
         }
         let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        if self.refuses_submenu_close(0, ChangeReason::ParentClose, event.clone()) {
-            return false;
+        // Each child closes before its parent. It inherits the original
+        // source, but the input event belongs to the root alone.
+        let mut retained = self.trail.len();
+        for depth in (0..self.trail.len()).rev() {
+            let row = &self.rows[self.trail[depth]];
+            if crate::kernel::with_source(source, || {
+                Self::open_change_veto(
+                    row.item.handlers.submenu_open.as_deref(),
+                    false,
+                    ChangeReason::ParentClose,
+                    None,
+                    None,
+                )
+            }) {
+                self.retain_panels(retained, cx);
+                return false;
+            }
+            if row.controlled_open != Some(true) {
+                retained = depth;
+            }
         }
-        if Self::open_change_veto(
+        let veto = Self::open_change_veto(
             self.on_open_change.as_deref(),
             false,
             reason,
             event,
             return_value.as_ref(),
-        ) {
+        );
+        if veto || self.controlled_open {
+            self.retain_panels(retained, cx);
+        }
+        if veto {
             self.pending_close = None;
             return false;
         }
@@ -2215,6 +2212,19 @@ impl Menu {
             self.close_root(cx);
         }
         true
+    }
+
+    // When the root closes synchronously, begin_exit needs the whole
+    // trail. Otherwise only children that accepted their close disappear.
+    fn retain_panels(&mut self, depth: usize, cx: &mut Context<Self>) {
+        if let Some(&trigger) = self.trail.get(depth) {
+            self.trail.truncate(depth);
+            self.panel_input.truncate(depth + 1);
+            self.active = Some(trigger);
+            self.escape_requested = None;
+            self.search.reset();
+            cx.notify();
+        }
     }
 
     fn open_change_veto(
@@ -3303,36 +3313,36 @@ impl Menu {
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
-            } else if key == "tab" && self.effective_modal() == Some(MenubarModal::Full) {
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
             }
         }
         if key == "tab" {
-            if let Some(origin) = tab_origin {
-                origin.focus(window, cx);
-                self.close(cx);
-                DialogPanels::tab_from_trigger(&self.focus, event, window, cx);
-                return;
-            }
             if self.is_open() {
-                if self.resolved_sheet {
+                // Core focuses the root trigger before asking to close, even
+                // when a child or the owner refuses. GPUI has no default Tab.
+                let origin = if self.external_triggers || self.context_area.is_some() {
+                    self.controller_focus(true, cx)
+                } else {
+                    tab_origin.cloned()
+                };
+                if let Some(origin) = origin {
+                    origin.focus(window, cx);
+                }
+                self.propose_close(
+                    ChangeReason::FocusOut,
+                    Some(InputEvent::Key(event.clone())),
+                    None,
+                    false,
+                    cx,
+                );
+                // If a full modal remains open, the page around its
+                // trigger is still inert. A normal close lifts that lock.
+                if self.is_open() && self.effective_modal() == Some(MenubarModal::Full) {
                     window.prevent_default();
                     cx.stop_propagation();
-                    return;
-                }
-                self.close(cx);
-                if modifiers.shift {
-                    window.focus_prev(cx);
                 } else {
-                    window.focus_next(cx);
+                    DialogPanels::tab_from_trigger(&self.focus, event, window, cx);
                 }
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
             }
-            self.close(cx);
             return;
         }
         if !self.is_open() {
@@ -4503,6 +4513,9 @@ mod external_context_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod mixed_trigger_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod tab_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;
@@ -6881,7 +6894,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn full_modal_menubar_keeps_focus_when_tabbing(cx: &mut TestAppContext) {
+    fn full_modal_menubar_closes_before_tab_moves_on(cx: &mut TestAppContext) {
         let controller = crate::menubar::create_menubar_controller();
         let (view, cx) = bar_fixture(
             crate::menubar::MenubarOptions {
@@ -6892,13 +6905,15 @@ mod tests {
             &[("File", "Save")],
             cx,
         );
-        let menu = view.read_with(cx, |view, _| view.menus[0].clone());
-        cx.update(|window, cx| controller.focus(window, cx));
-        cx.simulate_keystrokes("down tab shift-tab");
-        assert!(controller.is_open());
-        cx.update(|window, cx| assert!(menu.read(cx).focus_handle(cx).is_focused(window)));
-        cx.simulate_keystrokes("escape");
-        assert!(!controller.is_open());
+        let after = view.read_with(cx, |view, _| view.after.clone());
+        for key in ["tab", "shift-tab"] {
+            cx.update(|window, cx| controller.focus(window, cx));
+            cx.simulate_keystrokes("down");
+            assert!(controller.is_open());
+            cx.simulate_keystrokes(key);
+            assert!(!controller.is_open());
+            cx.update(|window, _| assert!(after.is_focused(window)));
+        }
     }
 
     #[gpui::test]
@@ -7009,6 +7024,7 @@ mod tests {
             }
         }
 
+        let changes = Rc::new(RefCell::new(Vec::new()));
         let (host, cx) = cx.add_window_view(|window, cx| Host {
             before: cx.focus_handle().tab_stop(true),
             menu: cx.new(|cx| {
@@ -7018,6 +7034,14 @@ mod tests {
                     window,
                     cx,
                 )
+                .on_open_change({
+                    let changes = changes.clone();
+                    move |open, details| {
+                        if !open {
+                            changes.borrow_mut().push(details.reason);
+                        }
+                    }
+                })
             }),
             after: cx.focus_handle().tab_stop(true),
         });
@@ -7034,6 +7058,7 @@ mod tests {
                 assert!(menu.read(cx).value().is_none());
             });
         }
+        assert_eq!(*changes.borrow(), [MenuOpenChangeReason::FocusOut; 2]);
     }
 
     #[gpui::test]
