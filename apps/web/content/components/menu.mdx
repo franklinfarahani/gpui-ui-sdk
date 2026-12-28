@@ -123,6 +123,8 @@ Use arrows to change the highlight. Home and End reach the available ends, Enter
 
 Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.
 
+When the window loses focus, the menu requests a `WindowBlur` close without returning focus to the trigger or the `final_focus` target. Moving focus programmatically within the window leaves the menu open.
+
 ## Disabled Items
 
 Set `disabled` on a row to stop activation. Disabled options keep their accessible label so the user can identify the option.

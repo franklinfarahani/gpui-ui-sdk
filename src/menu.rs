@@ -483,7 +483,8 @@ pub struct MenuOptions {
     pub r#loop: bool,
     /// Mirrors submenu placement and horizontal navigation in right-to-left layouts.
     pub rtl: bool,
-    /// Whether Escape and outside presses can dismiss the menu.
+    /// Whether Escape, outside presses, Tab and window deactivation can dismiss the menu.
+    /// Refusing Tab or window deactivation does not call `on_dismiss_attempt`.
     pub dismissible: bool,
     /// Modality of the menu. Defaults to the parent menubar or pointer modality.
     pub modal: Option<crate::menubar::MenubarModal>,
@@ -877,7 +878,8 @@ pub struct MenuContentProps {
     pub arrow_padding: Option<gpui::Pixels>,
     /// Overrides the trigger's measured bounds.
     pub anchor: Option<crate::platform::Anchor>,
-    /// Where focus goes after the menu closes.
+    /// Where to return focus when the menu closes with focus inside it.
+    /// Tab and window deactivation skip this return.
     #[doc(alias = "finalFocus")]
     pub final_focus: Option<MenuFinalFocus>,
     /// Retains content while closed, hidden from interaction.

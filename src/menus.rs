@@ -1805,7 +1805,11 @@ impl Menu {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.state.cancel_press();
-                this.close_with_reason(ChangeReason::WindowBlur, None, cx);
+                // GPUI reports activation without an input event. A real blur
+                // inherits the window's modality and opts out of focus return.
+                crate::kernel::with_source(crate::kernel::source_of(None, window), || {
+                    this.propose_close(ChangeReason::WindowBlur, None, None, false, cx)
+                });
             }
         })
         .detach();
@@ -4515,7 +4519,7 @@ mod external_context_tests;
 mod mixed_trigger_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
-mod tab_tests;
+mod focus_dismissal_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;
