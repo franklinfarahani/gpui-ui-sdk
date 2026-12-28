@@ -282,7 +282,7 @@ async fn agency_requires_fresh_approval_and_tracks_only_mounted_refs(cx: &mut Te
 }
 
 #[gpui::test]
-fn history_seeks_without_recording_itself_and_truncates_the_future(cx: &mut TestAppContext) {
+async fn history_seeks_without_recording_itself_and_truncates_the_future(cx: &mut TestAppContext) {
     let (agent, city, history) = cx.update(|cx| {
         let agent = create_agent(Default::default(), cx);
         let city = field(&agent, "City", Access::Interactive, cx);
@@ -299,19 +299,28 @@ fn history_seeks_without_recording_itself_and_truncates_the_future(cx: &mut Test
             .unwrap();
         (agent, city, history)
     });
-    history.update(cx, |h, cx| {
+    history.update(cx, |h, _| {
         assert_eq!(h.entries().len(), 2);
         assert_eq!(describe_entry(&h.entries()[0]), "Agent set City to Rome");
-        assert!(h.seek(1, cx).is_empty());
+    });
+    assert!(history.update(cx, |h, cx| h.seek(1, cx)).await.is_empty());
+    history.update(cx, |_, cx| {
         assert_eq!(city.read(cx), "Rome");
     });
     cx.update(|cx| {
         agent.act(&[set("City", "Tokyo")], cx).unwrap();
     });
-    history.update(cx, |h, cx| {
+    history.update(cx, |h, _| {
         assert_eq!(h.position(), 2);
         assert_eq!(h.entries()[1].value, "Tokyo");
-        assert!(h.undo_source(ChangeSource::Agent, cx).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |h, cx| h.undo_source(ChangeSource::Agent, cx))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |h, cx| {
         assert_eq!(city.read(cx), "Paris");
         assert!(h.entries().iter().all(|e| e.reverted));
         h.clear(cx);
@@ -324,7 +333,7 @@ fn history_seeks_without_recording_itself_and_truncates_the_future(cx: &mut Test
 }
 
 #[gpui::test]
-fn history_reports_a_controlled_owner_that_ignores_restoration(cx: &mut TestAppContext) {
+async fn history_reports_a_controlled_owner_that_ignores_restoration(cx: &mut TestAppContext) {
     let (view, history) = cx.update(|cx| {
         let agent = create_agent(Default::default(), cx);
         let view = cx.new(|_| json!("Paris"));
@@ -348,20 +357,28 @@ fn history_reports_a_controlled_owner_that_ignores_restoration(cx: &mut TestAppC
         agent.act(&[set("City", "Rome")], cx).unwrap();
         (view, history)
     });
-    history.update(cx, |h, cx| {
+    history.update(cx, |h, _| {
         assert_eq!(h.entries().len(), 1);
-        let failures = h.undo_source(ChangeSource::Agent, cx);
+    });
+    let failures = history
+        .update(cx, |h, cx| h.undo_source(ChangeSource::Agent, cx))
+        .await;
+    history.update(cx, |h, cx| {
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].value, "Paris");
         assert_eq!(view.read(cx), "Rome");
         assert!(!h.entries()[0].reverted);
-        assert_eq!(h.seek(0, cx).len(), 1);
+    });
+    assert_eq!(history.update(cx, |h, cx| h.seek(0, cx)).await.len(), 1);
+    history.update(cx, |h, _| {
         assert_eq!(h.position(), 1);
     });
 }
 
 #[gpui::test]
-fn history_restore_is_programmatic_and_does_not_feed_other_histories(cx: &mut TestAppContext) {
+async fn history_restore_is_programmatic_and_does_not_feed_other_histories(
+    cx: &mut TestAppContext,
+) {
     let sources = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let (city, first, second, _subscription) = cx.update(|cx| {
         let agent = create_agent(Default::default(), cx);
@@ -386,9 +403,12 @@ fn history_restore_is_programmatic_and_does_not_feed_other_histories(cx: &mut Te
         agent.act(&[set("City", "Rome")], cx).unwrap();
         (city, first, second, sub)
     });
-    first.update(cx, |h, cx| {
-        assert!(h.undo_source(ChangeSource::Agent, cx).is_empty())
-    });
+    assert!(
+        first
+            .update(cx, |h, cx| h.undo_source(ChangeSource::Agent, cx))
+            .await
+            .is_empty()
+    );
     cx.update(|cx| {
         assert_eq!(city.read(cx), "Paris");
         assert_eq!(second.read(cx).entries().len(), 1);
@@ -400,7 +420,9 @@ fn history_restore_is_programmatic_and_does_not_feed_other_histories(cx: &mut Te
 }
 
 #[gpui::test]
-fn history_restores_exact_decimals_and_preserves_the_cursor_on_rejection(cx: &mut TestAppContext) {
+async fn history_restores_exact_decimals_and_preserves_the_cursor_on_rejection(
+    cx: &mut TestAppContext,
+) {
     let refuse = std::rc::Rc::new(std::cell::Cell::new(false));
     let (history, count) = cx.update(|cx| {
         let agent = create_agent(Default::default(), cx);
@@ -436,27 +458,64 @@ fn history_restores_exact_decimals_and_preserves_the_cursor_on_rejection(cx: &mu
             .unwrap();
         (history, count)
     });
-    history.update(cx, |history, cx| {
+    history.update(cx, |_, cx| {
         assert_eq!(count.read(cx), &json!(0.124));
         refuse.set(true);
-        assert_eq!(history.seek(0, cx).len(), 1);
+    });
+    assert_eq!(
+        history
+            .update(cx, |history, cx| history.seek(0, cx))
+            .await
+            .len(),
+        1
+    );
+    history.update(cx, |history, _| {
         assert_eq!(history.position(), 1);
-        assert_eq!(history.undo_source(ChangeSource::Agent, cx).len(), 1);
+    });
+    assert_eq!(
+        history
+            .update(cx, |history, cx| history
+                .undo_source(ChangeSource::Agent, cx))
+            .await
+            .len(),
+        1
+    );
+    history.update(cx, |history, cx| {
         assert!(!history.entries()[0].reverted);
         assert_eq!(count.read(cx), &json!(0.124));
         refuse.set(false);
-        assert!(history.seek(0, cx).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |history, cx| history.seek(0, cx))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |history, cx| {
         assert_eq!(history.position(), 0);
         assert_eq!(count.read(cx), &json!(0.121));
-        assert!(history.seek(1, cx).is_empty());
-        assert!(history.undo_source(ChangeSource::Agent, cx).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |history, cx| history.seek(1, cx))
+            .await
+            .is_empty()
+    );
+    assert!(
+        history
+            .update(cx, |history, cx| history
+                .undo_source(ChangeSource::Agent, cx))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |history, cx| {
         assert!(history.entries()[0].reverted);
         assert_eq!(count.read(cx), &json!(0.121));
     });
 }
 
 #[gpui::test]
-fn history_restore_setter_receives_the_callers_source(cx: &mut TestAppContext) {
+async fn history_restore_setter_receives_the_callers_source(cx: &mut TestAppContext) {
     use crate::kernel::{Cause, ChangeReason, with_source};
     use std::{cell::RefCell, rc::Rc};
 
@@ -495,9 +554,18 @@ fn history_restore_setter_receives_the_callers_source(cx: &mut TestAppContext) {
             .unwrap();
         (history, count)
     });
-    history.update(cx, |history, cx| {
+    history.update(cx, |_, _| {
         sources.borrow_mut().clear();
-        assert!(with_source(ChangeSource::Mouse, || history.seek(0, cx)).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |history, cx| with_source(ChangeSource::Mouse, || {
+                history.seek(0, cx)
+            }))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |history, cx| {
         assert_eq!(*sources.borrow(), [ChangeSource::Mouse]);
         assert_eq!(count.read(cx), &json!(1));
         assert_eq!(history.entries().len(), 1);
@@ -505,7 +573,9 @@ fn history_restore_setter_receives_the_callers_source(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn history_seek_replaces_an_uncommitted_edit_and_keeps_forward_entries(cx: &mut TestAppContext) {
+async fn history_seek_replaces_an_uncommitted_edit_and_keeps_forward_entries(
+    cx: &mut TestAppContext,
+) {
     let (history, count) = cx.update(|cx| {
         let agent = create_agent(Default::default(), cx);
         let count = cx.new(|_| (1, false));
@@ -549,7 +619,14 @@ fn history_seek_replaces_an_uncommitted_edit_and_keeps_forward_entries(cx: &mut 
     history.update(cx, |history, cx| {
         assert_eq!(count.read(cx), &(9, true));
         assert_eq!(history.position(), 2);
-        assert!(history.seek(1, cx).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |history, cx| history.seek(1, cx))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |history, cx| {
         assert_eq!(count.read(cx), &(5, false));
         assert_eq!(history.position(), 1);
         assert_eq!(history.entries().len(), 2);
@@ -640,31 +717,56 @@ async fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut Te
         assert!(!*digest.read(cx));
         assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
     });
-    history.update(cx, |history, cx| {
+    history.update(cx, |history, _| {
         assert!(
             history
                 .entries()
                 .iter()
                 .any(|entry| entry.label == "Weekly digest")
         );
-        assert!(history.seek(0, cx).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |history, cx| history.seek(0, cx))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |_, cx| {
         assert!(*digest.read(cx));
         assert_eq!(tabs.get_value().as_deref(), Some("general"));
-        assert!(history.seek(history.entries().len(), cx).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |history, cx| history.seek(history.entries().len(), cx))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |_, cx| {
         assert!(!*digest.read(cx));
         assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
-        assert!(history.seek(0, cx).is_empty());
     });
-    let forward = history.update(cx, |history, cx| {
-        history.seek_with_approval(history.entries().len(), |_| std::future::ready(true), cx)
-    });
+    assert!(
+        history
+            .update(cx, |history, cx| history.seek(0, cx))
+            .await
+            .is_empty()
+    );
+    let forward = history.update(cx, |history, cx| history.seek(history.entries().len(), cx));
     cx.run_until_parked();
     let failures = forward.await;
     assert!(failures.is_empty(), "{failures:?}");
-    history.update(cx, |history, cx| {
+    history.update(cx, |_, cx| {
         assert!(!*digest.read(cx));
         assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
-        assert!(history.undo_source(ChangeSource::Agent, cx).is_empty());
+    });
+    assert!(
+        history
+            .update(cx, |history, cx| history
+                .undo_source(ChangeSource::Agent, cx))
+            .await
+            .is_empty()
+    );
+    history.update(cx, |_, cx| {
         assert!(*digest.read(cx));
         assert_eq!(tabs.get_value().as_deref(), Some("general"));
     });
@@ -716,8 +818,25 @@ async fn pending_history_preserves_newer_drafts_and_unrelated_edits(cx: &mut Tes
     for undo in [false, true] {
         for coalesce in [false, true] {
             for edit in [None, Some(0), Some(1)] {
+                let (send, receive) = futures_channel::oneshot::channel::<bool>();
+                let pending = Rc::new(RefCell::new(Some(receive)));
+                let waiting = pending.clone();
                 let (history, fields, agent) = cx.update(|cx| {
-                    let agent = create_agent(Default::default(), cx);
+                    let app = cx.to_async();
+                    let agent = create_agent(
+                        AgentOptions {
+                            allow: Some(Rc::new(move |action| {
+                                if action.args != [json!(1)] {
+                                    return gpui::Task::ready(true);
+                                }
+                                assert_eq!(action.label, "First");
+                                let wait = waiting.take().unwrap();
+                                app.spawn(async move |_| wait.await.unwrap())
+                            })),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
                     let fields = ["First", "Second"].map(|label| {
                         let field = cx.new(|_| (1, false));
                         agent.0.update(cx, |a, cx| {
@@ -759,20 +878,11 @@ async fn pending_history_preserves_newer_drafts_and_unrelated_edits(cx: &mut Tes
                         .unwrap();
                     (history, fields, agent)
                 });
-                let (send, receive) = futures_channel::oneshot::channel::<bool>();
-                let pending = Rc::new(RefCell::new(Some(receive)));
-                let waiting = pending.clone();
                 let task = history.update(cx, |h, cx| {
-                    let allow = move |action: AgentAction| {
-                        assert_eq!(action.label, "First");
-                        assert_eq!(action.args, [json!(1)]);
-                        let wait = waiting.take().unwrap();
-                        async move { wait.await.unwrap() }
-                    };
                     if undo {
-                        h.undo_source_with_approval(ChangeSource::Agent, allow, cx)
+                        h.undo_source(ChangeSource::Agent, cx)
                     } else {
-                        h.seek_with_approval(0, allow, cx)
+                        h.seek(0, cx)
                     }
                 });
                 cx.run_until_parked();
@@ -876,8 +986,23 @@ async fn keyboard_edit_back_to_original_value_still_supersedes_a_pending_restore
         }
     }
     let counter = cx.new(|_| Counter(1));
+    let (send, receive) = futures_channel::oneshot::channel();
     let (history, agent) = cx.update(|cx| {
-        let agent = create_agent(Default::default(), cx);
+        let app = cx.to_async();
+        let wait = std::cell::RefCell::new(Some(receive));
+        let agent = create_agent(
+            AgentOptions {
+                allow: Some(std::rc::Rc::new(move |step| {
+                    if step.args != [json!(1)] {
+                        return gpui::Task::ready(true);
+                    }
+                    let wait = wait.take().unwrap();
+                    app.spawn(async move |_| wait.await.unwrap())
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
         agent
             .0
             .update(cx, |a, cx| a.track(&counter, Access::Interactive, cx));
@@ -901,18 +1026,7 @@ async fn keyboard_edit_back_to_original_value_still_supersedes_a_pending_restore
             .unwrap();
         (history, agent)
     });
-    let (send, receive) = futures_channel::oneshot::channel();
-    let mut wait = Some(receive);
-    let task = history.update(cx, |history, cx| {
-        history.seek_with_approval(
-            0,
-            move |_| {
-                let wait = wait.take().unwrap();
-                async move { wait.await.unwrap() }
-            },
-            cx,
-        )
-    });
+    let task = history.update(cx, |history, cx| history.seek(0, cx));
     cx.run_until_parked();
     counter.update(cx, |field, cx| {
         field.set(3, ChangeSource::Keyboard, cx);
@@ -923,9 +1037,12 @@ async fn keyboard_edit_back_to_original_value_still_supersedes_a_pending_restore
     cx.run_until_parked();
     assert_eq!(task.await.len(), 1);
     history.update(cx, |history, cx| {
-        assert_eq!(history.position(), 3);
-        assert_eq!(history.entries()[1].source, ChangeSource::Keyboard);
-        assert_eq!(history.entries()[1].value, 3);
+        // The first edit from position zero replaces the abandoned future.
+        assert_eq!(history.position(), 2);
+        assert_eq!(history.entries().len(), 2);
+        assert_eq!(history.entries()[0].source, ChangeSource::Keyboard);
+        assert_eq!(history.entries()[0].value, 3);
+        assert_eq!(history.entries()[1].value, 2);
         assert_eq!(agent.snapshot(cx)[0].state["value"], 2);
     });
 }
@@ -1963,4 +2080,171 @@ async fn revert_distinguishes_hidden_values_from_public_text_that_spells_redacte
             .await
             .is_empty()
     );
+}
+
+#[gpui::test]
+async fn history_uses_the_page_prompt_and_preserves_edits_during_undo(cx: &mut TestAppContext) {
+    let (answer, wait) = oneshot::channel();
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (page, name, email, notes) = cx.update(|cx| {
+        let app = cx.to_async();
+        let log = asked.clone();
+        let wait = std::cell::RefCell::new(Some(wait));
+        let page = create_agent(
+            AgentOptions {
+                allow: Some(std::rc::Rc::new(move |step| {
+                    if step.args != [json!("")] {
+                        return gpui::Task::ready(true);
+                    }
+                    log.borrow_mut().push(step.label);
+                    let wait = wait.take().unwrap();
+                    app.spawn(async move |_| wait.await.unwrap_or(false))
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        let [name, email, notes] = ["Name", "Email", "Notes"].map(|label| {
+            let field = field(&page, label, Access::Interactive, cx);
+            field.update(cx, |value, cx| {
+                *value = json!("");
+                cx.notify();
+            });
+            field
+        });
+        (page, name, email, notes)
+    });
+    cx.run_until_parked();
+    let history = cx.update(|cx| {
+        let history = create_history(&page, Default::default(), cx);
+        page.act(&[set("Name", "Ada"), set("Email", "ada@example.com")], cx)
+            .unwrap();
+        history
+    });
+    let task = history.update(cx, |h, cx| h.undo_source(ChangeSource::Agent, cx));
+    cx.run_until_parked();
+    assert_eq!(asked.borrow().as_slice(), ["Email"]);
+    assert!(!answer.is_canceled());
+    for (field, next) in [(&notes, "Call back"), (&name, "Ada Lovelace")] {
+        field.update(cx, |value, cx| {
+            *value = json!(next);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    answer.send(true).unwrap();
+    let failed = task.await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].value, "");
+    assert_eq!(failed[0].key.as_deref(), Some("value"));
+    assert_eq!(asked.take(), ["Email"]);
+    history.update(cx, |h, cx| {
+        assert_eq!(name.read(cx), "Ada Lovelace");
+        assert_eq!(email.read(cx), "");
+        assert_eq!(notes.read(cx), "Call back");
+        assert_eq!(
+            h.entries()
+                .iter()
+                .map(|entry| (describe_entry(entry), entry.reverted))
+                .collect::<Vec<_>>(),
+            [
+                ("Agent set Name to Ada".into(), false),
+                ("Agent set Email to ada@example.com".into(), true),
+                ("You set Notes to Call back".into(), false),
+                ("You set Name to Ada Lovelace".into(), false)
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+async fn timed_out_or_dropped_seek_restores_the_cursor_and_releases_both_queues(
+    cx: &mut TestAppContext,
+) {
+    let clock = cx.executor();
+    for cancel in [true, false] {
+        let (answer, wait) = oneshot::channel();
+        let (page, city, history) = cx.update(|cx| {
+            let app = cx.to_async();
+            let wait = std::cell::RefCell::new(Some(wait));
+            let page = create_agent(
+                AgentOptions {
+                    timeout: std::time::Duration::from_millis(50),
+                    allow: Some(std::rc::Rc::new(move |step| {
+                        if step.args == [json!("Paris")]
+                            && let Some(wait) = wait.take()
+                        {
+                            return app.spawn(async move |_| wait.await.unwrap_or(false));
+                        }
+                        gpui::Task::ready(true)
+                    })),
+                },
+                cx,
+            );
+            let city = field(&page, "City", Access::Interactive, cx);
+            let history = create_history(&page, Default::default(), cx);
+            page.act(&[set("City", "Rome")], cx).unwrap();
+            (page, city, history)
+        });
+        let first = history.update(cx, |h, cx| h.seek(0, cx));
+        cx.run_until_parked();
+        assert!(!answer.is_canceled());
+        history.update(cx, |h, _| assert_eq!(h.position(), 0));
+        if cancel {
+            drop(first);
+        } else {
+            clock.advance_clock(std::time::Duration::from_millis(51));
+            assert_eq!(first.await.len(), 1);
+        }
+        cx.run_until_parked();
+        assert!(answer.is_canceled());
+        history.update(cx, |h, cx| {
+            assert_eq!(h.position(), 1);
+            assert_eq!(city.read(cx), "Rome");
+        });
+        assert!(history.update(cx, |h, cx| h.seek(0, cx)).await.is_empty());
+        cx.update(|cx| {
+            assert_eq!(city.read(cx), "Paris");
+            page.act(&[set("City", "Berlin")], cx).unwrap();
+            assert_eq!(city.read(cx), "Berlin");
+        });
+    }
+}
+
+#[gpui::test]
+async fn selective_undo_publishes_one_consistent_history_after_all_writes(cx: &mut TestAppContext) {
+    let (first, second, history) = cx.update(|cx| {
+        let page = create_agent(Default::default(), cx);
+        let first = field(&page, "First", Access::Interactive, cx);
+        let second = field(&page, "Second", Access::Interactive, cx);
+        let history = create_history(&page, Default::default(), cx);
+        page.act(&[set("First", "London"), set("Second", "Rome")], cx)
+            .unwrap();
+        (first, second, history)
+    });
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = seen.clone();
+    let _observer = cx.update(|cx| {
+        cx.observe(&history, move |history, cx| {
+            events.borrow_mut().push(
+                history
+                    .read(cx)
+                    .entries()
+                    .iter()
+                    .map(|e| e.reverted)
+                    .collect::<Vec<_>>(),
+            );
+        })
+    });
+    assert!(
+        history
+            .update(cx, |h, cx| h.undo_source(ChangeSource::Agent, cx))
+            .await
+            .is_empty()
+    );
+    cx.update(|cx| {
+        assert_eq!(first.read(cx), "Paris");
+        assert_eq!(second.read(cx), "Paris");
+    });
+    assert_eq!(seen.take(), [vec![true, true]]);
 }

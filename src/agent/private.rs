@@ -80,7 +80,7 @@ impl Agent {
         label: &str,
         cx: &mut Context<Self>,
     ) -> String {
-        self.bind(
+        let id = self.bind(
             view,
             ("password-input", label),
             Access::Redacted,
@@ -125,6 +125,8 @@ impl Agent {
                 Ok(())
             },
             cx,
-        )
+        );
+        self.observe_password(view, cx);
+        id
     }
 }

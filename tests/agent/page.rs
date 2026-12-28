@@ -237,7 +237,7 @@ fn agent_accepts_held_and_custom_combobox_values_but_respects_disabled_rows(
 }
 
 #[gpui::test]
-fn page_number_commits_preserve_the_history_callers_source(cx: &mut TestAppContext) {
+async fn page_number_commits_preserve_the_history_callers_source(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
         kernel::{ChangeSource, with_source},
         page::{create_agent, create_history},
@@ -280,10 +280,11 @@ fn page_number_commits_preserve_the_history_callers_source(cx: &mut TestAppConte
             .act(&[step("Volume", "setValue", json!("1000"))], cx)
             .unwrap();
     });
-    history.update(cx, |history, cx| {
+    let seek = history.update(cx, |history, cx| {
         assert_eq!(history.entries().len(), 1);
-        assert!(with_source(ChangeSource::Mouse, || history.seek(0, cx)).is_empty());
+        with_source(ChangeSource::Mouse, || history.seek(0, cx))
     });
+    assert!(seek.await.is_empty());
     assert_eq!(
         *commits.borrow(),
         [

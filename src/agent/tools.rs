@@ -985,6 +985,105 @@ impl Drop for Ticket {
 
 type Snapshot = std::collections::BTreeMap<u64, Component>;
 
+/// A history write can run only against the registration and state that the
+/// page approved. Keep the proof private to the same dispatcher as ordinary actions.
+pub(crate) struct ApprovedRestore(Approval);
+
+impl Agent {
+    pub(crate) fn approve_restore(
+        &self,
+        registration: u64,
+        step: &Step,
+        cx: &App,
+    ) -> Option<impl Future<Output = Option<ApprovedRestore>> + use<>> {
+        let entry = self.entries.get(&registration)?;
+        if entry.access.private()
+            || entry.access == super::Access::ReadOnly
+            || entry.info.id != step.target
+        {
+            return None;
+        }
+        let info = self.current(registration, cx)?;
+        if info.off_page || !info.state.actions.contains(&info.action_alias(step)) {
+            return None;
+        }
+        let goal = info.prepare(step).ok()?;
+        let component = entry.guarded(&info, &goal, cx).into_owned();
+        let policy = self.policy.clone().unwrap_or_default();
+        if component.confirm.is_some() && policy.allow.is_none() {
+            return None;
+        }
+        let approval = Approval {
+            registration,
+            component,
+            goal,
+        };
+        let timer = cx.background_executor().timer(policy.timeout);
+        Some(async move {
+            approval_before_deadline(
+                policy.check(&approval.component, &approval.goal),
+                timer,
+                || approval.timeout_message(policy.timeout),
+            )
+            .await
+            .ok()?;
+            Some(ApprovedRestore(approval))
+        })
+    }
+
+    pub(crate) fn restore_page(
+        &mut self,
+        step: Step,
+        ApprovedRestore(approval): ApprovedRestore,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let caller = crate::kernel::Cause::current();
+        self.page_restore_source = Some(
+            caller
+                .acting_for
+                .or(caller.source)
+                .unwrap_or(crate::kernel::ChangeSource::Programmatic),
+        );
+        // GPUI delivers queued control requests after the setter returns.
+        // Keep only this write identifiable until its event has been dispatched.
+        if let Some(entry) = self.entries.get(&approval.registration)
+            && entry.requests.is_some()
+            && let [value] = approval.goal.args.as_slice()
+            && let Some(source) = self.page_restore_source
+        {
+            self.restoring_request = Some((
+                approval.registration,
+                approval.component.state.field(),
+                value.clone(),
+                source,
+            ));
+        }
+        let done = self
+            .execute(
+                &step,
+                &|key, target, goal| {
+                    approval
+                        .matches(key, target, goal)
+                        .then_some(())
+                        .ok_or_else(|| "Control changed during approval".into())
+                },
+                None,
+                &mut None,
+                None,
+                cx,
+            )
+            .is_ok();
+        self.page_restore_source = None;
+        if self.restoring_request.is_some() {
+            let agent = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = agent.update(cx, |agent, _| agent.restoring_request = None);
+            });
+        }
+        done
+    }
+}
+
 struct Approval {
     registration: u64,
     component: Component,

@@ -265,12 +265,13 @@ to its selection history. To undo the agent's changes while keeping later
 user edits, call `undo_source(Source::Agent, cx)`. It reports any controls
 it couldn't restore.
 
-Use `seek` to move through history synchronously. Use `seek_in` when the
+Use `Agent::seek` to move through history synchronously. Use `seek_in` when the
 owner must acknowledge a proposed value. For a controlled number, `seek`
 rejects the restore without sending a proposal.
 
-For page history, use `seek_with_approval` or `undo_source_with_approval`
-when the host needs time to decide. Both return the changes they skipped.
+Page history uses the approval policy passed to `page::create_agent`.
+Start `History::seek` or `History::undo_source` inside the history entity's
+update and await the returned task outside it. Both report skipped changes.
 A new edit to the same property, even an unfinished draft, supersedes a
 pending restore. An edit elsewhere leaves that restore eligible.
 

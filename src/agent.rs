@@ -12,8 +12,8 @@ mod retired;
 mod targets;
 pub(crate) use targets::{folded_button, named_button};
 mod tools;
-pub(crate) use tools::CallQueue;
 pub(crate) use tools::agent_tools;
+pub(crate) use tools::{ApprovedRestore, CallQueue, Ticket};
 
 use crate::overlays::{LayerId, OverlayHost};
 use gpui::{App, Context, Entity, EventEmitter, Subscription};
@@ -529,6 +529,7 @@ pub struct Agent {
     history: Vec<Change>,
     history_revision: u64,
     page_restore_source: Option<crate::kernel::ChangeSource>,
+    restoring_request: Option<(u64, &'static str, Value, crate::kernel::ChangeSource)>,
     cursor: usize,
     capacity: usize,
     calls: tools::CallQueue,
@@ -1963,38 +1964,7 @@ impl Agent {
     pub(crate) fn restore_registration(&self, target: &str) -> Option<u64> {
         self.resolve(target).ok()
     }
-    pub(crate) fn restore_target(&self, step: &Step, cx: &App) -> Option<(u64, Component)> {
-        let key = self.restore_registration(&step.target)?;
-        let entry = self.entries.get(&key)?;
-        if entry.access.private() || entry.access == Access::ReadOnly {
-            return None;
-        }
-        let info = self.current(key, cx)?;
-        Some((key, entry.guarded(&info, step, cx).into_owned()))
-    }
-    pub(crate) fn restore_page(
-        &mut self,
-        step: Step,
-        approval: Option<&Component>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let caller = crate::kernel::Cause::current();
-        self.page_restore_source = Some(
-            caller
-                .acting_for
-                .or(caller.source)
-                .unwrap_or(crate::kernel::ChangeSource::Programmatic),
-        );
-        let done = self
-            .act_with(
-                &[step],
-                |target, _| {
-                    approval.map_or_else(|| target.confirm.is_none(), |approved| approved == target)
-                },
-                cx,
-            )
-            .is_ok();
-        self.page_restore_source = None;
-        done
+    pub(crate) fn reserve_restore(&self) -> tools::Ticket {
+        self.calls.reserve()
     }
 }

@@ -10,19 +10,26 @@ Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/hist
 
 ## Start Recording
 
-Retain the entity returned by `page::create_history` alongside the page. Choose a bounded history with `HistoryOptions`.
+Retain the entity returned by `page::create_history` alongside the page. Use `HistoryOptions` to select a section and the properties to record. By default the history tracks `value`, `pressed` and `checked`.
 
 ## Read the History
 
-Read `entries()` for the ordered changes and `position()` for the number currently applied. `describe_entry` formats a change for display.
+Subscribe with `cx.observe(&history, …)` to refresh your controls. Read `entries()` for the ordered changes and `position()` for the number currently applied. `describe_entry` formats a change for display.
 
 ## Step Back and Forward
 
-Use `seek` to move to a recorded position. Inspect the returned changes and the resulting position. A control that disappeared or refused a write cannot be restored.
+Start the seek inside the entity update and await it outside. The page checks each write against the approval policy supplied to `create_agent`.
+
+```rust
+let task = history.update(cx, |h, cx| h.seek(0, cx));
+let failed = task.await;
+```
+
+The cursor moves to the requested position while approval is pending. An edit branches from that position. If every write fails and no new edit was recorded, the cursor returns to its starting position. Check `failed` for missing controls, refused writes and redacted values.
 
 ## Undo the Agent's Changes
 
-Call `undo_source` with the agent source. A later change by a person survives. The <Source file="tests/agent/composed.rs" item="fn undo_preset_keeps_a_later_duration_edit">mounted test</Source> commits a slider edit with key release before undo.
+Pass `ChangeSource::Agent` to `undo_source` and await the task as above. It returns the changes it could not restore. A later change by a person survives, even when made while an approval is pending. The <Source file="tests/agent/composed.rs" item="fn undo_preset_keeps_a_later_duration_edit">mounted test</Source> commits a slider edit with key release before undo.
 
 ## Keep Interactions Together
 

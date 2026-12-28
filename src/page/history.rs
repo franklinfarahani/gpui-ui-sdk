@@ -2,7 +2,7 @@ use super::{
     AgentStep, App, AppContext, ChangeSource, Entity, Observation, PageAgent, Step, Subscription,
     Value, observe_changes,
 };
-use crate::agent::{self, Component};
+use crate::agent;
 use gpui::Context;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
@@ -366,7 +366,6 @@ impl History {
     /// Stop recording.
     pub fn destroy(&mut self) {
         self.subscription = None;
-        self.revision += 1;
     }
     /// Forget the timeline without writing to controls.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -375,38 +374,19 @@ impl History {
         self.position = 0;
         cx.notify();
     }
-    /// Restore each affected key once. A wholly refused seek preserves the cursor.
-    pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> Vec<StagedChange> {
+    /// Restore each affected key once through the page's approval policy.
+    /// A wholly refused seek preserves the cursor.
+    pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> gpui::Task<Vec<StagedChange>> {
         self.restore(Goal::Seek(to), cx)
     }
-    /// Undo one source's applied changes, retaining later edits by others.
+    /// Undo one source's applied changes. A property edited while approval is
+    /// pending is left alone and returned with the other failed restorations.
     pub fn undo_source(
         &mut self,
         source: ChangeSource,
         cx: &mut Context<Self>,
-    ) -> Vec<StagedChange> {
+    ) -> gpui::Task<Vec<StagedChange>> {
         self.restore(Goal::Undo(source), cx)
-    }
-
-    /// Ask the host before each write. If a person edits that property while
-    /// approval is pending, leave the edit intact and return the skipped change.
-    pub fn seek_with_approval<F: Future<Output = bool> + 'static>(
-        &mut self,
-        to: usize,
-        allow: impl FnMut(super::AgentAction) -> F + 'static,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<Vec<StagedChange>> {
-        self.with_approval(Goal::Seek(to), allow, cx)
-    }
-
-    /// Undo the requested source with the same safeguards as [`Self::seek_with_approval`].
-    pub fn undo_source_with_approval<F: Future<Output = bool> + 'static>(
-        &mut self,
-        source: ChangeSource,
-        allow: impl FnMut(super::AgentAction) -> F + 'static,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<Vec<StagedChange>> {
-        self.with_approval(Goal::Undo(source), allow, cx)
     }
 
     fn plan(&self, goal: Goal) -> Vec<Restore> {
@@ -458,70 +438,30 @@ impl History {
         plan
     }
 
-    fn restore(&mut self, goal: Goal, cx: &mut Context<Self>) -> Vec<StagedChange> {
-        self.revision += 1;
-        let plan = self.plan(goal);
-        let mut failed = Vec::new();
-        for change in &plan {
-            if !self.apply(change, goal, None, cx) {
-                failed.push(change.failed());
-            }
-        }
-        if failed.len() < plan.len() {
-            self.finish(goal, cx);
-        }
-        failed
-    }
-
     fn apply(
         &mut self,
         change: &Restore,
-        goal: Goal,
-        approval: Option<&Component>,
+        approval: agent::ApprovedRestore,
         cx: &mut Context<Self>,
     ) -> bool {
-        if change.redacted
-            || secret(&self.agent, &change.target, cx)
-            || !self
+        !change.redacted
+            && !secret(&self.agent, &change.target, cx)
+            && self
                 .agent
                 .0
                 .update(cx, |a, cx| a.restore_page(change.step(), approval, cx))
-            || !self.agent.snapshot(cx).iter().any(|c| {
+            && self.agent.snapshot(cx).iter().any(|c| {
                 c.r#ref == change.target && c.state.get(&change.key) == Some(&change.value)
             })
-        {
-            return false;
-        }
-        if let Goal::Undo(source) = goal {
-            for entry in &mut self.entries[..self.position] {
-                if entry.r#ref == change.target && entry.key == change.key && entry.source == source
-                {
-                    entry.reverted = true;
-                }
-            }
-        }
-        true
     }
 
-    fn finish(&mut self, goal: Goal, cx: &mut Context<Self>) {
-        if let Goal::Seek(to) = goal {
-            self.position = to.min(self.entries.len());
-        }
-        cx.notify();
-    }
-
-    fn with_approval<F: Future<Output = bool> + 'static>(
-        &mut self,
-        goal: Goal,
-        mut allow: impl FnMut(super::AgentAction) -> F + 'static,
-        cx: &mut Context<Self>,
-    ) -> gpui::Task<Vec<StagedChange>> {
+    fn restore(&mut self, goal: Goal, cx: &mut Context<Self>) -> gpui::Task<Vec<StagedChange>> {
         let ticket = self.turns.reserve();
         let caller = crate::kernel::Cause::current();
         cx.spawn(async move |history, cx| {
             ticket.enter().await;
             let edited = Rc::new(RefCell::new(BTreeSet::new()));
-            let Ok((plan, revision, count, _watch)) = history.update(cx, |h, cx| {
+            let Ok((plan, revision, count, from, _watch)) = history.update(cx, |h, cx| {
                 let edits = edited.clone();
                 let watch = agent::observe(
                     &h.agent.0,
@@ -546,9 +486,32 @@ impl History {
                         (change, target)
                     })
                     .collect::<Vec<_>>();
-                (plan, h.revision, h.count, watch)
+                let from = h.position;
+                if let Goal::Seek(to) = goal
+                    && !plan.is_empty()
+                {
+                    // An edit made during a seek branches from the requested position.
+                    h.position = to.min(h.entries.len());
+                    cx.notify();
+                }
+                (plan, h.revision, h.count, from, watch)
             }) else {
                 return Vec::new();
+            };
+            if plan.is_empty() {
+                return Vec::new();
+            }
+            let mut turn = HistoryTurn {
+                ticket: Some(ticket),
+                cx: cx.clone(),
+                pending: Some(PendingHistory {
+                    history: history.clone(),
+                    revision,
+                    count,
+                    from,
+                    goal,
+                    applied: Default::default(),
+                }),
             };
             let mut failed = Vec::new();
             for (change, registration) in &plan {
@@ -557,56 +520,113 @@ impl History {
                 let property = (change.target.clone(), change.key.clone());
                 let stale =
                     |h: &History| h.revision != revision || edited.borrow().contains(&property);
-                let target = history
-                    .update(cx, |h, cx| {
-                        if change.redacted || stale(h) {
-                            return None;
-                        }
-                        h.agent.0.read(cx).restore_target(&change.step(), cx)
-                    })
-                    .ok()
-                    .flatten();
-                let Some((identity, info)) = target.filter(|(key, _)| Some(*key) == *registration)
+                let Ok(write) = history.update(cx, |h, cx| h.agent.0.read(cx).reserve_restore())
                 else {
                     failed.push(change.failed());
                     continue;
                 };
-                let request = super::AgentAction {
-                    r#ref: info.id.clone(),
-                    component: info.component.clone(),
-                    label: info.label.clone(),
-                    action: setter(&change.key),
-                    args: vec![change.value.clone()],
-                    confirm: info.confirm.clone(),
+                write.enter().await;
+                let request = history
+                    .update(cx, |h, cx| {
+                        if change.redacted || stale(h) {
+                            return None;
+                        }
+                        h.agent
+                            .0
+                            .read(cx)
+                            .approve_restore((*registration)?, &change.step(), cx)
+                    })
+                    .ok()
+                    .flatten();
+                let Some(request) = request else {
+                    failed.push(change.failed());
+                    continue;
                 };
-                let ok = allow(request).await
-                    && history
-                        .update(cx, |h, cx| {
-                            if stale(h) {
-                                return false;
-                            }
-                            let live = h.agent.0.read(cx).restore_target(&change.step(), cx);
-                            if !live.is_some_and(|(id, current)| id == identity && current == info)
-                            {
-                                return false;
-                            }
-                            caller.run(|| h.apply(change, goal, Some(&info), cx))
-                        })
-                        .unwrap_or(false);
-                if !ok {
+                let Some(approval) = request.await else {
+                    failed.push(change.failed());
+                    continue;
+                };
+                let ok = history
+                    .update(cx, |h, cx| {
+                        !stale(h) && caller.run(|| h.apply(change, approval, cx))
+                    })
+                    .unwrap_or(false);
+                if ok {
+                    turn.pending
+                        .as_mut()
+                        .unwrap()
+                        .applied
+                        .entry(property.0)
+                        .or_default()
+                        .insert(property.1);
+                } else {
                     failed.push(change.failed());
                 }
             }
-            if failed.len() < plan.len() {
-                _ = history.update(cx, |h, cx| {
-                    // An intervening edit belongs to the active timeline.
-                    if h.revision == revision && h.count == count {
-                        h.finish(goal, cx);
-                    }
-                });
-            }
+            turn.pending.take().unwrap().finish(cx);
             failed
         })
+    }
+}
+
+struct PendingHistory {
+    history: gpui::WeakEntity<History>,
+    revision: u64,
+    count: u64,
+    from: usize,
+    goal: Goal,
+    applied: std::collections::BTreeMap<String, BTreeSet<String>>,
+}
+
+impl PendingHistory {
+    fn finish(self, cx: &mut gpui::AsyncApp) {
+        _ = self.history.update(cx, |h, cx| {
+            if h.revision != self.revision {
+                return;
+            }
+            match self.goal {
+                Goal::Seek(_) if self.applied.is_empty() && h.count == self.count => {
+                    h.position = self.from;
+                }
+                Goal::Seek(_) => return,
+                Goal::Undo(source) => {
+                    // Publish one consistent undo, excluding edits appended during approval.
+                    for entry in h.entries.iter_mut().take(self.from) {
+                        if entry.source == source
+                            && self
+                                .applied
+                                .get(&entry.r#ref)
+                                .is_some_and(|keys| keys.contains(&entry.key))
+                        {
+                            entry.reverted = true;
+                        }
+                    }
+                }
+            }
+            cx.notify();
+        });
+    }
+}
+
+struct HistoryTurn {
+    ticket: Option<agent::Ticket>,
+    cx: gpui::AsyncApp,
+    pending: Option<PendingHistory>,
+}
+
+impl Drop for HistoryTurn {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            // Cancellation can happen inside an entity update. Keep the queue
+            // reserved until the cursor is safe to read from the next turn.
+            let ticket = self.ticket.take();
+            self.cx
+                .spawn(async move |cx| {
+                    pending.finish(cx);
+                    drop(ticket);
+                })
+                .detach();
+        }
     }
 }
 

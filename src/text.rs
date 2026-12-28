@@ -68,6 +68,13 @@ pub type PasswordEditor = TextField<true>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextChanged(pub String);
 
+/// The agent needs the cause of each edit, including filled-to-filled changes,
+/// without sending a password to the observer.
+pub(crate) struct PasswordEdit {
+    pub source: crate::kernel::ChangeSource,
+    pub user: bool,
+}
+
 /// What initiated a text value change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextChangeReason {
@@ -508,6 +515,14 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     fn changed(&mut self, user: bool, cx: &mut Context<Self>) {
         self.note_editor_edit(user);
         self.geometry = None;
+        if PASSWORD {
+            let source = crate::kernel::Cause::current().source.unwrap_or(if user {
+                crate::kernel::ChangeSource::Keyboard
+            } else {
+                crate::kernel::ChangeSource::Programmatic
+            });
+            cx.emit(PasswordEdit { source, user });
+        }
         cx.emit(TextChanged(self.edit.text.clone()));
         cx.notify();
     }
@@ -955,6 +970,7 @@ fn from_utf16(text: &str, offset: usize) -> usize {
 }
 
 impl<const PASSWORD: bool> EventEmitter<TextChanged> for TextField<PASSWORD> {}
+impl<const PASSWORD: bool> EventEmitter<PasswordEdit> for TextField<PASSWORD> {}
 
 impl<const PASSWORD: bool> Focusable for TextField<PASSWORD> {
     fn focus_handle(&self, _: &App) -> FocusHandle {

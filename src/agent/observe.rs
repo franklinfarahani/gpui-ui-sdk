@@ -77,6 +77,12 @@ impl Agent {
                 value
             }
         };
+        let restore = self
+            .restoring_request
+            .as_ref()
+            .filter(|(id, key, value, _)| {
+                *id == registration && *key == request.key && *value == request.value
+            });
         cx.emit(Observed(
             request.mode,
             Change {
@@ -87,12 +93,14 @@ impl Agent {
                 key: request.key,
                 previous: redact(request.previous),
                 value: redact(request.value),
-                source: if request.input == ChangeSource::Agent {
+                source: if restore.is_some() {
+                    super::Source::History
+                } else if request.input == ChangeSource::Agent {
                     super::Source::Agent
                 } else {
                     super::Source::User
                 },
-                input: Some(request.input),
+                input: Some(restore.map_or(request.input, |(_, _, _, source)| *source)),
                 thumb: request.thumb,
                 reason: request.reason.as_str().into(),
                 reverted: false,
@@ -120,24 +128,39 @@ impl Agent {
             |_, _, _, _| unreachable!(),
             cx,
         );
-        let key = self.next;
-        let subscription = cx.subscribe(view, move |agent, _, _: &crate::text::TextChanged, cx| {
-            agent.report_request(
-                key,
-                RequestedChange {
-                    mode: None,
-                    key: "value",
-                    previous: Value::Null,
-                    value: Value::Null,
-                    thumb: None,
-                    reason: ChangeReason::InputChange,
-                    input: ChangeSource::Programmatic,
-                },
-                cx,
-            );
-        });
-        self.entries.get_mut(&key).unwrap().requests = Some(subscription);
+        self.observe_password(view, cx);
         id
+    }
+
+    pub(super) fn observe_password(
+        &mut self,
+        view: &Entity<crate::text::PasswordEditor>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.next;
+        let subscription = cx.subscribe(
+            view,
+            move |agent, _, event: &crate::text::PasswordEdit, cx| {
+                agent.report_request(
+                    key,
+                    RequestedChange {
+                        mode: None,
+                        key: "value",
+                        previous: Value::Null,
+                        value: Value::Null,
+                        thumb: None,
+                        reason: if event.user {
+                            ChangeReason::InputChange
+                        } else {
+                            ChangeReason::Imperative
+                        },
+                        input: event.source,
+                    },
+                    cx,
+                );
+            },
+        );
+        self.entries.get_mut(&key).unwrap().requests = Some(subscription);
     }
 
     /// Subscribe to changes for controls visible to this agent at delivery time.
