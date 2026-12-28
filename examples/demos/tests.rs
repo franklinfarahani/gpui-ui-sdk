@@ -8249,3 +8249,113 @@ fn tree_nav_keyboard_links_and_pager_skip_disabled_pages(cx: &mut TestAppContext
     complete_key("enter", view);
     tree_nav_page(view, "Introduction");
 }
+
+fn explorer_details(view: &mut VisualTestContext, name: &str, details: &[&str]) {
+    assert!(
+        nodes("Heading", view)
+            .iter()
+            .any(|heading| heading["label"] == name)
+    );
+    let labels = nodes("Label", view);
+    for expected in details {
+        assert!(
+            labels.iter().any(|label| label["label"] == *expected),
+            "no detail named {expected}"
+        );
+    }
+}
+
+#[gpui::test]
+fn tree_explorer_navigation_does_not_change_the_selected_details(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-explorer", cx);
+    assert!(
+        nodes("Tree", view)
+            .iter()
+            .any(|tree| tree["label"] == "Files")
+    );
+    assert!(
+        nodes("Region", view)
+            .iter()
+            .any(|region| region["label"] == "Details")
+    );
+    let date_details = ["website / src / lib", "Kind Code", "Size 1.8 KB"];
+    explorer_details(view, "date.ts", &date_details);
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "date.ts");
+    assert_eq!(focused(view)["selected"], true);
+    press("left", view);
+    assert_eq!(focused(view)["label"], "lib");
+    assert_eq!(focused(view)["selected"], false);
+    press("left", view);
+    assert_eq!(focused(view)["expanded"], false);
+    assert!(view.debug_bounds("explorer-src/lib/date.ts").is_none());
+    explorer_details(view, "date.ts", &date_details);
+
+    press("right", view);
+    assert_eq!(focused(view)["label"], "lib");
+    assert_eq!(focused(view)["expanded"], true);
+    press("right", view);
+    assert_eq!(focused(view)["label"], "date.ts");
+    press("left enter", view);
+    assert_eq!(focused(view)["selected"], true);
+    explorer_details(
+        view,
+        "lib",
+        &["website / src", "Kind Folder", "Contents 2 files"],
+    );
+}
+
+#[gpui::test]
+fn tree_explorer_expands_siblings_and_can_focus_and_select_an_empty_folder(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-explorer", cx);
+    press("tab left *", view);
+    assert_eq!(focused(view)["label"], "lib");
+    assert!(
+        view.debug_bounds("explorer-src/components/header.tsx")
+            .is_some()
+    );
+    assert!(view.debug_bounds("explorer-src/pages/menu.tsx").is_some());
+    press("c o m", view);
+    assert_eq!(focused(view)["label"], "components");
+    explorer_details(view, "date.ts", &["Kind Code"]);
+    wait(1100, view);
+    press("d r", view);
+    assert_eq!(focused(view)["label"], "drafts");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "drafts");
+    wait(1100, view);
+    press("space", view);
+    assert_eq!(focused(view)["selected"], true);
+    explorer_details(
+        view,
+        "drafts",
+        &["website", "Kind Folder", "Contents Empty"],
+    );
+}
+
+#[gpui::test]
+fn tree_explorer_file_metadata_and_positions_use_the_visible_branch(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-explorer", cx);
+    click("explorer-public", view);
+    explorer_details(view, "public", &["Contents 3 files"]);
+    click("explorer-public/photos", view);
+    click("explorer-public/photos/cake.jpg", view);
+    explorer_details(
+        view,
+        "cake.jpg",
+        &["website / public / photos", "Kind Photo", "Size 236 KB"],
+    );
+    let photo = focused(view);
+    assert_eq!(photo["label"], "cake.jpg");
+    assert_eq!(photo["level"], 3);
+    assert_eq!(photo["position_in_set"], 2);
+    assert_eq!(photo["size_of_set"], 2);
+    press("ctrl-left ctrl-home", view);
+    assert_eq!(focused(view)["label"], "cake.jpg");
+    click("explorer-src", view);
+    explorer_details(view, "src", &["Contents 6 files"]);
+    assert!(view.debug_bounds("explorer-src/lib").is_none());
+}

@@ -16,7 +16,6 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
-    Explorer,
     Outline,
     Expand,
     Paths,
@@ -148,21 +147,6 @@ impl Example {
 }
 
 const PATHS: &str = "src/index.ts\nsrc/lib/util.ts\nREADME.md\nassets/";
-const PROJECT: [&str; 12] = [
-    "src/components/header.tsx",
-    "src/components/footer.tsx",
-    "src/lib/date.ts",
-    "src/lib/prices.ts",
-    "src/pages/index.tsx",
-    "src/pages/menu.tsx",
-    "public/logo.svg",
-    "public/photos/bread.jpg",
-    "public/photos/cake.jpg",
-    "README.md",
-    "settings.json",
-    "drafts/",
-];
-
 struct Browser {
     mode: Example,
     tree: TreeCollection,
@@ -177,32 +161,29 @@ struct Browser {
 }
 
 fn load(mode: Example, paths: &str) -> (TreeCollection, HashMap<SharedString, SharedString>) {
-    let (nodes, names): (Vec<TreeCollectionNode>, HashMap<SharedString, SharedString>) =
-        if matches!(mode, Example::Explorer | Example::Paths) {
-            let items = if mode == Example::Explorer {
-                tree_from_paths(PROJECT)
-            } else {
-                tree_from_paths(paths.lines().map(str::trim).filter(|line| !line.is_empty()))
-            };
-            tree_data_nodes(&items)
-                .into_iter()
-                .map(|(node, item)| (node, (item.value.clone(), item.label.clone())))
-                .unzip()
-        } else {
-            mode.rows()
-                .iter()
-                .map(|&(key, parent, label)| {
-                    (
-                        TreeCollectionNode {
-                            key: key.into(),
-                            parent: parent.map(Into::into),
-                            branch: key == "extras",
-                        },
-                        (key.into(), label.into()),
-                    )
-                })
-                .unzip()
-        };
+    let (nodes, names): (Vec<TreeCollectionNode>, HashMap<SharedString, SharedString>) = if mode
+        == Example::Paths
+    {
+        let items = tree_from_paths(paths.lines().map(str::trim).filter(|line| !line.is_empty()));
+        tree_data_nodes(&items)
+            .into_iter()
+            .map(|(node, item)| (node, (item.value.clone(), item.label.clone())))
+            .unzip()
+    } else {
+        mode.rows()
+            .iter()
+            .map(|&(key, parent, label)| {
+                (
+                    TreeCollectionNode {
+                        key: key.into(),
+                        parent: parent.map(Into::into),
+                        branch: key == "extras",
+                    },
+                    (key.into(), label.into()),
+                )
+            })
+            .unzip()
+    };
     (
         create_tree_collection(nodes).expect("example rows have no cycles"),
         names,
@@ -546,7 +527,7 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
             | Example::Access
             | Example::Filters
             | Example::Strategies => tree.keys(),
-            Example::Expand | Example::Explorer => vec!["src".into()],
+            Example::Expand => vec!["src".into()],
             Example::Flat => vec!["start".into()],
             _ => Vec::new(),
         };

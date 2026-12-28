@@ -39,12 +39,12 @@ behaviors(
   ["scroll-picker-alarm", "scroll-picker-pages", "scroll-picker-birthday", "scroll-picker-timer"],
   "scroll_picker_examples",
 );
+behaviors(["tree-explorer"], "spatial_examples");
 behaviors(["inline-edit", "inline-edit-files"], "inline_edit_list", "spatial_examples");
 behaviors(["inline-edit-fields", "inline-edit-profile"], "inline_edit_examples");
 behaviors(["inline-edit-prices"], "editable_grid");
 behaviors(
   [
-    "tree-explorer",
     "tree-outline",
     "tree-expand",
     "tree-paths",
