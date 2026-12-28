@@ -132,6 +132,8 @@ pub(crate) enum SearchEvent<K> {
 /// A command selection request.
 pub(crate) struct CommandSelectEvent<'a, K> {
     key: &'a K,
+    pub(crate) in_page: Option<&'a K>,
+    pub(crate) target: Option<K>,
     default_prevented: bool,
 }
 
@@ -181,6 +183,7 @@ pub(crate) struct Command<K = String> {
     auto_highlight: AutoHighlight,
     items: Vec<SearchItem<K>>,
     pages: Vec<K>,
+    composed: Vec<(Option<K>, Vec<SearchItem<K>>)>,
     proposals: Option<CommandProposals<K>>,
     previous_queries: Vec<String>,
     query: String,
@@ -293,6 +296,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             options: options.search,
             items,
             pages,
+            composed: Vec::new(),
             proposals: None,
             previous_queries: vec![String::new(); depth],
             query,
@@ -410,6 +414,20 @@ impl<K: Clone + Eq + 'static> Command<K> {
         cx.notify();
     }
 
+    pub(crate) fn set_composed(
+        &mut self,
+        pages: Vec<(Option<K>, Vec<SearchItem<K>>)>,
+        choose_default: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.composed = pages;
+        // Composition is part of construction, before any user action.
+        if choose_default && !self.controlled_highlight {
+            self.highlighted = self.reconciled_highlight().map(|(_, key)| key);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_items(&mut self, items: Vec<SearchItem<K>>, cx: &mut Context<Self>) {
         self.items = items;
         let mut level = self.items.as_slice();
@@ -506,6 +524,13 @@ impl<K: Clone + Eq + 'static> Command<K> {
         {
             return items;
         }
+        if let Some((_, commands)) = self
+            .composed
+            .iter()
+            .find(|(page, _)| page.as_ref() == self.pages.last())
+        {
+            return commands;
+        }
         self.pages
             .iter()
             .try_fold(self.items.as_slice(), child_page)
@@ -517,7 +542,11 @@ impl<K: Clone + Eq + 'static> Command<K> {
     }
 
     fn locate(&self, key: &K) -> Option<&SearchItem<K>> {
-        find_item(&self.items, key).or_else(|| find_item(self.options.empty_items.as_deref()?, key))
+        self.current_items()
+            .iter()
+            .find(|row| &row.key == key)
+            .or_else(|| find_item(&self.items, key))
+            .or_else(|| find_item(self.options.empty_items.as_deref()?, key))
     }
 
     pub(crate) fn showing_empty_items(&self) -> bool {
@@ -1024,6 +1053,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
         }
         let mut event = CommandSelectEvent {
             key: &key,
+            in_page: self.pages.last(),
+            target: item.page.is_some().then(|| key.clone()),
             default_prevented: false,
         };
         let selection = self
@@ -1033,8 +1064,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
         let mut action = None;
         let accepted = if event.default_prevented() {
             false
-        } else if item.page.is_some() {
-            self.push(key.clone(), cx)
+        } else if let Some(target) = event.target {
+            self.push(target, cx)
         } else {
             cx.emit(SearchEvent::Action(key.clone()));
             action = self.action.as_ref().map(|run| run(key.clone()));

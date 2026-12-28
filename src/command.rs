@@ -757,6 +757,7 @@ pub struct Command {
     agent_highlight: Option<String>,
     engine: Entity<Engine>,
     options: CommandOptions,
+    composed: Rc<Vec<ComposedPage>>,
     input: CommandInput,
     list: CommandList,
     separator: Rc<dyn Fn() -> Div>,
@@ -780,6 +781,54 @@ impl std::fmt::Debug for Command {
             .finish_non_exhaustive()
     }
 }
+struct ComposedPage {
+    name: Option<String>,
+    entries: CommandData,
+    props: std::collections::HashMap<String, CommandItemProps>,
+}
+
+impl ComposedPage {
+    fn new(CommandPage(page, commands): CommandPage, owner: EntityId, page_index: usize) -> Self {
+        let mut entries = Vec::new();
+        let mut props = std::collections::HashMap::new();
+        for (index, CommandItem(mut item)) in commands.into_iter().enumerate() {
+            if item.value.is_empty() {
+                item.value = format!("command-{owner:?}-{page_index}-{index}");
+            }
+            item.in_page.clone_from(&page.value);
+            let entry = CommandDataItem {
+                value: item.value.clone(),
+                label: item.label.clone(),
+                keywords: item.keywords.clone(),
+                shortcut: item.shortcut.clone(),
+                disabled: item.disabled,
+                items: None,
+            };
+            if let Some(label) = &item.group {
+                if let Some(CommandEntry::Group(group)) = entries.last_mut()
+                    && group.label == *label
+                {
+                    group.items.push(entry);
+                } else {
+                    entries.push(CommandEntry::Group(CommandDataGroup {
+                        label: label.clone(),
+                        items: vec![entry],
+                        ..Default::default()
+                    }));
+                }
+            } else {
+                entries.push(CommandEntry::Item(entry));
+            }
+            props.insert(item.value.clone(), item);
+        }
+        Self {
+            name: page.value,
+            entries,
+            props,
+        }
+    }
+}
+
 impl CommandOptions {
     fn search_options(&self, platform: OperatingSystem) -> search::SearchOptions<String> {
         search::SearchOptions {
@@ -971,6 +1020,7 @@ impl Command {
             agent_highlight: engine.read(cx).highlighted().cloned(),
             engine,
             options,
+            composed: Rc::default(),
             input: CommandInput::default(),
             list: CommandList::default(),
             separator: Rc::new(div),
@@ -1027,49 +1077,34 @@ impl Command {
         self.item = Some(Rc::new(move |p, s| render(p, s).into_any_element()));
         self
     }
-    /// Before-action callbacks are shared by keyboard, pointer and controller.
+    /// Keep authored commands registered by page name. A destination can be
+    /// shared by several commands or opened directly through the controller.
     #[must_use]
     pub fn compose(mut self, pages: Vec<CommandPage>, cx: &mut Context<Self>) -> Self {
-        fn data(pages: &[CommandPage], at: Option<&str>, seen: &mut Vec<String>) -> CommandData {
-            let Some(page) = pages.iter().find(|p| p.0.value.as_deref() == at) else {
-                return vec![];
-            };
-            page.1
-                .iter()
-                .map(|CommandItem(item)| {
-                    let items = item.page.as_ref().and_then(|target| {
-                        if seen.contains(target) {
-                            return None;
-                        }
-                        seen.push(target.clone());
-                        let children = data(pages, Some(target), seen);
-                        seen.pop();
-                        Some(children)
-                    });
-                    CommandDataItem {
-                        value: item.value.clone(),
-                        label: item.label.clone(),
-                        keywords: item.keywords.clone(),
-                        shortcut: item.shortcut.clone(),
-                        disabled: item.disabled,
-                        items,
-                    }
-                    .into()
-                })
-                .collect()
-        }
-        let items = data(&pages, None, &mut Vec::new());
-        let rows = flatten(&items, cx.platform_info().os);
-        self.options.items = items;
+        let pages: Rc<Vec<_>> = Rc::new(
+            pages
+                .into_iter()
+                .enumerate()
+                .map(|(index, page)| ComposedPage::new(page, cx.entity_id(), index))
+                .collect(),
+        );
+        let platform = cx.platform_info().os;
+        let rows = pages
+            .iter()
+            .map(|page| (page.name.clone(), flatten(&page.entries, platform)))
+            .collect();
         let details = self.details.clone();
-        self.engine.update(cx, |e, cx| {
-            e.set_items(rows, cx);
-            e.set_select_listener(move |event| {
-                let select = pages
+        self.composed = pages.clone();
+        self.engine.update(cx, |engine, cx| {
+            engine.set_composed(rows, self.options.default_value.is_none(), cx);
+            engine.set_select_listener(move |event| {
+                let props = pages
                     .iter()
-                    .flat_map(|p| &p.1)
-                    .find(|item| item.0.value == *event.key())
-                    .and_then(|i| i.0.on_select.as_ref())?;
+                    .find(|page| page.name.as_ref() == event.in_page)?
+                    .props
+                    .get(event.key())?;
+                event.target.clone_from(&props.page);
+                let select = props.on_select.as_ref()?;
                 let mut selection = CommandSelectEvent { prevented: false };
                 let work = select(&mut selection, &details.borrow());
                 if selection.default_prevented() {
@@ -1078,7 +1113,24 @@ impl Command {
                 work
             });
         });
+        let engine = self.engine.clone();
+        self.sync_agent(engine.read(cx));
         self
+    }
+
+    fn composed_page(&self, pages: &[String]) -> Option<&ComposedPage> {
+        self.composed
+            .iter()
+            .find(|page| page.name.as_ref() == pages.last())
+    }
+
+    fn entries(&self, pages: &[String], empty: bool) -> Option<&CommandData> {
+        if empty && let Some(items) = &self.options.empty_items {
+            return Some(items);
+        }
+        self.composed_page(pages)
+            .map(|page| &page.entries)
+            .or_else(|| page_items(Some(&self.options.items), pages))
     }
     /// Render only the visible commands in a fixed-height viewport.
     /// Give each item the same height. Grouped commands use their normal layout.
@@ -1228,17 +1280,12 @@ impl Command {
     }
 
     fn agent_items(&self) -> impl Iterator<Item = &CommandDataItem> {
-        let source = if self.agent_query.trim().is_empty() && self.agent_pages.is_empty() {
-            self.options
-                .empty_items
-                .as_ref()
-                .unwrap_or(&self.options.items)
-        } else {
-            &self.options.items
-        };
-        page_items(Some(source), &self.agent_pages)
-            .into_iter()
-            .flat_map(|page| commands(page).map(|(item, _)| item))
+        self.entries(
+            &self.agent_pages,
+            self.agent_query.trim().is_empty() && self.agent_pages.is_empty(),
+        )
+        .into_iter()
+        .flat_map(|page| commands(page).map(|(item, _)| item))
     }
 
     fn input_event(&self, event: Option<InputEvent>) {
@@ -1281,11 +1328,10 @@ impl Render for Command {
         let rows = engine.visible();
         let count = rows.len();
         let loading = self.options.status == AsyncOptionsStatus::Loading;
-        let level = if engine.showing_empty_items() {
-            self.options.empty_items.as_ref()
-        } else {
-            page_items(Some(&self.options.items), engine.pages())
-        };
+        let level = self.entries(engine.pages(), engine.showing_empty_items());
+        let composed = self
+            .composed_page(engine.pages())
+            .filter(|_| !engine.showing_empty_items());
         let state = CommandListState {
             items: displayed_entries(level.map_or(&[], Vec::as_slice), &rows, engine.filtering()),
             status: self.options.status,
@@ -1346,18 +1392,25 @@ impl Render for Command {
                 if state.highlighted {
                     reveal = Some((index, key.clone()));
                 }
-                let props = CommandItemProps {
-                    value: key.clone(),
-                    label: data.label.clone(),
-                    keywords: data.keywords.clone(),
-                    disabled: data.disabled,
-                    shortcut: data.shortcut.clone(),
-                    group: group.clone(),
-                    in_page: page.clone(),
-                    page: data.items.as_ref().map(|_| key.clone()),
-                    index: Some(index),
-                    data: Some(data),
-                    on_select: None,
+                let props = if let Some(authored) = composed.and_then(|page| page.props.get(key)) {
+                    CommandItemProps {
+                        index: Some(index),
+                        ..authored.clone()
+                    }
+                } else {
+                    CommandItemProps {
+                        value: key.clone(),
+                        label: data.label.clone(),
+                        keywords: data.keywords.clone(),
+                        disabled: data.disabled,
+                        shortcut: data.shortcut.clone(),
+                        group: group.clone(),
+                        in_page: page.clone(),
+                        page: data.items.as_ref().map(|_| key.clone()),
+                        index: Some(index),
+                        data: Some(data),
+                        on_select: None,
+                    }
                 };
                 items.push((props, state, heading.take(), std::mem::take(&mut separator)));
             }
@@ -1839,6 +1892,8 @@ impl crate::agent::Control for Command {
     }
 }
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod composed_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod list_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
