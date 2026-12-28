@@ -403,6 +403,30 @@ pub(crate) fn covered_focus(focus: &gpui::FocusHandle, window: &Window, cx: &App
     false
 }
 
+/// The closest painted dialog containing a shortcut owner, including non-modal panels.
+pub(crate) fn dialog_order_for(
+    focus: &gpui::FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> Option<u32> {
+    cx.try_global::<Stack>()?
+        .0
+        .iter()
+        .rev()
+        .filter_map(Weak::upgrade)
+        .filter(|entry| entry.window == window.window_handle().window_id())
+        .find_map(|entry| {
+            let options = entry.options.borrow();
+            let scope = options.as_ref()?.scope.as_ref()?;
+            let panel = scope.panel.as_ref()?;
+            if panel == focus || panel.contains(focus, window) {
+                scope.order.get()
+            } else {
+                None
+            }
+        })
+}
+
 pub(crate) fn blocking_dialog(window: &Window, cx: &App) -> Option<u32> {
     let stack = cx.try_global::<Stack>()?;
     stack

@@ -3,6 +3,9 @@
 //! A GPUI entity retains the search editor, scroll handle and pending actions.
 //! Render callbacks replace DOM children and provide owned match segments.
 //!
+//! For shortcuts outside the editor, bind the window root with
+//! [`crate::shortcuts::bind_shortcuts`] and [`crate::shortcuts::SHORTCUTS`].
+//!
 //! The insertion policy belongs to Trigger Menu suggestions.
 //!
 //! ```compile_fail,E0560
@@ -12,6 +15,8 @@
 //!     ..CommandDataItem::new("Copy")
 //! };
 //! ```
+
+mod window_shortcuts;
 
 use crate::{
     kernel::{
@@ -1375,7 +1380,8 @@ impl Focusable for Command {
     }
 }
 impl Render for Command {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.bind_shortcuts(window, cx);
         let engine = self.engine.read(cx);
         let page = engine.pages().last().cloned();
         let rows = engine.visible();
@@ -1959,6 +1965,8 @@ mod live_options;
 mod pending_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod projections;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod window_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod tests {
