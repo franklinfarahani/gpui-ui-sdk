@@ -753,6 +753,7 @@ pub struct ComboboxApi {
     trigger_control: Rc<RefCell<Option<FocusHandle>>>,
     query: Rc<RefCell<SharedString>>,
     inline_value: Option<SharedString>,
+    text_proposed: Cell<bool>,
     dirty: Rc<Cell<bool>>,
     composition: Rc<RefCell<Option<(SharedString, bool)>>>,
     composition_watch: Option<Subscription>,
@@ -977,6 +978,7 @@ impl ComboboxApi {
             list,
             query,
             inline_value: None,
+            text_proposed: Cell::new(false),
             dirty,
             composition,
             composition_watch: None,
@@ -1165,6 +1167,12 @@ impl ComboboxApi {
     #[doc(alias = "getQuery")]
     pub fn get_query(&self) -> SharedString {
         self.query.borrow().clone()
+    }
+
+    // A controlled Autocomplete owner must be able to acknowledge the edit
+    // before the next input event, even while the displayed text is unchanged.
+    pub(crate) fn take_text_proposal(&self) -> bool {
+        self.text_proposed.take()
     }
 
     pub(crate) fn input_value(&self) -> SharedString {
@@ -1827,6 +1835,9 @@ impl ComboboxApi {
         } else {
             false
         };
+        if !canceled && self.options.query.is_some() && self.options.on_text_change.is_some() {
+            self.text_proposed.set(true);
+        }
         #[cfg(debug_assertions)]
         if let Some((write, text)) = proposal {
             write.change(text, canceled, self.options.query.is_some());

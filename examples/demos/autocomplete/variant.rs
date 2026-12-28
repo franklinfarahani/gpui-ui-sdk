@@ -47,7 +47,7 @@ pub(super) fn fruit_parts(label: &'static str) -> ComboboxParts {
                         anchor.measure(field, window);
                     }
                 })
-                .child(label)
+                .when(!label.is_empty(), |column| column.child(label))
                 .child(
                     input
                         .w_full()

@@ -150,3 +150,51 @@ fn mounted_autocomplete_projects_highlight_filter_and_late_suggestions(app: &mut
     assert_eq!(observed_open.take(), Some(false));
     assert_display(cx, "an", None, &[]);
 }
+
+#[gpui::test]
+fn controlled_proposals_reach_the_owner_once_without_committing_or_echoing_vetoes(
+    app: &mut TestAppContext,
+) {
+    let (field, cx) = app.add_window_view(|_, cx| {
+        Autocomplete::new(
+            AutocompleteOptions {
+                value: Some("initial".into()),
+                ..Default::default()
+            }
+            .on_value_change(|value, details| {
+                if value == "reject" {
+                    details.cancel();
+                }
+            }),
+            cx,
+        )
+    });
+    crate::testing::settle(cx);
+    let values = Rc::new(RefCell::new(Vec::new()));
+    let _watch = cx.update(|_, cx| {
+        let values = values.clone();
+        cx.observe(&field, move |field, cx| {
+            values.borrow_mut().push(field.read(cx).get_value(cx));
+        })
+    });
+    for (text, proposed) in [("reject", false), ("next", true), ("initial", false)] {
+        field.update_in(cx, |field, window, cx| {
+            assert_eq!(
+                field.set_value(text, Default::default(), window, cx),
+                proposed
+            );
+        });
+        crate::testing::settle(cx);
+        let observed = values.take();
+        if proposed {
+            assert_eq!(observed, ["initial"]);
+        } else {
+            assert!(observed.is_empty(), "{text}: {observed:?}");
+        }
+    }
+    field.update_in(cx, |field, window, cx| {
+        field.sync(Some("next".into()), None, window, cx);
+    });
+    crate::testing::settle(cx);
+    assert_eq!(values.take(), ["next"]);
+}

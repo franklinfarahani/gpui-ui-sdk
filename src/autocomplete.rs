@@ -281,8 +281,9 @@ impl Autocomplete {
         let suggestions = cx.new(|cx| Combobox::new(combo, cx));
         let snapshot = agent::Snapshot::read(suggestions.read(cx));
         let changes = cx.observe(&suggestions, |input, editor, cx| {
-            let next = agent::Snapshot::read(editor.read(cx));
-            if next != input.snapshot {
+            let editor = editor.read(cx);
+            let next = agent::Snapshot::read(editor);
+            if editor.take_text_proposal() || next != input.snapshot {
                 input.snapshot = next;
                 cx.notify();
             }

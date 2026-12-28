@@ -1,88 +1,85 @@
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{autocomplete::*, combobox::ComboboxParts, lists::ListItem};
-use std::rc::Rc;
+use super::variant::{fruit_parts, fruits};
+use crate::shared::log;
+use gpui::{App, SharedString, Window, prelude::*};
+use gpui_ui_sdk::autocomplete::{Autocomplete, AutocompleteOptions};
+use std::{cell::RefCell, rc::Rc};
+
+#[derive(Default)]
+struct Pending {
+    value: Option<SharedString>,
+    open: Option<bool>,
+}
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let field = window.use_state(cx, |_, cx| {
-        let mut field = Autocomplete::new(
-            AutocompleteOptions {
-                items: [
-                    "Apple",
-                    "Apricot",
-                    "Avocado",
-                    "Banana",
-                    "Blackberry",
-                    "Blueberry",
-                    "Cherry",
-                    "Grape",
-                    "Lemon",
-                    "Mango",
-                    "Orange",
-                    "Peach",
-                    "Pear",
-                    "Pineapple",
-                    "Strawberry",
-                ]
-                .into_iter()
-                .map(|fruit| ListItem::new(fruit, fruit).into())
-                .collect::<Vec<_>>()
-                .into(),
-                label: Some("Fruit (12 characters at most)".into()),
-                placeholder: Some("e.g. Mango".into()),
-                on_value_change: Some(Rc::new(|text, details| {
-                    if text.chars().count() > 12 {
-                        details.cancel();
-                    } else {
-                        crate::shared::log(format!("{text} ({:?})", details.reason));
-                    }
-                })),
-                ..Default::default()
-            },
-            cx,
-        );
-
-        field.set_parts(
-            ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child("Fruit (12 characters at most)")
-                        .child(
-                            input
-                                .border_1()
-                                .border_color(styles::colors().input_edge)
-                                .rounded_md()
-                                .px_3()
-                                .py_2(),
-                        )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(230.))
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .bg(styles::colors().paper)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().p_2().child("No fruits found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                }),
-
-                ..Default::default()
-            },
-            cx,
-        );
+    window.use_state(cx, |window, cx| {
+        let pending = Rc::new(RefCell::new(Pending::default()));
+        let changes = pending.clone();
+        window
+            .observe(&cx.entity(), cx, move |field, window, cx| {
+                let change = changes.take();
+                if change.value.is_some() || change.open.is_some() {
+                    field.update(cx, |field: &mut Autocomplete, cx| {
+                        let value = change.value.unwrap_or_else(|| field.get_value(cx));
+                        let open = change.open.unwrap_or_else(|| field.is_open(cx));
+                        field.sync(Some(value), Some(open), window, cx);
+                    });
+                }
+            })
+            .detach();
+        let field = cx.weak_entity();
+        let window = window.to_async(cx);
+        let label = "Fruit (12 characters at most)";
+        let options = AutocompleteOptions {
+            label: Some(label.into()),
+            value: Some(SharedString::default()),
+            open: Some(false),
+            items: fruits(),
+            debug: true,
+            on_open_change_complete: Some(Rc::new(|open| {
+                log(if open {
+                    "opened and settled"
+                } else {
+                    "closed and settled"
+                });
+            })),
+            ..Default::default()
+        }
+        .on_value_change({
+            let pending = pending.clone();
+            move |next, details| {
+                if next.encode_utf16().count() > 12 {
+                    details.cancel();
+                    return;
+                }
+                pending.borrow_mut().value = Some(next.clone());
+                log(format!("text: {}", details.reason.as_ref()));
+            }
+        })
+        .on_open_change(move |next, details| {
+            pending.borrow_mut().open = Some(*next);
+            let action = if *next { "opened" } else { "closed" };
+            log(format!("{action}: {}", details.reason.as_ref()));
+            // Escape and outside presses can close without a text edit.
+            if pending.borrow().value.is_none() {
+                let field = field.clone();
+                window
+                    .spawn(async move |cx| {
+                        _ = cx.update(|_, cx| {
+                            if let Some(field) = field.upgrade() {
+                                cx.notify(field.entity_id());
+                            }
+                        });
+                    })
+                    .detach();
+            }
+        })
+        .on_highlight(|item, _| {
+            if let Some(item) = item {
+                log(format!("highlighted {item}"));
+            }
+        });
+        let mut field = Autocomplete::new(options, cx);
+        field.set_parts(fruit_parts(label), cx);
         field
-    });
-    div().w(px(330.)).max_w_full().child(field)
+    })
 }

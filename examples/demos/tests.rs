@@ -7507,6 +7507,124 @@ fn autocomplete_automatic_highlight_accepts_first_match_and_stops_at_last(cx: &m
 }
 
 #[gpui::test]
+fn autocomplete_controlled_owner_accepts_suggestion_and_settles(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/controlled", cx);
+    press("tab", view);
+    view.simulate_input("Pea");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "Pea");
+    assert_eq!(labels(view), ["Peach", "Pear"]);
+    press("down enter", view);
+    view.update(|window, _| window.refresh());
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "Peach");
+    assert!(!is_open(view));
+    let log = LOGGED.take();
+    assert_eq!(
+        log.iter()
+            .filter(|line| *line == "text: input-change")
+            .count(),
+        3,
+        "{log:?}"
+    );
+    for expected in [
+        "opened: input-change",
+        "opened and settled",
+        "highlighted Peach",
+        "text: item-press",
+        "closed: item-press",
+        "closed and settled",
+    ] {
+        assert_eq!(
+            log.iter().filter(|line| *line == expected).count(),
+            1,
+            "{log:?}"
+        );
+    }
+    press("down", view);
+    assert!(is_open(view));
+    press("escape", view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["value"], "Peach");
+    assert!(
+        LOGGED
+            .take()
+            .iter()
+            .any(|line| line == "closed: escape-key")
+    );
+}
+
+#[gpui::test]
+fn autocomplete_controlled_limit_counts_utf16_and_cancels_without_logging(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/controlled", cx);
+    press("tab", view);
+    view.simulate_input("1234567890🍒");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "1234567890🍒");
+    LOGGED.take();
+    view.simulate_input("x");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "1234567890🍒");
+    assert!(LOGGED.take().is_empty());
+}
+
+#[gpui::test]
+fn autocomplete_controller_commands_apply_to_the_mounted_editor(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/controller", cx);
+    click("autocomplete-open", view);
+    assert_eq!(labels(view).len(), 15);
+    press("escape", view);
+    click("autocomplete-type", view);
+    click("autocomplete-focus", view);
+    assert_eq!(focused(view)["label"], "Fruit");
+    assert_eq!(focused(view)["value"], "Pea");
+    assert!(!is_open(view));
+    click("autocomplete-clear", view);
+    click("autocomplete-focus", view);
+    assert_eq!(focused(view)["value"], "");
+    assert!(!is_open(view));
+}
+
+#[gpui::test]
+fn autocomplete_form_validates_submits_free_text_and_resets(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/form", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Fruit");
+    assert_eq!(focused(view)["value"], "Apple");
+    press("ctrl-a backspace escape", view);
+    click("autocomplete-form-submit", view);
+    assert!(LOGGED.take().is_empty());
+    assert_eq!(focused(view)["label"], "Fruit");
+    view.simulate_input("Dragonfruit");
+    view.run_until_parked();
+    press("escape", view);
+    click("autocomplete-form-submit", view);
+    assert_eq!(LOGGED.take(), ["Submitted fruit=Dragonfruit"]);
+    click("autocomplete-form-reset", view);
+    assert!(LOGGED.take().is_empty());
+    click("autocomplete-form-submit", view);
+    assert_eq!(LOGGED.take(), ["Submitted fruit=Apple"]);
+}
+
+#[gpui::test]
+fn autocomplete_search_submits_both_suggestion_and_free_query_once(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/search", cx);
+    assert_eq!(nodes("Search", view).len(), 1);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search");
+    view.simulate_input("hooks");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["react hooks"]);
+    press("down enter", view);
+    assert_eq!(LOGGED.take(), ["Searched “react hooks”"]);
+    press("ctrl-a", view);
+    view.simulate_input("other");
+    view.run_until_parked();
+    press("enter", view);
+    assert_eq!(LOGGED.take(), ["Searched “other”"]);
+}
+
+#[gpui::test]
 fn autocomplete_and_combobox_keep_the_editor_and_query_on_stage_refresh(cx: &mut TestAppContext) {
     for demo in ["autocomplete/demo", "combobox/demo"] {
         let view = mount(demo, cx);

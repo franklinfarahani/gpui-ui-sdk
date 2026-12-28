@@ -1,7 +1,14 @@
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{autocomplete::*, combobox::ComboboxParts, lists::ListItem};
+use super::variant::fruit_parts;
+use crate::shared::log;
+use gpui::{App, Role, Window, div, prelude::*};
+use gpui_ui_sdk::{
+    autocomplete::{Autocomplete, AutocompleteOptions},
+    combobox::ComboboxParts,
+    form::Form,
+    lists::ListItem,
+};
 use std::rc::Rc;
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let field = window.use_state(cx, |_, cx| {
         let mut field = Autocomplete::new(
@@ -13,57 +20,29 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     "vue v-model",
                 ]
                 .into_iter()
-                .map(|word| ListItem::new(word, word).into())
-                .collect::<Vec<_>>()
-                .into(),
+                .map(|query| ListItem::new(query, query).into())
+                .collect(),
                 label: Some("Search".into()),
+                name: Some("q".into()),
                 placeholder: Some("Search…".into()),
                 submit_on_select: true,
-                on_submit: Some(Rc::new(|text, _| {
-                    crate::shared::log(format!("Search for {text}"))
-                })),
+                on_submit: Some(Rc::new(|query, _| log(format!("Searched “{query}”")))),
                 ..Default::default()
             },
             cx,
         );
-
         field.set_parts(
             ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    div().flex().flex_col().gap_2().child("Search").child(
-                        input
-                            .border_1()
-                            .border_color(styles::colors().input_edge)
-                            .rounded_md()
-                            .px_3()
-                            .py_2(),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(230.))
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .bg(styles::colors().paper)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().p_2().child("No results found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                }),
-
-                ..Default::default()
+                empty: Some(Rc::new(|_| div().p_2().child("No results."))),
+                ..fruit_parts("")
             },
             cx,
         );
         field
     });
-    div().w(px(330.)).max_w_full().child(field)
+
+    div()
+        .id("autocomplete-search")
+        .role(Role::Search)
+        .child(Form::new().child(field))
 }

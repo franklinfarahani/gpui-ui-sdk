@@ -94,9 +94,18 @@ examples(
 examples(["combobox/infinite"], "combobox/async", "combobox/variant");
 
 examples(
-  ["demo", "inline", "auto-highlight", "disabled", "groups", "data"].map(
-    (name) => `autocomplete/${name}`,
-  ),
+  [
+    "demo",
+    "inline",
+    "auto-highlight",
+    "disabled",
+    "groups",
+    "data",
+    "controller",
+    "controlled",
+    "form",
+    "search",
+  ].map((name) => `autocomplete/${name}`),
   "autocomplete/variant",
   "search_popup",
 );
