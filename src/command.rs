@@ -780,6 +780,100 @@ impl std::fmt::Debug for Command {
             .finish_non_exhaustive()
     }
 }
+impl CommandOptions {
+    fn search_options(&self, platform: OperatingSystem) -> search::SearchOptions<String> {
+        search::SearchOptions {
+            filter: self.filter,
+            auto_highlight: Some(if self.auto_highlight.unwrap_or(true) {
+                search::AutoHighlight::Always
+            } else {
+                search::AutoHighlight::None
+            }),
+            empty_items: self
+                .empty_items
+                .as_ref()
+                .map(|items| flatten(items, platform)),
+            looping: self.r#loop.unwrap_or(true),
+            ..Default::default()
+        }
+    }
+
+    fn install_handlers(
+        &self,
+        engine: &mut Engine,
+        details: &Rc<RefCell<CommandActionDetails>>,
+        cause: &Rc<std::cell::Cell<CommandValueChangeReason>>,
+    ) {
+        if let Some(action) = self.on_action.clone() {
+            let details = details.clone();
+            engine.set_action(move |key| action(&key, &details.borrow()));
+        }
+        engine.set_proposals(search::CommandProposals {
+            query: Box::new({
+                let cause = cause.clone();
+                let details = details.clone();
+                let notify = self.on_query_change.clone();
+                move |query, composing, from_editor| {
+                    let Some(notify) = &notify else { return true };
+                    let current = details.borrow().clone();
+                    let reason = if from_editor {
+                        CommandQueryChangeReason::InputChange
+                    } else {
+                        cause.get().query_reason()
+                    };
+                    !TextChangeDetails::dispatch(
+                        EventDetails {
+                            reason,
+                            event: current.event,
+                            source: current.source,
+                        },
+                        composing,
+                        |details| notify(query, details),
+                    )
+                }
+            }),
+            pages: Box::new({
+                let cause = cause.clone();
+                let details = details.clone();
+                let notify = self.on_pages_change.clone();
+                move |pages| {
+                    let Some(notify) = &notify else { return true };
+                    let current = details.borrow().clone();
+                    !dispatch(
+                        pages,
+                        EventDetails {
+                            reason: cause.get().pages_reason(),
+                            event: current.event,
+                            source: current.source,
+                        },
+                        |pages, details| notify(pages, details),
+                    )
+                }
+            }),
+            highlight: Box::new({
+                let cause = cause.clone();
+                let details = details.clone();
+                let notify = self.on_value_change.clone();
+                move |key, index| {
+                    let Some(notify) = &notify else { return true };
+                    let current = details.borrow().clone();
+                    let mut details = CommandValueChangeDetails {
+                        index,
+                        reason: cause.get(),
+                        event: current.event,
+                        source: current.source,
+                        canceled: false,
+                    };
+                    with_source(current.source, || {
+                        notify(key.map(String::as_str), &mut details)
+                    });
+                    !details.canceled()
+                }
+            }),
+        });
+    }
+}
+
 impl Command {
     /// Create a palette from application data.
     pub fn new(
@@ -805,20 +899,7 @@ impl Command {
                         .clone()
                         .unwrap_or_else(|| options.default_query.clone()),
                     pages: Vec::new(),
-                    search: search::SearchOptions {
-                        filter: options.filter,
-                        auto_highlight: Some(if options.auto_highlight.unwrap_or(true) {
-                            search::AutoHighlight::Always
-                        } else {
-                            search::AutoHighlight::None
-                        }),
-                        empty_items: options
-                            .empty_items
-                            .as_ref()
-                            .map(|items| flatten(items, platform)),
-                        looping: options.r#loop.unwrap_or(true),
-                        ..Default::default()
-                    },
+                    search: options.search_options(platform),
                 },
                 window,
                 cx,
@@ -837,73 +918,7 @@ impl Command {
             } else if let Some(value) = options.default_value.clone() {
                 engine.highlighted = value;
             }
-            if let Some(action) = options.on_action.clone() {
-                let details = details.clone();
-                engine.set_action(move |key| action(&key, &details.borrow()));
-            }
-            engine.set_proposals(search::CommandProposals {
-                query: Box::new({
-                    let cause = cause.clone();
-                    let details = details.clone();
-                    let notify = options.on_query_change.clone();
-                    move |query, composing, from_editor| {
-                        let Some(notify) = &notify else { return true };
-                        let current = details.borrow().clone();
-                        let reason = if from_editor {
-                            CommandQueryChangeReason::InputChange
-                        } else {
-                            cause.get().query_reason()
-                        };
-                        !TextChangeDetails::dispatch(
-                            EventDetails {
-                                reason,
-                                event: current.event,
-                                source: current.source,
-                            },
-                            composing,
-                            |details| notify(query, details),
-                        )
-                    }
-                }),
-                pages: Box::new({
-                    let cause = cause.clone();
-                    let details = details.clone();
-                    let notify = options.on_pages_change.clone();
-                    move |pages| {
-                        let Some(notify) = &notify else { return true };
-                        let current = details.borrow().clone();
-                        !dispatch(
-                            pages,
-                            EventDetails {
-                                reason: cause.get().pages_reason(),
-                                event: current.event,
-                                source: current.source,
-                            },
-                            |pages, details| notify(pages, details),
-                        )
-                    }
-                }),
-                highlight: Box::new({
-                    let cause = cause.clone();
-                    let details = details.clone();
-                    let notify = options.on_value_change.clone();
-                    move |key, index| {
-                        let Some(notify) = &notify else { return true };
-                        let current = details.borrow().clone();
-                        let mut details = CommandValueChangeDetails {
-                            index,
-                            reason: cause.get(),
-                            event: current.event,
-                            source: current.source,
-                            canceled: false,
-                        };
-                        with_source(current.source, || {
-                            notify(key.map(String::as_str), &mut details)
-                        });
-                        !details.canceled()
-                    }
-                }),
-            });
+            options.install_handlers(&mut engine, &details, &cause);
             engine
         });
         let observe = cx.observe(&engine, |this, engine, cx| {
@@ -1125,6 +1140,51 @@ impl Command {
         });
         cx.notify();
     }
+    /// Apply a complete option set to this palette. Omitted controlled fields
+    /// keep their current values. Defaults apply only at construction.
+    #[doc(alias = "setOptions")]
+    pub fn set_options(&mut self, options: CommandOptions, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        if let Some(old) = &self.options.controller {
+            old.0.borrow_mut().take_if(|current| *current == owner);
+        }
+        if let Some(next) = &options.controller {
+            next.0.replace(Some(owner));
+        }
+        self.requested_more = false;
+        self.input_event(None);
+        if options
+            .pages
+            .as_deref()
+            .is_none_or(|pages| pages == self.engine.read(cx).pages())
+            && options
+                .query
+                .as_deref()
+                .is_none_or(|text| text == self.engine.read(cx).query())
+        {
+            self.cause.set(CommandValueChangeReason::ItemRemoved);
+        }
+        self.options = options;
+        let platform = cx.platform_info().os;
+        self.engine.update(cx, |engine, cx| {
+            engine.configure(
+                flatten(&self.options.items, platform),
+                self.options.search_options(platform),
+                self.options.status,
+                self.options.on_load_more.is_some(),
+            );
+            self.options
+                .install_handlers(engine, &self.details, &self.cause);
+            engine.apply_owner(
+                self.options.pages.as_deref(),
+                self.options.query.as_deref(),
+                self.options.value.clone(),
+                true,
+                cx,
+            );
+        });
+    }
+
     /// Apply owner values to a controlled palette without repeating its change requests.
     pub fn sync(
         &mut self,
@@ -1133,19 +1193,23 @@ impl Command {
         pages: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(owner) = &mut self.options.pages {
+            *owner = pages;
+        }
+        if let Some(owner) = &mut self.options.query {
+            *owner = query;
+        }
+        if let Some(owner) = &mut self.options.value {
+            *owner = value;
+        }
         self.engine.update(cx, |engine, cx| {
-            if self.options.pages.is_some() {
-                engine.sync_pages(&pages, cx);
-                self.options.pages = Some(pages);
-            }
-            if self.options.query.is_some() {
-                engine.set_controlled_query(query.clone(), cx);
-                self.options.query = Some(query);
-            }
-            if self.options.value.is_some() {
-                engine.set_controlled_highlight(value.clone(), cx);
-                self.options.value = Some(value);
-            }
+            engine.apply_owner(
+                self.options.pages.as_deref(),
+                self.options.query.as_deref(),
+                self.options.value.clone(),
+                false,
+                cx,
+            );
         });
     }
     fn request_more(&mut self) {
@@ -1777,6 +1841,8 @@ impl crate::agent::Control for Command {
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod list_tests;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod live_options;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod tests {

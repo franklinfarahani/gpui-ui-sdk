@@ -5724,6 +5724,11 @@
       "reason": "CommandList supplies a single GPUI host. A renderer lets the application style each retained separator from the ranked data without drawing its own list or duplicating the filtering rules in foundation/lists/listbox.ts."
     },
     {
+      "path": "command::Command::set_options",
+      "kind": "method",
+      "reason": "The retained GPUI palette needs the kernel setOptions handoff used in command.test.ts:441 and :461 to apply live data, owner state, listeners and policy without remounting the focused editor."
+    },
+    {
       "path": "command::Command::set_label",
       "kind": "method",
       "reason": "foundation/lists/field-name.ts observes aria-label changes (list-named-by-field.test.ts:56). GPUI has no mutable DOM attributes. Command owns the search editor and needs a live name update without replacing the palette or losing its query."

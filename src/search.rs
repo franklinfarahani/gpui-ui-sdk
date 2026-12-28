@@ -317,6 +317,72 @@ impl<K: Clone + Eq + 'static> Command<K> {
         engine
     }
 
+    /// Replace the data and policies before reconciling any owner values.
+    /// This keeps the editor, scroll handle, page history and running actions.
+    pub(crate) fn configure(
+        &mut self,
+        items: Vec<SearchItem<K>>,
+        options: SearchOptions<K>,
+        status: AsyncOptionsStatus,
+        more: bool,
+    ) {
+        self.items = items;
+        self.mode = options.filter.unwrap_or(MatchMode::Fuzzy);
+        self.filter = None;
+        self.auto_highlight = options.auto_highlight.unwrap_or(AutoHighlight::Always);
+        self.options = options;
+        self.status = status;
+        self.more = more;
+        self.action = None;
+    }
+
+    pub(crate) fn apply_owner(
+        &mut self,
+        pages: Option<&[K]>,
+        query: Option<&str>,
+        value: Option<Option<K>>,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.controlled_pages = pages.is_some();
+        self.controlled_query = query.is_some();
+        self.controlled_highlight = value.is_some();
+        let page_changed = pages.is_some_and(|pages| self.pages != pages);
+        if let Some(pages) = pages {
+            self.pages = pages.to_vec();
+        }
+        let mut query_changed = false;
+        if let Some(query) = query {
+            let query = query.replace(['\r', '\n'], " ");
+            if self.input.read(cx).is_composing() {
+                self.composing_query = Some(query);
+            } else {
+                self.write_input(&query, cx);
+                query_changed = self.query != query;
+                self.query = query;
+            }
+        } else {
+            self.proposed_query = None;
+            self.composing_query = None;
+        }
+        if let Some(key) = value {
+            self.set_controlled_highlight(key, cx);
+        } else {
+            self.proposed_highlight = None;
+            if page_changed || (query_changed && self.filters_command()) {
+                self.highlight_moved = false;
+            } else if refresh && self.highlighted.is_some() {
+                self.highlight_moved = true;
+            }
+            if refresh || page_changed || (query_changed && self.filters_command()) {
+                self.reconcile(cx);
+            }
+        }
+        if refresh || page_changed || query_changed {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn set_proposals(&mut self, proposals: CommandProposals<K>) {
         self.proposals = Some(proposals);
     }
@@ -404,9 +470,11 @@ impl<K: Clone + Eq + 'static> Command<K> {
             let highlight = self
                 .filter_rows(&query)
                 .into_iter()
-                .find(|item| self.can_highlight(item))
-                .map(|item| item.key.clone());
-            self.highlight(highlight, cx);
+                .enumerate()
+                .find(|(_, item)| self.can_highlight(item));
+            let index = highlight.map(|(index, _)| index);
+            let key = highlight.map(|(_, item)| item.key.clone());
+            self.highlight_at(key, index, cx);
         }
     }
 
@@ -796,14 +864,23 @@ impl<K: Clone + Eq + 'static> Command<K> {
     }
 
     pub(crate) fn highlight(&mut self, key: Option<K>, cx: &mut Context<Self>) -> bool {
+        let index = key
+            .as_ref()
+            .and_then(|key| self.visible().iter().position(|row| &row.key == key));
+        self.highlight_at(key, index, cx)
+    }
+
+    fn highlight_at(
+        &mut self,
+        key: Option<K>,
+        index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.highlighted == key
             || (self.controlled_highlight && self.proposed_highlight.as_ref() == Some(&key))
         {
             return false;
         }
-        let index = key
-            .as_ref()
-            .and_then(|key| self.visible().iter().position(|row| &row.key == key));
         if let Some(callbacks) = &self.proposals
             && !(callbacks.highlight)(key.as_ref(), index)
         {
