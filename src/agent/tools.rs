@@ -1475,7 +1475,7 @@ impl Agent {
                         {
                             return Err("History changed during restoration".to_owned());
                         }
-                        cause.run(|| a.restore_next(to, cx))
+                        cause.run(|| a.restore_next(to, true, cx))
                     })
                     .map_err(|_| "Agent was removed")??;
                 let Some(pending) = pending else {
@@ -1505,9 +1505,10 @@ impl Agent {
         })
     }
 
-    fn restore_next(
+    pub(super) fn restore_next(
         &mut self,
         to: usize,
+        wait: bool,
         cx: &mut Context<Self>,
     ) -> Result<Option<std::rc::Rc<PendingRestore>>, String> {
         if to > self.history.len() {
@@ -1529,10 +1530,11 @@ impl Agent {
                 } else {
                     (previous, &change.value)
                 };
-                let key = self.restore_value(change, before, after, true, cx)?;
-                if self.entries[&key]
-                    .current(cx)
-                    .is_some_and(|c| c.state.value != *after)
+                let key = self.restore_value(change, before, after, wait, cx)?;
+                if wait
+                    && self.entries[&key]
+                        .current(cx)
+                        .is_some_and(|c| c.state.value != *after)
                 {
                     let pending = std::rc::Rc::new(PendingRestore {
                         key,

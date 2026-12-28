@@ -292,3 +292,62 @@ async fn selective_undo_preserves_the_last_human_edit_and_reports_the_controlled
         );
     });
 }
+
+#[gpui::test]
+async fn host_journal_cannot_interrupt_approval(app: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::mount(app);
+    let id = &fixture.switch_ref;
+    let asked = Rc::new(std::cell::Cell::new(false));
+    let prompt = asked.clone();
+    let pending = fixture.agent.update_in(cx, |a, window, cx| {
+        a.act(&[step(id, "setChecked", json!(true))], cx).unwrap();
+        a.call_in_with_approval(
+            "act",
+            &json!({"steps":[step(id, "setChecked", json!(false))]}),
+            Duration::from_secs(2),
+            move |_, _| {
+                prompt.set(true);
+                std::future::pending()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(asked.get());
+    fixture.agent.update(cx, |a, cx| {
+        assert_eq!(a.seek(0, cx).unwrap_err(), "A window action is in progress");
+        assert_eq!(
+            a.undo_source(Source::Agent, cx),
+            [(String::new(), "A window action is in progress".into())]
+        );
+        assert!(!a.history().0[0].reverted);
+    });
+    fixture.assert_state(cx, 1., true, Position { cursor: 1, len: 1 });
+    drop(pending);
+    cx.run_until_parked();
+    fixture.agent.update(cx, |a, cx| a.seek(0, cx).unwrap());
+    fixture.assert_state(cx, 1., false, Position { cursor: 0, len: 1 });
+}
+
+#[gpui::test]
+async fn host_journal_requires_a_visible_registration(app: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::mount(app);
+    let id = &fixture.switch_ref;
+    fixture.agent.update(cx, |a, cx| {
+        a.act(&[step(id, "setChecked", json!(true))], cx).unwrap();
+        a.place(id, "Details", false, cx);
+        assert!(a.seek(0, cx).is_err());
+        let failures = a.undo_source(Source::Agent, cx);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(&failures[0].0, id);
+        assert!(!a.history().0[0].reverted);
+    });
+    assert!(fixture.seek(0, cx).await.is_err());
+    fixture.assert_state(cx, 1., true, Position { cursor: 1, len: 1 });
+    fixture
+        .agent
+        .update(cx, |a, cx| a.place(id, "Details", true, cx));
+    fixture.seek(0, cx).await.unwrap();
+    fixture.assert_state(cx, 1., false, Position { cursor: 0, len: 1 });
+}

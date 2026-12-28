@@ -1616,44 +1616,23 @@ impl Agent {
         (&self.history, self.cursor)
     }
 
-    /// Restore changes through their original setters. Stops on a missing,
-    /// guarded, stale or non-writable control. Only successful steps move the cursor.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when a restore is already in progress, when `to` is past
-    /// the end of the history, or when a control can't be restored.
-    pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> Result<(), String> {
+    fn check_restore_idle(&self) -> Result<(), String> {
         if self.awaiting_restore.upgrade().is_some() {
             return Err("History restoration is in progress".into());
         }
-        if to > self.history.len() {
-            return Err("History index out of range".into());
-        }
-        self.history_revision += 1;
-        while self.cursor != to {
-            let undo = to < self.cursor;
-            let next = if undo {
-                self.cursor - 1
-            } else {
-                self.cursor + 1
-            };
-            let index = self.cursor.min(next);
-            let change = &self.history[index];
-            if !change.reverted {
-                let previous = self.value_before(index);
-                let (before, after) = if undo {
-                    (&change.value, previous)
-                } else {
-                    (previous, &change.value)
-                };
-                let key = self.restore_value(change, before, after, false, cx)?;
-                self.record(key, Source::History, "seek", cx);
-            }
-            self.cursor = next;
-        }
-        cx.notify();
-        Ok(())
+        self.calls.check_idle().map_err(|failure| failure.message)
+    }
+
+    /// Restore changes through their original setters. Stops on a missing,
+    /// hidden, guarded, stale or non-writable control. Only successful steps move the cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a window action is in progress, when `to` is past
+    /// the end of the history, or when a control can't be restored.
+    pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        self.check_restore_idle()?;
+        self.restore_next(to, false, cx).map(|_| ())
     }
 
     fn value_before(&self, index: usize) -> &Value {
@@ -1681,10 +1660,9 @@ impl Agent {
     /// Only on a broken internal invariant: each applied entry is among its own
     /// control's edits.
     pub fn undo_source(&mut self, source: Source, cx: &mut Context<Self>) -> Vec<(String, String)> {
-        if self.awaiting_restore.upgrade().is_some() {
-            return vec![(String::new(), "History restoration is in progress".into())];
+        if let Err(reason) = self.check_restore_idle() {
+            return vec![(String::new(), reason)];
         }
-        self.history_revision += 1;
         let mut touched = std::collections::BTreeSet::new();
         let mut failures = Vec::new();
         for index in (0..self.cursor).rev() {
@@ -1747,6 +1725,9 @@ impl Agent {
             .get(&key)
             .ok_or("The original control was removed")?;
         let info = self.current(key, cx).ok_or("Control was removed")?;
+        if info.off_page {
+            return Err("Cannot restore this change".into());
+        }
         let state = &info.state;
         let (action, _) = state.setter().ok_or("Cannot restore this change")?;
         let restore = AgentStep {

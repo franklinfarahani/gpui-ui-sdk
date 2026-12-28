@@ -282,7 +282,9 @@ it couldn't restore.
 
 Use `Agent::seek` to move through history synchronously. Use `seek_in` when the
 owner must acknowledge a proposed value. For a controlled number, `seek`
-rejects the restore without sending a proposal.
+rejects the restore without sending a proposal. Both routes require the
+original control to be visible. Synchronous seek and selective undo also
+require an idle window action queue.
 
 Page history uses the approval policy passed to `page::create_agent`.
 Start `History::seek` or `History::undo_source` inside the history entity's
