@@ -1,6 +1,6 @@
 //! Suggestions attached to the caret of an external editor.
 
-use super::step;
+use super::{PanelInput, step};
 use crate::text::{Token, TokenPatch};
 use crate::trigger_menu::{
     OnTriggerMenuHighlight, OnTriggerMenuOpenChange, OnTriggerMenuQueryChange,
@@ -375,6 +375,8 @@ pub struct TriggerHighlightChanged {
 mod agent;
 mod matching;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod modality_tests;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod parity_tests;
 use matching::{Dismissed, accepts, default_pattern, find, snapshot_edit};
 
@@ -420,6 +422,7 @@ pub struct TriggerMenu {
     unfiltered: HashSet<SharedString>,
     controlled_open: Option<bool>,
     requested_open: bool,
+    panel_input: PanelInput,
     close_waiters: Vec<
         futures_channel::oneshot::Sender<
             crate::popups::PopupResult<
@@ -556,6 +559,7 @@ impl TriggerMenu {
             unfiltered: HashSet::new(),
             controlled_open: None,
             requested_open: false,
+            panel_input: PanelInput::default(),
             close_waiters: Vec::new(),
             abort_tasks: Vec::new(),
             session: 0,
@@ -847,7 +851,15 @@ impl TriggerMenu {
     ) {
         let open = self.wants_open();
         if open != self.requested_open {
-            if !open {
+            if open {
+                self.panel_input = PanelInput {
+                    pointer: options
+                        .event
+                        .as_ref()
+                        .is_some_and(|event| crate::kernel::pointer_modality(event.source(), None)),
+                    ..Default::default()
+                };
+            } else {
                 self.finish_session(&options);
             }
             self.requested_open = open;
@@ -1611,6 +1623,7 @@ impl TriggerMenu {
     }
 
     fn finish_session(&mut self, options: &TriggerMenuChangeOptions) {
+        self.panel_input = PanelInput::default();
         self.session = self.session.wrapping_add(1);
         self.abort_tasks.clear();
         for waiter in self.close_waiters.drain(..) {
@@ -2333,6 +2346,9 @@ impl TriggerMenu {
     /// Handles popup keys forwarded by the editor. Returns whether the editor
     /// should consume the event. Modifier keys, typing, and caret motion stay in the editor.
     pub fn handle_key(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.is_open() && self.panel_input.key(stroke) {
+            cx.notify();
+        }
         let mods = stroke.modifiers;
         let platform = if crate::platform::is_apple(cx) {
             crate::platform::ShortcutPlatform::Apple
@@ -2416,6 +2432,7 @@ impl TriggerMenu {
     fn content_state(&self) -> crate::trigger_menu::TriggerMenuContentState<'_> {
         let matched = self.matched();
         crate::trigger_menu::TriggerMenuContentState {
+            modality: self.is_open().then(|| self.panel_input.name()),
             argument: self.argument(),
             items: if self.is_open() {
                 self.visible
@@ -2756,6 +2773,7 @@ impl Render for TriggerMenu {
                         self.place_content(
                             self.content_shell()
                                 .id("trigger-menu-options")
+                                .map(|panel| PanelInput::bind(panel, cx, |menu| Some(&mut menu.panel_input)))
                                 .role(Role::ListBox)
                                 .aria_label(self.label.clone())
                                 .when(*self.loading() == AsyncOptionsStatus::Loading, |panel| {

@@ -473,6 +473,30 @@ fn trigger_menu_dismissed_range_follows_edits_before_it(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn trigger_menu_keeps_the_opener_until_controlled_approval_and_clears_it_on_close(
+    cx: &mut TestAppContext,
+) {
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).with_controlled_open(false)
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@", cx);
+        let request = TriggerMenuChangeOptions {
+            event: Some(crate::kernel::InputEvent::MouseDown(Default::default())),
+            ..Default::default()
+        };
+        assert!(menu.reopen_with_options(request, cx));
+        assert_eq!(menu.content_state().modality, None);
+        menu.set_controlled_open(true, cx);
+        assert_eq!(menu.content_state().modality, Some("pointer"));
+        menu.set_controlled_open(false, cx);
+        assert_eq!(menu.content_state().modality, None);
+        menu.set_controlled_open(true, cx);
+        assert_eq!(menu.content_state().modality, Some("keyboard"));
+    });
+}
+
+#[gpui::test]
 fn trigger_menu_controlled_open_requests_close_without_status(cx: &mut TestAppContext) {
     let (menu, cx) = cx.add_window_view(|_, cx| {
         TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).with_controlled_open(false)

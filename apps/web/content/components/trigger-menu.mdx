@@ -165,7 +165,7 @@ Read `open` and `trigger` to style the editor while a marker is active.
 
 ### TriggerMenuContent [#data-attributes-triggermenucontent]
 
-Use the active trigger, argument, query and status to choose the content around the list.
+Use the active trigger, argument, query and status to choose the content around the list. While the list is open, `modality` follows keys in the editor and pointer input on the list. It reports `Some("keyboard")` or `Some("pointer")` and clears to `None` on close.
 
 ### TriggerMenuItem [#data-attributes-triggermenuitem]
 

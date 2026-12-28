@@ -529,6 +529,26 @@ struct PanelInput {
 }
 
 impl PanelInput {
+    fn bind<V: 'static>(
+        panel: gpui::Stateful<gpui::Div>,
+        cx: &Context<V>,
+        input: impl Fn(&mut V) -> Option<&mut Self> + Copy + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        panel
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if input(this).is_some_and(Self::press) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if input(this).is_some_and(|panel| panel.moved(event.position)) {
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
     fn name(&self) -> &'static str {
         if self.pointer { "pointer" } else { "keyboard" }
     }
@@ -3175,22 +3195,7 @@ impl Menu {
             .as_ref()
             .map_or_else(div, |parts| (parts.content)(self.content_state(depth)))
             .id(("menu-panel", depth))
-            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                if let Some(input) = this.panel_input.get_mut(depth)
-                    && input.press()
-                {
-                    cx.notify();
-                }
-            }))
-            .on_mouse_move(
-                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    if let Some(input) = this.panel_input.get_mut(depth)
-                        && input.moved(event.position)
-                    {
-                        cx.notify();
-                    }
-                }),
-            )
+            .map(|panel| PanelInput::bind(panel, cx, move |menu| menu.panel_input.get_mut(depth)))
             .role(Role::Menu)
             .aria_label(if depth == 0 {
                 self.content_props

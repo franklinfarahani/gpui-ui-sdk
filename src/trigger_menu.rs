@@ -558,6 +558,8 @@ impl TriggerMenuContentProps {
 /// Native render state for trigger menu content.
 #[derive(Clone, Debug)]
 pub struct TriggerMenuContentState<'a> {
+    /// Input styling of the open list, either "keyboard" or "pointer".
+    pub modality: Option<&'static str>,
     /// Active argument, when selecting command arguments.
     pub argument: Option<&'a TriggerArgument>,
     /// Visible suggestion data in selection order.

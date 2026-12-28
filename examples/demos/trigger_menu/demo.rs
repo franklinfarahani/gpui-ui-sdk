@@ -98,7 +98,7 @@ pub(super) fn preview(
                         .rounded_sm()
                         .text_color(colors.ink)
                         .child(item.label.clone())
-                        .when(state.highlighted, |d| d.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, state.highlighted))
                 }),
                 empty: Rc::new(|_| div().px_2().child("No one found")),
                 ..Default::default()

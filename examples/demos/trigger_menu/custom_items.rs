@@ -127,7 +127,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                 },
                             ))
                         })
-                        .when(state.highlighted, |row| row.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, state.highlighted))
                 }),
 
                 separator: Rc::new(move || div().h(gpui::px(1.)).my_1().bg(colors.line)),

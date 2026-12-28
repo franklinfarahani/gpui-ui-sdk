@@ -6116,6 +6116,11 @@
       "reason": "Tooltip completion waits for author animation. The native duration replaces browser animation inspection."
     },
     {
+      "path": "trigger_menu::TriggerMenuContentState::modality",
+      "kind": "field",
+      "reason": "GPUI exposes the content styling value of popup-modality.ts through the renderer. The editor keeps focus while the pointer moves on the list (item-modality.test.ts:190)."
+    },
+    {
       "path": "trigger_menu::TriggerMenuQueryChangeDetails",
       "kind": "struct",
       "reason": "Trigger Menu query callbacks receive the triggering key, argument and cancelable details. Rust names the inline query detail object."

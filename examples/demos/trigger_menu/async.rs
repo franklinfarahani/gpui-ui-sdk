@@ -100,7 +100,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .px_2()
                         .py_1()
                         .child(item.label.clone())
-                        .when(state.highlighted, |row| row.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, state.highlighted))
                 }),
                 empty: Rc::new(|state| {
                     div()

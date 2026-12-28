@@ -92,7 +92,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .rounded_sm()
                         .text_color(colors.ink)
                         .child(item.label.clone())
-                        .when(state.highlighted, |row| row.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, state.highlighted))
                 }),
 
                 ..Default::default()
