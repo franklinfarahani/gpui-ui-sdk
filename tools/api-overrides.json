@@ -3689,6 +3689,11 @@
       "reason": "Native GPUI entity owning geometry, focus and events for the wheel binding"
     },
     {
+      "path": "lists::ScrollPicker::set_rtl",
+      "kind": "method",
+      "reason": "scroll-picker.ts measures logical horizontal positions using isRTL(list). The GPUI wheel needs its reading direction supplied explicitly because it cannot inherit DOM direction."
+    },
+    {
       "path": "lists::ScrollPicker::set_label",
       "kind": "method",
       "reason": "The GPUI binder owns the listbox. This sets its accessible name like aria-label on the bound list in scroll-picker.tsx."

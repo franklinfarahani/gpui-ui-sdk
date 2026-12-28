@@ -58,7 +58,7 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::Role, div, px,
 };
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 use web_time::Instant;
 
 /// Converts a content coordinate into a fractional index among sorted centers.
@@ -146,12 +146,23 @@ impl PickerDrag {
     }
 }
 
+// GPUI has no browser smooth-scroll curve. Use the same ease-out as Virtualizer.
+const GLIDE: Duration = Duration::from_millis(200);
+const REST: Duration = Duration::from_millis(120);
+
+struct Glide {
+    start: f64,
+    started: Instant,
+}
+
 type OptionRenderer = Box<dyn Fn(&ScrollPickerOption, f64) -> gpui::Div>;
 
 /// An accessible native wheel picker that centers the selected option.
 pub struct ScrollPicker {
     label: Option<SharedString>,
     render_option: Option<OptionRenderer>,
+    rtl: bool,
+    glide: Option<Glide>,
     on_select: Option<ScrollPickerSelect>,
     options: Vec<ScrollPickerOption>,
     selected: Option<usize>,
@@ -202,6 +213,8 @@ impl ScrollPicker {
         let mut picker = Self {
             label: None,
             render_option: None,
+            rtl: false,
+            glide: None,
             options,
             on_select: None,
             selected: None,
@@ -243,23 +256,48 @@ impl ScrollPicker {
         cx.notify();
     }
 
+    /// Sets the reading direction of a horizontal wheel. Logical option indices stay in data order.
+    pub fn set_rtl(&mut self, rtl: bool, cx: &mut Context<Self>) {
+        if self.axis == ScrollAxis::Horizontal && self.rtl != rtl {
+            self.rtl = rtl;
+            self.realign(cx);
+        }
+    }
+
     /// The currently selected index.
     #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
 
-    /// Centers an enabled option without emitting a user selection event.
+    /// Centers a new enabled selection without emitting a user selection event.
+    /// Reflecting the current selection back leaves scrolling undisturbed.
     pub fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         if !self.enabled(index) {
             return false;
         }
+        if self.selected != Some(index) {
+            self.center(index, cx);
+        }
+        true
+    }
+
+    fn center(&mut self, index: usize, cx: &mut Context<Self>) {
         self.settle = None;
         self.drag = None;
+        let animate = self.selected.is_some() && self.viewport > 0. && !cx.reduce_motion();
         self.selected = Some(index);
-        self.write(self.centers[index] + self.inset(true) - self.viewport / 2.0);
+        let target = self.target(index);
+        self.glide = if animate && (self.offset - target).abs() >= 1. {
+            Some(Glide {
+                start: self.offset,
+                started: cx.background_executor().now(),
+            })
+        } else {
+            self.write(target);
+            None
+        };
         cx.notify();
-        true
     }
 
     /// Sets measured option extents and recenters the current selection.
@@ -281,13 +319,47 @@ impl ScrollPicker {
                 center
             })
             .collect();
-        if let Some(index) = self.selected {
-            self.set_selected(index, cx);
-        } else {
-            self.write(self.offset);
-            cx.notify();
-        }
+        self.realign(cx);
         true
+    }
+
+    fn target(&self, index: usize) -> f64 {
+        self.centers[index] + self.inset(true) - self.viewport / 2.
+    }
+
+    fn realign(&mut self, cx: &mut Context<Self>) {
+        self.glide = None;
+        self.settle = None;
+        self.drag = None;
+        self.write(
+            self.selected
+                .map_or(self.offset, |index| self.target(index)),
+        );
+        cx.notify();
+    }
+
+    fn animate(&mut self, window: &Window, cx: &Context<Self>) {
+        let (Some(glide), Some(selected)) = (&self.glide, self.selected) else {
+            return;
+        };
+        let elapsed = cx
+            .background_executor()
+            .now()
+            .saturating_duration_since(glide.started);
+        let target = self.target(selected);
+        if elapsed >= GLIDE || cx.reduce_motion() {
+            self.glide = None;
+            self.write(target);
+        } else {
+            let progress = elapsed.as_secs_f64() / GLIDE.as_secs_f64();
+            self.write(target + (glide.start - target) * (1. - progress).powi(3));
+            window.request_animation_frame();
+        }
+    }
+
+    fn along(&self, point: gpui::Point<gpui::Pixels>) -> f64 {
+        let value = f64::from(f32::from(self.axis.component(point)));
+        if self.rtl { -value } else { value }
     }
 
     /// The option's signed distance from the center in item units.
@@ -337,7 +409,14 @@ impl ScrollPicker {
             .map_or(0.0, |(center, extent)| center + extent / 2.0);
         let max = (end + self.inset(true) + self.inset(false) - self.viewport).max(0.0);
         self.offset = offset.clamp(0.0, max);
-        self.axis.write(&self.scroll, self.offset);
+        self.axis.write(
+            &self.scroll,
+            if self.rtl {
+                max - self.offset
+            } else {
+                self.offset
+            },
+        );
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -352,8 +431,13 @@ impl ScrollPicker {
     }
 
     fn choose_with(&mut self, index: usize, event: Option<InputEvent>, cx: &mut Context<Self>) {
+        if !self.enabled(index) {
+            return;
+        }
         let changed = self.selected != Some(index);
-        if self.set_selected(index, cx) && changed {
+        // Settling a user gesture still centers a row already reported in motion.
+        self.center(index, cx);
+        if changed {
             self.emit_selection(index, event, cx);
         }
     }
@@ -395,6 +479,7 @@ impl Render for ScrollPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui::{MouseButton, ScrollEvent, prelude::FluentBuilder};
 
+        self.animate(window, cx);
         if self.rendered_selection != self.selected
             && let (Some(previous), Some(selected)) = (self.rendered_selection, self.selected)
             && self.option_focus[previous].is_focused(window)
@@ -421,8 +506,11 @@ impl Render for ScrollPicker {
                     let _ = weak.update(cx, |picker, cx| {
                         if picker.viewport != size {
                             picker.viewport = size;
-                            if let Some(selected) = picker.selected {
-                                picker.set_selected(selected, cx);
+                            if picker.glide.is_none()
+                                && picker.settle.is_none()
+                                && picker.drag.is_none()
+                            {
+                                picker.realign(cx);
                             } else {
                                 cx.notify();
                             }
@@ -457,7 +545,12 @@ impl Render for ScrollPicker {
                 let from = this
                     .selected
                     .unwrap_or_else(|| this.position().round() as usize);
-                let (step, initial) = match (this.axis, event.keystroke.key.as_str()) {
+                let key = match event.keystroke.key.as_str() {
+                    "left" if this.rtl => "right",
+                    "right" if this.rtl => "left",
+                    key => key,
+                };
+                let (step, initial) = match (this.axis, key) {
                     (_, "pageup" | "pagedown") if this.options.len() >= 2 => {
                         let delta = if event.keystroke.key == "pageup" {
                             -page
@@ -497,18 +590,23 @@ impl Render for ScrollPicker {
                 cx.stop_propagation();
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let delta = event.delta.pixel_delta(px(this.item_extent as f32));
-                let movement = f64::from(f32::from(this.axis.component(delta)));
-                if movement == 0.0 || (!cfg!(target_os = "macos") && event.modifiers.shift) {
+                let mut delta = event.delta.pixel_delta(px(this.item_extent as f32));
+                if event.modifiers.shift && delta.x == px(0.) {
+                    delta.x = delta.y;
+                    delta.y = px(0.);
+                }
+                let movement = this.along(delta);
+                if movement == 0.0 {
+                    // GPUI's overflow handler can apply the unshifted delta first.
+                    this.write(this.offset);
                     cx.stop_propagation();
                     return;
                 }
+                this.glide = None;
                 this.write(this.offset - movement);
                 this.follow_position(cx);
                 this.settle = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(100))
-                        .await;
+                    cx.background_executor().timer(REST).await;
                     let _ = this.update(cx, |picker, cx| {
                         picker.select_near(picker.position(), None, cx)
                     });
@@ -516,17 +614,16 @@ impl Render for ScrollPicker {
                 cx.notify();
                 cx.stop_propagation();
             }))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|this, _, _, _| this.settle = None),
-            )
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.glide = None;
+                this.settle = None;
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
                     this.dragged = false;
-                    let from = f64::from(f32::from(this.axis.component(event.position)));
-                    this.settle = None;
+                    let from = this.along(event.position);
                     this.drag = Some(PickerDrag {
                         from,
                         offset: this.offset,
@@ -535,8 +632,8 @@ impl Render for ScrollPicker {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                let position = this.along(event.position);
                 if let Some(drag) = &mut this.drag {
-                    let position = f64::from(f32::from(this.axis.component(event.position)));
                     let delta = position - drag.from;
                     if this.dragged || delta.abs() >= 4.0 {
                         drag.sample(position);
@@ -573,11 +670,18 @@ impl Render for ScrollPicker {
                 .flex_row()
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
-                .pl(leading)
-                .pr(trailing),
+                .pl(if self.rtl { trailing } else { leading })
+                .pr(if self.rtl { leading } else { trailing }),
         };
         let entity = cx.entity().downgrade();
-        viewport.children(self.options.iter().enumerate().map(|(index, option)| {
+        let count = self.options.len();
+        viewport.children((0..count).map(|physical| {
+            let index = if self.rtl {
+                count - physical - 1
+            } else {
+                physical
+            };
+            let option = &self.options[index];
             let extent = px(self.extents[index] as f32);
             let entity = entity.clone();
             let item = div()
@@ -680,6 +784,117 @@ mod tests {
         }))
     }
 
+    fn advance(visual: &mut gpui::VisualTestContext, ms: u64) {
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn picker_moves_between_choices_without_selecting_intermediate_rows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let (picker, visual) = mount_picker(
+            cx,
+            options(11, None),
+            0,
+            36.,
+            Some(Rc::new(move |index, _| recorded.borrow_mut().push(index))),
+        );
+        visual.focus(&picker);
+        visual.simulate_keystrokes("end");
+        advance(visual, 80);
+        let halfway = picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.selected(), Some(10));
+            picker.axis.offset(&picker.scroll)
+        });
+        assert!(halfway > 0. && halfway < 360., "offset {halfway}");
+        assert_eq!(*events.borrow(), [10]);
+
+        // A middle press interrupts native smooth scrolling without finishing the jump.
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Middle,
+            position: gpui::point(px(30.), px(30.)),
+            ..Default::default()
+        });
+        advance(visual, 300);
+        picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), halfway)
+        });
+        picker.update(visual, |picker, cx| assert!(picker.set_selected(0, cx)));
+        advance(visual, 80);
+        picker.read_with(visual, |picker, _| {
+            let offset = picker.axis.offset(&picker.scroll);
+            assert!(offset > 0. && offset < halfway);
+        });
+        visual.update(|_, cx| cx.set_reduce_motion(true));
+        advance(visual, 1);
+        picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 0.)
+        });
+        visual.simulate_keystrokes("down");
+        picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 36.)
+        });
+        assert_eq!(*events.borrow(), [10, 1]);
+    }
+
+    #[gpui::test]
+    fn horizontal_picker_reverses_position_keys_and_wheels_in_rtl(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, visual) = cx.add_window_view(|_, cx| PickerHost {
+            height: 48.,
+            picker: bind_scroll_picker(
+                ScrollPickerOptions {
+                    orientation: ScrollAxis::Horizontal,
+                    ..Default::default()
+                },
+                options(5, None),
+                Some(0),
+                36.,
+                cx,
+            ),
+        });
+        let picker = host.read_with(visual, |host, _| host.picker.clone());
+        picker.update(visual, |picker, cx| picker.set_rtl(true, cx));
+        visual.focus(&picker);
+        visual.run_until_parked();
+        let check = |visual: &mut gpui::VisualTestContext, selected, physical| {
+            visual.run_until_parked();
+            picker.read_with(visual, |picker, _| {
+                assert_eq!(picker.selected(), Some(selected));
+                assert_eq!(picker.option_offset(selected), 0.);
+                assert_eq!(picker.axis.offset(&picker.scroll), physical);
+            });
+        };
+        check(visual, 0, 144.);
+        visual.simulate_keystrokes("left");
+        check(visual, 1, 108.);
+        visual.simulate_keystrokes("right");
+        check(visual, 0, 144.);
+        // The item one place left of center is the next logical option.
+        visual.simulate_click(gpui::point(px(54.), px(24.)), gpui::Modifiers::none());
+        check(visual, 1, 108.);
+        for (x, y, shift) in [(36., 0., false), (0., 36., true)] {
+            visual.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(90.), px(24.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                modifiers: gpui::Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        check(visual, 3, 36.);
+        picker.update(visual, |picker, cx| picker.set_rtl(false, cx));
+        check(visual, 3, 108.);
+    }
+
     #[gpui::test]
     fn custom_wheel_contents_follow_the_scroll_position_and_keep_option_semantics(
         cx: &mut gpui::TestAppContext,
@@ -702,7 +917,7 @@ mod tests {
         assert_eq!(*offsets.borrow(), [-1., 0., 1., 2.]);
         visual.focus(&picker);
         visual.simulate_keystrokes("down");
-        visual.run_until_parked();
+        advance(visual, 220);
         assert_eq!(*offsets.borrow(), [-2., -1., 0., 1.]);
         let tree = visual.update(|window, _| window.debug_a11y_tree_json().unwrap());
         let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
@@ -774,7 +989,7 @@ mod tests {
         visual.simulate_keystrokes("down");
         picker.read_with(visual, |picker, _| assert_eq!(picker.selected(), Some(2)));
         visual.simulate_keystrokes("end");
-        visual.run_until_parked();
+        advance(visual, 220);
         picker.read_with(visual, |picker, _| {
             assert_eq!(picker.selected(), Some(29));
             assert_eq!(picker.axis.offset(&picker.scroll), 29.0 * 24.0);
@@ -808,7 +1023,7 @@ mod tests {
         visual.focus(&picker);
         visual.simulate_keystrokes("pagedown");
         assert_eq!(*events.borrow(), [2]);
-        visual.run_until_parked();
+        advance(visual, 220);
         assert_eq!(*events.borrow(), [2]);
         picker.read_with(visual, |picker, _| {
             assert_eq!(picker.selected(), Some(2));
@@ -866,7 +1081,7 @@ mod tests {
         picker.read_with(visual, |picker, _| assert_eq!(picker.selected(), Some(1)));
         prevent.set(false);
         visual.simulate_keystrokes("pagedown pagedown");
-        visual.run_until_parked();
+        advance(visual, 220);
         assert_eq!(events.borrow().as_slice(), [(2, "pagedown".to_owned())]);
         picker.read_with(visual, |picker, _| {
             assert_eq!(picker.selected(), Some(2));
@@ -914,7 +1129,7 @@ mod tests {
         });
         visual.update(|window, cx| old.focus(window, cx));
         view.update(visual, |picker, cx| assert!(picker.set_selected(0, cx)));
-        visual.run_until_parked();
+        advance(visual, 220);
         let next = view.read_with(visual, |picker, _| {
             assert_eq!(picker.axis.offset(&picker.scroll), 0.);
             picker.option_focus[0].clone()
@@ -961,14 +1176,18 @@ mod tests {
         view.read_with(visual, |picker, _| {
             assert_eq!(picker.axis.offset(&picker.scroll), 60.)
         });
+        // Reflecting on_select into the controlled value must not end the ongoing wheel gesture.
+        view.update(visual, |picker, cx| assert!(picker.set_selected(2, cx)));
         wheel(visual, -40., 0., false);
         if !cfg!(target_os = "macos") {
             wheel(visual, 0., -40., true);
         }
-        visual
-            .executor()
-            .advance_clock(std::time::Duration::from_millis(120));
-        visual.run_until_parked();
+        advance(visual, 119);
+        view.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 60.)
+        });
+        advance(visual, 1);
+        advance(visual, 220);
         view.read_with(visual, |picker, _| {
             assert_eq!(picker.axis.offset(&picker.scroll), 72.)
         });
@@ -981,10 +1200,7 @@ mod tests {
             position: gpui::point(px(30.), px(30.)),
             ..Default::default()
         });
-        visual
-            .executor()
-            .advance_clock(std::time::Duration::from_millis(120));
-        visual.run_until_parked();
+        advance(visual, 350);
         view.read_with(visual, |picker, _| {
             assert_eq!(picker.axis.offset(&picker.scroll), 96.)
         });

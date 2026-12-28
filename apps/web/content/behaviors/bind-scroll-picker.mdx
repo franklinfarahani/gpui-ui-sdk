@@ -38,7 +38,7 @@ Call `bind_scroll_picker` with the wheel options, items, optional selected index
 
 ### Let the List Scroll and Snap
 
-Wheel and drag movements report an enabled option as soon as it becomes the nearest to center. Each wheel event restarts a 100 ms idle timer before the picker centers the final enabled option. Drag release projects the recent motion and centers an enabled option from that position. Clicking an enabled option selects and centers it immediately.
+Wheel and drag movements report an enabled option as soon as it becomes the nearest to center. Each wheel event along the active axis restarts a 120 ms idle timer before the picker centers the final enabled option. Drag release projects the recent motion and centers an enabled option from that position. Clicking an enabled option selects it immediately and glides to its center. An option the wheel passes during that glide stays unselected.
 
 ## Draw a Wheel in CSS
 
@@ -51,7 +51,7 @@ Use `set_option_renderer` to draw the contents of each option. The callback rece
 
 ## Pick Sideways
 
-Set `ScrollPickerOptions::orientation` to `ScrollAxis::Horizontal` and pass the estimate along that axis in pixels. The picker scrolls horizontally and responds to Left and Right.
+Set `ScrollPickerOptions::orientation` to `ScrollAxis::Horizontal` and pass the estimate along that axis in pixels. The picker scrolls horizontally and responds to Left and Right. Call `set_rtl(true, cx)` to put the first option at the right and advance with Left.
 
 <Demo
   name="behaviors/scroll-picker-pages"
@@ -64,7 +64,7 @@ Set `ScrollPickerOption::disabled` for unavailable values. Direct activation ign
 
 ## Set the Value from Code
 
-Update the picker entity and call `set_selected` with an enabled index. This centers the option immediately, cancels pending settling and does not call `on_select`. It returns false for an invalid or disabled index. Read the current index with `selected`.
+Update the picker entity and call `set_selected` with an enabled index. A new value cancels pending settling and moves to the option without calling `on_select`. Passing back the current value leaves the ongoing scroll alone. The first selection centers immediately. Later changes glide for 200 ms unless reduced motion is enabled. A pointer press or wheel movement interrupts the glide. It returns false for an invalid or disabled index. Read the current index with `selected`.
 
 ## Decide What Gets Selected
 
