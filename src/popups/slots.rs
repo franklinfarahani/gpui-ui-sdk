@@ -1812,13 +1812,13 @@ pub fn popup_backdrop<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     }
 }
 
-/// Attaches close behavior to an element.
+/// Applies the supplied ID and close behavior, preserving an authored accessible label.
 #[doc(alias = "popupClose")]
 pub fn popup_close<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
     id: impl Into<gpui::ElementId>,
     value: Option<R>,
-    element: Div,
+    element: impl gpui::Element + InteractiveElement,
 ) -> AnyElement {
     let button = element.id(id).role(Role::Button);
     if !controller.is_open() {
@@ -2003,6 +2003,37 @@ fn bind_panel_input<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                     preset.behavior,
                     PopupBehavior::Popover | PopupBehavior::HoverCard
                 ) {
+                    // GPUI draws deferred panels after page tab stops. In flow
+                    // order the panel instead follows its active trigger.
+                    let origin = {
+                        let popup = controller.0.borrow();
+                        super::first_return_target(
+                            popup
+                                .trigger_focus
+                                .clone()
+                                .into_iter()
+                                .chain(popup.opener.clone()),
+                            Some(&focus),
+                            window,
+                        )
+                    };
+                    if let Some(origin) = origin {
+                        let outside = window.focused(cx);
+                        origin.focus(window, cx);
+                        if event.keystroke.modifiers.shift {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            return;
+                        }
+                        window.focus_next(cx);
+                        // If the trigger was the last page stop, GPUI wrapped
+                        // into the panel. Keep its original outside successor.
+                        if focus.contains_focused(window, cx)
+                            && let Some(outside) = outside
+                        {
+                            outside.focus(window, cx);
+                        }
+                    }
                     controller.close(
                         PopupChangeOptions {
                             reason: Some(ChangeReason::FocusOut),

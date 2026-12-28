@@ -92,6 +92,8 @@ impl Render for Stage {
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
+            "behaviors/popup-account" => 480.,
+            "behaviors/popup-presets" => 320.,
             "behaviors/popup-controller" => 288.,
             "behaviors/popup-options" | "behaviors/popup-payload" => 384.,
             "behaviors/popup-profile" => 520.,

@@ -1105,6 +1105,28 @@ fn shared_popup_reports_every_trigger_button_escape_outside_and_controller_chang
 }
 
 #[gpui::test]
+fn popover_flows_between_the_active_trigger_and_its_page_successor(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let mut view = crate::testing::mount(cx, |_, cx| Page::new(popup.clone(), cx));
+    let trigger = view.read(|page, _, _| page.trigger.clone());
+    view.context()
+        .update(|window, cx| trigger.focus(window, cx));
+    view.keys("enter");
+    view.settle();
+    assert!(view.read(|page, w, _| page.inside.is_focused(w)));
+    view.keys("shift-tab");
+    view.settle();
+    assert!(view.read(|page, w, _| page.trigger.is_focused(w)));
+    assert!(popup.is_open());
+    view.keys("tab");
+    assert!(view.read(|page, w, _| page.inside.is_focused(w)));
+    view.keys("tab");
+    view.settle();
+    assert!(view.read(|page, w, _| page.after.is_focused(w)));
+    assert!(!popup.is_open());
+}
+
+#[gpui::test]
 async fn shared_close_is_tabbable_and_returns_its_value_from_enter_and_space(
     cx: &mut TestAppContext,
 ) {

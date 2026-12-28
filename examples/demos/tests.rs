@@ -37,6 +37,15 @@ pub(crate) fn press(keys: &str, cx: &mut VisualTestContext) {
     }
 }
 
+/// Stateful GPUI buttons activate on release. simulate_keystrokes sends only key-down.
+pub(crate) fn complete_key(key: &'static str, view: &mut VisualTestContext) {
+    press(key, view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse(key).unwrap(),
+    });
+    gpui_ui_sdk::testing::settle(view);
+}
+
 pub(crate) fn click(part: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds(part);
     let at = bounds.unwrap_or_else(|| panic!("no {part}")).center();

@@ -124,6 +124,25 @@ pub(crate) fn row() -> Div {
     div().flex().items_center().gap_2()
 }
 
+/// The fixed, centered surface used by dialog examples. The dialog preset
+/// leaves placement to its author, and a deferred GPUI child keeps its layout.
+pub(crate) fn centered_dialog(
+    content: gpui::AnyElement,
+    window: &Window,
+) -> impl IntoElement + use<> {
+    let viewport = window.viewport_size();
+    gpui::anchored().position(gpui::Point::default()).child(
+        div()
+            .w(viewport.width)
+            .h(viewport.height)
+            .p_4()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(content),
+    )
+}
+
 pub(crate) fn hint() -> Div {
     div().text_size(px(13.)).text_color(colors().muted)
 }

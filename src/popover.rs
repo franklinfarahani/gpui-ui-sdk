@@ -597,7 +597,7 @@ impl PopoverClose {
         root: &Popover<P, R>,
         id: impl Into<gpui::ElementId>,
         value: Option<R>,
-        element: Div,
+        element: impl Element + InteractiveElement,
     ) -> AnyElement {
         popup_close(root.api(), id, value, element)
     }

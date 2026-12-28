@@ -152,7 +152,9 @@ impl Render for Cart {
                         &popup,
                         "checkout",
                         None,
-                        button("Check Out", "cart-checkout", true),
+                        button("Check Out", "cart-checkout", true)
+                            .id("checkout")
+                            .aria_label("Check Out"),
                     ))
             },
         );
@@ -247,6 +249,11 @@ mod tests {
         assert!(view.debug_bounds("cart-panel").is_some());
         assert_eq!(LOGGED.take(), ["Kept open: outside-press"]);
 
+        assert!(
+            nodes("Button", view)
+                .iter()
+                .any(|node| node["label"] == "Check Out")
+        );
         click("cart-checkout", view);
         settle(view);
         assert!(view.debug_bounds("cart-panel").is_none());

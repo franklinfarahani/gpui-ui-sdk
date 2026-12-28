@@ -5,9 +5,8 @@ use gpui_ui_sdk::{
     input::Input,
     kernel::ChangeReason,
     popups::{
-        DIALOG_PRESET, POPOVER_PRESET, PopupChangeOptions, PopupContentProps, PopupController,
-        PopupOptions, PopupPreset, PopupTriggerProps, TOOLTIP_PRESET, create_popup, popup_content,
-        popup_trigger,
+        PopupChangeOptions, PopupContentProps, PopupController, PopupOptions, PopupPreset,
+        PopupTriggerProps, create_popup, popup_content, popup_trigger,
     },
 };
 use std::{cell::Cell, rc::Rc};
@@ -101,16 +100,12 @@ impl Render for Panel {
                     .border_color(colors.line)
                     .bg(colors.paper)
                     .child(who)
-                    .when(matches!(title, "Share" | "Rename"), |panel| {
+                    .when(title == "Share", |panel| {
                         let draft = draft.clone();
                         panel.child(
                             Input::new()
-                                .aria_label(if title == "Share" { "Email" } else { "Name" })
-                                .placeholder(if title == "Share" {
-                                    "Email address"
-                                } else {
-                                    "New name"
-                                })
+                                .aria_label("Email")
+                                .placeholder("Email address")
                                 .border_1()
                                 .border_color(colors.line)
                                 .p_2()
@@ -167,16 +162,4 @@ pub(super) fn panel(
         content: cx.focus_handle(),
         draft: Rc::new(Cell::new(false)),
     })
-}
-
-pub(super) fn presets(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let filters = panel(window, cx, "Filters", &["Filters"], "Apply", POPOVER_PRESET);
-    let rename = panel(window, cx, "Rename", &["Rename"], "Save", DIALOG_PRESET);
-    let help = panel(window, cx, "Keyboard help", &["Help"], "", TOOLTIP_PRESET);
-    div()
-        .flex()
-        .gap_2()
-        .child(filters)
-        .child(rename)
-        .child(help)
 }
