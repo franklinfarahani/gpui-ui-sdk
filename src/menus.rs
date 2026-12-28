@@ -10,7 +10,7 @@ use crate::menu::{
 };
 use crate::menubar::{
     Aim, Member as BarMember, MenubarApi, MenubarInstance, MenubarMember, MenubarMemberClose,
-    MenubarMemberFocus, MenubarMemberOpen, MenubarModal, MenubarOrientation,
+    MenubarMemberFocus, MenubarMemberOpen, MenubarModal, MenubarOrientation, TriggerKey,
 };
 use crate::navigation::{Item, Orientation};
 use crate::overlays::{DialogPanels, PanelOwner};
@@ -825,6 +825,14 @@ fn enter_click(bounds: Bounds<Pixels>) -> InputEvent {
     }))
 }
 
+fn directional_key(key: &str, rtl: bool) -> &str {
+    match (key, rtl) {
+        ("left", true) => "right",
+        ("right", true) => "left",
+        _ => key,
+    }
+}
+
 fn trigger_focus(event: Option<&InputEvent>) -> MenuInitialFocus {
     match event {
         Some(InputEvent::MouseDown(_) | InputEvent::Click(ClickEvent::Touch(_))) => {
@@ -949,7 +957,6 @@ pub struct Menu {
     pending_close: Option<PendingClose>,
     abort_tasks: Vec<Task<()>>,
     menubar: Weak<MenubarInstance>,
-    menubar_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
     menubar_panel: Rc<Cell<Option<Bounds<Pixels>>>>,
     menubar_modal: Option<MenubarModal>,
     parts: Option<MenuParts>,
@@ -1186,7 +1193,7 @@ impl Menu {
     fn trigger_focusable(&self) -> bool {
         self.has_panel(self.root)
             || self.context_area.is_none()
-                && (self.menubar.upgrade().is_some() || self.trigger_props.focusable_when_disabled)
+                && (self.menubar_scope().is_some() || self.trigger_props.focusable_when_disabled)
     }
 
     pub(crate) fn controller_focus(&self, root: bool, cx: &App) -> Option<FocusHandle> {
@@ -1249,7 +1256,9 @@ impl Menu {
     }
 
     pub(crate) fn menubar_scope(&self) -> Option<Rc<MenubarInstance>> {
-        self.menubar.upgrade()
+        self.menubar
+            .upgrade()
+            .filter(|bar| !bar.is_destroyed() && bar.owns(self.state.entity.entity_id()))
     }
 
     pub(crate) fn forget_other_place(&mut self, group: &str, cx: &mut Context<Self>) {
@@ -1850,13 +1859,13 @@ impl Menu {
         // Menu dismisses on Tab and window deactivation. Moving focus
         // programmatically, including to a different trigger, isn't a close.
         cx.on_blur(&button_focus, window, |this, _, cx| {
-            if let Some(bar) = this.menubar.upgrade() {
+            if let Some(bar) = this.menubar_scope() {
                 bar.release(cx.entity_id());
             }
         })
         .detach();
         cx.on_blur(&focus, window, |this, window, cx| {
-            if this.menubar.upgrade().is_some()
+            if this.menubar_scope().is_some()
                 && this.is_open()
                 && this.effective_modal() == Some(MenubarModal::Full)
             {
@@ -1867,7 +1876,7 @@ impl Menu {
         .detach();
         for handle in [&button_focus, &focus] {
             cx.on_focus_in(handle, window, |this, _, cx| {
-                if let Some(bar) = this.menubar.upgrade() {
+                if let Some(bar) = this.menubar_scope() {
                     bar.remember(cx.entity_id(), cx);
                 }
             })
@@ -1944,7 +1953,6 @@ impl Menu {
             pending_close: None,
             abort_tasks: Vec::new(),
             menubar: Weak::new(),
-            menubar_trigger: Rc::default(),
             menubar_panel: Rc::default(),
             menubar_modal: None,
             parts: None,
@@ -2077,7 +2085,7 @@ impl Menu {
         if opened && self.active.is_some() {
             self.focus.focus(window, cx);
         }
-        opened || self.menubar.upgrade().is_none()
+        opened || self.menubar_scope().is_none()
     }
 
     /// Registers a shortcut to toggle a section or invoke an enabled item by its value path.
@@ -2396,7 +2404,7 @@ impl Menu {
             self.opened_by_hover = false;
             self.reset_panel_input(0, false);
             self.finish_controller_close();
-            if let Some(bar) = self.menubar.upgrade() {
+            if let Some(bar) = self.menubar_scope() {
                 bar.changed(cx.entity_id(), false, cx);
             }
             self.submenu_hover = None;
@@ -2591,7 +2599,7 @@ impl Menu {
                 return false;
             }
         } else {
-            if let Some(bar) = self.menubar.upgrade()
+            if let Some(bar) = self.menubar_scope()
                 && !bar.opening(cx.entity_id(), event.clone(), cx)
             {
                 return false;
@@ -2752,7 +2760,7 @@ impl Menu {
         } else {
             self.presentation
         };
-        self.resolved_sheet = setting == Presentation::Sheet && self.menubar.upgrade().is_none();
+        self.resolved_sheet = setting == Presentation::Sheet && self.menubar_scope().is_none();
         self.pending_presentation = Some(setting);
     }
 
@@ -2773,7 +2781,7 @@ impl Menu {
         }
         self.root = index;
         self.state.open.set(true);
-        if let Some(bar) = self.menubar.upgrade() {
+        if let Some(bar) = self.menubar_scope() {
             bar.changed(cx.entity_id(), true, cx);
         }
         self.trail.clear();
@@ -2823,7 +2831,7 @@ impl Menu {
     fn effective_modal(&self) -> Option<MenubarModal> {
         self.menubar_modal
             .or_else(|| self.resolved_sheet.then_some(MenubarModal::Full))
-            .or_else(|| self.menubar.upgrade().map(|bar| bar.state().modal))
+            .or_else(|| self.menubar_scope().map(|bar| bar.state().modal))
     }
 
     fn write_payload(
@@ -2875,7 +2883,7 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let bar = self.menubar.upgrade();
+        let bar = self.menubar_scope();
         if self.sections[index].disabled || bar.as_ref().is_some_and(|bar| bar.state().disabled) {
             return;
         }
@@ -3331,7 +3339,7 @@ impl Menu {
         if !button && self.panel_input[depth].key(stroke) {
             cx.notify();
         }
-        let menubar = self.menubar.upgrade();
+        let menubar = self.menubar_scope();
         // A standalone trigger handles vertical arrows even with modifiers.
         // In a menubar the bar decides which keys open a member.
         if button
@@ -3350,29 +3358,19 @@ impl Menu {
         }
         self.submenu_hover = None;
         let rtl = menubar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
-        let key = match (stroke.key.as_str(), rtl) {
-            ("left", true) => "right",
-            ("right", true) => "left",
-            (key, _) => key,
-        };
+        let key = directional_key(&stroke.key, rtl);
         if let Some(bar) = &menubar {
             let id = cx.entity_id();
             let vertical = bar.state().orientation == MenubarOrientation::Vertical;
             let disabled = bar.state().disabled || self.sections[self.root].disabled;
             if button {
-                if MenubarApi::trigger_key(bar, id, key, event, window, cx) {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    return;
-                }
-                let first = if vertical {
-                    key == "right"
-                } else {
-                    key == "down"
-                };
-                let last = !vertical && key == "up";
-                if !disabled && (first || last) {
-                    self.enter_from_trigger(event, window, cx);
+                let action = MenubarApi::trigger_key(bar, id, key, event, window, cx);
+                if matches!(action, TriggerKey::Moved)
+                    || (!disabled && matches!(action, TriggerKey::Open))
+                {
+                    if matches!(action, TriggerKey::Open) {
+                        self.enter_from_trigger(event, window, cx);
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
                     return;
@@ -3861,8 +3859,7 @@ impl Menu {
         self.contains_panel(position)
             || self.state.external.contains(position, button)
             || self
-                .menubar
-                .upgrade()
+                .menubar_scope()
                 .is_some_and(|bar| bar.on_trigger(position))
             || (self.context_area.is_none() || button.is_none_or(|b| b == MouseButton::Right))
                 && self.on_inline_trigger(position)
@@ -3952,9 +3949,9 @@ impl Menu {
             .max_h(window.viewport_size().height - px(12.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll[&bounds_id])
-            .when(self.menubar.upgrade().is_some(), |panel| {
+            .when(self.menubar_scope().is_some(), |panel| {
                 panel.on_hover(cx.listener(|this, hovered: &bool, _, _| {
-                    if *hovered && let Some(bar) = this.menubar.upgrade() {
+                    if *hovered && let Some(bar) = this.menubar_scope() {
                         bar.stop_aim();
                     }
                 }))
@@ -4069,7 +4066,7 @@ impl Menu {
         } else {
             panel
         };
-        let bar = self.menubar.upgrade();
+        let bar = self.menubar_scope();
         let vertical_bar = bar
             .as_ref()
             .is_some_and(|bar| bar.state().orientation == MenubarOrientation::Vertical);
@@ -4121,29 +4118,96 @@ impl Menu {
     }
 }
 
+fn bar_pointer(
+    trigger: gpui::Stateful<gpui::Div>,
+    bar: &Rc<MenubarInstance>,
+    id: gpui::EntityId,
+) -> gpui::Stateful<gpui::Div> {
+    let bar = Rc::downgrade(bar);
+    let leave = bar.clone();
+    trigger
+        .on_hover(move |hovered, window, _| {
+            if !hovered && let Some(bar) = leave.upgrade() {
+                bar.leave_trigger(id, window.mouse_position());
+            }
+        })
+        .on_mouse_move(move |event, window, cx| {
+            if let Some(bar) = bar.upgrade() {
+                MenubarApi::hover(&bar, id, event, window, cx);
+            }
+        })
+}
+
 #[derive(Debug)]
-struct MenuBarMember(gpui::WeakEntity<Menu>, bool);
+struct MenuBarMember {
+    state: Weak<MenuState>,
+    disabled: bool,
+    button: Option<(gpui::ElementId, Option<crate::lists::Value>)>,
+}
+
+impl Menu {
+    fn bar_member(
+        &self,
+        focus: FocusHandle,
+        name: SharedString,
+        disabled: bool,
+        trigger: Bounds<Pixels>,
+        button: Option<(gpui::ElementId, Option<crate::lists::Value>)>,
+    ) -> BarMember {
+        BarMember {
+            id: self.state.entity.entity_id(),
+            binding_order: self.state.external.binding_order(&focus),
+            api: Rc::new(MenuBarMember {
+                state: Rc::downgrade(&self.state),
+                disabled,
+                button,
+            }),
+            focus,
+            name,
+            disabled,
+            trigger,
+            panel: self.menubar_panel.clone(),
+        }
+    }
+}
 
 impl MenubarMember for MenuBarMember {
-    fn is_open(&self, cx: &App) -> bool {
-        self.0
-            .upgrade()
-            .is_some_and(|entity| entity.read(cx).is_open())
+    fn is_open(&self, _: &App) -> bool {
+        self.state.upgrade().is_some_and(|state| state.open.get())
     }
 
     fn disabled(&self, _: &App) -> bool {
-        self.1 || self.0.upgrade().is_none()
+        self.disabled || self.state.upgrade().is_none()
     }
 
     fn open(&self, options: MenubarMemberOpen, window: &mut Window, cx: &mut App) {
-        let _ = self.0.update(cx, |menu, cx| {
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        let _ = state.entity.update(cx, |menu, cx| {
             let focus = match options.focus {
                 MenubarMemberFocus::First => MenuInitialFocus::First,
                 MenubarMemberFocus::Last => MenuInitialFocus::Last,
                 MenubarMemberFocus::Popup => MenuInitialFocus::Popup,
             };
             let reason = options.reason.into();
-            menu.open_root_with_event(0, focus, None, reason, options.event, cx);
+            if let Some((key, payload)) = &self.button {
+                menu.request_root_open(
+                    0,
+                    focus,
+                    RootOpen {
+                        placement: Placement::Trigger,
+                        opener: Some(key.clone()),
+                        payload: payload.clone(),
+                        reason,
+                        payload_reason: reason,
+                        event: options.event,
+                    },
+                    cx,
+                );
+            } else {
+                menu.open_root_with_event(0, focus, None, reason, options.event, cx);
+            }
             if menu.is_open() {
                 menu.focus.focus(window, cx);
             }
@@ -4151,7 +4215,11 @@ impl MenubarMember for MenuBarMember {
     }
 
     fn close(&self, options: MenubarMemberClose, cx: &mut App) -> bool {
-        self.0
+        let Some(state) = self.state.upgrade() else {
+            return false;
+        };
+        state
+            .entity
             .update(cx, |menu, cx| {
                 menu.propose_close(
                     options.reason.into(),
@@ -4185,26 +4253,17 @@ impl Render for Menu {
         }
         self.menubar = bar.as_ref().map_or_else(Weak::new, Rc::downgrade);
         let bar_disabled = bar.as_ref().is_some_and(|bar| bar.state().disabled);
-        let trigger_focus = if let Some(bar) = &bar {
-            let disabled = self.sections.first().is_none_or(|section| section.disabled);
-            let tab = bar.join(BarMember {
-                id: entity,
-                api: Rc::new(MenuBarMember(cx.weak_entity(), disabled)),
-                focus: self.button_focus.clone(),
-                name: self.label.clone(),
-                disabled,
-                trigger: self.menubar_trigger.clone(),
-                panel: self.menubar_panel.clone(),
-            });
-            self.button_focus.clone().tab_stop(tab)
-        } else if self.external_triggers
-            || self.context_area.is_some()
-            || self.sections[0].disabled && !self.trigger_props.focusable_when_disabled
-        {
-            self.button_focus.clone().tab_stop(false)
-        } else {
-            self.button_focus.clone()
-        };
+        if let Some(bar) = &bar {
+            bar.register_owner(entity);
+        }
+        let trigger_focus = self.button_focus.clone().tab_stop(
+            !self.external_triggers
+                && self.context_area.is_none()
+                && bar.as_ref().map_or_else(
+                    || self.trigger_focusable(),
+                    |bar| bar.is_stop(entity, &self.button_focus),
+                ),
+        );
         if self.is_open()
             && let Some(presentation) = self.pending_presentation.take()
         {
@@ -4327,7 +4386,7 @@ impl Render for Menu {
                         let trigger_id = self.rows.len() + index;
                         let expanded = self.is_open() && self.root == index;
                         let disabled = section.disabled || bar_disabled;
-                        let bar_trigger = bar.as_ref().map(|_| self.menubar_trigger.clone());
+                        let bar_button = bar.as_ref().map(Rc::downgrade);
                         let view = cx.weak_entity();
                         let element = self.parts.as_ref().map_or_else(
                             || div().px_3().py_2().child(section.label.clone()),
@@ -4349,8 +4408,14 @@ impl Render for Menu {
                                     if expanded {
                                         state.measure_button(None,bounds,window);
                                     }
-                                    if let Some(trigger) = &bar_trigger {
-                                        trigger.set(Some(bounds));
+                                    if let Some(bar) = bar_button.as_ref().and_then(Weak::upgrade)
+                                        && let Some(menu) = state.entity.upgrade()
+                                    {
+                                        let menu = menu.read(cx);
+                                        bar.join(menu.bar_member(
+                                            menu.button_focus.clone(), menu.label.clone(),
+                                            menu.sections[index].disabled, bounds, None,
+                                        ));
                                     }
                                     if state.geometry.borrow_mut().insert(trigger_id, bounds)
                                         != Some(bounds)
@@ -4431,23 +4496,7 @@ impl Render for Menu {
                                                 },
                                             )
                                     })
-                                    .when(bar.is_some(), |trigger| {
-                                        trigger
-                                            .on_hover(cx.listener(
-                                                |this, hovered: &bool, window, cx| {
-                                                    if !hovered && let Some(bar) = this.menubar.upgrade() {
-                                                        bar.leave_trigger(cx.entity_id(), window.mouse_position());
-                                                    }
-                                                },
-                                            ))
-                                            .on_mouse_move(cx.listener(
-                                                |this, event: &gpui::MouseMoveEvent, window, cx| {
-                                                    if let Some(bar) = this.menubar.upgrade() {
-                                                        MenubarApi::hover(&bar, cx.entity_id(), event, window, cx);
-                                                    }
-                                                },
-                                            ))
-                                    })
+                                    .when_some(bar.as_ref(), |trigger, bar| bar_pointer(trigger, bar, entity))
                                     .map(|trigger| {
                                         if let Some(area) = &self.context_area {
                                             ContextGesture {
@@ -4619,6 +4668,9 @@ mod external_context_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod mixed_trigger_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod detached_bar_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod focus_dismissal_tests;
@@ -6656,7 +6708,9 @@ mod tests {
         assert_eq!(*reasons.borrow(), [MenuOpenChangeReason::SubmenuSwitch]);
 
         reasons.borrow_mut().clear();
-        let edit = menus[1].read_with(cx, |menu, _| menu.menubar_trigger.get().unwrap().center());
+        let edit = menus[1].read_with(cx, |menu, cx| {
+            menu.native_trigger(&[], cx).unwrap().bounds.center()
+        });
         cx.simulate_mouse_down(edit, MouseButton::Left, Modifiers::default());
         assert_eq!(*reasons.borrow(), [MenuOpenChangeReason::SubmenuSwitch]);
         cx.simulate_mouse_up(edit, MouseButton::Left, Modifiers::default());
@@ -6877,7 +6931,9 @@ mod tests {
         );
         let menus = view.read_with(cx, |view, _| view.menus.clone());
         let trigger = |index: usize, cx: &mut gpui::VisualTestContext| {
-            menus[index].read_with(cx, |menu, _| menu.menubar_trigger.get().unwrap().center())
+            menus[index].read_with(cx, |menu, cx| {
+                menu.native_trigger(&[], cx).unwrap().bounds.center()
+            })
         };
         let actions = Rc::new(RefCell::new(Vec::new()));
         for menu in &menus {
@@ -6930,7 +6986,11 @@ mod tests {
         cx.run_until_parked();
         let points = menus
             .iter()
-            .map(|menu| menu.read_with(cx, |menu, _| menu.menubar_trigger.get().unwrap().center()))
+            .map(|menu| {
+                menu.read_with(cx, |menu, cx| {
+                    menu.native_trigger(&[], cx).unwrap().bounds.center()
+                })
+            })
             .collect::<Vec<_>>();
         cx.simulate_mouse_move(points[0], None, Modifiers::default());
         cx.simulate_mouse_down(points[0], MouseButton::Left, Modifiers::default());
@@ -6988,13 +7048,13 @@ mod tests {
         );
         let menus = view.read_with(cx, |view, _| view.menus.clone());
         let changes = Rc::new(RefCell::new(Vec::new()));
-        let second = menus[1].update(cx, |menu, _| {
+        let second = menus[1].update(cx, |menu, cx| {
             menu.controlled_open = true;
             let changes = changes.clone();
             menu.on_open_change = Some(Rc::new(move |open, details| {
                 changes.borrow_mut().push((open, details.reason));
             }));
-            menu.menubar_trigger.get().unwrap().center()
+            menu.native_trigger(&[], cx).unwrap().bounds.center()
         });
         menus[0].update_in(cx, |menu, window, cx| {
             assert!(menu.open("File", window, cx))

@@ -180,10 +180,7 @@ impl Menu {
         };
         if props.disabled
             || !self.has_panel(root)
-            || self
-                .menubar
-                .upgrade()
-                .is_some_and(|bar| bar.state().disabled)
+            || self.menubar_scope().is_some_and(|bar| bar.state().disabled)
         {
             return;
         }

@@ -239,8 +239,7 @@ impl Menu {
             Target::Outside
                 if !press.on_trigger.get()
                     && !self
-                        .menubar
-                        .upgrade()
+                        .menubar_scope()
                         .is_some_and(|bar| bar.on_trigger(event.position)) =>
             {
                 self.propose_close(

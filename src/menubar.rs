@@ -157,8 +157,15 @@ pub(crate) struct Member {
     pub focus: FocusHandle,
     pub name: SharedString,
     pub disabled: bool,
-    pub trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub trigger: Bounds<Pixels>,
+    pub binding_order: usize,
     pub panel: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+pub(crate) enum TriggerKey {
+    Moved,
+    Open,
+    Unhandled,
 }
 
 #[derive(Debug)]
@@ -220,8 +227,11 @@ impl Aim {
 #[derive(Debug)]
 pub struct MenubarApi {
     context: PrimitiveContext<Self>,
-    members: RefCell<Vec<(u64, usize, Member)>>,
-    next_order: Cell<usize>,
+    // Menu scope survives without a button (e.g. a context area), but only
+    // actual buttons participate in navigation and trigger hit testing.
+    owners: RefCell<Vec<EntityId>>,
+    members: RefCell<Vec<Member>>,
+    painted: RefCell<Vec<Member>>,
     stop: Cell<Option<EntityId>>,
     open: Cell<Option<EntityId>>,
     held: Cell<Option<EntityId>>,
@@ -256,8 +266,9 @@ impl Primitive for MenubarApi {
     fn setup(context: &PrimitiveContext<Self>) -> Self {
         Self {
             context: context.clone(),
+            owners: RefCell::default(),
             members: RefCell::default(),
-            next_order: Cell::default(),
+            painted: RefCell::default(),
             stop: Cell::default(),
             open: Cell::default(),
             held: Cell::default(),
@@ -310,20 +321,24 @@ impl MenubarApi {
         SlotFactory::default().slot(MenubarRootPart::slot())
     }
 
+    fn tab_stop<'a>(&self, members: &'a [Member]) -> Option<&'a Member> {
+        members
+            .iter()
+            .find(|member| Some(member.id) == self.stop.get())
+            .or_else(|| {
+                members
+                    .iter()
+                    .find(|member| self.state().disabled || !member.disabled)
+            })
+            // All buttons are focusable, even if none can open a menu.
+            .or_else(|| members.first())
+    }
+
     /// Focuses the last used trigger, or the first eligible one.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        let focus = {
-            let members = self.members.borrow();
-            members
-                .iter()
-                .find(|(_, _, member)| Some(member.id) == self.stop.get())
-                .or_else(|| {
-                    members
-                        .iter()
-                        .find(|(_, _, member)| self.context.options().disabled || !member.disabled)
-                })
-                .map(|(_, _, member)| member.focus.clone())
-        };
+        let focus = self
+            .tab_stop(&self.members.borrow())
+            .map(|member| member.focus.clone());
         if let Some(focus) = focus {
             focus.focus(window, cx);
         }
@@ -363,65 +378,86 @@ impl MenubarApi {
         self.members
             .borrow()
             .iter()
-            .find(|(_, _, member)| member.id == id)
-            .map(|(_, _, member)| member.api.clone())
+            .find(|member| member.id == id)
+            .map(|member| member.api.clone())
     }
 
-    pub(crate) fn join(&self, member: Member) -> bool {
-        let id = member.id;
-        let mut members = self.members.borrow_mut();
-        if self.stop.get().is_none() && (!member.disabled || self.context.options().disabled) {
-            self.stop.set(Some(id));
-        }
-        let generation = self.generation.get();
-        let order = self.next_order.get();
-        self.next_order.set(order + 1);
-        if let Some(current) = members.iter_mut().find(|(_, _, current)| current.id == id) {
-            *current = (generation, order, member);
-        } else {
-            members.push((generation, order, member));
-        }
+    pub(crate) fn register_owner(&self, id: EntityId) {
+        self.owners.borrow_mut().push(id);
+    }
+
+    pub(crate) fn owns(&self, id: EntityId) -> bool {
+        self.owners.borrow().contains(&id)
+    }
+
+    pub(crate) fn is_stop(&self, id: EntityId, focus: &FocusHandle) -> bool {
         self.stop.get() == Some(id)
+            && self
+                .members
+                .borrow()
+                .iter()
+                .any(|m| m.id == id && &m.focus == focus)
+    }
+
+    pub(crate) fn join(&self, member: Member) {
+        // Core keys the roving list by Menu. The last binding represents
+        // aliases of one Menu, even if it precedes them in element order.
+        let mut painted = self.painted.borrow_mut();
+        if let Some(index) = painted.iter().position(|other| other.id == member.id) {
+            if painted[index].binding_order > member.binding_order {
+                return;
+            }
+            painted.remove(index);
+        }
+        painted.push(member);
     }
 
     pub(crate) fn leave(&self, id: EntityId, cx: &mut App) {
-        self.members
-            .borrow_mut()
-            .retain(|(_, _, current)| current.id != id);
+        self.members.borrow_mut().retain(|current| current.id != id);
+        self.owners.borrow_mut().retain(|owner| *owner != id);
         if self.stop.get() == Some(id) {
             self.stop.set(None);
         }
         self.changed(id, false, cx);
     }
 
-    fn finish_frame(&self, generation: u64, cx: &mut App) {
-        let (had_stop, had_open, next_stop) = {
+    fn finish_frame(&self, window: &mut Window, cx: &mut App) {
+        let changed = {
             let mut members = self.members.borrow_mut();
-            members.retain(|(seen, _, _)| *seen == generation);
-            members.sort_by_key(|(_, order, _)| *order);
-            (
-                members
-                    .iter()
-                    .any(|(_, _, member)| Some(member.id) == self.stop.get()),
-                members
-                    .iter()
-                    .any(|(_, _, member)| Some(member.id) == self.open.get()),
-                members
-                    .iter()
-                    .find(|(_, _, member)| self.state().disabled || !member.disabled)
-                    .map(|(_, _, member)| member.id),
-            )
+            let mut previous = self.painted.borrow_mut();
+            std::mem::swap(&mut *members, &mut *previous);
+            let stop = self.stop.get();
+            let before = previous.iter().find(|member| Some(member.id) == stop);
+            let next = self.tab_stop(&members);
+            self.stop.set(next.map(|member| member.id));
+            // A replacement of the same Menu can arrive with a new GPUI
+            // handle. Follow only a removed button that still owns focus.
+            if let (Some(before), Some(next)) = (before, next)
+                && before.id == next.id
+                && before.focus.is_focused(window)
+                && !before.focus.is_rendered(window)
+            {
+                next.focus.focus(window, cx);
+            }
+            let changed = before.map(|member| (member.id, &member.focus))
+                != next.map(|member| (member.id, &member.focus));
+            previous.clear();
+            changed
         };
-        if !had_open && let Some(open) = self.open.get() {
+        if let Some(open) = self.open.get()
+            && !self.owns(open)
+        {
             self.changed(open, false, cx);
         }
-        if !had_stop && self.stop.replace(next_stop) != next_stop {
+        if changed {
             self.context.notify(cx);
         }
     }
 
     pub(crate) fn remember(&self, id: EntityId, cx: &mut App) {
-        if self.stop.replace(Some(id)) != Some(id) {
+        if self.members.borrow().iter().any(|m| m.id == id)
+            && self.stop.replace(Some(id)) != Some(id)
+        {
             self.context.notify(cx);
         }
     }
@@ -433,31 +469,36 @@ impl MenubarApi {
     }
 
     pub(crate) fn on_trigger(&self, position: Point<Pixels>) -> bool {
-        self.members.borrow().iter().any(|(_, _, member)| {
-            member
-                .trigger
-                .get()
-                .is_some_and(|bounds| bounds.contains(&position))
-        })
+        self.members
+            .borrow()
+            .iter()
+            .any(|member| member.trigger.contains(&position))
     }
 
     pub(crate) fn opening(&self, id: EntityId, event: Option<InputEvent>, cx: &mut App) -> bool {
         if self.context.options().disabled {
             return false;
         }
-        if self.open.get().is_some_and(|open| open != id)
-            && let Some(member) = self.current_member()
-        {
-            return member.close(
+        // An initially open menu has not emitted an open change. A controlled
+        // one can still be open after accepting a previous close proposal.
+        // Release the registry borrow before asking those owners to close.
+        let others = self
+            .members
+            .borrow()
+            .iter()
+            .filter(|member| member.id != id && member.api.is_open(cx))
+            .map(|member| member.api.clone())
+            .collect::<Vec<_>>();
+        others.into_iter().all(|member| {
+            member.close(
                 MenubarMemberClose {
                     reason: MenuOpenChangeReason::SubmenuSwitch,
-                    event,
+                    event: event.clone(),
                     focus: false,
                 },
                 cx,
-            );
-        }
-        true
+            )
+        })
     }
 
     pub(crate) fn changed(&self, id: EntityId, open: bool, cx: &mut App) {
@@ -489,7 +530,7 @@ impl MenubarApi {
 
     fn next(&self, id: EntityId, key: &str) -> Option<EntityId> {
         let members = self.members.borrow();
-        let index = members.iter().position(|(_, _, member)| member.id == id)?;
+        let index = members.iter().position(|member| member.id == id)?;
         let next = match key {
             "home" => Some(0),
             "end" => members.len().checked_sub(1),
@@ -501,11 +542,10 @@ impl MenubarApi {
         }?;
         members
             .get(next)
-            .map(|(_, _, member)| member.id)
+            .map(|member| member.id)
             .filter(|next| *next != id)
     }
 
-    /// Returns whether the trigger handled the keystroke.
     pub(crate) fn trigger_key(
         instance: &Rc<MenubarInstance>,
         id: EntityId,
@@ -513,7 +553,7 @@ impl MenubarApi {
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut App,
-    ) -> bool {
+    ) -> TriggerKey {
         if key == "escape" {
             instance.release(id);
         }
@@ -523,13 +563,17 @@ impl MenubarApi {
         } else {
             matches!(key, "left" | "right")
         };
-        let was_open = instance.open.get() == Some(id);
+        let was_open = instance
+            .members
+            .borrow()
+            .iter()
+            .any(|member| member.id == id && member.api.is_open(cx));
         let movement = !event.keystroke.modifiers.shift && (arrow || matches!(key, "home" | "end"));
         if movement {
             if let Some(next) = instance.next(id, key) {
                 Self::defer_move(instance, next, event.clone(), was_open, window, cx);
             }
-            return true;
+            return TriggerKey::Moved;
         }
         let mut chars = key.chars();
         if let (Some(key), None) = (chars.next(), chars.next())
@@ -538,22 +582,26 @@ impl MenubarApi {
             let members = instance.members.borrow();
             let labels = members
                 .iter()
-                .map(|(_, _, member)| crate::text::visible_label(&member.name))
+                .map(|member| crate::text::visible_label(&member.name))
                 .collect::<Vec<_>>();
-            let index = members.iter().position(|(_, _, member)| member.id == id);
+            let index = members.iter().position(|member| member.id == id);
             let found =
                 instance
                     .search
                     .borrow_mut()
                     .search(&labels, index, key, instance.epoch.elapsed());
             if let Some(index) = found
-                && let Some((_, _, member)) = members.get(index)
+                && let Some(member) = members.get(index)
             {
                 Self::defer_move(instance, member.id, event.clone(), was_open, window, cx);
-                return true;
+                return TriggerKey::Moved;
             }
         }
-        false
+        if (vertical && key == "right") || (!vertical && matches!(key, "up" | "down")) {
+            TriggerKey::Open
+        } else {
+            TriggerKey::Unhandled
+        }
     }
 
     pub(crate) fn menu_arrow(
@@ -598,8 +646,8 @@ impl MenubarApi {
             .members
             .borrow()
             .iter()
-            .find(|(_, _, member)| member.id == id)
-            .map(|(_, _, member)| (member.api.clone(), member.focus.clone(), member.disabled))
+            .find(|member| member.id == id)
+            .map(|member| (member.api.clone(), member.focus.clone(), member.disabled))
         else {
             return;
         };
@@ -669,12 +717,8 @@ impl MenubarApi {
                 let _ = window_handle.update(cx, |_, window, cx| {
                     if let Some(instance) = weak.upgrade() {
                         instance.stop_aim();
-                        let hovered = instance.members.borrow().iter().any(|(_, _, member)| {
-                            member.id == id
-                                && member
-                                    .trigger
-                                    .get()
-                                    .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
+                        let hovered = instance.members.borrow().iter().any(|member| {
+                            member.id == id && member.trigger.contains(&window.mouse_position())
                         });
                         if hovered {
                             instance.hover_rest(id, event, window, cx);
@@ -701,8 +745,8 @@ impl MenubarApi {
             .members
             .borrow()
             .iter()
-            .find(|(_, _, member)| member.id == id)
-            .map(|(_, _, member)| member.api.clone());
+            .find(|member| member.id == id)
+            .map(|member| member.api.clone());
         if let Some(member) = member {
             if member.disabled(cx) {
                 self.move_to(id, false, Some(event), window, cx);
@@ -733,8 +777,8 @@ impl MenubarApi {
                 .members
                 .borrow()
                 .iter()
-                .find(|(_, _, member)| member.id == id)
-                .and_then(|(_, _, member)| member.panel.get())
+                .find(|member| member.id == id)
+                .and_then(|member| member.panel.get())
         {
             self.aim.replace(Some(Aim::new(position, bounds)));
         }
@@ -884,17 +928,18 @@ impl PartSpec for MenubarRootPart {
 
 impl RootPart for MenubarRootPart {
     fn rendered(instance: &Rc<MenubarInstance>, _: &Scope, window: &mut Window, cx: &mut App) {
-        // Each child registers again as GPUI draws it. Drop entries from the
-        // previous draw after this draw's menus have had a chance to join.
+        // Owners register during layout. Buttons join during prepaint, in
+        // element order, even when they render outside their owner's subtree.
+        instance.owners.borrow_mut().clear();
         let generation = instance.generation.get().wrapping_add(1);
         instance.generation.set(generation);
-        instance.next_order.set(0);
+        instance.painted.borrow_mut().clear();
         let weak = Rc::downgrade(instance);
-        window.defer(cx, move |_, cx| {
+        window.defer(cx, move |window, cx| {
             if let Some(instance) = weak.upgrade()
                 && instance.generation.get() == generation
             {
-                instance.finish_frame(generation, cx);
+                instance.finish_frame(window, cx);
                 if instance.state().disabled {
                     instance.close(ChangeOptions::default(), cx);
                 }
@@ -1082,7 +1127,7 @@ mod tests {
             })
         });
         view.settle();
-        view.context().update(|_, cx| {
+        view.context().update(|window, cx| {
             let instance = controller.0.instance().unwrap();
             let menu = Rc::new(TestMenu {
                 refused: true,
@@ -1090,15 +1135,17 @@ mod tests {
             });
             let first = cx.new(|_| ()).entity_id();
             let second = cx.new(|_| ()).entity_id();
-            assert!(instance.join(Member {
+            instance.join(Member {
                 id: first,
                 api: menu.clone(),
                 focus: cx.focus_handle(),
                 name: "File".into(),
                 disabled: false,
-                trigger: Rc::default(),
+                trigger: Bounds::default(),
+                binding_order: 0,
                 panel: Rc::default(),
-            }));
+            });
+            instance.finish_frame(window, cx);
             instance.changed(first, true, cx);
             assert!(!instance.opening(second, None, cx));
             assert_eq!(menu.close_count.get(), 1);

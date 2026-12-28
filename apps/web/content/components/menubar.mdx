@@ -33,7 +33,9 @@ Menubar
 └── Menu (Edit)
 ```
 
-Each menu joins its surrounding menubar automatically. Give the bar an accessible name when a window has several bars. The existing GPUI Menu view takes entries as data and supplies its own trigger and popup. Composable Menu parts, including item icons, are tracked in layer 8.
+Place each `Menu` inside the menubar. Give the bar an accessible name when a window has several bars.
+
+For a separate trigger, use `Menu::external_triggers()` and call `MenuTrigger::bind` with that menu’s controller. The button joins the bar even when you render it elsewhere in the window. Arrow keys follow the order of the buttons. A context area can open the menu but takes no place in that order.
 
 ## Usage
 

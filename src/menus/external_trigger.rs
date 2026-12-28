@@ -33,6 +33,14 @@ struct ActiveTrigger {
 }
 
 impl Triggers {
+    pub(super) fn binding_order(&self, focus: &FocusHandle) -> usize {
+        self.mounted
+            .borrow()
+            .iter()
+            .position(|button| &button.focus == focus)
+            .unwrap_or_default()
+    }
+
     fn active(&self) -> ActiveTrigger {
         let selected = self.selected.borrow();
         let mounted = self.mounted.borrow();
@@ -111,8 +119,50 @@ struct BoundTrigger {
     watch: Option<Subscription>,
 }
 
+struct BarButton {
+    label: SharedString,
+    disabled: bool,
+    payload: Option<crate::lists::Value>,
+    scope: Weak<MenubarInstance>,
+    bar_disabled: bool,
+    binding: gpui::EntityId,
+}
+
+impl BarButton {
+    fn join(&self, trigger: &Trigger, state: &MenuState, cx: &mut App) {
+        let Some(menu) = state.entity.upgrade() else {
+            return;
+        };
+        let menu = menu.read(cx);
+        let bar = menu.menubar_scope();
+        if let Some(bar) = &bar {
+            bar.join(menu.bar_member(
+                trigger.focus.clone(),
+                self.label.clone(),
+                self.disabled,
+                trigger.bounds.get(),
+                Some((trigger.key.clone(), self.payload.clone())),
+            ));
+        }
+        // bind constructs a Div before GPUI lays out the owner. If the owner
+        // just acquired or lost a bar, refresh its already-built button.
+        if !self
+            .scope
+            .ptr_eq(&bar.as_ref().map_or_else(Weak::new, Rc::downgrade))
+            || self.bar_disabled != bar.as_ref().is_some_and(|bar| bar.state().disabled)
+        {
+            let binding = self.binding;
+            cx.defer(move |cx| cx.notify(binding));
+        }
+    }
+}
+
 impl Trigger {
-    fn measure(self: Rc<Self>, target: Weak<MenuState>) -> impl IntoElement {
+    fn measure(
+        self: Rc<Self>,
+        target: Weak<MenuState>,
+        button: Option<BarButton>,
+    ) -> impl IntoElement {
         canvas(
             move |bounds, window, cx| {
                 window.with_global_id("menu-focus-hit".into(), |id, window| {
@@ -122,7 +172,8 @@ impl Trigger {
                 let Some(state) = target.upgrade() else {
                     return;
                 };
-                if self.kind == Kind::Button {
+                if let Some(button) = &button {
+                    button.join(&self, &state, cx);
                     state.measure_button(Some(&self.key), bounds, window);
                 }
                 if changed && state.open.get() && state.external.expanded(&self.key) {
@@ -146,11 +197,26 @@ impl BoundTrigger {
     ) -> (Entity<Self>, Rc<Trigger>) {
         let binding = window.use_keyed_state(id.clone(), cx, |window, cx| {
             cx.on_release(BoundTrigger::unbind).detach();
+            let focus = cx.focus_handle();
+            if kind == Kind::Button {
+                cx.on_focus_in(&focus, window, |binding: &mut BoundTrigger, _, cx| {
+                    if let Some((bar, id)) = binding.member(cx) {
+                        bar.remember(id, cx);
+                    }
+                })
+                .detach();
+                cx.on_blur(&focus, window, |binding: &mut BoundTrigger, _, cx| {
+                    if let Some((bar, id)) = binding.member(cx) {
+                        bar.release(id);
+                    }
+                })
+                .detach();
+            }
             BoundTrigger {
                 trigger: Rc::new(Trigger {
                     kind,
                     key: id.clone(),
-                    focus: cx.focus_handle(),
+                    focus,
                     disabled: Cell::default(),
                     focusable: Cell::default(),
                     bounds: Cell::default(),
@@ -184,6 +250,11 @@ impl BoundTrigger {
             binding.trigger.clone()
         });
         (binding, trigger)
+    }
+
+    fn member(&self, cx: &App) -> Option<(Rc<MenubarInstance>, gpui::EntityId)> {
+        let menu = self.menu.upgrade()?.entity.upgrade()?;
+        Some((menu.read(cx).menubar_scope()?, menu.entity_id()))
     }
 
     fn unbind(&mut self, cx: &mut App) {
@@ -256,6 +327,9 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(bar) = self.menubar_scope() {
+            bar.stop_aim();
+        }
         let was_open = self.is_open();
         let focus = trigger_focus(event.as_ref());
         // Only arrows arrive as keydown. Enter and Space produce a click,
@@ -329,7 +403,7 @@ impl MenuContextTrigger {
             trigger.disabled.set(disabled);
             trigger.focusable.set(!disabled);
             let focus = trigger.focus.clone();
-            let area = area.child(trigger.measure(target));
+            let area = area.child(trigger.measure(target, None));
             let Some(menu) = controller.target() else {
                 return area.into_any_element();
             };
@@ -349,6 +423,11 @@ impl MenuTrigger {
     /// trigger its own stable element ID. Opening from another button
     /// selects it across closes. Removing the selected button requests an
     /// imperative close unless it rebinds before the next foreground task.
+    ///
+    /// The menu's enclosing menubar supplies the button role and keyboard
+    /// navigation, even when the button renders elsewhere in the window.
+    /// Each menu has one place in the bar. Its last bound button represents
+    /// it until removed. Controller focus still follows the active opener.
     pub fn bind(
         &self,
         id: impl Into<ElementId>,
@@ -369,13 +448,42 @@ impl MenuTrigger {
         let open = target
             .upgrade()
             .is_some_and(|state| state.open.get() && state.external.expanded(&id));
-        let disabled = self.props.disabled;
-        let focusable = !disabled || self.props.focusable_when_disabled;
+        let menu = controller.target();
+        let member = menu.as_ref().and_then(|target| {
+            let menu = target.upgrade()?;
+            let owner = menu.read(cx);
+            Some((
+                owner.menubar_scope()?,
+                target.entity_id(),
+                owner.options.rtl,
+            ))
+        });
+        let in_bar = member.is_some();
+        let keys = member
+            .as_ref()
+            .map(|(bar, id, rtl)| (Rc::downgrade(bar), *id, *rtl));
+        let bar_disabled = member
+            .as_ref()
+            .is_some_and(|(bar, _, _)| bar.state().disabled);
+        let disabled = self.props.disabled || bar_disabled;
+        let focusable = in_bar || !disabled || self.props.focusable_when_disabled;
+        let tab = member
+            .as_ref()
+            .map_or(focusable, |(bar, id, _)| bar.is_stop(*id, &trigger.focus));
+        let button = BarButton {
+            label: label.clone(),
+            disabled: self.props.disabled,
+            payload: self.props.payload.clone(),
+            scope: member
+                .as_ref()
+                .map_or_else(Weak::new, |(bar, _, _)| Rc::downgrade(bar)),
+            bar_disabled,
+            binding: binding.entity_id(),
+        };
         trigger.disabled.set(disabled);
         trigger.focusable.set(focusable);
         let focused = trigger.focus.is_focused(window);
         let opener = id.clone();
-        let menu = controller.target();
         let payload = self.props.payload.clone();
         let activate = Rc::new(move |event, window: &mut Window, cx: &mut App| {
             if let Some(menu) = &menu {
@@ -403,7 +511,10 @@ impl MenuTrigger {
         })
         .relative()
         .id(id)
-        .role(Role::Button)
+        .role(if in_bar { Role::MenuItem } else { Role::Button })
+        .when_some(member.as_ref(), |button, (bar, id, _)| {
+            bar_pointer(button, bar, *id)
+        })
         .aria_label(label)
         .aria_expanded(open)
         .when_some(
@@ -418,8 +529,8 @@ impl MenuTrigger {
                 state.hit_trigger(event, Some(&key));
             }
         })
-        .track_focus(&trigger.focus.clone().tab_stop(focusable))
-        .child(trigger.clone().measure(target))
+        .track_focus(&trigger.focus.clone().tab_stop(tab))
+        .child(trigger.clone().measure(target, Some(button)))
         .when(disabled, |element| {
             element.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
         })
@@ -439,7 +550,7 @@ impl MenuTrigger {
                     if !window.last_input_was_touch() {
                         press(Some(InputEvent::MouseDown(event.clone())), window, cx);
                     }
-                    if was_open || controller.is_open() {
+                    if in_bar || was_open || controller.is_open() {
                         window.prevent_default();
                     }
                 })
@@ -451,23 +562,43 @@ impl MenuTrigger {
                 .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
                     accessible(None, window, cx)
                 })
-                .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                    let stroke = &event.keystroke;
-                    if stroke.key == "enter"
-                        && !stroke.modifiers.modified()
-                        && !window.default_prevented()
-                    {
-                        if !event.is_held {
-                            keyboard(Some(enter_click(trigger.bounds.get())), window, cx);
-                        }
+        })
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            let stroke = &event.keystroke;
+            let arrow = if let Some((bar, id, rtl)) = &keys {
+                let Some(bar) = bar.upgrade() else { return };
+                let modifiers = stroke.modifiers;
+                if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+                    return;
+                }
+                let key = directional_key(&stroke.key, bar.rtl() || *rtl);
+                match MenubarApi::trigger_key(&bar, *id, key, event, window, cx) {
+                    TriggerKey::Moved => {
                         window.prevent_default();
                         cx.stop_propagation();
-                    } else if matches!(stroke.key.as_str(), "down" | "up") {
-                        keyboard(Some(InputEvent::Key(event.clone())), window, cx);
-                        window.prevent_default();
-                        cx.stop_propagation();
+                        return;
                     }
-                })
+                    TriggerKey::Open => true,
+                    TriggerKey::Unhandled => false,
+                }
+            } else {
+                matches!(stroke.key.as_str(), "down" | "up")
+            };
+            if disabled {
+                return;
+            }
+            if stroke.key == "enter" && !stroke.modifiers.modified() && !window.default_prevented()
+            {
+                if !event.is_held {
+                    keyboard(Some(enter_click(trigger.bounds.get())), window, cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            } else if arrow {
+                keyboard(Some(InputEvent::Key(event.clone())), window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+            }
         })
     }
 }

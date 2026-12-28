@@ -187,6 +187,127 @@ fn detached_trigger_shortcuts_toggle_with_the_invoking_button_and_key(cx: &mut T
     }
 }
 
+struct DetachedMenubar {
+    options: crate::menubar::MenubarOptions,
+    menus: [(Entity<Menu>, MenuController); 2],
+    outside: FocusHandle,
+    shortcuts: Entity<Shortcuts>,
+}
+
+impl Render for DetachedMenubar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut bar = crate::menubar::Menubar::from_options(self.options.clone()).flex();
+        for ((menu, controller), (label, keys, disabled)) in self
+            .menus
+            .iter()
+            .zip([("File", "ctrl+j", true), ("Edit", "ctrl+k", false)])
+        {
+            bar = bar.child(menu.clone()).child(
+                MenuTrigger::new(
+                    MenuTriggerProps {
+                        disabled,
+                        payload: Some(label.into()),
+                        shortcut: Some(keys.into()),
+                        ..Default::default()
+                    },
+                    |state| div().size(px(60.)).child(state.label),
+                )
+                .bind(label, label, controller, window, cx)
+                .debug_selector(move || label.into()),
+            );
+        }
+        bind_shortcuts(
+            div()
+                .child(bar)
+                .child(div().track_focus(&self.outside).child("Outside")),
+            self.shortcuts.clone(),
+            |_, _| Default::default(),
+        )
+    }
+}
+
+#[gpui::test]
+fn detached_menubar_shortcuts_follow_live_disabled_state_and_roving(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::platform::set_platform(cx, ShortcutPlatform::Other));
+    let bar = crate::menubar::create_menubar_controller();
+    let mut view = crate::testing::mount(cx, |window, cx| DetachedMenubar {
+        options: crate::menubar::MenubarOptions {
+            controller: Some(bar.clone()),
+            disabled: true,
+            ..Default::default()
+        },
+        menus: ["File", "Edit"].map(|label| {
+            let controller = crate::menu::create_menu_controller();
+            let menu = cx.new(|cx| {
+                Menu::from_options(
+                    label,
+                    MenuOptions {
+                        controller: Some(controller.clone()),
+                        items: vec![MenuItem::action("first", "First").into()],
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+                .external_triggers()
+            });
+            (menu, controller)
+        }),
+        outside: cx.focus_handle(),
+        shortcuts: SHORTCUTS(window, cx),
+    });
+    let [(_, file), (edit_menu, edit)] = view.read(|host, _, _| host.menus.clone());
+    let outside = view.read(|host, _, _| host.outside.clone());
+    view.context().update(|window, cx| {
+        window.activate_window();
+        outside.focus(window, cx);
+    });
+    view.settle();
+    view.keys("ctrl-k");
+    view.settle();
+    assert!(!edit.is_open());
+    assert!(view.read(|_, window, _| outside.is_focused(window)));
+
+    let root = view.root().clone();
+    root.update(view.context(), |host, cx| {
+        host.options.disabled = false;
+        cx.notify();
+    });
+    view.settle();
+    view.keys("ctrl-k");
+    view.settle();
+    assert!(bar.is_open());
+    assert!(edit.is_open());
+    assert_eq!(edit.get_payload(), Some("Edit".into()));
+    assert!(edit.anchor().unwrap().contains(&view.part("Edit").unwrap()));
+    view.read(|_, window, cx| {
+        assert!(edit_menu.read(cx).focus.is_focused(window));
+        assert_eq!(edit_menu.read(cx).highlighted().unwrap().value, "first");
+    });
+    view.keys("ctrl-k");
+    view.settle();
+    assert!(!bar.is_open());
+    assert!(!edit.is_open());
+    assert!(
+        view.read(|_, window, cx| { edit.trigger_element(cx).unwrap().focus.is_focused(window) })
+    );
+
+    view.keys("left");
+    view.settle();
+    assert!(
+        view.read(|_, window, cx| { file.trigger_element(cx).unwrap().focus.is_focused(window) })
+    );
+    view.keys("ctrl-j down");
+    view.settle();
+    assert!(!file.is_open());
+    assert!(!bar.is_open());
+    view.keys("right");
+    view.settle();
+    assert!(
+        view.read(|_, window, cx| { edit.trigger_element(cx).unwrap().focus.is_focused(window) })
+    );
+}
+
 struct Page {
     menu: Entity<Menu>,
     outside: FocusHandle,
