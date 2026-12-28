@@ -42,3 +42,7 @@ test("a demo's height follows upstream's minimum height", () => {
   expect(demoHeight("select/groups")).toBe(496);
   expect(demoHeight("select/positioning")).toBe(480);
 });
+
+test("the timezone picker fits its open list below all selected chips", () => {
+  expect(demoHeight("combobox/select-all")).toBe(496);
+});

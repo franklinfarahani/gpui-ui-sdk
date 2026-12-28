@@ -31,5 +31,6 @@ demos!(
     icons
 );
 
+mod multi;
 mod people;
 mod variant;

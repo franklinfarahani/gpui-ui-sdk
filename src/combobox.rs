@@ -2468,27 +2468,25 @@ impl ComboboxApi {
         );
     }
 
-    fn create_state(&self, cx: &App) -> Option<ComboboxCreateState> {
+    fn create_state(&self) -> Option<ComboboxCreateState> {
         let (props, _) = self.parts.create.as_ref()?;
-        if self.is_disabled()
-            || self.options.read_only
-            || self
-                .options
-                .max_selected
-                .is_some_and(|max| self.options.multiple && self.selected.values().len() >= max)
-        {
+        if !self.editable() || (!self.options.multiple && !self.dirty.get()) {
             return None;
         }
         let query = self.get_query();
-        let exact_match = self.exact_item(&query, cx).is_some();
-        (self.create_task.is_some() || ComboboxCreate::present(props, &query, exact_match)).then(
-            || ComboboxCreateState {
-                query: query.trim().to_owned().into(),
-                highlighted: self.create_highlighted,
-                pending: self.create_task.is_some(),
-                error: self.create_error.clone(),
-            },
-        )
+        if !ComboboxCreate::present(props, &query, false) {
+            return None;
+        }
+        // A filter can hide an existing label. Creation checks the source data.
+        let needle = crate::text::normalize(query.trim());
+        let exact_match = data_items(&self.options.items)
+            .any(|item| crate::text::normalize(&item.label) == needle);
+        (!exact_match).then(|| ComboboxCreateState {
+            query: query.trim().to_owned().into(),
+            highlighted: self.create_highlighted,
+            pending: self.create_task.is_some(),
+            error: self.create_error.clone(),
+        })
     }
 
     /// Cancels an outstanding create action and its pending announcement.
@@ -2500,7 +2498,7 @@ impl ComboboxApi {
     }
 
     fn create(&mut self, event: Option<InputEvent>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.create_state(cx).filter(|state| !state.pending) else {
+        let Some(state) = self.create_state().filter(|state| !state.pending) else {
             return;
         };
         let Some((props, _)) = &self.parts.create else {
@@ -2778,7 +2776,7 @@ impl ComboboxApi {
             Target::Item(key) => highlighted.as_ref() == Some(*key),
         });
         let boundary = || {
-            (self.options.r#loop && self.create_state(cx).is_none()).then(|| {
+            (self.options.r#loop && self.create_state().is_none()).then(|| {
                 if key == "up" {
                     targets.len().saturating_sub(1)
                 } else {
@@ -2818,7 +2816,7 @@ impl ComboboxApi {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
-        if !matches!(key, "down" | "up") || self.create_state(cx).is_none() {
+        if !matches!(key, "down" | "up") || self.create_state().is_none() {
             return false;
         }
         if self.create_highlighted {
@@ -3002,7 +3000,7 @@ impl ComboboxApi {
                     if !self.item_state(&row).disabled {
                         self.choose(row.value, input, window, cx);
                     }
-                } else if self.create_state(cx).is_some() {
+                } else if self.create_state().is_some() {
                     self.create(input, window, cx);
                 } else if self.options.allow_custom_value && !self.get_query().trim().is_empty() {
                     self.commit_custom(
@@ -3303,22 +3301,21 @@ impl ComboboxController {
     }
 }
 
+fn data_items(items: &ListData) -> impl Iterator<Item = &crate::lists::ListItem> {
+    items.iter().flat_map(|entry| match entry {
+        ListEntry::Item(item) => std::slice::from_ref(item),
+        ListEntry::Group { items, .. } => items.as_slice(),
+        ListEntry::Separator => &[],
+    })
+}
+
 fn value_label(options: &ComboboxOptions, value: &Value) -> SharedString {
     options
         .control
         .label(value, || {
-            use crate::lists::ListEntry;
-            options.items.iter().find_map(|entry| {
-                let items = match entry {
-                    ListEntry::Item(item) => std::slice::from_ref(item),
-                    ListEntry::Group { items, .. } => items.as_slice(),
-                    ListEntry::Separator => &[],
-                };
-                items
-                    .iter()
-                    .find(|item| options.control.equal(&item.value, value))
-                    .map(|item| item.label.clone())
-            })
+            data_items(&options.items)
+                .find(|item| options.control.equal(&item.value, value))
+                .map(|item| item.label.clone())
         })
         .unwrap_or_else(|| options.control.fallback(value))
 }
@@ -3757,7 +3754,7 @@ impl Render for Combobox {
                 .filter(|_| open && self.options.multiple)
                 .map(|render| (ComboboxSelectAll::state(self, cx), render.clone()));
             let query = displayed.query;
-            let create = self.create_state(cx).filter(|_| open).and_then(|state| {
+            let create = self.create_state().filter(|_| open).and_then(|state| {
                 self.parts
                     .create
                     .as_ref()

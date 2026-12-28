@@ -1,145 +1,94 @@
-use crate::shared::{log, styles};
-use gpui::{App, Window, div, prelude::*, px};
+// Adapted from UI SDK's create example (Apache-2.0).
+use super::multi::{field, labels};
+use crate::shared::styles;
+use gpui::{Animation, AnimationExt, App, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
-    combobox::{
-        Combobox, ComboboxCreateProps, ComboboxOptions, ComboboxParts, ComboboxSelection,
-        create_combobox_controller,
-    },
+    combobox::{ComboboxCreateProps, ComboboxSelection},
     lists::ListItem,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_state(cx, |_, cx| {
-        let controller = create_combobox_controller();
-        let mut options = ComboboxOptions::default().on_value_change(|selection, details| {
-            log(format!("{selection:?} ({:?})", details.reason))
-        });
-        options.controller = Some(controller.clone());
-        options.label = Some("Labels".into());
+    field("Labels", window, cx, |options, parts, window, cx| {
+        options.items = labels();
         options.placeholder = Some("Add or create a label…".into());
-        options.items = [
-            ("Bug", "Bug"),
-            ("Feature", "Feature"),
-            ("Documentation", "Documentation"),
-            ("Design", "Design"),
-            ("Performance", "Performance"),
-            ("Security", "Security"),
-            ("Testing", "Testing"),
-        ]
-        .into_iter()
-        .map(|(value, label)| ListItem::new(value, label).into())
-        .collect::<Vec<_>>()
-        .into();
-        options.multiple = true;
         options.default_value = Some(ComboboxSelection::Multiple(vec!["Bug".into()]));
-        let executor = cx.background_executor().clone();
 
-        let mut combo = Combobox::new(options, cx);
-        combo.set_parts(
-            ComboboxParts {
-                chips: Rc::new(move || {
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_1()
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .rounded_md()
+        let items = Rc::new(RefCell::new(options.items.to_vec()));
+        let executor = cx.background_executor().clone();
+        let owner = cx.weak_entity();
+        let window = window.to_async(cx);
+        parts.create = Some((
+            ComboboxCreateProps {
+                min_length: 2,
+                on_create: Rc::new(move |query| {
+                    let items = items.clone();
+                    let executor = executor.clone();
+                    let owner = owner.clone();
+                    let mut window = window.clone();
+                    Box::pin(async move {
+                        executor.timer(Duration::from_millis(800)).await;
+                        if query.encode_utf16().count() > 20 {
+                            return Err("Labels are 20 characters at most.".into());
+                        }
+                        let _ = window.update(|window, cx| {
+                            let _ = owner.update(cx, |combo, cx| {
+                                let mut items = items.borrow_mut();
+                                items.push(ListItem::new(query.clone(), query.clone()).into());
+                                combo.set_items(items.clone().into(), window, cx);
+                            });
+                        });
+                        Ok(Some(query.into()))
+                    })
                 }),
-                chip: Some(Rc::new(move |state, remove| {
-                    let name = format!("Remove {}", state.label);
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(styles::colors().surface_2)
-                        .child(state.label)
-                        .child(remove.bind(div().child("×"), name))
-                })),
-                create: Some((
-                    ComboboxCreateProps {
-                        min_length: 2,
-                        on_create: Rc::new(move |query| {
-                            let executor = executor.clone();
-                            Box::pin(async move {
-                                executor.timer(std::time::Duration::from_millis(800)).await;
-                                if query.chars().count() > 20 {
-                                    Err("Labels are 20 characters at most.".into())
-                                } else {
-                                    Ok(Some(query.into()))
-                                }
-                            })
-                        }),
-                    },
-                    Rc::new(move |state| {
-                        div()
-                            .p_2()
-                            .map(|row| styles::search_option(row, state.highlighted))
-                            .child(if state.pending {
-                                format!("Creating “{}”…", state.query)
-                            } else {
-                                format!("Create “{}”", state.query)
-                            })
-                            .when_some(state.error, |row, error| {
-                                row.child(div().text_sm().child(error))
-                            })
-                    }),
-                )),
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    let controller = controller.clone();
-                    div().flex().flex_col().gap_2().child("Labels").child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .border_1()
-                            .rounded_md()
-                            .border_color(styles::colors().input_edge)
-                            .child(input.flex_1().min_w(px(60.)).px_2().py_2())
-                            .child(
-                                gpui_ui_sdk::button::Button::new()
-                                    .aria_label("Show options")
-                                    .px_2()
-                                    .child("⌄")
-                                    .on_click(move |_, window, cx| {
-                                        controller.focus(window, cx);
-                                        controller.toggle(Default::default(), window, cx);
-                                    }),
-                            ),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(260.))
-                        .p_1()
-                        .bg(styles::colors().paper)
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().px_2().child("No options found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .h(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px_2()
-                        .when(item.disabled, |item| item.opacity(0.5))
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                        .when(item.selected, |item| item.child("✓"))
-                }),
-                ..Default::default()
             },
-            cx,
-        );
-        combo
+            Rc::new(|state| {
+                let name = state.query;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .bg(styles::colors().paper)
+                    .map(|row| styles::search_option(row, state.highlighted))
+                    .when(!state.highlighted, |row| {
+                        row.border_color(styles::colors().input_edge)
+                    })
+                    .when_else(
+                        state.pending,
+                        |row| {
+                            row.debug_selector(|| "create-pending".into())
+                                .child(div().w(px(16.)).with_animation(
+                                    "label-spinner",
+                                    Animation::new(Duration::from_millis(650)).repeat(),
+                                    |mark, progress| {
+                                        let frames =
+                                            ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+                                        let index = (progress * frames.len() as f32) as usize
+                                            % frames.len();
+                                        mark.child(frames[index])
+                                    },
+                                ))
+                                .child(format!("Creating “{name}”…"))
+                        },
+                        |row| {
+                            row.child(styles::Icon("M12 5v14M5 12h14", 14.)).child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(format!("Create “{name}”"))
+                                    .when_some(state.error, |stack, error| {
+                                        stack.child(
+                                            styles::hint()
+                                                .debug_selector(|| "create-error".into())
+                                                .child(error),
+                                        )
+                                    }),
+                            )
+                        },
+                    )
+            }),
+        ));
     })
 }

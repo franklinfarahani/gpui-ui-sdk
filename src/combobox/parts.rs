@@ -757,7 +757,7 @@ pub type ComboboxCreateAction = dyn Fn(
 /// Inputs to the create option.
 #[derive(Clone)]
 pub struct ComboboxCreateProps {
-    /// How many characters must be typed before the option is shown.
+    /// Minimum trimmed query length in UTF-16 code units, as in JavaScript.
     #[doc(alias = "minLength")]
     pub min_length: usize,
     /// Resolves the new option value. A returned error stays available for retry.
@@ -793,7 +793,7 @@ impl ComboboxCreate {
     #[must_use]
     pub fn present(props: &ComboboxCreateProps, query: &str, exact_match: bool) -> bool {
         let query = query.trim();
-        !exact_match && !query.is_empty() && query.chars().count() >= props.min_length
+        !exact_match && !query.is_empty() && query.encode_utf16().count() >= props.min_length
     }
 
     /// Binds the native role and highlight to the create option.
@@ -803,6 +803,14 @@ impl ComboboxCreate {
             .id("combobox-create")
             .role(Role::ListBoxOption)
             .aria_selected(false)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(state.pending, |element| {
+                element.a11y_synthetic_children(|tree| {
+                    let node = tree.parent_node();
+                    node.set_disabled();
+                    node.set_busy();
+                })
+            })
             .when(state.highlighted, |element| {
                 element.aria_active_descendant()
             })

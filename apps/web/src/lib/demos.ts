@@ -12,6 +12,9 @@ export function demoFile(id: string) {
 // Upstream's `min-height` per demo, in rem, from examples/components/select/select.css at the
 // pinned revision. Every other Select demo is 20rem.
 const minHeights: Record<string, number> = {
+  // The GPUI popup stays inside its canvas. Leave room for the results
+  // when all thirteen selected timezones wrap onto five lines.
+  "combobox/select-all": 31,
   "select/controlled": 24,
   "select/modal": 24,
   "select/align-item": 24,
@@ -28,7 +31,7 @@ const minHeights: Record<string, number> = {
   "select/positioning": 30,
 };
 
-/** The height of a demo's frame in pixels, from upstream's minimum height for it. */
+/** The height of a demo's frame in pixels. */
 export function demoHeight(id: string) {
   return (minHeights[id] ?? 20) * 16;
 }

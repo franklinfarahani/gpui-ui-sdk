@@ -77,6 +77,11 @@ examples(
   "combobox/people",
   "combobox/variant",
 );
+examples(
+  ["combobox/create", "combobox/multiple", "combobox/max-selected", "combobox/select-all"],
+  "combobox/multi",
+  "combobox/variant",
+);
 examples(["combobox/infinite"], "combobox/async", "combobox/variant");
 
 export function sharedSources(name: string): readonly string[] {

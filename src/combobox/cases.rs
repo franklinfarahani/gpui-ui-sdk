@@ -1684,6 +1684,43 @@ fn combobox_chips_expose_native_group_and_toolbar_names(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn creation_checks_hidden_group_labels_and_ignores_an_unedited_value(cx: &mut TestAppContext) {
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default().items(Rc::from([ListEntry::Group {
+            label: "Cities".into(),
+            items: vec![ListItem::new("montreal", "Montréal")],
+        }]));
+        options.filter = ListFilter::Custom(Rc::new(|_, _| false));
+        options.default_value = Some(single("Existing"));
+        let mut combo = Combobox::new(options, cx);
+        combo.set_parts(
+            ComboboxParts {
+                create: Some((
+                    ComboboxCreateProps {
+                        min_length: 2,
+                        on_create: Rc::new(|_| panic!("a hidden match must not be created")),
+                    },
+                    Rc::new(|state| div().child(state.query)),
+                )),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    });
+    root.update_in(cx, |combo, window, cx| {
+        assert_eq!(combo.get_query(), "Existing");
+        assert!(combo.create_state().is_none());
+        combo.set_query("montreal", Default::default(), window, cx);
+        assert!(combo.list.read(cx).visible_rows().is_empty());
+        assert!(combo.create_state().is_none());
+        combo.create(None, window, cx);
+        combo.set_query("Vancouver", Default::default(), window, cx);
+        assert_eq!(combo.create_state().unwrap().query, "Vancouver");
+    });
+}
+
+#[gpui::test]
 fn combobox_async_creation_rejects_retries_and_cancels(cx: &mut TestAppContext) {
     let executor = cx.executor();
     let attempts = Rc::new(Cell::new(0));
@@ -1724,6 +1761,11 @@ fn combobox_async_creation_rejects_retries_and_cancels(cx: &mut TestAppContext) 
         combo.set_query("Kiwi", Default::default(), window, cx);
         combo.create(None, window, cx);
         assert!(combo.create_task.is_some());
+        assert!(combo.create_state().unwrap().pending);
+        combo.set_query("K", Default::default(), window, cx);
+        assert!(combo.create_state().is_none());
+        combo.set_query("Kiwi", Default::default(), window, cx);
+        assert!(combo.create_state().unwrap().pending);
     });
     cx.executor().advance_clock(Duration::from_millis(20));
     cx.run_until_parked();

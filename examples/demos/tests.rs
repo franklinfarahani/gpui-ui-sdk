@@ -6822,6 +6822,101 @@ fn carousel_rtl_demo_advances_to_the_left(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn combobox_multiple_removes_the_last_chip_and_keeps_choosing(cx: &mut TestAppContext) {
+    let view = mount("combobox/multiple", cx);
+    assert!(has_remove("Next.js", view));
+    assert!(has_remove("Astro", view));
+    press("tab backspace", view);
+    assert!(!has_remove("Astro", view));
+    click("search-trigger", view);
+    assert!(is_open(view));
+    view.simulate_input("qw");
+    view.run_until_parked();
+    press("down enter", view);
+    assert!(has_remove("Qwik City", view));
+    assert_eq!(focused(view)["value"], "");
+    assert!(is_open(view));
+}
+
+fn has_remove(label: &str, view: &mut VisualTestContext) -> bool {
+    nodes("Button", view)
+        .iter()
+        .any(|node| node["label"] == format!("Remove {label}"))
+}
+
+#[gpui::test]
+fn combobox_max_selected_hints_only_on_unselected_items_until_removal(cx: &mut TestAppContext) {
+    let view = mount("combobox/max-selected", cx);
+    assert!(has_remove("Bug", view));
+    assert!(has_remove("Design", view));
+    press("tab", view);
+    view.simulate_input("feat");
+    view.run_until_parked();
+    press("down enter", view);
+    assert!(has_remove("Feature", view));
+    assert!(view.debug_bounds("limit-Testing").is_some());
+    assert!(view.debug_bounds("limit-Design").is_none());
+    assert!(view.debug_bounds("limit-Feature").is_none());
+    press("backspace", view);
+    assert!(!has_remove("Feature", view));
+    assert!(view.debug_bounds("limit-Testing").is_none());
+}
+
+#[gpui::test]
+fn combobox_select_all_toggles_only_the_matching_timezones(cx: &mut TestAppContext) {
+    let view = mount("combobox/select-all", cx);
+    assert!(has_remove("Paris", view));
+    press("tab", view);
+    view.simulate_input("tok");
+    view.run_until_parked();
+    click("select-matching", view);
+    assert!(has_remove("Paris", view));
+    assert!(has_remove("Tokyo", view));
+    assert!(!has_remove("Sydney", view));
+    press("ctrl-a", view);
+    view.simulate_input("ber");
+    view.run_until_parked();
+    click("select-Europe", view);
+    assert!(has_remove("Berlin", view));
+    assert!(!has_remove("London", view));
+    assert!(has_remove("Tokyo", view));
+}
+
+#[gpui::test]
+fn combobox_create_waits_for_validation_and_retains_the_new_label(cx: &mut TestAppContext) {
+    let view = mount("combobox/create", cx);
+    assert!(has_remove("Bug", view));
+    press("tab", view);
+    view.simulate_input("1234567890123456789🍎");
+    view.run_until_parked();
+    press("down enter", view);
+    wait(790, view);
+    assert!(view.debug_bounds("create-pending").is_some());
+    wait(20, view);
+    assert!(view.debug_bounds("create-error").is_some());
+    assert!(view.debug_bounds("create-pending").is_none());
+    press("ctrl-a", view);
+    view.simulate_input("🍎");
+    view.run_until_parked();
+    assert!(view.debug_bounds("create-error").is_none());
+    assert_eq!(nodes("ListBoxOption", view).len(), 1);
+    press("down enter", view);
+    assert!(view.debug_bounds("create-pending").is_some());
+    wait(810, view);
+    assert!(has_remove("🍎", view));
+    assert!(is_open(view));
+    assert_eq!(focused(view)["value"], "");
+    press("backspace", view);
+    assert!(!has_remove("🍎", view));
+    view.simulate_input("🍎");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["🍎"]);
+    press("down enter", view);
+    assert!(has_remove("🍎", view));
+    assert!(view.debug_bounds("create-pending").is_none());
+}
+
+#[gpui::test]
 fn combobox_people_search_uses_names_and_handles_but_not_roles(cx: &mut TestAppContext) {
     for (name, field) in [("custom-items", "Owner"), ("custom-rendering", "Assignee")] {
         let view = mount(&format!("combobox/{name}"), cx);

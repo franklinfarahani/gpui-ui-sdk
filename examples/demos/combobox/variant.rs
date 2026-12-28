@@ -6,7 +6,7 @@ use gpui::{
 use gpui_ui_sdk::{
     button::Button,
     combobox::{Combobox, ComboboxItemState, ComboboxOptions, ComboboxParts, ComboboxValue},
-    lists::{ListData, ListItem},
+    lists::{ListData, ListEntry, ListItem},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -19,6 +19,14 @@ const FRAMEWORKS: [(&str, &str); 7] = [
     ("solidstart", "SolidStart"),
     ("qwik", "Qwik City"),
 ];
+
+pub(super) fn framework_label(value: &gpui_ui_sdk::lists::Value) -> SharedString {
+    let key = value.get::<SharedString>().expect("framework identifier");
+    FRAMEWORKS
+        .iter()
+        .find(|(id, _)| key == id)
+        .map_or_else(|| key.clone(), |(_, label)| (*label).into())
+}
 
 pub(super) fn frameworks() -> ListData {
     FRAMEWORKS
@@ -58,6 +66,44 @@ impl RenderOnce for TriggerValue {
             div().child(state.label.unwrap_or_else(|| self.1.into()))
         })
     }
+}
+
+pub(super) fn timezones(separators: bool) -> ListData {
+    let mut zones = vec![
+        ListEntry::Group {
+            label: "Americas".into(),
+            items: vec![
+                ListItem::new("America/New_York", "New York"),
+                ListItem::new("America/Chicago", "Chicago"),
+                ListItem::new("America/Denver", "Denver"),
+                ListItem::new("America/Los_Angeles", "Los Angeles"),
+                ListItem::new("America/Sao_Paulo", "São Paulo"),
+            ],
+        },
+        ListEntry::Group {
+            label: "Europe".into(),
+            items: vec![
+                ListItem::new("Europe/London", "London"),
+                ListItem::new("Europe/Paris", "Paris"),
+                ListItem::new("Europe/Berlin", "Berlin"),
+                ListItem::new("Europe/Madrid", "Madrid"),
+            ],
+        },
+        ListEntry::Group {
+            label: "Asia & Pacific".into(),
+            items: vec![
+                ListItem::new("Asia/Tokyo", "Tokyo"),
+                ListItem::new("Asia/Singapore", "Singapore"),
+                ListItem::new("Asia/Kolkata", "Kolkata"),
+                ListItem::new("Australia/Sydney", "Sydney"),
+            ],
+        },
+    ];
+    if separators {
+        zones.insert(2, ListEntry::Separator);
+        zones.insert(1, ListEntry::Separator);
+    }
+    zones.into()
 }
 
 const COUNTRIES: &[(&str, &str, &[&str])] = &[
