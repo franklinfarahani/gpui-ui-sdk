@@ -909,3 +909,47 @@ fn popup_input_tracks_pointer_over_an_occluding_action(cx: &mut TestAppContext) 
     assert_eq!(seen.modality.get(), Some("pointer"));
     assert_eq!(seen.presses.borrow().as_slice(), ["panel"]);
 }
+
+#[gpui::test]
+fn only_a_press_keeps_a_shared_popup_open_when_another_trigger_takes_focus(
+    cx: &mut TestAppContext,
+) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (cx, _) = mount(cx, &popup);
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    cx.update(|window, cx| {
+        popup.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    log.borrow_mut().push((open, details.reason))
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    });
+    let start = cx.debug_bounds("a").unwrap().center();
+    cx.simulate_click(start, Default::default());
+    settle(cx);
+    let first = popup.0.borrow().trigger_focus.clone().unwrap();
+    let second = cx.debug_bounds("b").unwrap().center();
+    cx.simulate_mouse_down(second, gpui::MouseButton::Left, Default::default());
+    settle(cx);
+    assert!(popup.is_open());
+    cx.simulate_mouse_up(second, gpui::MouseButton::Left, Default::default());
+    settle(cx);
+    assert_eq!(popup.get_payload(), Some(2));
+    assert_eq!(*changes.borrow(), [(true, ChangeReason::TriggerPress)]);
+    let content = popup.0.borrow().content_focus.clone().unwrap();
+    cx.update(|window, cx| content.focus(window, cx));
+    settle(cx);
+    cx.update(|window, cx| first.focus(window, cx));
+    settle(cx);
+    assert!(!popup.is_open());
+    assert_eq!(
+        changes.borrow().last(),
+        Some(&(false, ChangeReason::FocusOut))
+    );
+}

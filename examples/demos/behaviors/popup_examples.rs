@@ -5,9 +5,9 @@ use gpui_ui_sdk::{
     input::Input,
     kernel::ChangeReason,
     popups::{
-        DIALOG_PRESET, HOVER_CARD_PRESET, POPOVER_PRESET, PopupChangeOptions, PopupContentProps,
-        PopupController, PopupOptions, PopupPreset, PopupTriggerProps, TOOLTIP_PRESET,
-        create_popup, popup_content, popup_trigger,
+        DIALOG_PRESET, POPOVER_PRESET, PopupChangeOptions, PopupContentProps, PopupController,
+        PopupOptions, PopupPreset, PopupTriggerProps, TOOLTIP_PRESET, create_popup, popup_content,
+        popup_trigger,
     },
 };
 use std::{cell::Cell, rc::Rc};
@@ -101,37 +101,6 @@ impl Render for Panel {
                     .border_color(colors.line)
                     .bg(colors.paper)
                     .child(who)
-                    .when(title == "Link preview", |panel| {
-                        let summary = match who {
-                            "popup layer" => "Keep transient panels above the rest of the app.",
-                            "focus" => "Move focus to the part that owns the interaction.",
-                            _ => "Respect reduced-motion preferences during transitions.",
-                        };
-                        panel
-                            .when(who != "motion", |panel| {
-                                panel.child(
-                                    div()
-                                        .id("topic-illustration")
-                                        .role(gpui::Role::Image)
-                                        .aria_label(if who == "focus" {
-                                            "A focus indicator around a control"
-                                        } else {
-                                            "A popup layered above its trigger"
-                                        })
-                                        .bg(colors.surface_2)
-                                        .p_2()
-                                        .child(if who == "focus" { "▣" } else { "▤" }),
-                                )
-                            })
-                            .child(summary)
-                    })
-                    .when(title == "Profile" || title == "Person", |panel| {
-                        panel.child(match who {
-                            "Ada" => "Design systems",
-                            "Jules" => "Product engineering",
-                            _ => "Developer education",
-                        })
-                    })
                     .when(matches!(title, "Share" | "Rename"), |panel| {
                         let draft = draft.clone();
                         panel.child(
@@ -210,15 +179,4 @@ pub(super) fn presets(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(filters)
         .child(rename)
         .child(help)
-}
-
-pub(super) fn profile(window: &mut Window, cx: &mut App) -> gpui::Entity<Panel> {
-    panel(
-        window,
-        cx,
-        "Profile",
-        &["Ada", "Jules", "Mira"],
-        "Send Message",
-        HOVER_CARD_PRESET,
-    )
 }

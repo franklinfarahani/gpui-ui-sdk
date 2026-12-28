@@ -93,7 +93,9 @@ impl Render for Stage {
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
             "behaviors/popup-controller" => 288.,
-            "behaviors/popup-options" => 384.,
+            "behaviors/popup-options" | "behaviors/popup-payload" => 384.,
+            "behaviors/popup-profile" => 520.,
+            "experiments/link-preview" => 448.,
             "behaviors/grid-focus" | "behaviors/grid-focus-disabled" => 236.,
             "behaviors/grid-focus-range" => 224.,
             "behaviors/grid-focus-budget" | "behaviors/grid-focus-month" => 520.,

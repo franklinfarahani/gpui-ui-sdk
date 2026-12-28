@@ -87,7 +87,7 @@ pub enum PopupFocusTarget {
 }
 
 /// Options for a popup trigger.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct PopupTriggerProps<P = ()> {
     /// Prevents the trigger from opening the popup.
     pub disabled: bool,
@@ -98,6 +98,17 @@ pub struct PopupTriggerProps<P = ()> {
     pub label: Option<SharedString>,
     /// Data this trigger hands to the popup.
     pub payload: Option<P>,
+}
+
+impl<P> Default for PopupTriggerProps<P> {
+    fn default() -> Self {
+        Self {
+            disabled: false,
+            focusable_when_disabled: false,
+            label: None,
+            payload: None,
+        }
+    }
 }
 
 /// Options for popup content. GPUI has no DOM portal container.
@@ -275,6 +286,78 @@ impl<P, R> Drop for TriggerBinding<P, R> {
             popup.trigger_focus = None;
             popup.trigger_label = None;
             popup.anchor = None;
+        }
+    }
+}
+
+// An inset child measures the padding box, excluding the trigger's border.
+// Forward the original layout ID so placement sees the whole trigger.
+struct MeasuredTrigger<P, R> {
+    element: AnyElement,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    release: Option<PopupController<P, R>>,
+    hover_move: Option<HoverMove>,
+    watch_escape: bool,
+}
+
+impl<P: Clone + PartialEq + 'static, R: Clone + 'static> gpui::Element for MeasuredTrigger<P, R> {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.element.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.bounds.set(bounds);
+        self.element.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.element.paint(window, cx);
+        if let Some(controller) = &self.release {
+            controller.watch_release(window);
+        }
+        if let Some(watch) = self.hover_move.take() {
+            watch.watch(window);
+        }
+        if self.watch_escape {
+            window.on_mouse_event(|event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase.capture() {
+                    super::warm::moved_after_escape(event.position, window, cx);
+                }
+            });
         }
     }
 }
@@ -573,33 +656,23 @@ where
         binding.read(cx).watches.replace(watches);
     }
     let bounds = target.bounds.clone();
-    let measure = bounds.clone();
-    let release = active.then(|| controller.clone());
     let hover_move = (hover_enabled && !disabled).then(HoverMove::default);
-    let watch_move = hover_move.clone();
-    let watch_escape = preset.group && super::warm::has_escape_guard(window, cx);
-    el = el.relative().child(
-        canvas(
-            move |bounds, _, _| measure.set(bounds),
-            move |_, (), window, _| {
-                if let Some(controller) = release {
-                    controller.watch_release(window);
-                }
-                if let Some(watch) = watch_move {
-                    watch.watch(window);
-                }
-                if watch_escape {
-                    window.on_mouse_event(|event: &gpui::MouseMoveEvent, phase, window, cx| {
-                        if phase.capture() {
-                            super::warm::moved_after_escape(event.position, window, cx);
-                        }
-                    });
-                }
-            },
-        )
-        .absolute()
-        .inset_0(),
-    );
+    let measure = {
+        let bounds = bounds.clone();
+        let release = active.then(|| controller.clone());
+        let hover_move = hover_move.clone();
+        let watch_escape = preset.group && super::warm::has_escape_guard(window, cx);
+        move |element| {
+            MeasuredTrigger {
+                element,
+                bounds,
+                release,
+                hover_move,
+                watch_escape,
+            }
+            .into_any_element()
+        }
+    };
     let anchor = anchor.or_else(|| Some(VirtualAnchor::Rect(Rc::new(move || bounds.get())).into()));
     if active {
         let mut popup = controller.0.borrow_mut();
@@ -617,7 +690,18 @@ where
                 }
             });
         }
-        return el.into_any_element();
+        return measure(el.into_any_element());
+    }
+    // Mouse-down focuses the next trigger before its click hands over
+    // the open panel. An ordinary focus move to that trigger still leaves it.
+    if preset.press && !active && controller.is_open() {
+        let owner = Rc::downgrade(&controller.0);
+        let pressed = focus.clone();
+        el = el.capture_any_mouse_down(move |_, _, _| {
+            if let Some(owner) = owner.upgrade() {
+                owner.borrow_mut().pressed_trigger = Some(pressed.clone());
+            }
+        });
     }
     let lease = Rc::downgrade(&target);
     let hover_revision = target.hover_revision.get();
@@ -843,7 +927,9 @@ where
                         }
                     };
                     if delay.is_zero() || popup.borrow().state.open {
-                        open(window, cx);
+                        // Focus listeners run during draw, when GPUI ignores
+                        // refresh. Apply the new preview after that frame.
+                        window.defer(cx, open);
                     } else {
                         let executor = cx.background_executor().clone();
                         popup.borrow_mut().next_focus = Some(window.spawn(cx, async move |cx| {
@@ -890,14 +976,23 @@ where
             {
                 let focus = controller.0.borrow().content_focus.clone();
                 if let Some(focus) = focus {
+                    let origin = window.focused(cx);
                     focus_content(&focus, window, cx);
+                    // GPUI has no tabbable query. If the preview has no
+                    // focusable child, leave Tab to normal page traversal.
+                    if preset.behavior == PopupBehavior::HoverCard && focus.is_focused(window) {
+                        if let Some(origin) = origin {
+                            origin.focus(window, cx);
+                        }
+                        return;
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
                 }
             }
         });
     }
-    el.into_any_element()
+    measure(el.into_any_element())
 }
 
 fn over_popup<P, R>(controller: &PopupController<P, R>, window: &Window) -> bool {
@@ -1037,7 +1132,7 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             window.defer(cx, move |window, cx| {
                 let Some(popup) = owner.upgrade() else { return };
                 let controller = PopupController(popup);
-                let popup = controller.0.borrow();
+                let mut popup = controller.0.borrow_mut();
                 if popup.session != session
                     || !popup.state.open
                     || focus.contains_focused(window, cx)
@@ -1051,10 +1146,12 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 }
                 let modal = popup.state.modal;
                 let behavior = popup.preset.behavior;
+                let pressed = popup.pressed_trigger.take();
                 let at_trigger = popup
                     .trigger_focus
-                    .as_ref()
-                    .is_some_and(|focus| focus.contains_focused(window, cx));
+                    .iter()
+                    .chain(pressed.iter())
+                    .any(|focus| focus.contains_focused(window, cx));
                 drop(popup);
                 // Removing the focused child is not a move to the page. Give
                 // the child view a chance to pick a successor before recovering.

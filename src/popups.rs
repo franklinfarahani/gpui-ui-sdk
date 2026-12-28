@@ -470,6 +470,7 @@ struct Popup<P, R> {
     return_path: Vec<FocusHandle>,
     route: Option<Rc<ReturnRoute>>,
     trigger_focus: Option<FocusHandle>,
+    pressed_trigger: Option<FocusHandle>,
     waiters: Vec<Waiter<R>>,
     abort: Vec<gpui::Task<()>>,
     next_hover: Option<gpui::Task<()>>,
@@ -574,6 +575,7 @@ impl<P, R> Drop for PopupLease<P, R> {
                 popup.state.mounted = false;
                 popup.route = None;
                 popup.trigger_focus = None;
+                popup.pressed_trigger = None;
                 popup.content_focus = None;
                 popup.abort.clear();
                 popup.next_hover.take();
@@ -702,6 +704,7 @@ pub fn create_popup<P, R>(
         return_path: Vec::new(),
         route: None,
         trigger_focus: None,
+        pressed_trigger: None,
         waiters: Vec::new(),
         abort: Vec::new(),
         next_hover: None,
@@ -1073,6 +1076,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             if phase.capture()
                 && let Some(owner) = owner.upgrade()
             {
+                owner.borrow_mut().pressed_trigger = None;
                 PopupController(owner).finish_press(event.button, w, cx);
             }
         });
@@ -1316,6 +1320,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         };
         let exiting = !open && !duration.is_zero() && popup.content_bounds.get().is_some();
         popup.state.open = open;
+        popup.pressed_trigger = None;
         popup.last_pointer = None;
         popup.pointer_modality = outcome.reason == ChangeReason::TriggerHover
             || matches!(
