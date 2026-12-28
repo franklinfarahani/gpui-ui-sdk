@@ -22,6 +22,9 @@ pub(crate) struct SearchItem<K> {
     pub keywords: Vec<String>,
     /// Optional heading shared by adjacent rows.
     pub group: Option<SharedString>,
+    /// Location in this page's data. Distinct groups can share a heading.
+    pub entry: usize,
+    pub child: usize,
     /// Whether the item is unavailable.
     pub disabled: bool,
     /// Optional command shortcut.
@@ -39,6 +42,8 @@ impl<K> SearchItem<K> {
             label: label.into(),
             keywords: Vec::new(),
             group: None,
+            entry: 0,
+            child: 0,
             disabled: false,
             shortcut: None,
             page: None,
@@ -173,8 +178,6 @@ pub(crate) struct Command<K = String> {
     options: SearchOptions<K>,
     mode: MatchMode,
     filter: Option<Box<Filter<K>>>,
-    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]
-    separators_before: Vec<K>,
     auto_highlight: AutoHighlight,
     items: Vec<SearchItem<K>>,
     pages: Vec<K>,
@@ -283,8 +286,6 @@ impl<K: Clone + Eq + 'static> Command<K> {
             scroll: ScrollHandle::new(),
             mode: options.search.filter.unwrap_or(MatchMode::Fuzzy),
             filter: None,
-            #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]
-            separators_before: Vec::new(),
             auto_highlight: options
                 .search
                 .auto_highlight
@@ -451,6 +452,14 @@ impl<K: Clone + Eq + 'static> Command<K> {
         find_item(&self.items, key).or_else(|| find_item(self.options.empty_items.as_deref()?, key))
     }
 
+    pub(crate) fn showing_empty_items(&self) -> bool {
+        self.pages.is_empty() && self.query.trim().is_empty() && self.options.empty_items.is_some()
+    }
+
+    pub(crate) fn filtering(&self) -> bool {
+        !self.query.trim().is_empty() && self.filters_command()
+    }
+
     fn filters_command(&self) -> bool {
         self.mode != MatchMode::Unfiltered || self.filter.is_some()
     }
@@ -570,9 +579,9 @@ impl<K: Clone + Eq + 'static> Command<K> {
             && (self.filter.is_some() || self.mode == MatchMode::Fuzzy)
         {
             let mut groups: Vec<Vec<(&SearchItem<K>, f64)>> = Vec::new();
-            for group in
-                items.chunk_by(|left, right| left.group.is_some() && left.group == right.group)
-            {
+            for group in items.chunk_by(|left, right| {
+                left.group.is_some() && left.entry == right.entry && left.group == right.group
+            }) {
                 let mut matches: Vec<_> = group
                     .iter()
                     .filter_map(|item| {
@@ -1030,46 +1039,6 @@ impl<K: Clone + Eq + 'static> Command<K> {
         self.reconcile(cx);
     }
 
-    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]
-    fn set_separators_before(&mut self, keys: Vec<K>, cx: &mut Context<Self>) {
-        self.separators_before = keys;
-        cx.notify();
-    }
-
-    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]
-    fn separator_rows(&self, rows: &[&SearchItem<K>]) -> Vec<usize> {
-        let source = self.current_items();
-        let mut entry_positions = std::collections::HashMap::with_capacity(source.len());
-        let mut entry_start = 0;
-        for (index, item) in source.iter().enumerate() {
-            if index == 0 || item.group.is_none() || source[index - 1].group != item.group {
-                entry_start = index;
-            }
-            entry_positions.insert(std::ptr::from_ref(item), entry_start);
-        }
-        let mut previous = None;
-        let mut separators = Vec::new();
-        for (row, item) in rows.iter().enumerate() {
-            let index = entry_positions[&std::ptr::from_ref(*item)];
-            if previous.is_some_and(|before| before > index) {
-                return Vec::new();
-            }
-            if previous == Some(index) {
-                continue;
-            }
-            let start = previous.map_or(0, |before| before + 1);
-            if (previous.is_some() || self.query.trim().is_empty())
-                && source[start..=index]
-                    .iter()
-                    .any(|item| self.separators_before.contains(&item.key))
-            {
-                separators.push(row);
-            }
-            previous = Some(index);
-        }
-        separators
-    }
-
     pub(crate) fn action_error(&self) -> Option<(&K, &str)> {
         self.action_error
             .as_ref()
@@ -1078,7 +1047,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
 }
 
 fn child_page<'a, K: Eq>(items: &'a [SearchItem<K>], key: &K) -> Option<&'a [SearchItem<K>]> {
-    items.iter().find(|item| &item.key == key)?.page.as_deref()
+    // page_items resolves the last matching page when authors repeat a key.
+    items.iter().rfind(|item| &item.key == key)?.page.as_deref()
 }
 
 fn page_path<K: Eq + Clone>(items: &[SearchItem<K>], target: &K, path: &mut Vec<K>) -> bool {

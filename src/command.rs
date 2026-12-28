@@ -97,15 +97,65 @@ pub type CommandData = Vec<CommandEntry>;
 fn commands(
     data: &[CommandEntry],
 ) -> impl Iterator<Item = (&CommandDataItem, Option<&SharedString>)> {
-    data.iter().flat_map(|entry| {
+    indexed_commands(data).map(|(_, _, item, group)| (item, group))
+}
+
+fn indexed_commands(
+    data: &[CommandEntry],
+) -> impl Iterator<Item = (usize, usize, &CommandDataItem, Option<&SharedString>)> {
+    data.iter().enumerate().flat_map(|(index, entry)| {
         let (items, group): (&[CommandDataItem], _) = match entry {
             CommandEntry::Item(item) => (std::slice::from_ref(item), None),
             CommandEntry::Group(g) => (&g.items, Some(&g.label)),
             CommandEntry::Separator => (&[], None),
         };
-        items.iter().map(move |item| (item, group))
+        items
+            .iter()
+            .enumerate()
+            .map(move |(child, item)| (index, child, item, group))
     })
 }
+
+fn displayed_entries(
+    source: &[CommandEntry],
+    rows: &[&SearchItem<String>],
+    filtering: bool,
+) -> CommandData {
+    if !filtering {
+        return source.to_vec();
+    }
+    // Ranking within one group leaves its boundaries intact. Moving a top-level
+    // entry discards all separators, as they describe the original order.
+    let ordered = rows.windows(2).all(|pair| pair[0].entry <= pair[1].entry);
+    let mut entries = Vec::new();
+    let mut start = 0;
+    for batch in rows.chunk_by(|a, b| a.entry == b.entry) {
+        let index = batch[0].entry;
+        if ordered
+            && start > 0
+            && source[start..index]
+                .iter()
+                .any(|entry| matches!(entry, CommandEntry::Separator))
+        {
+            entries.push(CommandEntry::Separator);
+        }
+        let entry = match &source[index] {
+            CommandEntry::Group(group) => CommandEntry::Group(CommandDataGroup {
+                label: group.label.clone(),
+                r#type: group.r#type,
+                items: batch
+                    .iter()
+                    .map(|row| group.items[row.child].clone())
+                    .collect(),
+            }),
+            item => item.clone(),
+        };
+        entries.push(entry);
+        start = index + 1;
+    }
+    entries
+}
+
 /// Resolve the page stack one level at a time, searching within groups.
 /// Missing pages leave rendering to composed parts.
 #[must_use]
@@ -140,8 +190,8 @@ fn flatten_page(
 ) -> Vec<SearchItem<String>> {
     #[cfg(debug_assertions)]
     let mut keys = std::collections::HashSet::new();
-    commands(data)
-        .map(|(item, group)| {
+    indexed_commands(data)
+        .map(|(entry, child, item, group)| {
             #[cfg(debug_assertions)]
             if !keys.insert(item.value.as_str()) {
                 warn_duplicate(&item.value);
@@ -151,6 +201,8 @@ fn flatten_page(
                 label: item.label.clone(),
                 keywords: item.keywords.clone(),
                 group: group.cloned(),
+                entry,
+                child,
                 disabled: item.disabled,
                 shortcut: item.shortcut.as_ref().and_then(|key| {
                     Keystroke::parse_with_os(
@@ -707,6 +759,7 @@ pub struct Command {
     options: CommandOptions,
     input: CommandInput,
     list: CommandList,
+    separator: Rc<dyn Fn() -> Div>,
     empty: CommandEmpty,
     status: CommandStatus,
     item: Option<RowSlot>,
@@ -905,6 +958,7 @@ impl Command {
             options,
             input: CommandInput::default(),
             list: CommandList::default(),
+            separator: Rc::new(div),
             empty: CommandEmpty::default(),
             status: CommandStatus::default(),
             item: None,
@@ -929,6 +983,12 @@ impl Command {
     #[must_use]
     pub fn list(mut self, list: CommandList) -> Self {
         self.list = list;
+        self
+    }
+    /// Supply the appearance of separators retained in the filtered data.
+    #[must_use]
+    pub fn separator(mut self, render: impl Fn() -> Div + 'static) -> Self {
+        self.separator = Rc::new(render);
         self
     }
     /// Supply the result message.
@@ -1157,17 +1217,15 @@ impl Render for Command {
         let rows = engine.visible();
         let count = rows.len();
         let loading = self.options.status == AsyncOptionsStatus::Loading;
-        let level = if page.is_none() && engine.query().is_empty() {
-            self.options
-                .empty_items
-                .as_ref()
-                .unwrap_or(&self.options.items)
+        let level = if engine.showing_empty_items() {
+            self.options.empty_items.as_ref()
         } else {
-            page_items(Some(&self.options.items), engine.pages()).unwrap_or(&self.options.items)
+            page_items(Some(&self.options.items), engine.pages())
         };
-        let by_key: std::collections::HashMap<_, _> = commands(level)
-            .map(|(item, _)| (item.value.as_str(), item))
-            .collect();
+        let state = CommandListState {
+            items: displayed_entries(level.map_or(&[], Vec::as_slice), &rows, engine.filtering()),
+            status: self.options.status,
+        };
         let input = self.input.0.as_ref().map_or_else(
             || engine.input.clone().into_any_element(),
             |render| {
@@ -1177,75 +1235,74 @@ impl Render for Command {
                 )
             },
         );
-        let list = self.list.0.as_ref().map_or_else(div, |render| {
-            render(&CommandListState {
-                status: self.options.status,
-                items: rows
-                    .iter()
-                    .filter_map(|row| {
-                        by_key
-                            .get(row.key.as_str())
-                            .map(|item| CommandEntry::Item((*item).clone()))
-                    })
-                    .collect(),
-            })
-        });
+        let list = self
+            .list
+            .0
+            .as_ref()
+            .map_or_else(div, |render| render(&state));
         let mut list = list
             .id("command-list")
             .role(Role::ListBox)
             .when(!self.label.is_empty(), |list| {
                 list.aria_label(self.label.clone())
             });
-        let virtual_height = self
-            .virtual_height
-            .filter(|_| count > 0 && rows.iter().all(|row| row.group.is_none()));
-        let mut previous = None;
+        let virtual_height = self.virtual_height.filter(|_| {
+            count > 0
+                && state
+                    .items
+                    .iter()
+                    .all(|entry| matches!(entry, CommandEntry::Item(_)))
+        });
         let mut reveal = None;
-        let items = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let key = row.key.clone();
-                let pending = engine.is_pending(&key);
+        let mut items = Vec::with_capacity(count);
+        let mut separator = false;
+        for entry in state.items {
+            let (group, single, children) = match entry {
+                CommandEntry::Separator => {
+                    separator = true;
+                    continue;
+                }
+                CommandEntry::Group(group) => (Some(group.label), None, group.items),
+                CommandEntry::Item(item) => (None, Some(item), Vec::new()),
+            };
+            let mut heading = group.clone();
+            for data in single.into_iter().chain(children) {
+                let index = items.len();
+                let key = &data.value;
+                let pending = engine.is_pending(key);
                 let state = CommandItemState {
-                    highlighted: engine.highlighted() == Some(&key),
-                    disabled: row.disabled || pending,
+                    highlighted: engine.highlighted() == Some(key),
+                    disabled: data.disabled || pending,
                     pending,
                     error: engine
                         .action_error()
-                        .filter(|(k, _)| *k == &key)
+                        .filter(|(k, _)| *k == key)
                         .map(|(_, e)| e.to_string().into()),
                 };
-                let data = by_key.get(key.as_str()).copied().cloned();
+                if state.highlighted {
+                    reveal = Some((index, key.clone()));
+                }
                 let props = CommandItemProps {
                     value: key.clone(),
-                    label: row.label.clone(),
-                    keywords: row.keywords.clone(),
-                    disabled: row.disabled,
-                    shortcut: data.as_ref().and_then(|d| d.shortcut.clone()),
-                    group: row.group.clone(),
+                    label: data.label.clone(),
+                    keywords: data.keywords.clone(),
+                    disabled: data.disabled,
+                    shortcut: data.shortcut.clone(),
+                    group: group.clone(),
                     in_page: page.clone(),
-                    page: row.page.as_ref().map(|_| key.clone()),
+                    page: data.items.as_ref().map(|_| key.clone()),
                     index: Some(index),
-                    data,
+                    data: Some(data),
                     on_select: None,
                 };
-                let heading = if row.group != previous {
-                    row.group.clone()
-                } else {
-                    None
-                };
-                previous = row.group.clone();
-                if state.highlighted {
-                    reveal = Some((index, key));
-                }
-                (props, state, heading)
-            })
-            .collect::<Vec<_>>();
+                items.push((props, state, heading.take(), std::mem::take(&mut separator)));
+            }
+        }
         let owner = cx.weak_entity();
         let renderer = self.item.clone();
+        let divider = self.separator.clone();
         let draw = move |index: usize| {
-            let (props, state, heading) = &items[index];
+            let (props, state, heading, separator) = &items[index];
             let heading = heading.clone();
             let key = props.value.clone();
             let owner = owner.clone();
@@ -1255,35 +1312,44 @@ impl Render for Command {
                 |render| render(props, state),
             );
             let hover = key.clone();
-            div().children(heading).child(
-                div()
-                    .id(("command-item", index))
-                    .role(Role::ListBoxOption)
-                    .aria_label(props.label.clone())
-                    .aria_selected(state.highlighted)
-                    .when(state.highlighted, |d| d.aria_active_descendant())
-                    .when(!state.disabled, |d| {
-                        d.on_mouse_move(move |event, _, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                this.details.replace(CommandActionDetails {
-                                    source: ChangeSource::Mouse,
-                                    event: Some(InputEvent::MouseMove(event.clone())),
+            div()
+                .id(("command-row", index))
+                .when(*separator, |row| {
+                    row.child(CommandSeparator::bind(divider()))
+                })
+                .children(heading)
+                .child(
+                    div()
+                        .id(("command-item", index))
+                        .role(Role::ListBoxOption)
+                        .aria_label(props.label.clone())
+                        .aria_selected(state.highlighted)
+                        .when(state.highlighted, |d| d.aria_active_descendant())
+                        .when(!state.disabled, |d| {
+                            d.on_mouse_move(move |event, _, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.details.replace(CommandActionDetails {
+                                        source: ChangeSource::Mouse,
+                                        event: Some(InputEvent::MouseMove(event.clone())),
+                                    });
+                                    this.cause.set(CommandValueChangeReason::ItemHover);
+                                    this.engine.update(cx, |engine, cx| {
+                                        engine.highlight(Some(hover.clone()), cx)
+                                    });
                                 });
-                                this.cause.set(CommandValueChangeReason::ItemHover);
-                                this.engine.update(cx, |engine, cx| {
-                                    engine.highlight(Some(hover.clone()), cx)
-                                });
-                            });
+                            })
+                            .on_click(
+                                move |event: &ClickEvent, w, cx| {
+                                    let _ = click.update(cx, |this, cx| {
+                                        this.input_event(Some(InputEvent::Click(event.clone())));
+                                        this.engine
+                                            .update(cx, |e, cx| e.press_command(&key, w, cx));
+                                    });
+                                },
+                            )
                         })
-                        .on_click(move |event: &ClickEvent, w, cx| {
-                            let _ = click.update(cx, |this, cx| {
-                                this.input_event(Some(InputEvent::Click(event.clone())));
-                                this.engine.update(cx, |e, cx| e.press_command(&key, w, cx));
-                            });
-                        })
-                    })
-                    .child(content),
-            )
+                        .child(content),
+                )
         };
         if let Some(height) = virtual_height {
             if self.revealed != reveal
@@ -1708,6 +1774,9 @@ impl crate::agent::Control for Command {
             .ok_or_else(|| "Command item is unavailable".into())
     }
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod list_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod tests {

@@ -428,50 +428,6 @@ fn command_controlled_query_waits_for_composition_commit(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn command_ranks_settings_ahead_of_suggestions_without_the_separator(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let grouped = |key, label, group: &'static str| {
-            let mut item = SearchItem::new(key, label);
-            item.group = Some(group.into());
-            item
-        };
-        let mut emoji = grouped("emoji", "Search Emoji", "Suggestions");
-        emoji.keywords.push("smiley".into());
-        let mut command = Command::new(
-            "Search",
-            vec![
-                grouped("calendar", "Calendar", "Suggestions"),
-                emoji,
-                grouped("calculator", "Calculator", "Suggestions"),
-                grouped("profile", "Profile", "Settings"),
-                grouped("theme", "Change theme…", "Settings"),
-                grouped("settings", "Settings", "Settings"),
-            ],
-            Default::default(),
-            window,
-            cx,
-        );
-        command.set_separators_before(vec!["profile"], cx);
-        command
-    });
-    view.update(cx, |command, cx| {
-        assert_eq!(command.separator_rows(&command.visible()), [3]);
-        command.set_query("se", cx);
-        let rows = command.visible();
-        assert_eq!(
-            rows.iter()
-                .map(|item| (item.key, item.group.as_deref()))
-                .collect::<Vec<_>>(),
-            [
-                ("settings", Some("Settings")),
-                ("emoji", Some("Suggestions"))
-            ],
-        );
-        assert!(command.separator_rows(&rows).is_empty());
-    });
-}
-
-#[gpui::test]
 fn command_reveals_a_retained_highlight_after_filter_reorders_results(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         Command::new(
@@ -496,43 +452,6 @@ fn command_reveals_a_retained_highlight_after_filter_reorders_results(cx: &mut T
     cx.run_until_parked();
     view.read_with(cx, |command, _| {
         assert!(command.scroll.offset().y < px(0.));
-    });
-}
-
-#[gpui::test]
-fn command_keeps_separators_only_when_filtered_rows_keep_their_order(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut command = Command::new(
-            "Search",
-            ["Apple", "Apricot", "Avocado", "Banana"]
-                .map(|label| SearchItem::new(label, label))
-                .into(),
-            Default::default(),
-            window,
-            cx,
-        );
-        command.set_separators_before(vec!["Avocado"], cx);
-        command
-    });
-    view.update(cx, |command, cx| {
-        command.set_filter(
-            |item, _| if item.label.starts_with('A') { 1. } else { 0. },
-            cx,
-        );
-        command.set_query("a", cx);
-        let rows = command.visible();
-        assert_eq!(
-            rows.iter().map(|item| item.key).collect::<Vec<_>>(),
-            ["Apple", "Apricot", "Avocado"]
-        );
-        assert_eq!(command.separator_rows(&rows), [2]);
-        command.set_filter(|item, _| if item.key == "Avocado" { 2. } else { 1. }, cx);
-        let rows = command.visible();
-        assert_eq!(
-            rows.iter().map(|item| item.key).collect::<Vec<_>>(),
-            ["Avocado", "Apple", "Apricot", "Banana"]
-        );
-        assert!(command.separator_rows(&rows).is_empty());
     });
 }
 

@@ -1,0 +1,230 @@
+use super::*;
+use ::core::prelude::v1::test;
+
+fn capture_list(data: Rc<RefCell<CommandData>>) -> CommandList {
+    CommandList::new(move |state| {
+        data.replace(state.items.clone());
+        div()
+    })
+}
+
+fn group(label: &'static str, items: Vec<CommandDataItem>) -> CommandEntry {
+    CommandEntry::Group(CommandDataGroup {
+        label: label.into(),
+        items,
+        ..Default::default()
+    })
+}
+
+#[gpui::test]
+fn command_ranks_settings_ahead_of_suggestions_without_the_separator(cx: &mut TestAppContext) {
+    let data = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let item = |value: &str, label: &'static str| CommandDataItem {
+            label: label.into(),
+            ..CommandDataItem::new(value)
+        };
+        let items = vec![
+            group(
+                "Suggestions",
+                vec![
+                    item("calendar", "Calendar"),
+                    CommandDataItem {
+                        keywords: vec!["smiley".into()],
+                        ..item("emoji", "Search Emoji")
+                    },
+                    CommandDataItem {
+                        disabled: true,
+                        ..item("calculator", "Calculator")
+                    },
+                ],
+            ),
+            CommandEntry::Separator,
+            group(
+                "Settings",
+                vec![
+                    CommandDataItem {
+                        shortcut: Some("mod+p".into()),
+                        ..item("profile", "Profile")
+                    },
+                    CommandDataItem {
+                        items: Some(vec!["Light".into(), "Dark".into()]),
+                        ..item("theme", "Change theme…")
+                    },
+                    CommandDataItem {
+                        shortcut: Some("mod+s".into()),
+                        ..item("settings", "Settings")
+                    },
+                ],
+            ),
+        ];
+        Command::new(
+            "Search",
+            CommandOptions {
+                items,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .list(capture_list(data.clone()))
+        .separator(|| div().h(px(1.)).debug_selector(|| "command-divider".into()))
+    });
+    cx.run_until_parked();
+    {
+        let entries = data.borrow();
+        let [
+            CommandEntry::Group(first),
+            CommandEntry::Separator,
+            CommandEntry::Group(second),
+        ] = &entries[..]
+        else {
+            panic!("expected two groups separated in source order, got {entries:?}");
+        };
+        assert_eq!(first.label, "Suggestions");
+        assert_eq!(second.label, "Settings");
+        assert!(first.items[2].disabled);
+        assert_eq!(second.items[1].items.as_ref().unwrap().len(), 2);
+    }
+    let api = CommandApi::new(&view);
+    cx.update(|_, cx| assert!(api.set_query("se", Default::default(), cx)));
+    cx.run_until_parked();
+    let entries = data.borrow();
+    let [CommandEntry::Group(first), CommandEntry::Group(second)] = &entries[..] else {
+        panic!("expected two ranked groups, got {entries:?}");
+    };
+    assert_eq!(first.label, "Settings");
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].value, "settings");
+    assert_eq!(first.items[0].shortcut.as_deref(), Some("mod+s"));
+    assert_eq!(second.label, "Suggestions");
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].value, "emoji");
+    assert_eq!(second.items[0].keywords, ["smiley"]);
+}
+
+#[gpui::test]
+fn command_keeps_separators_only_when_filtered_rows_keep_their_order(cx: &mut TestAppContext) {
+    let data = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let items = vec![
+            "Apple".into(),
+            "Apricot".into(),
+            CommandEntry::Separator,
+            "Avocado".into(),
+            "Banana".into(),
+        ];
+        Command::new(
+            "Search",
+            CommandOptions {
+                items,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .list(capture_list(data.clone()))
+        .separator(|| div().h(px(1.)).debug_selector(|| "command-divider".into()))
+    });
+    let labels = || {
+        data.borrow()
+            .iter()
+            .map(|entry| match entry {
+                CommandEntry::Item(item) => item.value.clone(),
+                CommandEntry::Separator => "|".to_owned(),
+                CommandEntry::Group(_) => panic!("unexpected group"),
+            })
+            .collect::<Vec<_>>()
+    };
+    view.update(cx, |cmd, cx| {
+        cmd.set_custom_filter(
+            |_, label, _, _| if label.starts_with('A') { 1. } else { 0. },
+            cx,
+        )
+    });
+    let api = CommandApi::new(&view);
+    cx.update(|_, cx| assert!(api.set_query("a", Default::default(), cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("command-divider").is_some());
+    assert_eq!(labels(), ["Apple", "Apricot", "|", "Avocado"]);
+    view.update(cx, |cmd, cx| {
+        cmd.set_custom_filter(|key, _, _, _| if key == "Avocado" { 2. } else { 1. }, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("command-divider").is_none());
+    assert_eq!(labels(), ["Avocado", "Apple", "Apricot", "Banana"]);
+}
+
+#[gpui::test]
+fn command_page_filter_keeps_equal_headings_distinct_and_skips_hidden_boundaries(
+    cx: &mut TestAppContext,
+) {
+    let data = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let page = |items| {
+            CommandDataItem {
+                items: Some(items),
+                ..CommandDataItem::new("page")
+            }
+            .into()
+        };
+        let items = vec![
+            page(vec!["earlier".into()]),
+            page(vec![
+                CommandEntry::Separator,
+                group(
+                    "Actions",
+                    vec![CommandDataItem::new("Add"), CommandDataItem::new("Copy")],
+                ),
+                group("Actions", vec![CommandDataItem::new("Apply")]),
+                CommandEntry::Separator,
+                "Cut".into(),
+                CommandEntry::Separator,
+                "Append".into(),
+                CommandEntry::Separator,
+            ]),
+        ];
+        Command::new(
+            "Search",
+            CommandOptions {
+                items,
+                empty_items: Some(vec!["Recent".into()]),
+                filter: Some(MatchMode::StartsWith),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .list(capture_list(data.clone()))
+    });
+    cx.run_until_parked();
+    assert!(matches!(&data.borrow()[..], [CommandEntry::Item(item)] if item.value == "Recent"));
+    let api = CommandApi::new(&view);
+    cx.update(|_, cx| {
+        assert!(api.push("page", Default::default(), cx));
+        assert!(api.set_query("a", Default::default(), cx));
+    });
+    cx.run_until_parked();
+    {
+        let entries = data.borrow();
+        let [
+            CommandEntry::Group(left),
+            CommandEntry::Group(right),
+            CommandEntry::Separator,
+            CommandEntry::Item(last),
+        ] = &entries[..]
+        else {
+            panic!("expected separate matching groups and a single boundary, got {entries:?}");
+        };
+        assert_eq!(left.items.len(), 1);
+        assert_eq!(left.items[0].value, "Add");
+        assert_eq!(right.items[0].value, "Apply");
+        assert_eq!(last.value, "Append");
+    }
+    view.update(cx, |cmd, cx| cmd.set_filter(MatchMode::Unfiltered, cx));
+    cx.run_until_parked();
+    assert_eq!(data.borrow().len(), 8);
+    cx.update(|_, cx| assert!(api.push("unloaded", Default::default(), cx)));
+    cx.run_until_parked();
+    assert!(data.borrow().is_empty());
+}
