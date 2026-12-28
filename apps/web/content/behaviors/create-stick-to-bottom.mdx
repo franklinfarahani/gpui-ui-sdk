@@ -38,7 +38,7 @@ Create the tracker with `create_stick_to_bottom` and supply the distance from th
 
 Pass the app’s `ScrollHandle` to `connect(Some(handle))`. Report reader input with `scrolled` and changes in content or viewport size with `resize`. Call `connect(None)` when the view unmounts.
 
-For a virtual list, `list.follow_bottom(tracker, cx)` lets the viewport report these changes and track the visible row as its neighbors resize. Use `list.update_stick_to_bottom(StickToBottom::prepend, cx)` before loading older messages and `list.update_stick_to_bottom(StickToBottom::scroll_to_bottom, cx)` to resume following. Pass `None` to `follow_bottom` to detach the tracker.
+For a virtual list, `list.follow_bottom(tracker, cx)` lets the viewport report these changes and track the visible row as its neighbors resize. Use `list.update_stick_to_bottom(StickToBottom::prepend, cx)` before loading older messages and `list.update_stick_to_bottom(|log| log.scroll_to_bottom(ScrollBehavior::Auto), cx)` to resume following. Pass `None` to `follow_bottom` to detach the tracker.
 
 <Demo
   name="behaviors/stick-to-bottom"
@@ -47,7 +47,9 @@ For a virtual list, `list.follow_bottom(tracker, cx)` lets the viewport report t
 
 ## Jump Back to the End
 
-Call `scroll_to_bottom` to rejoin the end and apply the returned offset when using a custom scroller.
+Call `tracker.scroll_to_bottom(ScrollBehavior::Auto)` to jump to the end and resume following. For an animated return, pass `ScrollBehavior::Smooth` and request a redraw with `cx.notify()`.
+
+For a standalone tracker, call `tracker.animate(window, cx)` at the start of `render`. It moves the connected handle, requests frames until the jump ends, and respects reduced motion. If you manage the scroll position yourself, apply the returned offset. A virtual list drives these frames for you.
 
 ## Start Where the Reader Is
 

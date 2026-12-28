@@ -7,7 +7,7 @@ use gpui_ui_sdk::{
     button::Button,
     field::{Field, FieldLabel},
     input::Input,
-    lists::{StickToBottom, StickToBottomOptions, create_stick_to_bottom},
+    lists::{ScrollBehavior, StickToBottom, StickToBottomOptions, create_stick_to_bottom},
 };
 use std::{rc::Rc, time::Duration};
 
@@ -93,7 +93,7 @@ impl Stream {
     }
 
     fn now(&mut self) {
-        self.tracker.scroll_to_bottom();
+        self.tracker.scroll_to_bottom(ScrollBehavior::Auto);
         self.missed = 0;
     }
 

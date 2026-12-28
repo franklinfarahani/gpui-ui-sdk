@@ -6498,6 +6498,78 @@ fn mobile_demos_mount_native_surfaces(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn stick_output_holds_earlier_lines_then_resumes_through_completion(cx: &mut TestAppContext) {
+    fn advance(view: &mut VisualTestContext, ms: u64) {
+        wait(ms, view);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        view.run_until_parked();
+    }
+
+    fn visible(view: &mut VisualTestContext, row: &'static str) -> bool {
+        let viewport = view.debug_bounds("stick-output").unwrap();
+        view.debug_bounds(row)
+            .is_some_and(|row| row.top() >= viewport.top() && row.bottom() <= viewport.bottom())
+    }
+
+    fn can_jump(view: &mut VisualTestContext) -> bool {
+        nodes("Button", view)
+            .iter()
+            .any(|node| node["label"] == "Jump to latest")
+    }
+
+    let view = mount("behaviors/stick-to-bottom", cx);
+    assert!(!visible(view, "stick-output-line-0"));
+    advance(view, 250);
+    assert!(visible(view, "stick-output-line-0"));
+    assert!(view.debug_bounds("stick-output-line-1").is_none());
+    for _ in 1..12 {
+        advance(view, 250);
+    }
+    assert_eq!(
+        view.debug_bounds("stick-output").unwrap().size.width,
+        gpui::px(320.)
+    );
+    assert!(visible(view, "stick-output-line-11"));
+    assert!(!visible(view, "stick-output-line-0"));
+    assert!(!can_jump(view));
+
+    press("tab pageup", view);
+    assert_eq!(focused(view)["label"], "Build output");
+    assert!(visible(view, "stick-output-line-0"));
+    let held = view.debug_bounds("stick-output-line-0").unwrap();
+    assert!(can_jump(view));
+    for _ in 0..4 {
+        advance(view, 250);
+    }
+    assert_eq!(view.debug_bounds("stick-output-line-0"), Some(held));
+    assert!(!visible(view, "stick-output-line-15"));
+    assert!(can_jump(view));
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Jump to latest");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Build output");
+    advance(view, 200);
+    assert!(visible(view, "stick-output-line-15"));
+    assert!(!visible(view, "stick-output-line-0"));
+    assert!(!can_jump(view));
+
+    advance(view, 250);
+    assert!(visible(view, "stick-output-line-16"));
+    for _ in 0..80 {
+        if visible(view, "stick-output-line-80") {
+            break;
+        }
+        advance(view, 250);
+    }
+    assert!(visible(view, "stick-output-line-80"));
+    advance(view, 500);
+    assert!(visible(view, "stick-output-line-80"));
+    assert!(view.debug_bounds("stick-output-line-81").is_none());
+    assert!(!can_jump(view));
+}
+
+#[gpui::test]
 fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppContext) {
     for name in ["alarm", "birthday", "pages", "timer"] {
         let view = mount(&format!("behaviors/scroll-picker-{name}"), cx);

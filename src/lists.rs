@@ -3,6 +3,18 @@
 //! GPUI erases the type of a child element. Values retain their concrete
 //! payload and the root supplies the callbacks used by every mounted part.
 
+/// How a list moves to a requested row or to its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollBehavior {
+    /// Use the viewport preference, falling back to immediate scrolling.
+    #[default]
+    Auto,
+    /// Move immediately, even when the viewport uses smooth scrolling.
+    Instant,
+    /// Animate unless the user prefers reduced motion.
+    Smooth,
+}
+
 pub(crate) mod group_labels;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
 mod icon_tests;

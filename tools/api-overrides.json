@@ -3709,6 +3709,11 @@
       "reason": "GPUI wheel rows have explicit label and disabled state instead of DOM queries"
     },
     {
+      "path": "lists::StickToBottom::animate",
+      "kind": "method",
+      "reason": "ScrollHandle has no DOM smooth scrollTo. A standalone tracker needs the viewport render frame, clock and reduced motion preference to drive stick-to-bottom.ts scrollToBottom."
+    },
+    {
       "path": "lists::StickToBottom::resize",
       "kind": "method",
       "reason": "GPUI reports the viewport and row anchor measurements directly in place of resize observers"
@@ -3724,9 +3729,9 @@
       "reason": "Typed callback supplying native find text fragments"
     },
     {
-      "path": "lists::VirtualScrollBehavior",
+      "path": "lists::ScrollBehavior",
       "kind": "enum",
-      "reason": "GPUI supplies no DOM ScrollBehavior type for virtualizer.ts scrollToIndex. Rust represents auto, instant and smooth as variants."
+      "reason": "GPUI supplies no DOM ScrollBehavior for virtualizer.ts scrollToIndex or stick-to-bottom.ts scrollToBottom. Rust represents auto, instant and smooth as variants."
     },
     {
       "path": "lists::VirtualScrollOptions",
@@ -3734,17 +3739,17 @@
       "reason": "Rust requires a named type for the anonymous align and behavior options of virtualizer.ts scrollToIndex."
     },
     {
-      "path": "lists::VirtualScrollBehavior::Auto",
+      "path": "lists::ScrollBehavior::Auto",
       "kind": "variant",
       "reason": "The DOM auto behavior in virtualizer.ts scrollToIndex consults the viewport preference."
     },
     {
-      "path": "lists::VirtualScrollBehavior::Instant",
+      "path": "lists::ScrollBehavior::Instant",
       "kind": "variant",
       "reason": "The DOM instant behavior in virtualizer.ts scrollToIndex overrides a smooth viewport."
     },
     {
-      "path": "lists::VirtualScrollBehavior::Smooth",
+      "path": "lists::ScrollBehavior::Smooth",
       "kind": "variant",
       "reason": "The DOM smooth behavior in virtualizer.ts scrollToIndex requests animation."
     },

@@ -23,25 +23,13 @@ pub enum VirtualAlign {
     End,
 }
 
-/// How a virtualizer moves to a requested row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum VirtualScrollBehavior {
-    /// Use the viewport preference, falling back to immediate scrolling.
-    #[default]
-    Auto,
-    /// Move immediately, even when the viewport uses smooth scrolling.
-    Instant,
-    /// Animate unless the user prefers reduced motion.
-    Smooth,
-}
-
 /// Alignment and motion for [`Virtualizer::scroll_to_index`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VirtualScrollOptions {
     /// Where the row should appear in the viewport.
     pub align: VirtualAlign,
     /// Whether to animate this request.
-    pub behavior: VirtualScrollBehavior,
+    pub behavior: ScrollBehavior,
 }
 
 impl From<VirtualAlign> for VirtualScrollOptions {
@@ -66,7 +54,7 @@ pub struct VirtualizerOptions {
     /// Lay out rows along the horizontal axis.
     pub horizontal: bool,
     /// Viewport preference for automatic jumps. GPUI has no CSS scroll-behavior.
-    pub scroll_behavior: VirtualScrollBehavior,
+    pub scroll_behavior: ScrollBehavior,
     /// Offset between the start of the viewport content and the row list.
     #[doc(alias = "scrollMargin")]
     pub scroll_margin: f64,
@@ -93,7 +81,7 @@ impl Default for VirtualizerOptions {
             key: None,
             overscan: 4,
             horizontal: false,
-            scroll_behavior: VirtualScrollBehavior::Auto,
+            scroll_behavior: ScrollBehavior::Auto,
             scroll_margin: 0.0,
             keep: None,
             on_end: None,
@@ -216,7 +204,7 @@ impl Virtualizer {
     ) {
         let VirtualScrollOptions { align, behavior } = options.into();
         let behavior = match behavior {
-            VirtualScrollBehavior::Auto => self.options.scroll_behavior,
+            ScrollBehavior::Auto => self.options.scroll_behavior,
             explicit => explicit,
         };
         self.start_row_scroll(index, align, behavior, cx);
@@ -237,7 +225,7 @@ impl Virtualizer {
     }
 }
 
-use crate::lists::StickToBottom;
+use crate::lists::{ScrollBehavior, StickToBottom};
 use crate::scroll::ScrollAxis;
 use crate::text::{TextChanged, TextInput};
 use gpui::{
@@ -681,12 +669,7 @@ impl Virtualizer {
         let Some(find) = &mut self.find else { return };
         find.current = Some(current);
         let row = find.matches[current];
-        self.start_row_scroll(
-            row,
-            VirtualAlign::Center,
-            VirtualScrollBehavior::Instant,
-            cx,
-        );
+        self.start_row_scroll(row, VirtualAlign::Center, ScrollBehavior::Instant, cx);
         if let Some(find) = &mut self.find {
             find.highlighted = true;
         }
@@ -825,7 +808,7 @@ impl Virtualizer {
         &mut self,
         index: usize,
         align: VirtualAlign,
-        behavior: VirtualScrollBehavior,
+        behavior: ScrollBehavior,
         cx: &mut Context<Self>,
     ) {
         if index >= self.model.rows.len() {
@@ -838,7 +821,7 @@ impl Virtualizer {
         }
         self.cancel_scroll();
         self.release_bottom(cx);
-        if behavior == VirtualScrollBehavior::Smooth && !cx.reduce_motion() {
+        if behavior == ScrollBehavior::Smooth && !cx.reduce_motion() {
             self.motion = Some(RowMotion {
                 index,
                 align,
@@ -945,15 +928,17 @@ impl Virtualizer {
         self.observe_native_scroll();
         let tracker = self.following.as_mut()?;
         let was_following = tracker.get().following;
+        let was_animating = tracker.animating();
         let result = update(tracker);
         let after = tracker.get();
-        if !was_following && after.following {
+        let animating = tracker.animating();
+        if after.following && (!was_following || animating || was_animating) {
             self.cancel_scroll();
             self.apply_following(0.);
             self.hide_offscreen_match();
             self.write_position();
         }
-        if before != after || previous != self.model.offset() {
+        if before != after || previous != self.model.offset() || animating || was_animating {
             self.publish_snapshot(cx);
             cx.notify();
         }
@@ -991,6 +976,17 @@ impl Render for Virtualizer {
         use gpui::InteractiveElement;
 
         self.animate(window, cx);
+        if self
+            .following
+            .as_ref()
+            .is_some_and(StickToBottom::animating)
+        {
+            self.observe_native_scroll();
+            if let Some(tracker) = &mut self.following {
+                let offset = tracker.animate(window, cx);
+                self.position_at(offset);
+            }
+        }
         let axis = self.axis;
         self.publish_snapshot(cx);
         let items = self.snapshot();
@@ -1172,7 +1168,7 @@ mod tests {
     fn smooth_start() -> VirtualScrollOptions {
         VirtualScrollOptions {
             align: VirtualAlign::Start,
-            behavior: VirtualScrollBehavior::Smooth,
+            behavior: ScrollBehavior::Smooth,
         }
     }
 
@@ -1259,7 +1255,7 @@ mod tests {
         let (view, visual) = cx.add_window_view(|_, cx| {
             Virtualizer::new(
                 VirtualizerOptions {
-                    scroll_behavior: VirtualScrollBehavior::Smooth,
+                    scroll_behavior: ScrollBehavior::Smooth,
                     ..options(1000, 2)
                 },
                 |_, _, _| div().h(px(32.)).into_any_element(),
@@ -1292,7 +1288,7 @@ mod tests {
                 0,
                 VirtualScrollOptions {
                     align: VirtualAlign::Start,
-                    behavior: VirtualScrollBehavior::Instant,
+                    behavior: ScrollBehavior::Instant,
                 },
                 cx,
             );
@@ -1665,7 +1661,10 @@ mod tests {
             assert!(!state.unseen && !state.following);
             list.scroll_to_index(170, smooth_start(), cx);
             let bottom = list
-                .update_stick_to_bottom(StickToBottom::scroll_to_bottom, cx)
+                .update_stick_to_bottom(
+                    |tracker| tracker.scroll_to_bottom(ScrollBehavior::Auto),
+                    cx,
+                )
                 .unwrap();
             assert_eq!(bottom, list.size() - f64::from(handle.bounds().size.height));
             assert_eq!(ScrollAxis::Vertical.offset(&handle), bottom);
@@ -1683,6 +1682,38 @@ mod tests {
             ScrollAxis::Vertical.offset(&handle),
             4300. - f64::from(handle.bounds().size.height)
         );
+    }
+
+    #[gpui::test]
+    fn virtual_viewport_drives_the_attached_smooth_return_to_bottom(cx: &mut TestAppContext) {
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            Virtualizer::new(
+                options(200, 2),
+                |_, _, _| div().h(px(20.)).into_any_element(),
+                cx,
+            )
+        });
+        visual.run_until_parked();
+        view.update(visual, |list, cx| {
+            list.follow_bottom(StickToBottom::new(false, 0.), cx);
+            list.update_stick_to_bottom(|log| log.scroll_to_bottom(ScrollBehavior::Smooth), cx)
+                .unwrap();
+        });
+        visual.run_until_parked();
+        for halfway in [true, false] {
+            visual.executor().advance_clock(Duration::from_millis(100));
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+            view.read_with(visual, |list, _| {
+                let bottom = list.size() - list.model.viewport;
+                let offset = list.axis.offset(&list.handle);
+                if halfway {
+                    assert!((1.0..bottom).contains(&offset));
+                } else {
+                    assert_eq!(offset, bottom);
+                }
+            });
+        }
     }
 
     #[gpui::test]
@@ -1712,8 +1743,11 @@ mod tests {
             );
             assert_eq!(list.model.offset(), target);
             assert!(list.following.as_ref().unwrap().get().unseen);
-            list.update_stick_to_bottom(StickToBottom::scroll_to_bottom, cx)
-                .unwrap();
+            list.update_stick_to_bottom(
+                |tracker| tracker.scroll_to_bottom(ScrollBehavior::Auto),
+                cx,
+            )
+            .unwrap();
             assert!(list.following.as_ref().unwrap().get().following);
             assert!(!list.following.as_ref().unwrap().get().unseen);
         });

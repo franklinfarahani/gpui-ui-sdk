@@ -4,9 +4,11 @@
 //! measured layout and reader scrolling. GPUI supplies measurements during
 //! layout in place of browser mutation and resize observers.
 
-use gpui::{ScrollHandle, px};
+use super::ScrollBehavior;
+use gpui::{App, ScrollHandle, Window, px};
 use std::fmt;
 use std::rc::{Rc, Weak};
+use web_time::Instant;
 
 type Listener = Rc<dyn Fn(StickToBottomState)>;
 
@@ -63,6 +65,7 @@ impl StickToBottom {
     /// Binds a viewport. A paused tracker adopts its current position.
     /// Connect `None` when the viewport unmounts.
     pub fn connect(&mut self, handle: Option<ScrollHandle>) {
+        self.motion = None;
         self.handle = handle;
         self.prepend_distance = None;
         self.has_layout = false;
@@ -129,6 +132,11 @@ pub struct StickToBottomState {
     pub unseen: bool,
 }
 
+struct BottomMotion {
+    start: f64,
+    started: Option<Instant>,
+}
+
 /// Tracks bottom following independently from the scroll area rendering it.
 pub struct StickToBottom {
     state: StickToBottomState,
@@ -138,6 +146,7 @@ pub struct StickToBottom {
     viewport: f64,
     prepend_distance: Option<f64>,
     has_layout: bool,
+    motion: Option<BottomMotion>,
     on_change: Option<Listener>,
     listeners: Vec<Weak<dyn Fn(StickToBottomState)>>,
     handle: Option<ScrollHandle>,
@@ -165,6 +174,7 @@ impl StickToBottom {
             viewport: 0.0,
             prepend_distance: None,
             has_layout: false,
+            motion: None,
             on_change: None,
             listeners: vec![],
             handle: None,
@@ -191,6 +201,7 @@ impl StickToBottom {
     /// Stops following without moving the viewport.
     pub fn release(&mut self) {
         let previous = self.state;
+        self.motion = None;
         self.state.following = false;
         self.emit(previous);
     }
@@ -212,15 +223,60 @@ impl StickToBottom {
         self.prepend_distance = Some(self.extent - viewport - offset);
     }
 
-    /// Resumes following and returns the offset to apply.
+    /// Resumes following and returns the current offset. Auto and Instant jump
+    /// immediately. For Smooth, call [`Self::animate`] at the start of render.
     #[doc(alias = "scrollToBottom")]
-    pub fn scroll_to_bottom(&mut self) -> f64 {
+    pub fn scroll_to_bottom(&mut self, behavior: ScrollBehavior) -> f64 {
         let previous = self.state;
         self.state.following = true;
-        self.offset = self.end();
+        self.motion = None;
+        let end = self.end();
+        let start = self.handle.as_ref().map_or(self.offset, |handle| {
+            (-f64::from(handle.offset().y)).clamp(0., end)
+        });
+        if behavior == ScrollBehavior::Smooth && start < end {
+            self.offset = start;
+            self.motion = Some(BottomMotion {
+                start,
+                started: None,
+            });
+        } else {
+            self.offset = end;
+            self.apply_offset();
+        }
         self.update_bottom();
-        self.apply_offset();
         self.emit(previous);
+        self.offset
+    }
+
+    pub(super) fn animating(&self) -> bool {
+        self.motion.is_some()
+    }
+
+    /// Advances the jump, requests the next GPUI frame and returns the current
+    /// offset. Connected handles move automatically. Virtualizer drives this itself.
+    pub fn animate(&mut self, window: &Window, cx: &App) -> f64 {
+        if self.animating()
+            && let Some(handle) = &self.handle
+        {
+            self.scrolled(-f64::from(handle.offset().y));
+        }
+        let end = self.end();
+        let Some(motion) = &mut self.motion else {
+            return self.offset;
+        };
+        let now = cx.background_executor().now();
+        let started = *motion.started.get_or_insert(now);
+        let progress = now.saturating_duration_since(started).as_secs_f64() / 0.2;
+        let next = if progress >= 1. || cx.reduce_motion() || end <= self.offset {
+            self.motion = None;
+            end
+        } else {
+            window.request_animation_frame();
+            end + (motion.start - end) * (1. - progress).powi(3)
+        };
+        self.positioned(next);
+        self.apply_offset();
         self.offset
     }
 
@@ -239,6 +295,13 @@ impl StickToBottom {
         if !self.has_layout {
             self.offset = offset.max(0.);
             return;
+        }
+        // GPUI stores the offset as f32. Ignore the frame we just wrote.
+        if self.animating() {
+            if offset as f32 == self.offset as f32 {
+                return;
+            }
+            self.motion = None;
         }
         let before = self.state;
         let previous = self.offset;
@@ -267,9 +330,12 @@ impl StickToBottom {
         if change != 0.0
             && let Some(distance) = self.prepend_distance.take()
         {
+            self.motion = None;
             self.offset = self.extent - self.viewport - distance;
         } else if self.state.following {
-            self.offset = self.end();
+            if !self.animating() {
+                self.offset = self.end();
+            }
         } else {
             self.offset += anchor_movement;
             self.state.unseen |= self.has_layout && change > anchor_movement;
@@ -301,7 +367,7 @@ mod tests {
         tracker.scrolled(70.0);
         assert_eq!(changes.borrow().len(), 1);
         drop(subscription);
-        tracker.scroll_to_bottom();
+        tracker.scroll_to_bottom(ScrollBehavior::Auto);
         assert_eq!(changes.borrow().len(), 1);
     }
 
@@ -319,7 +385,7 @@ mod tests {
                 unseen: true,
             }
         );
-        assert_eq!(log.scroll_to_bottom(), 160.0);
+        assert_eq!(log.scroll_to_bottom(ScrollBehavior::Auto), 160.0);
         assert!(!log.get().unseen);
     }
 
@@ -355,7 +421,7 @@ mod tests {
                 unseen: false
             }
         );
-        assert_eq!(log.scroll_to_bottom(), 400.);
+        assert_eq!(log.scroll_to_bottom(ScrollBehavior::Auto), 400.);
         assert!(log.get().following);
 
         log.release();
@@ -409,6 +475,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn smooth_follow_tracks_growth_and_stops_on_reader_input(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, IntoElement, Render};
+        use std::time::Duration;
+
+        struct Log(StickToBottom);
+        impl Render for Log {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.0.animate(window, cx);
+                gpui::Empty
+            }
+        }
+        let handle = ScrollHandle::new();
+        let mut log = create_stick_to_bottom(StickToBottomOptions {
+            initial: false,
+            ..Default::default()
+        });
+        log.connect(Some(handle.clone()));
+        log.resize(500., 100., 0.);
+        log.scroll_to_bottom(ScrollBehavior::Smooth);
+        assert!(log.get().following);
+        assert!(!log.get().at_bottom);
+        assert_eq!(handle.offset().y, px(0.));
+        let (view, visual) = cx.add_window_view(|_, _| Log(log));
+        visual.run_until_parked();
+        let frame = |visual: &mut gpui::VisualTestContext, ms| {
+            visual.executor().advance_clock(Duration::from_millis(ms));
+            visual.update(|window, cx| window.draw(cx).clear(cx));
+            visual.run_until_parked();
+            -f64::from(handle.offset().y)
+        };
+        let midway = frame(visual, 100);
+        assert!((1.0..400.).contains(&midway));
+        view.update(visual, |Log(log), _| {
+            log.scrolled(midway);
+            assert_eq!(log.resize(610., 100., 0.), midway);
+        });
+        assert_eq!(frame(visual, 100), 510.);
+        view.update(visual, |Log(log), cx| {
+            assert!(log.get().at_bottom);
+            handle.set_offset(gpui::point(px(0.), px(-100.)));
+            log.scrolled(100.);
+            log.scroll_to_bottom(ScrollBehavior::Smooth);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        assert!((175.0..510.).contains(&frame(visual, 100)));
+        handle.set_offset(gpui::point(px(0.), px(-175.)));
+        assert_eq!(frame(visual, 200), 175.);
+        view.update(visual, |Log(log), cx| {
+            assert!(!log.get().following);
+            assert_eq!(log.resize(710., 100., 0.), 175.);
+            assert!(log.get().unseen);
+            cx.set_reduce_motion(true);
+            log.scroll_to_bottom(ScrollBehavior::Smooth);
+            cx.notify();
+        });
+        assert_eq!(frame(visual, 0), 610.);
+        view.read_with(visual, |Log(log), _| assert!(!log.get().unseen));
+    }
+
+    #[gpui::test]
     fn mounted_connect_reads_current_scroll_bounds_and_resume_moves_to_the_end(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -440,7 +567,7 @@ mod tests {
         log.scrolled(200.);
         assert!(!log.get().following);
         assert!(!log.get().at_bottom);
-        log.scroll_to_bottom();
+        log.scroll_to_bottom(ScrollBehavior::Auto);
         assert!(log.get().following);
         assert_eq!(handle.offset().y, px(-400.));
     }
@@ -452,7 +579,7 @@ mod tests {
         log.connect(None);
         let next = ScrollHandle::new();
         log.connect(Some(next.clone()));
-        log.scroll_to_bottom();
+        log.scroll_to_bottom(ScrollBehavior::Auto);
         assert_eq!(next.offset().y, px(0.));
         assert_eq!(log.resize(150., 100., 0.), 50.);
         assert_eq!(next.offset().y, px(-50.));
@@ -499,7 +626,7 @@ mod tests {
         assert_eq!(log.resize(800., 100., 0.), 70.);
         assert!(!log.get().unseen);
         assert_eq!(handle.offset().y, px(-125.));
-        assert_eq!(log.scroll_to_bottom(), 700.);
+        assert_eq!(log.scroll_to_bottom(ScrollBehavior::Auto), 700.);
         assert_eq!(next.offset().y, px(-700.));
     }
 

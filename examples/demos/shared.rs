@@ -97,6 +97,7 @@ impl Render for Stage {
             | "behaviors/scroll-picker-birthday"
             | "behaviors/scroll-picker-pages"
             | "behaviors/scroll-picker-timer" => 384.,
+            "behaviors/stick-to-bottom" => 320.,
             "behaviors/virtualizer" => 360.,
             "behaviors/virtualizer-contacts"
             | "behaviors/virtualizer-find"
