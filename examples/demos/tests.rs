@@ -6755,7 +6755,7 @@ fn collection_demos_mount_virtual_contacts_logs_and_filmstrip(cx: &mut TestAppCo
     for (name, row_role) in [
         ("contacts", "ListBoxOption"),
         ("logs", "ListItem"),
-        ("frames", "ListItem"),
+        ("frames", "ListBoxOption"),
     ] {
         let view = mount(&format!("behaviors/virtualizer-{name}"), cx);
         let viewport = view
@@ -8852,4 +8852,84 @@ fn tree_check_backup_returns_to_the_parent_and_counts_an_entire_checked_branch(
     assert_eq!(focused(view)["label"], "Back Up Now");
     complete_key("enter", view);
     assert_eq!(LOGGED.take(), ["Backing up documents, photos"]);
+}
+
+#[gpui::test]
+fn filmstrip_scenes_timecodes_and_movement_follow_the_selected_frame(cx: &mut TestAppContext) {
+    let view = mount("behaviors/virtualizer-frames", cx);
+    let check = |index: usize, stamp: &str, scene: &str, view: &mut VisualTestContext| {
+        next_frame(view);
+        assert!(
+            nodes("Image", view)
+                .iter()
+                .any(|node| node["label"] == format!("Frame at {stamp}, {scene}")),
+            "{stamp} {scene}"
+        );
+        let rows = nodes("ListBoxOption", view);
+        let mut selected = rows.iter().filter(|node| node["selected"] == true);
+        let row = selected.next().expect("one selected frame");
+        assert!(selected.next().is_none());
+        assert_eq!(row["label"], stamp);
+        assert_eq!(row["position_in_set"], index + 1);
+        assert_eq!(row["size_of_set"], 5400);
+    };
+    check(0, "00:00", "First Light", view);
+    press("tab enter tab enter", view);
+    check(300, "05:00", "Harbor at Dawn", view);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Frames");
+    press("shift-right left down ctrl-right", view);
+    check(309, "05:09", "Harbor at Dawn", view);
+    let bounds = view.debug_bounds("virtual-workbench").unwrap();
+    let page = ((bounds.size.width / gpui::px(104.)) as usize)
+        .saturating_sub(1)
+        .max(1);
+    press("pagedown", view);
+    check(
+        309 + page,
+        &format!("05:{:02}", 9 + page),
+        "Harbor at Dawn",
+        view,
+    );
+    press("pageup end right", view);
+    check(5399, "1:29:59", "End Credits", view);
+    press("shift-tab enter", view);
+    check(5399, "1:29:59", "End Credits", view);
+    press("tab home right shift-tab shift-tab enter", view);
+    check(1, "00:01", "First Light", view);
+}
+
+#[gpui::test]
+fn filmstrip_wheel_preserves_selection_and_a_click_selects_the_visible_frame(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/virtualizer-frames", cx);
+    let list = view.debug_bounds("virtual-workbench").unwrap();
+    let scroll = |view: &mut VisualTestContext| {
+        view.simulate_event(gpui::ScrollEvent {
+            position: list.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-10400.))),
+            modifiers: Modifiers::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        next_frame(view);
+        next_frame(view);
+    };
+    scroll(view);
+    assert!(view.debug_bounds("frame-0").is_some());
+    assert!(view.debug_bounds("frame-50").is_none());
+    click("frame-101", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Frames");
+    assert!(listbox_demo_is_selected(view, "01:41"));
+    assert!(
+        nodes("Image", view)
+            .iter()
+            .any(|node| node["label"] == "Frame at 01:41, First Light")
+    );
+    scroll(view);
+    assert!(view.debug_bounds("frame-201").is_some());
+    assert!(view.debug_bounds("frame-101").is_some());
+    assert!(view.debug_bounds("frame-0").is_none());
 }

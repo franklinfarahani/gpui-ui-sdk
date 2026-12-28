@@ -22,7 +22,6 @@ behaviors(
   "virtualizer_examples",
 );
 behaviors(["virtualizer-contacts"], "virtualizer_names", "spatial_examples");
-behaviors(["virtualizer-logs", "virtualizer-frames"], "virtualizer_secondary");
 behaviors(["stick-chat"], "stick_stream_examples");
 behaviors(
   ["stick-assistant", "stick-build"],
