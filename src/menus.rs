@@ -114,6 +114,7 @@ fn suggestion_popup(trigger: Bounds<Pixels>, content: impl IntoElement) -> impl 
 mod external_trigger;
 mod trigger;
 mod trigger_release;
+mod trigger_shortcuts;
 pub use trigger::*;
 use trigger_release::{Target as ReleaseTarget, TriggerPress};
 
@@ -577,6 +578,7 @@ pub(crate) struct MenuState {
     placement: RefCell<Placement>,
     content_anchor: RefCell<Option<crate::platform::Anchor>>,
     external: Rc<external_trigger::Triggers>,
+    item_keys: RefCell<Vec<(usize, SharedString)>>,
     press: RefCell<Option<Rc<TriggerPress>>>,
     geometry: Geometry,
     trigger_id: Cell<usize>,
@@ -812,6 +814,7 @@ impl Menu {
         )
         .parts(MenuParts::default());
         menu.original_options = Some(original);
+        menu.collect_item_keys();
         menu
     }
 
@@ -860,18 +863,8 @@ impl Menu {
         if let Some(controller) = options.controller {
             menu = menu.controller(controller, cx);
         }
-        let bindings = menu.data_shortcuts();
-        if !bindings.is_empty() {
-            let registry = crate::shortcuts::SHORTCUTS(window, cx);
-            let platform = if crate::platform::is_apple(cx) {
-                ShortcutPlatform::Apple
-            } else {
-                ShortcutPlatform::Other
-            };
-            for (path, keys) in bindings {
-                let names = path.iter().map(AsRef::as_ref).collect::<Vec<_>>();
-                menu.register_shortcut(&names, &keys, platform, &registry, Default::default(), cx);
-            }
+        if !menu.item_shortcuts {
+            menu.state.item_keys.borrow_mut().clear();
         }
         menu
     }
@@ -1027,6 +1020,16 @@ impl Menu {
         let Some(row) = self.action_row(path) else {
             return false;
         };
+        self.wait_for_row(row, task, done, cx)
+    }
+
+    fn wait_for_row(
+        &mut self,
+        row: usize,
+        task: Task<Result<(), SharedString>>,
+        done: impl FnOnce(&mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.pending_actions.contains_key(&row) {
             return false;
         }
@@ -1076,23 +1079,13 @@ impl Menu {
     pub fn trigger(
         mut self,
         trigger: crate::menu::MenuTrigger,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) -> Self {
         self.trigger_props = trigger.props;
         self.sections[0].disabled = self.trigger_props.disabled;
         if let Some(parts) = &mut self.parts {
             parts.trigger = trigger.render;
-        }
-        if let Some(keys) = self.trigger_props.shortcut.clone() {
-            let name = self.sections[0].value.clone();
-            let registry = crate::shortcuts::SHORTCUTS(window, cx);
-            let platform = if crate::platform::is_apple(cx) {
-                ShortcutPlatform::Apple
-            } else {
-                ShortcutPlatform::Other
-            };
-            self.register_shortcut(&[&name], &keys, platform, &registry, Default::default(), cx);
         }
         self
     }
@@ -1263,36 +1256,6 @@ impl Menu {
         true
     }
 
-    fn data_shortcuts(&self) -> Vec<(Vec<SharedString>, SharedString)> {
-        fn visit(
-            rows: &[Row],
-            panel: &[PanelRow],
-            path: &mut Vec<SharedString>,
-            out: &mut Vec<(Vec<SharedString>, SharedString)>,
-        ) {
-            for id in items(panel) {
-                let row = &rows[id];
-                if row.item.disabled {
-                    continue;
-                }
-                path.push(row.item.value.clone());
-                if let Some(keys) = &row.item.shortcut {
-                    out.push((path.clone(), keys.clone()));
-                }
-                visit(rows, &row.children, path, out);
-                path.pop();
-            }
-        }
-        let mut out = Vec::new();
-        visit(
-            &self.rows,
-            &self.panels[0],
-            &mut vec![self.sections[0].value.clone()],
-            &mut out,
-        );
-        out
-    }
-
     /// Applies an owner-supplied open state without issuing another proposal.
     pub fn set_controlled_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if !open {
@@ -1368,6 +1331,7 @@ impl Menu {
                     self.submenu_rest.take();
                 }
             }
+            self.collect_item_keys();
             cx.notify();
         }
         true
@@ -1660,6 +1624,7 @@ impl Menu {
                 placement: RefCell::default(),
                 content_anchor: RefCell::default(),
                 external: Rc::default(),
+                item_keys: RefCell::default(),
                 press: RefCell::default(),
                 geometry: Rc::default(),
                 trigger_id: Cell::new(rows.len() + root),
@@ -1834,7 +1799,7 @@ impl Menu {
         }
     }
 
-    /// Registers a shortcut to open a section or invoke an enabled item by its value path.
+    /// Registers a shortcut to toggle a section or invoke an enabled item by its value path.
     /// The first path segment is the section value. Unregister the returned ID when rebinding.
     pub fn register_shortcut(
         &mut self,
@@ -1882,7 +1847,9 @@ impl Menu {
                 keys,
                 move |event, window, cx| {
                     _ = view.update(cx, |this, cx| {
-                        if let Some((&id, ancestors)) = trail.split_last()
+                        if trail.is_empty() {
+                            this.trigger_shortcut(root, None, event, window, cx);
+                        } else if let Some((&id, ancestors)) = trail.split_last()
                             && !matches!(this.rows[id].item.kind, MenuItemKind::Submenu(_))
                         {
                             if this.item_shortcuts || this.is_open() {
@@ -1921,9 +1888,16 @@ impl Menu {
         Some(shortcut_id)
     }
 
-    fn shortcut(&self, target: usize) -> Option<crate::shortcuts::ShortcutInfo> {
-        let (keys, platform) = self.shortcuts.get(&target)?;
-        shortcut_of(Some(keys), *platform)
+    fn shortcut(&self, target: usize, cx: &App) -> Option<crate::shortcuts::ShortcutInfo> {
+        if let Some((keys, platform)) = self.shortcuts.get(&target) {
+            return shortcut_of(Some(keys), *platform);
+        }
+        let keys = if let Some(row) = self.rows.get(target) {
+            &row.item.shortcut
+        } else {
+            &self.trigger_props.shortcut
+        };
+        shortcut_of(Some(keys.as_deref()?), ShortcutPlatform::current(cx))
     }
 
     /// Dismisses all open panels.
@@ -3323,7 +3297,7 @@ impl Menu {
                         .role(role)
                         .aria_label(item.label.clone())
                     })
-                    .when_some(self.shortcut(id), |d, shortcut| {
+                    .when_some(self.shortcut(id, cx), |d, shortcut| {
                         d.aria_keyshortcuts(shortcut.aria_keyshortcuts)
                     })
                     .when(active, |d| d.aria_active_descendant())
@@ -3880,11 +3854,13 @@ impl Render for Menu {
             }
         };
         let mut trigger = div().id("menus");
+        let trigger_focus;
         if let Some(dialog) = dialog {
             // GPUI only reports active descendants of the focused container.
             // Move the focus handle with the panels. The marker preserves
             // the trigger’s position for Tab and Shift+Tab without adding a stop.
             let marker = cx.focus_handle();
+            trigger_focus = marker.clone();
             trigger = trigger.child(div().absolute().size_0().track_focus(&marker));
             dialog.push(
                 div()
@@ -3903,6 +3879,11 @@ impl Render for Menu {
             trigger = trigger.track_focus(&focus).on_key_down(
                 cx.listener(|this, event, window, cx| this.key_down(event, None, window, cx)),
             );
+            trigger_focus = focus;
+        }
+        if !self.external_triggers && !self.context_only {
+            self.state
+                .bind_shortcuts(None, &self.trigger_props, &trigger_focus, window, cx);
         }
         trigger
             .child(self.state.watch_press(window, cx))
@@ -3974,7 +3955,7 @@ impl Render for Menu {
                                     .when(self.root == index && !self.is_open(), |trigger| {
                                         trigger.aria_active_descendant()
                                     })
-                                    .when_some(self.shortcut(trigger_id), |d, shortcut| {
+                                    .when_some(self.shortcut(trigger_id, cx), |d, shortcut| {
                                         d.aria_keyshortcuts(shortcut.aria_keyshortcuts)
                                     })
                                     .when(disabled, |d| d.aria_description("Unavailable"))
@@ -4203,6 +4184,9 @@ mod trigger_press_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod trigger_release_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod trigger_shortcut_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;

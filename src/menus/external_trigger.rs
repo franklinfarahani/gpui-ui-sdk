@@ -216,6 +216,11 @@ impl MenuTrigger {
             }
             binding.trigger.clone()
         });
+        if let Some(state) = target.upgrade() {
+            window.with_id(("menu-button", binding.entity_id()), |window| {
+                state.bind_shortcuts(Some(id.clone()), &self.props, &trigger.focus, window, cx);
+            });
+        }
         let open = target
             .upgrade()
             .is_some_and(|state| state.open.get() && state.external.expanded(&id));
@@ -255,6 +260,13 @@ impl MenuTrigger {
         .role(Role::Button)
         .aria_label(label)
         .aria_expanded(open)
+        .when_some(
+            shortcut_of(
+                self.props.shortcut.as_deref(),
+                ShortcutPlatform::current(cx),
+            ),
+            |button, info| button.aria_keyshortcuts(info.aria_keyshortcuts),
+        )
         .capture_any_mouse_up(move |event, _, _| {
             if let Some(state) = release.upgrade() {
                 state.hit_trigger(event, Some(&key));

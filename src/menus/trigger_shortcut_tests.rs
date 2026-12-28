@@ -1,0 +1,677 @@
+use super::*;
+use crate::kernel::ChangeSource;
+use crate::menu::{MenuController, MenuOpenOptions, MenuOptions, MenuTrigger, MenuTriggerProps};
+use crate::shortcuts::{SHORTCUTS, bind_shortcuts};
+use futures_util::FutureExt;
+use gpui::TestAppContext;
+
+struct Host {
+    menu: Entity<Menu>,
+    controller: MenuController,
+    outside: FocusHandle,
+    shortcuts: Entity<Shortcuts>,
+}
+
+impl Render for Host {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div()
+            .flex()
+            .child(div().track_focus(&self.outside).child("Outside"))
+            .child(self.menu.clone());
+        for (label, keys) in [("First", "ctrl+j"), ("Second", "ctrl+k")] {
+            root = root.child(
+                MenuTrigger::new(
+                    MenuTriggerProps {
+                        payload: Some(label.into()),
+                        shortcut: Some(keys.into()),
+                        ..Default::default()
+                    },
+                    |state| div().size(px(60.)).child(state.label),
+                )
+                .bind(label, label, &self.controller, window, cx)
+                .debug_selector(move || label.into()),
+            );
+        }
+        bind_shortcuts(root, self.shortcuts.clone(), |_, _| Default::default())
+    }
+}
+
+#[gpui::test]
+fn detached_trigger_shortcuts_toggle_with_the_invoking_button_and_key(cx: &mut TestAppContext) {
+    for controlled in [false, true] {
+        for (closing_key, closing_letter) in [("ctrl-k", "k"), ("ctrl-j", "j")] {
+            let controller = crate::menu::create_menu_controller();
+            let veto = Rc::new(Cell::new(true));
+            let opens = Rc::new(RefCell::new(Vec::new()));
+            let payloads = Rc::new(RefCell::new(Vec::new()));
+            let mut view = crate::testing::mount(cx, |window, cx| Host {
+                controller: controller.clone(),
+                outside: cx.focus_handle(),
+                shortcuts: SHORTCUTS(window, cx),
+                menu: cx.new(|cx| {
+                    Menu::from_options(
+                        "Detached",
+                        MenuOptions {
+                            controller: Some(controller.clone()),
+                            open: controlled.then_some(false),
+                            items: vec![
+                                MenuItem::action("copy", "Copy").into(),
+                                MenuItem::action("paste", "Paste").into(),
+                            ],
+                            on_open_change: Some(Rc::new({
+                                let veto = veto.clone();
+                                let opens = opens.clone();
+                                move |open, details| {
+                                    assert_eq!(details.reason, MenuOpenChangeReason::Shortcut);
+                                    assert_eq!(details.source, ChangeSource::Keyboard);
+                                    let Some(InputEvent::Key(event)) = &details.event else {
+                                        panic!("expected the invoking keydown");
+                                    };
+                                    assert!(event.keystroke.modifiers.control);
+                                    opens.borrow_mut().push((open, event.keystroke.key.clone()));
+                                    if veto.get() {
+                                        details.cancel();
+                                    }
+                                }
+                            })),
+                            on_payload_change: Some(Rc::new({
+                                let payloads = payloads.clone();
+                                move |payload, details| {
+                                    assert_eq!(details.reason, MenuPayloadChangeReason::Shortcut);
+                                    assert_eq!(details.source, ChangeSource::Keyboard);
+                                    let Some(InputEvent::Key(event)) = &details.event else {
+                                        panic!("expected the payload's invoking keydown");
+                                    };
+                                    assert_eq!(event.keystroke.key, "k");
+                                    payloads.borrow_mut().push(payload.cloned());
+                                }
+                            })),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                    .external_triggers()
+                }),
+            });
+            let (outside, menu) = view.read(|host, _, _| (host.outside.clone(), host.menu.clone()));
+            let second = view.part("Second").unwrap();
+            view.context().update(|window, cx| {
+                window.activate_window();
+                outside.focus(window, cx);
+            });
+            view.settle();
+            view.keys("ctrl-k");
+            view.settle();
+            assert_eq!(*opens.borrow(), [(true, "k".into())]);
+            assert!(!controller.is_open());
+            assert_eq!(controller.get_payload(), None);
+            assert!(view.read(|_, window, _| outside.is_focused(window)));
+
+            veto.set(false);
+            view.keys("ctrl-k");
+            view.settle();
+            if controlled {
+                assert!(!controller.is_open());
+                assert!(view.read(|_, window, _| outside.is_focused(window)));
+                menu.update(view.context(), |menu, cx| {
+                    menu.set_controlled_open(true, cx)
+                });
+                view.settle();
+            }
+            assert!(controller.is_open());
+            assert_eq!(controller.get_payload(), Some("Second".into()));
+            assert_eq!(
+                *payloads.borrow(),
+                [Some("Second".into()), None, Some("Second".into())]
+            );
+            assert!(controller.anchor().unwrap().contains(&second));
+            view.read(|_, window, cx| {
+                assert!(menu.read(cx).focus.is_focused(window));
+                assert_eq!(menu.read(cx).highlighted().unwrap().value, "copy");
+            });
+            let result = view.context().update(|window, cx| {
+                controller.open(
+                    MenuOpenOptions {
+                        focus: MenuInitialFocus::None,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            let mut result = std::pin::pin!(result);
+            veto.set(true);
+            view.keys(closing_key);
+            view.settle();
+            assert!(controller.is_open());
+            assert!(result.as_mut().now_or_never().is_none());
+            assert_eq!(controller.get_payload(), Some("Second".into()));
+            assert!(controller.anchor().unwrap().contains(&second));
+            assert!(view.read(|_, window, cx| menu.read(cx).focus.is_focused(window)));
+
+            veto.set(false);
+            view.keys(closing_key);
+            view.settle();
+            if controlled {
+                assert!(controller.is_open());
+                assert!(result.as_mut().now_or_never().is_none());
+                menu.update(view.context(), |menu, cx| {
+                    menu.set_controlled_open(false, cx)
+                });
+                view.settle();
+            }
+            assert!(!controller.is_open());
+            let result = result.now_or_never().unwrap();
+            assert_eq!(
+                result.reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::Shortcut)
+            );
+            assert_eq!(result.source, ChangeSource::Keyboard);
+            assert_eq!(result.return_value, None);
+            view.read(|_, window, cx| {
+                let opener = controller.trigger_element(cx).unwrap();
+                assert!(opener.bounds.contains(&second));
+                assert!(opener.focus.is_focused(window));
+            });
+            assert_eq!(
+                *opens.borrow(),
+                [
+                    (true, "k".into()),
+                    (true, "k".into()),
+                    (false, closing_letter.into()),
+                    (false, closing_letter.into())
+                ]
+            );
+        }
+    }
+}
+
+struct Page {
+    menu: Entity<Menu>,
+    outside: FocusHandle,
+    button: Option<(MenuController, MenuTriggerProps)>,
+    show: bool,
+    bar: Option<crate::menubar::MenubarOptions>,
+    panel: Option<FocusHandle>,
+}
+
+impl Render for Page {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut content = div().child(div().track_focus(&self.outside).child("Outside"));
+        if self.show {
+            content = if let Some(options) = &self.bar {
+                content.child(
+                    crate::menubar::Menubar::from_options(options.clone()).child(self.menu.clone()),
+                )
+            } else {
+                content.child(self.menu.clone())
+            };
+            if let Some((controller, props)) = &self.button {
+                content = content.child(
+                    MenuTrigger::new(props.clone(), |s| div().child(s.label))
+                        .bind("file", "File", controller, window, cx),
+                );
+            }
+        }
+        if let Some(panel) = &self.panel {
+            content = div().child(crate::platform::bind_dialog_layer(
+                content.id("dialog").track_focus(panel),
+                true,
+                crate::platform::DialogLayer {
+                    panel: Some(panel.clone()),
+                    ..Default::default()
+                },
+                Rc::new(|_| true),
+                |_, _, _, _| {},
+            ));
+        }
+        bind_shortcuts(content, SHORTCUTS(window, cx), |_, _| Default::default())
+    }
+}
+
+fn page(
+    cx: &mut TestAppContext,
+    detached: bool,
+    chord: Option<&'static str>,
+    options: MenuOptions,
+) -> crate::testing::Mounted<Page> {
+    cx.update(|cx| crate::platform::set_platform(cx, ShortcutPlatform::Other));
+    let mut view = crate::testing::mount(cx, |window, cx| {
+        let controller = crate::menu::create_menu_controller();
+        let props = MenuTriggerProps {
+            shortcut: chord.map(Into::into),
+            payload: Some("Initial".into()),
+            ..Default::default()
+        };
+        Page {
+            menu: cx.new(|cx| {
+                let menu = Menu::from_options(
+                    "File",
+                    MenuOptions {
+                        controller: Some(controller.clone()),
+                        ..options
+                    },
+                    window,
+                    cx,
+                );
+                if detached {
+                    menu.external_triggers()
+                } else {
+                    menu.trigger(
+                        MenuTrigger::new(props.clone(), |s| div().child(s.label)),
+                        window,
+                        cx,
+                    )
+                }
+            }),
+            outside: cx.focus_handle(),
+            button: detached.then_some((controller, props)),
+            show: true,
+            bar: None,
+            panel: None,
+        }
+    });
+    let outside = view.read(|page, _, _| page.outside.clone());
+    view.context().update(|window, cx| {
+        window.activate_window();
+        outside.focus(window, cx);
+    });
+    view.settle();
+    view
+}
+
+fn change(
+    view: &mut crate::testing::Mounted<Page>,
+    update: impl FnOnce(&mut Page, &mut Context<Page>),
+) {
+    view.root().clone().update(view.context(), |page, cx| {
+        update(page, cx);
+        cx.notify();
+    });
+    view.settle();
+}
+
+fn aria_keys(view: &mut crate::testing::Mounted<Page>, role: &str) -> Value {
+    view.accessibility_tree().unwrap()["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|node| &node["aria"])
+        .find(|aria| aria["label"] == "File" && aria["role"] == role)
+        .unwrap()["keyboard_shortcut"]
+        .clone()
+}
+
+fn save(actions: Rc<Cell<usize>>) -> MenuOptions {
+    let mut save = MenuItem::action("save", "Save");
+    save.shortcut = Some("mod+s".into());
+    MenuOptions {
+        items: vec![save.into()],
+        on_action: Some(Rc::new(move |value, details| {
+            assert_eq!(value.as_str(), "save");
+            assert_eq!(details.source, ChangeSource::Keyboard);
+            assert!(details.event.is_none());
+            actions.set(actions.get() + 1);
+            None
+        })),
+        ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn closed_menu_runs_data_shortcuts_and_a_live_trigger_chord(cx: &mut TestAppContext) {
+    let actions = Rc::new(Cell::new(0));
+    let mut view = page(cx, true, None, save(actions.clone()));
+    let menu = view.read(|page, _, _| page.menu.clone());
+    change(&mut view, |page, _| {
+        page.button.as_mut().unwrap().1.shortcut = Some("mod+f".into())
+    });
+    view.keys("ctrl-s");
+    assert_eq!(actions.get(), 1);
+    assert!(!menu.read_with(view.context(), |menu, _| menu.is_open()));
+    view.keys("ctrl-f");
+    view.settle();
+    assert!(menu.read_with(view.context(), |menu, _| menu.is_open()));
+    assert_eq!(aria_keys(&mut view, "Button"), "Control+F");
+    view.keys("ctrl-s");
+    assert_eq!(actions.get(), 2);
+    assert!(menu.read_with(view.context(), |menu, _| menu.is_open()));
+    view.keys("ctrl-f");
+    view.settle();
+    let registry = view.context().update(|window, cx| SHORTCUTS(window, cx));
+    let fallback = Rc::new(Cell::new(0));
+    let id = registry.update(view.context(), |registry, _| {
+        let fallback = fallback.clone();
+        registry.register(
+            "ctrl+j",
+            move |_, _, _| fallback.set(fallback.get() + 1),
+            Default::default(),
+        )
+    });
+    change(&mut view, |page, _| {
+        let props = &mut page.button.as_mut().unwrap().1;
+        props.shortcut = Some("ctrl+j".into());
+        props.disabled = true;
+    });
+    assert_eq!(aria_keys(&mut view, "Button"), "Control+J");
+    view.keys("ctrl-f ctrl-j");
+    assert_eq!(fallback.get(), 0);
+    assert!(!menu.read_with(view.context(), |menu, _| menu.is_open()));
+    change(&mut view, |page, _| {
+        let props = &mut page.button.as_mut().unwrap().1;
+        props.disabled = false;
+        props.payload = Some("Updated".into());
+    });
+    view.keys("ctrl-j");
+    view.settle();
+    assert_eq!(
+        menu.read_with(view.context(), |menu, _| menu.get_payload()),
+        Some("Updated".into())
+    );
+    view.keys("ctrl-j");
+    view.settle();
+    change(&mut view, |page, _| page.button = None);
+    let outside = view.read(|page, _, _| page.outside.clone());
+    view.context()
+        .update(|window, cx| outside.focus(window, cx));
+    view.keys("ctrl-j ctrl-s");
+    assert_eq!(fallback.get(), 1);
+    assert_eq!(actions.get(), 2);
+    registry.update(view.context(), |registry, _| registry.unregister(id));
+    view.context().update(|window, cx| {
+        assert!(
+            SHORTCUTS(window, cx)
+                .read(cx)
+                .list(Default::default())
+                .is_empty()
+        )
+    });
+}
+
+#[gpui::test]
+fn inline_trigger_shortcut_toggles_and_respects_live_disabling(cx: &mut TestAppContext) {
+    let proposals = Rc::new(RefCell::new(Vec::new()));
+    let mut view = page(
+        cx,
+        false,
+        Some("ctrl+f"),
+        MenuOptions {
+            on_open_change: Some(Rc::new({
+                let proposals = proposals.clone();
+                move |open, details| {
+                    assert_eq!(details.reason, MenuOpenChangeReason::Shortcut);
+                    assert_eq!(details.source, ChangeSource::Keyboard);
+                    assert!(
+                        matches!(&details.event, Some(InputEvent::Key(e)) if e.keystroke.key == "f")
+                    );
+                    proposals.borrow_mut().push(open);
+                }
+            })),
+            ..save(Rc::default())
+        },
+    );
+    let menu = view.read(|page, _, _| page.menu.clone());
+    view.keys("ctrl-f");
+    view.settle();
+    view.read(|_, window, cx| {
+        assert!(menu.read(cx).focus.is_focused(window));
+        assert_eq!(menu.read(cx).highlighted().unwrap().value, "save");
+    });
+    view.keys("ctrl-f");
+    view.settle();
+    assert_eq!(*proposals.borrow(), [true, false]);
+    menu.update(view.context(), |menu, cx| {
+        menu.set_trigger_disabled(true, cx)
+    });
+    view.settle();
+    assert_eq!(aria_keys(&mut view, "Button"), "Control+F");
+    view.keys("ctrl-f");
+    menu.update(view.context(), |menu, cx| {
+        menu.set_trigger_disabled(false, cx)
+    });
+    change(&mut view, |page, _| {
+        page.bar = Some(crate::menubar::MenubarOptions {
+            disabled: true,
+            ..Default::default()
+        })
+    });
+    assert_eq!(aria_keys(&mut view, "MenuItem"), "Control+F");
+    view.keys("ctrl-f");
+    assert_eq!(*proposals.borrow(), [true, false]);
+    change(&mut view, |page, _| {
+        page.bar.as_mut().unwrap().disabled = false
+    });
+    view.keys("ctrl-f");
+    view.settle();
+    assert_eq!(*proposals.borrow(), [true, false, true]);
+}
+
+#[gpui::test]
+fn menu_shortcut_conflicts_follow_registration_order(cx: &mut TestAppContext) {
+    for detached in [false, true] {
+        for item_shortcuts in [true, false] {
+            let actions = Rc::new(Cell::new(0));
+            let mut view = page(
+                cx,
+                detached,
+                Some("mod+s"),
+                MenuOptions {
+                    item_shortcuts,
+                    ..save(actions.clone())
+                },
+            );
+            view.keys("ctrl-s");
+            view.settle();
+            assert_eq!(actions.get(), usize::from(item_shortcuts));
+            assert_eq!(
+                view.read(|page, _, cx| page.menu.read(cx).is_open()),
+                !item_shortcuts
+            );
+            if detached && item_shortcuts {
+                change(&mut view, |page, _| {
+                    page.button.as_mut().unwrap().1.shortcut = None
+                });
+                assert!(aria_keys(&mut view, "Button").is_null());
+                change(&mut view, |page, _| {
+                    page.button.as_mut().unwrap().1.shortcut = Some("ctrl+s".into())
+                });
+                view.keys("ctrl-s");
+                view.settle();
+                assert!(view.read(|page, _, cx| page.menu.read(cx).is_open()));
+                assert_eq!(actions.get(), 1);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn menu_shortcuts_belong_to_the_trigger_dialog_layer(cx: &mut TestAppContext) {
+    for detached in [false, true] {
+        let actions = Rc::new(Cell::new(0));
+        let mut view = page(cx, detached, Some("ctrl+f"), save(actions.clone()));
+        view.context().update(|window, cx| {
+            SHORTCUTS(window, cx).update(cx, |registry, _| {
+                registry.register(
+                    "ctrl+b",
+                    |_, _, _| panic!("background shortcut"),
+                    Default::default(),
+                )
+            });
+        });
+        change(&mut view, |page, cx| page.panel = Some(cx.focus_handle()));
+        view.keys("ctrl-b ctrl-s ctrl-f");
+        view.settle();
+        assert_eq!(actions.get(), 1);
+        assert!(view.read(|page, _, cx| page.menu.read(cx).is_open()));
+        view.keys("ctrl-f");
+        view.settle();
+        assert!(!view.read(|page, _, cx| page.menu.read(cx).is_open()));
+        change(&mut view, |page, _| page.show = false);
+        view.context().update(|window, cx| {
+            let registry = SHORTCUTS(window, cx);
+            assert_eq!(registry.read(cx).list(Default::default()).len(), 1);
+        });
+        change(&mut view, |page, _| page.show = true);
+        let outside = view.read(|page, _, _| page.outside.clone());
+        view.context()
+            .update(|window, cx| outside.focus(window, cx));
+        view.keys("ctrl-s");
+        assert_eq!(actions.get(), 2);
+    }
+}
+
+#[gpui::test]
+fn registered_root_shortcut_preserves_scope_and_focus_on_veto(cx: &mut TestAppContext) {
+    let veto = Rc::new(Cell::new(true));
+    let mut view = page(
+        cx,
+        false,
+        None,
+        MenuOptions {
+            on_open_change: Some(Rc::new({
+                let veto = veto.clone();
+                move |_, details| {
+                    assert_eq!(details.reason, MenuOpenChangeReason::Shortcut);
+                    if veto.get() {
+                        details.cancel()
+                    }
+                }
+            })),
+            ..save(Rc::default())
+        },
+    );
+    let (menu, outside) = view.read(|page, _, _| (page.menu.clone(), page.outside.clone()));
+    let registry = view.context().update(|window, cx| SHORTCUTS(window, cx));
+    menu.update(view.context(), |menu, cx| {
+        menu.register_shortcut(
+            &["File"],
+            "ctrl+f",
+            ShortcutPlatform::Other,
+            &registry,
+            ShortcutOptions {
+                scope: Some("files".into()),
+                ..Default::default()
+            },
+            cx,
+        )
+        .unwrap();
+    });
+    view.keys("ctrl-f");
+    assert!(!view.read(|_, _, cx| menu.read(cx).is_open()));
+    registry.update(view.context(), |registry, _| {
+        registry.set_scope("files", true)
+    });
+    view.keys("ctrl-f");
+    view.settle();
+    assert!(view.read(|_, window, _| outside.is_focused(window)));
+    veto.set(false);
+    view.keys("ctrl-f");
+    view.settle();
+    assert!(view.read(|_, _, cx| menu.read(cx).is_open()));
+    registry.update(view.context(), |registry, _| {
+        registry.set_scope("files", false)
+    });
+    view.keys("ctrl-f");
+    assert!(view.read(|_, _, cx| menu.read(cx).is_open()));
+    registry.update(view.context(), |registry, _| {
+        registry.set_scope("files", true)
+    });
+    view.keys("ctrl-f");
+    assert!(!view.read(|_, _, cx| menu.read(cx).is_open()));
+}
+
+#[gpui::test]
+fn menu_trigger_shortcuts_follow_the_current_button_owner(cx: &mut TestAppContext) {
+    let old_actions = Rc::new(Cell::new(0));
+    let new_actions = Rc::new(Cell::new(0));
+    let mut view = page(cx, true, Some("ctrl+f"), save(old_actions.clone()));
+    let original = view.read(|page, _, _| page.menu.clone());
+    let controller = crate::menu::create_menu_controller();
+    let other = view.context().update(|window, cx| {
+        cx.new(|cx| {
+            Menu::from_options(
+                "Other",
+                MenuOptions {
+                    controller: Some(controller.clone()),
+                    ..save(new_actions.clone())
+                },
+                window,
+                cx,
+            )
+            .external_triggers()
+        })
+    });
+    change(&mut view, |page, _| {
+        page.button.as_mut().unwrap().0 = controller.clone();
+        page.menu = other.clone();
+    });
+    view.keys("ctrl-s ctrl-f");
+    view.settle();
+    assert_eq!(old_actions.get(), 0);
+    assert_eq!(new_actions.get(), 1);
+    assert!(controller.is_open());
+    assert!(!original.read_with(view.context(), |menu, _| menu.is_open()));
+    view.context().update(|window, cx| {
+        assert_eq!(
+            SHORTCUTS(window, cx)
+                .read(cx)
+                .list(Default::default())
+                .len(),
+            2
+        );
+    });
+}
+
+#[gpui::test]
+fn disabled_submenu_releases_its_shortcut_to_the_root(cx: &mut TestAppContext) {
+    let actions = Rc::new(Cell::new(0));
+    let mut options = save(actions.clone());
+    options.items = vec![MenuItem::submenu("more", "More", options.items).into()];
+    let mut view = page(cx, true, Some("ctrl+s"), options);
+    let menu = view.read(|page, _, _| page.menu.clone());
+    for disabled in [false, true, false] {
+        menu.update(view.context(), |menu, cx| {
+            assert!(menu.set_submenu_disabled(&["File", "more"], disabled, cx));
+        });
+        view.settle();
+        let before = actions.get();
+        view.keys("ctrl-s");
+        view.settle();
+        assert_eq!(actions.get(), before + usize::from(!disabled));
+        assert_eq!(
+            menu.read_with(view.context(), |menu, _| menu.is_open()),
+            disabled
+        );
+        if disabled {
+            view.keys("ctrl-s");
+            view.settle();
+        }
+    }
+}
+
+#[gpui::test]
+fn inline_shortcut_reads_enabled_state_before_repaint(cx: &mut TestAppContext) {
+    let mut view = page(cx, false, Some("ctrl+f"), save(Rc::default()));
+    let menu = view.read(|page, _, _| page.menu.clone());
+    menu.update(view.context(), |menu, cx| {
+        menu.set_trigger_disabled(true, cx)
+    });
+    view.settle();
+    view.context().update(|window, cx| {
+        let registry = SHORTCUTS(window, cx);
+        menu.update(cx, |menu, cx| menu.set_trigger_disabled(false, cx));
+        assert!(Shortcuts::dispatch(
+            &registry,
+            &KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("ctrl-f").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            },
+            Default::default(),
+            window,
+            cx
+        ));
+        assert!(menu.read(cx).is_open());
+    });
+}

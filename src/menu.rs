@@ -544,7 +544,7 @@ impl std::fmt::Debug for MenuOptions {
 /// Native event and source for a menu item action.
 #[derive(Clone, Debug)]
 pub struct MenuActionDetails {
-    /// Click or key event that ran the item.
+    /// Click or key event that ran the item. A data shortcut supplies only its source.
     pub event: Option<crate::kernel::InputEvent>,
     /// Device or caller that chose the item.
     pub source: crate::kernel::ChangeSource,
@@ -1060,7 +1060,8 @@ pub struct MenuTriggerProps {
     pub focusable_when_disabled: bool,
     /// Data given to the menu when it opens.
     pub payload: Option<crate::lists::Value>,
-    /// The chord that opens the menu.
+    /// The chord that toggles the menu through the window's shortcut registry.
+    /// Bind the window root with [`crate::shortcuts::bind_shortcuts`].
     pub shortcut: Option<SharedString>,
 }
 
