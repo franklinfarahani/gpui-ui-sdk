@@ -7731,3 +7731,66 @@ fn combobox_infinite_scroll_prefetches_within_a_row_of_the_end(cx: &mut TestAppC
     }
     assert!(nodes("Label", view).iter().any(|n| n["label"] == "All 22"));
 }
+
+#[gpui::test]
+fn listbox_assignee_skips_away_teammates_and_returns_focus_after_selection(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/listbox-assignee", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Assignee, Maya");
+    complete_key("enter", view);
+    assert!(
+        nodes("ListBox", view)
+            .iter()
+            .any(|list| list["label"] == "Teammates")
+    );
+    assert_eq!(focused(view)["label"], "Maya");
+    for name in ["Mateo", "Elena", "Ben"] {
+        press("up", view);
+        assert_eq!(focused(view)["label"], name);
+    }
+    press("enter", view);
+    next_frame(view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["label"], "Assignee, Ben");
+
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Ben");
+    press("e l", view);
+    assert_eq!(focused(view)["label"], "Elena");
+    press("space", view);
+    next_frame(view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["label"], "Assignee, Elena");
+
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Elena");
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .any(|row| { row["label"] == "Elena" && row["selected"] == true })
+    );
+    press("enter", view);
+    next_frame(view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["label"], "Assignee, Elena");
+
+    complete_key("enter", view);
+    click("assignee-chidi", view);
+    assert!(is_open(view));
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .any(|row| { row["label"] == "Elena" && row["selected"] == true })
+    );
+    press("escape", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Assignee, Elena");
+
+    complete_key("enter", view);
+    click("assignee-amara", view);
+    next_frame(view);
+    assert!(!is_open(view));
+    assert_eq!(focused(view)["label"], "Assignee, Amara");
+}

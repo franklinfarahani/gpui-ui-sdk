@@ -72,10 +72,11 @@ Use the same behavior with a different presentation by retaining stable keys and
 
 ### Assignee Picker
 
-Use a stable identifier for each person and provide labels or searchable text to match the display name.
+Bind each teammate with a stable key, their name, and a focus handle. The popup focuses the current assignee on open. Arrow keys and typeahead move focus between available teammates. Choosing a teammate closes the popup and returns focus to the trigger.
 
 <Demo
   name="behaviors/listbox-assignee"
+  height={376}
   caption="Click the assignee or focus it and press Enter. Use Up and Down, or type a name, then press Enter or click a teammate. Chidi is away, so the keys skip him."
 />
 
