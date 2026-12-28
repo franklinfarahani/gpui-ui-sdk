@@ -30,7 +30,11 @@ gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
 
 Create a `Menu` entity and give it ordered menu entries. `MenuParts` provides renderers for the trigger, content, items, group labels and separators. Submenu entries use the same renderers at the next depth.
 
-Return `Some(task)` from `on_action` or an item’s `on_select` to keep the menu open while the command runs. The item’s `pending` state becomes true. Accessibility tools see it as busy and disabled, and choosing it again does nothing. Success closes the menu by default. A failure leaves it open with the reason in the item’s `error` state until the next try.
+Return `Some(task)` from `on_action` or an item’s `on_select` to keep the menu open while the command runs. The item’s `pending` state becomes true. Accessibility tools see it as busy and disabled, and choosing it again does nothing.
+
+By default, the menu closes once every task succeeds. If you close and reopen the submenu that started the command, the old command can’t close it again.
+
+A failure leaves the menu open and sets the item’s `error`. Retrying clears the error.
 
 Render `platform::prepare_announcements(window, cx)` once in the window. After a second of continuous pending work, the menu sends “Loading” to the polite live region. Set `MenuOptions::pending_announcement` to a message in your app’s language or an empty string for silence. Each submenu tracks its own delay and uses the root menu’s message.
 

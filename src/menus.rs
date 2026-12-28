@@ -416,13 +416,17 @@ fn mark_disabled_item(node: &mut gpui::accesskit::Node, pending: bool) {
     }
 }
 
-type ActionDone = Box<dyn FnOnce(&mut App)>;
+enum ActionDone {
+    Callback(Box<dyn FnOnce(&mut App)>),
+    Dismiss(Option<InputEvent>),
+}
 
 #[derive(Debug)]
 struct PendingAction {
     id: u64,
     remaining: usize,
-    dismiss_session: Option<u64>,
+    origin: Option<usize>,
+    session: u64,
     completion: Option<futures_channel::oneshot::Sender<Result<(), String>>>,
 }
 
@@ -1377,7 +1381,7 @@ impl Menu {
         let Some(key) = self.action_key(path) else {
             return false;
         };
-        self.wait_for_action(key, task, Some(Box::new(done)), cx)
+        self.wait_for_action(key, task, Some(ActionDone::Callback(Box::new(done))), cx)
     }
 
     fn wait_for_action(
@@ -1390,30 +1394,10 @@ impl Menu {
         if self.pending_actions.contains_key(&key) {
             return false;
         }
-        let session = self.open_session;
-        let id = self.begin_action(key.clone(), 1, None, cx);
+        let id = self.begin_action(key.clone(), 1, key.panel(&self.rows), cx);
         cx.spawn(async move |menu, cx| {
             let result = task.await;
-            _ = menu.update(cx, |menu, cx| {
-                let run = result.is_ok()
-                    && menu
-                        .pending_actions
-                        .get(&key)
-                        .is_some_and(|pending| pending.id == id);
-                menu.finish_action(key, id, result, cx);
-                if run && let Some(done) = done {
-                    // Pending-state observers can close the menu before delivery.
-                    let menu = cx.weak_entity();
-                    cx.defer(move |cx| {
-                        if menu
-                            .upgrade()
-                            .is_some_and(|menu| menu.read(cx).open_session == session)
-                        {
-                            done(cx);
-                        }
-                    });
-                }
-            });
+            _ = menu.update(cx, |menu, cx| menu.finish_action(key, id, result, done, cx));
         })
         .detach();
         cx.notify();
@@ -1855,7 +1839,7 @@ impl Menu {
             });
             return;
         }
-        let session = id.map_or(self.open_session, |id| self.node(id).session.get());
+        let session = self.panel_session(id);
         let results = self.results.entry(id).or_default();
         results.waiters.retain(|waiter| !waiter.is_canceled());
         if !send.is_canceled() {
@@ -3337,22 +3321,23 @@ impl Menu {
             futures.push(Box::pin(task));
         }
         cx.emit(selection);
-        let dismiss_session = (!prevented
-            && self.rows[id].item.close_on_select
-            && self.is_open()
-            && self.root == root)
-            .then_some(self.open_session);
+        let dismiss =
+            !prevented && self.rows[id].item.close_on_select && self.is_open() && self.root == root;
         if futures.is_empty() {
-            if dismiss_session.is_some() {
+            if dismiss {
                 self.close_with_reason(ChangeReason::ItemPress, event, cx);
             }
         } else {
-            let action = self.begin_action(ActionKey::Row(id), futures.len(), dismiss_session, cx);
+            // A manually registered shortcut can invoke a row without opening
+            // its submenu. In that case only the root has a session to dismiss.
+            let origin = self.rows[id].parent.filter(|&id| self.child_open(id));
+            let action = self.begin_action(ActionKey::Row(id), futures.len(), origin, cx);
             for future in futures {
+                let done = dismiss.then(|| ActionDone::Dismiss(event.clone()));
                 cx.spawn(async move |view, cx| {
                     let result = future.await;
                     _ = view.update(cx, |this, cx| {
-                        this.finish_action(ActionKey::Row(id), action, result, cx)
+                        this.finish_action(ActionKey::Row(id), action, result, done, cx)
                     });
                 })
                 .detach();
@@ -3361,11 +3346,15 @@ impl Menu {
         cx.notify();
     }
 
+    fn panel_session(&self, panel: Option<usize>) -> u64 {
+        panel.map_or(self.open_session, |id| self.node(id).session.get())
+    }
+
     fn begin_action(
         &mut self,
         key: ActionKey,
         remaining: usize,
-        dismiss_session: Option<u64>,
+        origin: Option<usize>,
         cx: &mut Context<Self>,
     ) -> u64 {
         // Each panel represents a separate core Menu. Keep even a completed
@@ -3396,7 +3385,8 @@ impl Menu {
             PendingAction {
                 id,
                 remaining,
-                dismiss_session,
+                origin,
+                session: self.panel_session(origin),
                 completion: None,
             },
         );
@@ -3408,6 +3398,7 @@ impl Menu {
         key: ActionKey,
         action: u64,
         result: Result<(), SharedString>,
+        done: Option<ActionDone>,
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self
@@ -3424,7 +3415,8 @@ impl Menu {
         if let Some(send) = pending.completion.take() {
             let _ = send.send(result.clone().map_err(|err| err.to_string()));
         }
-        let dismiss_session = pending.dismiss_session;
+        let origin = pending.origin;
+        let session = pending.session;
         self.pending_actions.remove(&key);
         let panel = key.panel(&self.rows);
         if !self
@@ -3434,19 +3426,33 @@ impl Menu {
         {
             self.pending_announcements.remove(&panel);
         }
-        match result {
-            Err(error) => {
-                // Each core menu (including each submenu) has one last error.
-                self.action_errors
-                    .retain(|other, _| other.panel(&self.rows) != panel);
-                self.action_errors.insert(key, error);
-            }
-            Ok(()) if dismiss_session == Some(self.open_session) => {
-                self.close_with_reason(ChangeReason::ItemPress, None, cx)
-            }
-            Ok(()) => {}
+        if let Err(error) = result {
+            // Each core menu (including each submenu) has one last error.
+            self.action_errors
+                .retain(|other, _| other.panel(&self.rows) != panel);
+            self.action_errors.insert(key, error);
+            cx.notify();
+            return;
         }
+
+        // Core clears pending before checking the originating menu's session.
+        // GPUI observers can close that panel while handling the notification.
         cx.notify();
+        if let Some(done) = done {
+            let menu = cx.weak_entity();
+            cx.defer(move |cx| {
+                let Some(menu) = menu.upgrade() else { return };
+                if menu.read(cx).panel_session(origin) != session {
+                    return;
+                }
+                match done {
+                    ActionDone::Callback(done) => done(cx),
+                    ActionDone::Dismiss(event) => menu.update(cx, |menu, cx| {
+                        menu.close_with_reason(ChangeReason::ItemPress, event, cx);
+                    }),
+                }
+            });
+        }
     }
 
     fn enter_from_trigger(
@@ -5114,6 +5120,9 @@ mod submenu_controller_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod submenu_payload_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod submenu_wait_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[path = "menus/alignment_tests.rs"]

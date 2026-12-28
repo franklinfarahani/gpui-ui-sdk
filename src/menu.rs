@@ -1750,9 +1750,13 @@ impl MenuController {
         }
     }
 
-    /// Marks an item path or single `shortcut:<value>` key pending until a task
-    /// settles. Runs the completion only when the same menu session is still
-    /// current and the task succeeded.
+    /// Marks a full item path or a single `shortcut:<value>` key pending until
+    /// the task settles. Success runs `done` after pending observers, unless
+    /// the menu containing the item has closed in the meantime. Shortcut keys
+    /// belong to the root. A controlled close takes effect on the owner update.
+    ///
+    /// Returns false for an unknown path, an already pending key or a detached
+    /// controller.
     pub fn wait(
         &self,
         path: &[&str],
