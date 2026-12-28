@@ -1357,11 +1357,8 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         popup.state.open = open;
         popup.pressed_trigger = None;
         popup.last_pointer = None;
-        popup.pointer_modality = outcome.reason == ChangeReason::TriggerHover
-            || matches!(
-                outcome.source,
-                ChangeSource::Mouse | ChangeSource::Touch | ChangeSource::Pen
-            );
+        popup.pointer_modality =
+            crate::kernel::pointer_modality(outcome.source, Some(outcome.reason));
         popup.session = popup.session.wrapping_add(1);
         popup.content_blur_held = false;
         popup.state.mounted = open || exiting;

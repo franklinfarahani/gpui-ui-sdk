@@ -1901,11 +1901,7 @@ fn modality_keys<P: 'static, R: 'static>(
 ) -> impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static {
     let popup = controller.0.clone();
     move |event, window, _| {
-        let stroke = &event.keystroke;
-        if stroke.modifiers.control
-            || stroke.modifiers.platform
-            || matches!(stroke.key.as_str(), "meta" | "control" | "alt" | "shift")
-        {
+        if !crate::kernel::modality_key(&event.keystroke) {
             return;
         }
         let mut popup = popup.borrow_mut();
@@ -1951,14 +1947,14 @@ fn bind_panel_input<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                         }
                         let mut popup = popup.borrow_mut();
                         if popup.state.open
-                            && let Some(previous) = popup.last_pointer.replace(event.position)
+                            && crate::kernel::pointer_moved(
+                                popup.last_pointer.replace(event.position),
+                                event.position,
+                            )
                             && !popup.pointer_modality
                         {
-                            let delta = event.position - previous;
-                            if f32::from(delta.x).hypot(f32::from(delta.y)) > 2. {
-                                popup.pointer_modality = true;
-                                window.refresh();
-                            }
+                            popup.pointer_modality = true;
+                            window.refresh();
                         }
                     });
                 },

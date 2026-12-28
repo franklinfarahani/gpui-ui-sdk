@@ -5996,6 +5996,11 @@
       "reason": "announce-clears.test.ts uses a separate document. A GPUI window selects the corresponding live region and expiry timer."
     },
     {
+      "path": "listbox::ListboxState::modality",
+      "kind": "field",
+      "reason": "listbox-root-parts.ts binds trackInlineModality to the root. GPUI has no data-modality attribute, so the renderer receives the focused root’s styling value."
+    },
+    {
       "path": "popups::PopupContentState::modality",
       "kind": "field",
       "reason": "popup-modality.ts sets data-modality on content. GPUI lacks DOM attributes, so the renderer receives the active style value."

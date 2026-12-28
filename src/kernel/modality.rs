@@ -5,7 +5,7 @@
 
 use gpui::Window;
 
-use super::{ChangeSource, InputEvent};
+use super::{ChangeReason, ChangeSource, InputEvent};
 use crate::text::TextField;
 
 /// Returns the source of an event, or the window's last input modality.
@@ -26,6 +26,31 @@ pub fn source_of(event: Option<&InputEvent>, window: &Window) -> ChangeSource {
     } else {
         ChangeSource::Mouse
     }
+}
+
+// Hover is an opening reason in GPUI. A virtual press is keyboard use.
+pub(crate) fn pointer_modality(source: ChangeSource, reason: Option<ChangeReason>) -> bool {
+    reason == Some(ChangeReason::TriggerHover)
+        || matches!(
+            source,
+            ChangeSource::Mouse | ChangeSource::Touch | ChangeSource::Pen
+        )
+}
+
+pub(crate) fn modality_key(stroke: &gpui::Keystroke) -> bool {
+    !stroke.modifiers.control
+        && !stroke.modifiers.platform
+        && !matches!(stroke.key.as_str(), "meta" | "control" | "alt" | "shift")
+}
+
+pub(crate) fn pointer_moved(
+    previous: Option<gpui::Point<gpui::Pixels>>,
+    position: gpui::Point<gpui::Pixels>,
+) -> bool {
+    previous.is_some_and(|previous| {
+        let delta = position - previous;
+        f32::from(delta.x).hypot(f32::from(delta.y)) > 2.
+    })
 }
 
 /// Whether keyboard input is the current modality for focus styling.
@@ -56,6 +81,20 @@ mod tests {
 
     use super::*;
     use crate::text::TextInput;
+
+    #[test]
+    fn hover_mouse_touch_and_pen_use_pointer_modality_but_virtual_and_key_presses_do_not() {
+        assert!(pointer_modality(
+            ChangeSource::Programmatic,
+            Some(ChangeReason::TriggerHover)
+        ));
+        for source in [ChangeSource::Mouse, ChangeSource::Touch, ChangeSource::Pen] {
+            assert!(pointer_modality(source, None));
+        }
+        for source in [ChangeSource::Keyboard, ChangeSource::Virtual] {
+            assert!(!pointer_modality(source, None));
+        }
+    }
 
     #[gpui::test]
     fn explicit_event_wins_over_window_modality(cx: &mut TestAppContext) {

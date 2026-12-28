@@ -886,10 +886,10 @@ impl Command {
         let focus = engine.read(cx).focus.clone();
         let enter = cx.on_focus_in(&focus, window, |command, window, _| {
             let source = crate::kernel::source_of(None, window);
-            command.modality = Some(if source == ChangeSource::Keyboard {
-                ChangeSource::Keyboard
-            } else {
+            command.modality = Some(if crate::kernel::pointer_modality(source, None) {
                 ChangeSource::Mouse
+            } else {
+                ChangeSource::Keyboard
             });
         });
         let leave = cx.on_focus_out(&focus, window, |command, _, _, _| {
@@ -1361,24 +1361,18 @@ impl Render for Command {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
-                if this.modality.is_some() {
-                    let previous = this.pointer_position.replace(event.position);
-                    if let Some(previous) = previous {
-                        let dx = f32::from(event.position.x - previous.x);
-                        let dy = f32::from(event.position.y - previous.y);
-                        if dx.hypot(dy) > 2. {
-                            this.modality = Some(ChangeSource::Mouse);
-                        }
-                    }
+                if this.modality.is_some()
+                    && crate::kernel::pointer_moved(
+                        this.pointer_position.replace(event.position),
+                        event.position,
+                    )
+                {
+                    this.modality = Some(ChangeSource::Mouse);
                 }
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let stroke = &event.keystroke;
-                if this.modality.is_some()
-                    && !stroke.modifiers.control
-                    && !stroke.modifiers.platform
-                    && !matches!(stroke.key.as_str(), "meta" | "control" | "alt" | "shift")
-                {
+                if this.modality.is_some() && crate::kernel::modality_key(stroke) {
                     this.modality = Some(ChangeSource::Keyboard);
                 }
                 this.input_event(Some(InputEvent::Key(event.clone())));

@@ -30,16 +30,23 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     .border_color(colors.line)
     .rounded_md()
     .p_1()
-    .children(FRAMEWORKS.map(|(value, label)| {
-        ListboxItem::new(value)
-            .flex()
-            .justify_between()
-            .px_3()
-            .py_2()
-            .with_state(move |part, state| {
-                part.when(state.highlighted, |part| part.bg(colors.surface_2))
-            })
-            .child(label)
-            .child(ListboxItemIndicator::new(false).child("✓"))
-    }))
+    .with_state(|list, state| {
+        let keyboard = state.modality == Some("keyboard");
+        list.children(FRAMEWORKS.map(|(value, label)| {
+            ListboxItem::new(value)
+                .flex()
+                .justify_between()
+                .px_3()
+                .py(gpui::px(6.))
+                .with_state(move |part, state| {
+                    styles::search_option(part, state.highlighted)
+                        .border_2()
+                        .when(!keyboard, |part| {
+                            part.border_color(gpui::transparent_black())
+                        })
+                })
+                .child(label)
+                .child(ListboxItemIndicator::new(false).child("✓"))
+        }))
+    })
 }

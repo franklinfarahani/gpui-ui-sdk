@@ -18,7 +18,12 @@ use gpui::{
     App, Bounds, Orientation, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
     Window,
 };
-use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    fmt,
+    rc::Rc,
+};
 use web_time::Instant;
 
 /// What caused a change to the listbox selection.
@@ -263,6 +268,8 @@ impl ListboxOptions {
 /// State delivered to the root's render function.
 #[derive(Clone, Debug)]
 pub struct ListboxState {
+    /// The focused root’s data-modality, either "keyboard" or "pointer".
+    pub modality: Option<&'static str>,
     /// Whether the list accepts several items.
     pub multiple: bool,
     /// Its navigation axis.
@@ -317,6 +324,8 @@ fn moved_rows(before: &ListboxStore, after: &ListboxStore, notify: &mut dyn FnMu
 #[derive(Debug)]
 pub struct ListboxApi {
     context: PrimitiveContext<Self>,
+    modality: Cell<Option<&'static str>>,
+    last_pointer: Cell<Option<gpui::Point<Pixels>>>,
     selection: Change<ListboxStore, (), ListboxValue>,
     typeahead: RefCell<Typeahead>,
     headings: crate::lists::group_labels::Headings,
@@ -417,6 +426,8 @@ impl Primitive for ListboxApi {
         selection.sync(context.options().value.clone());
         Self {
             context: context.clone(),
+            modality: Cell::default(),
+            last_pointer: Cell::default(),
             selection,
             typeahead: RefCell::default(),
             labels: RefCell::default(),
@@ -873,6 +884,12 @@ impl ListboxApi {
         }
     }
 
+    fn set_modality(&self, modality: Option<&'static str>, cx: &mut App) {
+        if self.modality.replace(modality) != modality {
+            self.context.notify(cx);
+        }
+    }
+
     fn focus_virtual_stop(&self, cx: &mut App) {
         if self.context.store().get().highlighted.is_some() {
             return;
@@ -1282,6 +1299,7 @@ impl PartSpec for ListboxRootPart {
         SlotDefinition::new("root", |_, part: &PartContext<ListboxApi, ()>| {
             let options = part.instance.context.options();
             ListboxState {
+                modality: part.instance.modality.get(),
                 multiple: options.multiple,
                 orientation: options.orientation,
                 disabled: options.disabled,
@@ -1325,15 +1343,29 @@ impl PartSpec for ListboxRootPart {
         })
         .bind_native(|part, window, cx| {
             let weak = Rc::downgrade(&part.instance);
-            let enter = window.on_focus_in(part.handle.focus(), cx, move |_, cx| {
-                if let Some(instance) = weak.upgrade()
-                    && instance.context.options().virtual_focus
-                {
+            let enter = window.on_focus_in(part.handle.focus(), cx, move |window, cx| {
+                let Some(instance) = weak.upgrade() else {
+                    return;
+                };
+                if instance.modality.get().is_none() {
+                    let source = crate::kernel::source_of(None, window);
+                    let modality = if crate::kernel::pointer_modality(source, None) {
+                        "pointer"
+                    } else {
+                        "keyboard"
+                    };
+                    instance.set_modality(Some(modality), cx);
+                }
+                if instance.context.options().virtual_focus {
                     instance.focus_virtual_stop(cx);
                 }
             });
             let weak = Rc::downgrade(&part.instance);
             let watcher = window.on_focus_out(part.handle.focus(), cx, move |_, window, cx| {
+                if let Some(instance) = weak.upgrade() {
+                    instance.last_pointer.set(None);
+                    instance.set_modality(None, cx);
+                }
                 let weak = weak.clone();
                 window.defer(cx, move |window, cx| {
                     if let Some(instance) = weak.upgrade()
@@ -1347,6 +1379,28 @@ impl PartSpec for ListboxRootPart {
                 });
             });
             crate::kernel::Subscription::new(move || drop((enter, watcher)))
+        })
+        .capture_key_down(|part, event, _, cx| {
+            if part.instance.modality.get().is_some()
+                && crate::kernel::modality_key(&event.keystroke)
+            {
+                part.instance.set_modality(Some("keyboard"), cx);
+            }
+        })
+        .on_mouse_down(|part, _, _, cx| {
+            if part.instance.modality.get().is_some() {
+                part.instance.set_modality(Some("pointer"), cx);
+            }
+        })
+        .on_mouse_move(|part, event, _, cx| {
+            if part.instance.modality.get().is_some()
+                && crate::kernel::pointer_moved(
+                    part.instance.last_pointer.replace(Some(event.position)),
+                    event.position,
+                )
+            {
+                part.instance.set_modality(Some("pointer"), cx);
+            }
         })
         .on_mouse_down_out(|part, _, window, cx| {
             if part.instance.context.options().virtual_focus
@@ -1808,6 +1862,11 @@ impl PartSpec for ListboxItemPart {
             let options = part.instance.context.options();
             if options.disabled || part.instance.item_disabled(part.handle.key(), &part.props) {
                 return;
+            }
+            // An AccessKit activation carries its own source. GPUI leaves
+            // the last hardware input unchanged when moving focus.
+            if press.source == ChangeSource::Virtual && part.instance.modality.get().is_none() {
+                part.instance.set_modality(Some("keyboard"), cx);
             }
             let active = part.instance.context.store().get().highlighted;
             if options.virtual_focus {

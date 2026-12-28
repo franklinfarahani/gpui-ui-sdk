@@ -305,3 +305,114 @@ fn keyboard_press_follows_the_authored_role_on_the_same_target(cx: &mut TestAppC
     }
     assert_eq!(*log.borrow(), ["hint", "hint"]);
 }
+
+// GPUI keeps dispatch of host accessibility actions private. Capture the
+// registered Click handler from the mounted option for an eventless press.
+#[gpui::test]
+fn virtual_listbox_reports_the_focused_input_modality(cx: &mut TestAppContext) {
+    use crate::listbox::{Listbox, ListboxItem, ListboxOptions, create_listbox_controller};
+    use gpui::{div, point, prelude::*, px};
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default, Clone)]
+    struct Letters {
+        modality: Rc<Cell<Option<&'static str>>>,
+        root: Rc<RefCell<Option<gpui::FocusHandle>>>,
+        press: Rc<RefCell<Option<Activate>>>,
+        source: Rc<Cell<Option<ChangeSource>>>,
+        controller: crate::listbox::ListboxController,
+    }
+    impl Render for Letters {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let observed = self.clone();
+            let source = self.source.clone();
+            let press = self.press.clone();
+            Listbox::with_options(
+                ListboxOptions::default().on_value_change(move |_, details| {
+                    assert_eq!(
+                        details.reason,
+                        crate::listbox::ListboxValueChangeReason::ItemPress
+                    );
+                    assert!(details.event.is_none());
+                    source.set(Some(details.source));
+                }),
+            )
+            .controller(self.controller.clone())
+            .virtual_focus(true)
+            .activation(crate::listbox::ListboxActivation::Manual)
+            .aria_label("Letter")
+            .render(move |props, state, _, _| {
+                observed.modality.set(state.modality);
+                observed
+                    .root
+                    .replace(Some(props.focus.as_ref().unwrap().0.clone()));
+                props.apply(div().w(px(160.)).h(px(80.)))
+            })
+            .child(ListboxItem::new("a").child("A").h(px(32.)))
+            .child(ListboxItem::new("b").child("B").render(
+                move |mut props, _, _, _| {
+                    press.replace(props.handlers.a11y_press.take());
+                    props.apply(div().h(px(32.)))
+                },
+            ))
+        }
+    }
+
+    let letters = Letters {
+        controller: create_listbox_controller(),
+        ..Default::default()
+    };
+    let mut view = crate::testing::mount(cx, |_, _| letters.clone());
+    view.context().update(|window, _| window.activate_window());
+    let check = |view: &mut crate::testing::Mounted<Letters>, expected: Option<&str>| {
+        view.settle();
+        view.context().update(|window, _| {
+            assert_eq!(
+                letters.root.borrow().as_ref().unwrap().is_focused(window),
+                expected.is_some()
+            );
+        });
+        assert_eq!(letters.modality.get(), expected);
+    };
+    let outside = point(px(300.), px(180.));
+    view.context().simulate_click(outside, Default::default());
+    check(&mut view, None);
+    view.keys("tab");
+    check(&mut view, Some("keyboard"));
+    for x in [10., 12., 20.] {
+        view.context()
+            .simulate_mouse_move(point(px(x), px(45.)), None, Default::default());
+        check(
+            &mut view,
+            Some(if x > 12. { "pointer" } else { "keyboard" }),
+        );
+    }
+    view.keys("ctrl-down");
+    check(&mut view, Some("pointer"));
+    view.keys("down");
+    check(&mut view, Some("keyboard"));
+    view.context().update(|window, cx| window.blur(cx));
+    check(&mut view, None);
+    view.context().simulate_click(outside, Default::default());
+    view.context()
+        .update(|window, cx| letters.controller.focus(window, cx));
+    check(&mut view, Some("pointer"));
+
+    view.context().update(|window, cx| window.blur(cx));
+    check(&mut view, None);
+    view.context().simulate_click(outside, Default::default());
+    letters.source.set(None);
+    let mut activate = letters.press.take().unwrap();
+    view.context().update(|window, cx| activate(window, cx));
+    check(&mut view, Some("keyboard"));
+    assert_eq!(letters.source.get(), Some(ChangeSource::Virtual));
+    assert_eq!(
+        letters
+            .controller
+            .get_highlighted()
+            .unwrap()
+            .get::<SharedString>()
+            .unwrap(),
+        "b"
+    );
+}

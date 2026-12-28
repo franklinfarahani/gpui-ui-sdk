@@ -199,7 +199,7 @@ GPUI exposes the corresponding values in typed part state instead of HTML attrib
 
 ### Listbox [#data-attributes-listbox]
 
-Read `multiple`, `orientation`, `disabled`, `read_only` and `required` from `ListboxState`.
+Read `multiple`, `orientation`, `disabled`, `read_only` and `required` from `ListboxState`. While the list has focus, `modality` is `Some("keyboard")` or `Some("pointer")`. Use the keyboard value to outline the highlighted option when focus stays on the list. The value returns to `None` when focus leaves.
 
 ### ListboxItem [#data-attributes-listboxitem]
 
