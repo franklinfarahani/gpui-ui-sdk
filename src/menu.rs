@@ -99,19 +99,21 @@ pub type OnMenuOpenChange = dyn Fn(
 /// A command menu's initial keyboard focus when it opens.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MenuInitialFocus {
-    /// Focus enters the menu without highlighting an item.
+    /// Focus and highlight the first item in display order.
     #[default]
-    Popup,
-    /// Highlight the first available item.
     First,
-    /// Highlight the last available item.
+    /// Focus and highlight the last item in display order.
     Last,
+    /// Focus the menu itself and leave any existing highlight unchanged.
+    Popup,
+    /// Leave focus and the highlight unchanged.
+    None,
 }
 
 /// Options for opening a command menu.
 #[derive(Debug, Default)]
 pub struct MenuOpenOptions {
-    /// Which item, if any, receives the initial highlight.
+    /// Where to move focus on open or reopen. Defaults to [`MenuInitialFocus::First`].
     pub focus: MenuInitialFocus,
     /// Data for the content renderer. `Some(Some(value))` supplies a payload
     /// and `Some(None)` explicitly clears it. Omitting this field clears the

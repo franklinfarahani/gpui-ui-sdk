@@ -5864,6 +5864,31 @@
       "reason": "Menu controller open and close accept inline options, including anchor, abort signal and close result. Rust names those object types and fields."
     },
     {
+      "path": "menu::MenuInitialFocus",
+      "kind": "enum",
+      "reason": "components/menu/menu-api.ts:65 defines the Focus string union for MenuOpenOptions.focus (menu.ts:179). Rust needs a public enum for the four literals."
+    },
+    {
+      "path": "menu::MenuInitialFocus::First",
+      "kind": "variant",
+      "reason": "components/menu/menu-api.ts:65 declares \"first\" in the Focus union. The Rust variant represents that literal in MenuOpenOptions.focus."
+    },
+    {
+      "path": "menu::MenuInitialFocus::Last",
+      "kind": "variant",
+      "reason": "components/menu/menu-api.ts:65 declares \"last\" in the Focus union. The Rust variant represents that literal in MenuOpenOptions.focus."
+    },
+    {
+      "path": "menu::MenuInitialFocus::None",
+      "kind": "variant",
+      "reason": "components/menu/menu-api.ts:65 declares \"none\" in the Focus union. The Rust variant represents that literal in MenuOpenOptions.focus."
+    },
+    {
+      "path": "menu::MenuInitialFocus::Popup",
+      "kind": "variant",
+      "reason": "components/menu/menu-api.ts:65 declares \"popup\" in the Focus union. The Rust variant represents that literal in MenuOpenOptions.focus."
+    },
+    {
       "path": "menu::MenuOpenOptions::anchor",
       "kind": "field",
       "reason": "Menu controller open and close accept inline options, including anchor, abort signal and close result. Rust names those object types and fields."

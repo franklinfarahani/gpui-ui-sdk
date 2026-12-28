@@ -5,9 +5,9 @@ use crate::direct_manipulation::{BindHoldOptions, PressBinding, PressEvent, bind
 use crate::kernel::{ChangeReason, EventDetails, InputEvent, Scope, dispatch};
 use crate::menu::{
     MenuActionDetails, MenuCheckedChangeDetails, MenuCheckedChangeReason, MenuContentState,
-    MenuItemState, MenuOpenChangeReason, MenuParts, MenuPayloadChangeReason, MenuTriggerState,
-    MenuValueChangeDetails, MenuValueChangeReason, OnMenuAction, OnMenuCheckedChange,
-    OnMenuOpenChange, OnMenuValueChange,
+    MenuInitialFocus, MenuItemState, MenuOpenChangeReason, MenuParts, MenuPayloadChangeReason,
+    MenuTriggerState, MenuValueChangeDetails, MenuValueChangeReason, OnMenuAction,
+    OnMenuCheckedChange, OnMenuOpenChange, OnMenuValueChange,
 };
 use crate::menubar::{
     Aim, Member as BarMember, MenubarApi, MenubarInstance, MenubarMember, MenubarMemberClose,
@@ -697,6 +697,8 @@ pub struct Menu {
     on_dismiss_attempt: Option<Rc<dyn Fn(crate::kernel::DismissAttemptDetails)>>,
     dismissible: bool,
     controlled_open: bool,
+    pending_focus: MenuInitialFocus,
+    reveal_root: Option<usize>,
     submenu_delay: Duration,
     item_shortcuts: bool,
     on_action: Option<Rc<OnMenuAction>>,
@@ -1265,7 +1267,25 @@ impl Menu {
             return;
         }
         if open {
-            self.show_root(0, None, cx);
+            let focus = std::mem::replace(&mut self.pending_focus, MenuInitialFocus::None);
+            self.show_root(0, focus, cx);
+            if focus == MenuInitialFocus::Popup || self.active.is_some() {
+                // The owner setter has no Window. A close in the same update
+                // must cancel the transfer, even if a new session has opened.
+                let window = self.window;
+                let session = self.open_session;
+                let menu = cx.weak_entity();
+                cx.defer(move |cx| {
+                    _ = window.update(cx, |_, window, cx| {
+                        if let Some(menu) = menu.upgrade() {
+                            let menu = menu.read(cx);
+                            if menu.is_open() && menu.open_session == session {
+                                menu.focus.clone().focus(window, cx);
+                            }
+                        }
+                    });
+                });
+            }
         } else {
             self.close_root(cx);
         }
@@ -1346,7 +1366,11 @@ impl Menu {
             {
                 self.escape_requested = None;
                 self.trail.truncate(depth);
-                self.active = Some(id);
+                // A parent item can already hold focus when the child
+                // owner finally applies a requested close.
+                if open || !items(self.panel(depth)).any(|row| Some(row) == self.active) {
+                    self.active = Some(id);
+                }
                 if open {
                     self.push_controlled_submenu(id);
                     self.show_controlled_children();
@@ -1435,6 +1459,10 @@ impl Menu {
             {
                 self.state.placement.replace(Placement::Anchor(anchor));
             }
+            if self.apply_root_focus(options.focus) {
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
             true
         } else {
             self.request_controller_open(options, reason, window, cx)
@@ -1473,14 +1501,16 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        use crate::menu::MenuInitialFocus;
         if self.is_open() {
             return false;
         }
-        let focus = match options.focus {
-            MenuInitialFocus::Popup => None,
-            MenuInitialFocus::First => Some(true),
-            MenuInitialFocus::Last => Some(false),
+        // On touch the popup layer focuses the panel without resolving an item.
+        let focus = if options.event.as_ref().map(InputEvent::source)
+            == Some(crate::kernel::ChangeSource::Touch)
+        {
+            MenuInitialFocus::Popup
+        } else {
+            options.focus
         };
         let request = RootOpen {
             placement: options.anchor.map_or(Placement::Trigger, Placement::Anchor),
@@ -1496,7 +1526,7 @@ impl Menu {
         if !self.request_root_open(0, focus, request, cx) {
             return false;
         }
-        if !self.controlled_open {
+        if !self.controlled_open && (focus == MenuInitialFocus::Popup || self.active.is_some()) {
             self.focus.focus(window, cx);
         }
         true
@@ -1524,7 +1554,7 @@ impl Menu {
         cx: &mut Context<Self>,
     ) {
         self.focus.focus(window, cx);
-        self.open_root(0, None, Some(position), cx);
+        self.open_root(0, MenuInitialFocus::Popup, Some(position), cx);
     }
 }
 
@@ -1647,6 +1677,8 @@ impl Menu {
             on_dismiss_attempt: None,
             dismissible: true,
             controlled_open: false,
+            pending_focus: MenuInitialFocus::None,
+            reveal_root: None,
             submenu_delay: Duration::from_millis(100),
             item_shortcuts: true,
             on_action: None,
@@ -1754,7 +1786,7 @@ impl Menu {
             return false;
         }
         if self.menubar.upgrade().is_some() {
-            self.open_root(index, Some(true), None, cx);
+            self.open_root(index, MenuInitialFocus::First, None, cx);
             if self.is_open() && self.root == index {
                 self.focus.focus(window, cx);
                 true
@@ -1763,7 +1795,7 @@ impl Menu {
             }
         } else {
             self.focus.focus(window, cx);
-            self.open_root(index, Some(true), None, cx);
+            self.open_root(index, MenuInitialFocus::First, None, cx);
             true
         }
     }
@@ -1827,7 +1859,7 @@ impl Menu {
                             this.focus.focus(window, cx);
                             if !this.open_root_with_event(
                                 root,
-                                Some(true),
+                                MenuInitialFocus::First,
                                 None,
                                 ChangeReason::Shortcut,
                                 Some(InputEvent::Key(event.clone())),
@@ -2061,6 +2093,7 @@ impl Menu {
             self.submenu_hover = None;
             self.trail.clear();
             self.active = None;
+            self.reveal_root = None;
             self.search.reset();
             cx.emit(MenuOpenChanged(None));
             if self.exit.is_none()
@@ -2136,13 +2169,13 @@ impl Menu {
     fn open_root(
         &mut self,
         index: usize,
-        first: Option<bool>,
+        focus: MenuInitialFocus,
         position: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
         self.open_root_with_event(
             index,
-            first,
+            focus,
             position,
             if position.is_some() {
                 ChangeReason::TriggerPress
@@ -2157,7 +2190,7 @@ impl Menu {
     fn request_root_open(
         &mut self,
         index: usize,
-        first: Option<bool>,
+        focus: MenuInitialFocus,
         request: RootOpen,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -2193,6 +2226,11 @@ impl Menu {
             {
                 return false;
             }
+            // Core records the latest request after sibling arbitration
+            // but before onOpenChange, even when the owner vetoes it.
+            if self.controlled_open {
+                self.pending_focus = focus;
+            }
             self.state.placement.replace(placement);
             let previous_opener =
                 opener.map(|opener| self.state.external.selected.replace(Some(opener)));
@@ -2222,7 +2260,7 @@ impl Menu {
             self.state.point().is_some() || crate::kernel::pointer_modality(source, Some(reason)),
         );
         if self.is_open() || !self.controlled_open {
-            self.show_root(index, first, cx);
+            self.show_root(index, focus, cx);
         }
         true
     }
@@ -2230,7 +2268,7 @@ impl Menu {
     fn open_root_with_event(
         &mut self,
         index: usize,
-        first: Option<bool>,
+        focus: MenuInitialFocus,
         position: Option<Point<Pixels>>,
         reason: ChangeReason,
         event: Option<InputEvent>,
@@ -2243,7 +2281,7 @@ impl Menu {
         };
         self.request_root_open(
             index,
-            first,
+            focus,
             RootOpen {
                 placement: position.map_or(Placement::Trigger, Placement::Context),
                 opener: None,
@@ -2256,7 +2294,35 @@ impl Menu {
         )
     }
 
-    fn show_root(&mut self, index: usize, first: Option<bool>, cx: &mut Context<Self>) {
+    // The native menu has one focus handle. The active row represents
+    // item focus within that handle, including for disabled menu items.
+    fn apply_root_focus(&mut self, focus: MenuInitialFocus) -> bool {
+        let mut rows = items(&self.panels[self.root]);
+        let target = match focus {
+            MenuInitialFocus::First => rows.next(),
+            MenuInitialFocus::Last => rows.next_back(),
+            MenuInitialFocus::Popup => return true,
+            MenuInitialFocus::None => return false,
+        };
+        let Some(id) = target else { return false };
+        if let Some(&child) = self.trail.first()
+            && child != id
+        {
+            if self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, None) {
+                return false;
+            }
+            if self.rows[child].controlled_open != Some(true) {
+                self.trail.clear();
+                self.panel_input.truncate(1);
+                self.escape_requested = None;
+            }
+        }
+        self.active = Some(id);
+        self.reveal_root = Some(id);
+        true
+    }
+
+    fn show_root(&mut self, index: usize, focus: MenuInitialFocus, cx: &mut Context<Self>) {
         self.submenu_hover = None;
         self.opened_by_hover = false;
         let was_open = self.is_open();
@@ -2279,10 +2345,8 @@ impl Menu {
         self.trail.clear();
         self.escape_requested = None;
         self.show_controlled_children();
-        self.active = first.and_then(|first| {
-            let mut rows = items(&self.panels[index]);
-            if first { rows.next() } else { rows.next_back() }
-        });
+        self.active = None;
+        self.apply_root_focus(focus);
         self.state.trigger_id.set(self.panel_anchor(0));
         self.search.reset();
         if changed {
@@ -2393,7 +2457,11 @@ impl Menu {
         } else if self.has_panel(index) {
             self.open_root_with_event(
                 index,
-                (source != MenuSource::Pointer).then_some(true),
+                if source == MenuSource::Pointer {
+                    MenuInitialFocus::Popup
+                } else {
+                    MenuInitialFocus::First
+                },
                 None,
                 ChangeReason::TriggerPress,
                 event,
@@ -2758,7 +2826,26 @@ impl Menu {
     }
 
     fn enter_from_trigger(&mut self, first: bool, cx: &mut Context<Self>) {
-        self.open_root(self.root, Some(first), None, cx);
+        let focus = if first {
+            MenuInitialFocus::First
+        } else {
+            MenuInitialFocus::Last
+        };
+        self.open_root(self.root, focus, None, cx);
+    }
+
+    // A controlled child can stay visible after a controller refocuses
+    // another root row. Navigation and scrolling follow that row.
+    fn keyboard_depth(&self) -> usize {
+        if let Some(&child) = self.trail.first()
+            && self.rows[child].controlled_open == Some(true)
+            && let Some(active) = self.active
+            && child != active
+            && items(self.panel(0)).any(|id| id == active)
+        {
+            return 0;
+        }
+        self.trail.len()
     }
 
     fn key_down(
@@ -2772,7 +2859,8 @@ impl Menu {
             return;
         }
         let stroke = &event.keystroke;
-        if self.is_open() && self.panel_input[self.trail.len()].key(stroke) {
+        let depth = self.keyboard_depth();
+        if self.is_open() && self.panel_input[depth].key(stroke) {
             cx.notify();
         }
         let modifiers = stroke.modifiers;
@@ -2874,7 +2962,7 @@ impl Menu {
                 "menu" | "f10" if key == "menu" || modifiers.shift => {
                     self.open_root_with_event(
                         0,
-                        Some(true),
+                        MenuInitialFocus::First,
                         None,
                         ChangeReason::TriggerPress,
                         Some(InputEvent::Key(event.clone())),
@@ -2902,7 +2990,11 @@ impl Menu {
                     return;
                 }
             }
-            let depth = self.trail.len();
+            let depth = if key == "escape" {
+                self.trail.len()
+            } else {
+                self.keyboard_depth()
+            };
             match key {
                 "escape" | "left" if depth > 0 => {
                     let reason = if key == "escape" {
@@ -2992,7 +3084,7 @@ impl Menu {
             }
         }
         if let Some(active) = self.active {
-            let depth = self.trail.len();
+            let depth = self.keyboard_depth();
             if let Some(scroll) = self.scroll.get(&self.panel_anchor(depth))
                 && let Some(bounds) = self.state.geometry.borrow().get(&active)
             {
@@ -3525,13 +3617,13 @@ impl MenubarMember for MenuBarMember {
 
     fn open(&self, options: MenubarMemberOpen, window: &mut Window, cx: &mut App) {
         let _ = self.0.update(cx, |menu, cx| {
-            let first = match options.focus {
-                MenubarMemberFocus::First => Some(true),
-                MenubarMemberFocus::Last => Some(false),
-                MenubarMemberFocus::Popup => None,
+            let focus = match options.focus {
+                MenubarMemberFocus::First => MenuInitialFocus::First,
+                MenubarMemberFocus::Last => MenuInitialFocus::Last,
+                MenubarMemberFocus::Popup => MenuInitialFocus::Popup,
             };
             let reason = options.reason.into();
-            menu.open_root_with_event(0, first, None, reason, options.event, cx);
+            menu.open_root_with_event(0, focus, None, reason, options.event, cx);
             if menu.is_open() {
                 menu.opened_by_hover = options.reason == MenuPayloadChangeReason::TriggerHover;
                 menu.focus.focus(window, cx);
@@ -3606,7 +3698,12 @@ impl Render for Menu {
                         _ = view.update(cx, |menu, cx| {
                             menu.focus.focus(window, cx);
                             crate::kernel::with_source(crate::kernel::ChangeSource::Touch, || {
-                                menu.open_root(0, None, Some(event.position), cx);
+                                menu.open_root(
+                                    0,
+                                    MenuInitialFocus::Popup,
+                                    Some(event.position),
+                                    cx,
+                                );
                             });
                         });
                         false
@@ -3644,6 +3741,27 @@ impl Render for Menu {
             for depth in 0..=self.trail.len() {
                 let anchor = self.panel_anchor(depth);
                 self.scroll.entry(anchor).or_default();
+            }
+            // Grouped items are not direct scroll children. Reveal the
+            // measured row once the opening frame has laid it out.
+            if let Some(id) = self.reveal_root.take() {
+                let session = self.open_session;
+                let menu = cx.weak_entity();
+                window.on_next_frame(move |_, cx| {
+                    _ = menu.update(cx, |menu, cx| {
+                        if menu.open_session == session
+                            && menu.active == Some(id)
+                            && let Some(scroll) = menu.scroll.get(&menu.panel_anchor(0))
+                            && let Some(bounds) = menu.state.geometry.borrow().get(&id)
+                        {
+                            let offset = scroll.offset();
+                            crate::lists::reveal_scroll_row(scroll, *bounds);
+                            if offset != scroll.offset() {
+                                cx.notify();
+                            }
+                        }
+                    });
+                });
             }
             let first_depth = if self.resolved_sheet {
                 self.trail.len()
@@ -3774,7 +3892,7 @@ impl Render for Menu {
                                                     this.focus.focus(window, cx);
                                                     this.open_root_with_event(
                                                         0,
-                                                        None,
+                                                        MenuInitialFocus::Popup,
                                                         Some(event.position),
                                                         ChangeReason::TriggerPress,
                                                         Some(InputEvent::MouseDown(event.clone())),
@@ -3943,7 +4061,7 @@ impl Menu {
                     .find(|&index| self.has_panel(index))
                     .ok_or("No enabled menu section")?;
                 if !self.is_open() {
-                    self.open_root(root, Some(true), None, cx);
+                    self.open_root(root, MenuInitialFocus::First, None, cx);
                 }
             }
             ("select", [arg]) if self.is_open() => {
@@ -3991,6 +4109,12 @@ mod payload_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod lease_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod open_focus_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod controller_writes_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[path = "menus/alignment_tests.rs"]

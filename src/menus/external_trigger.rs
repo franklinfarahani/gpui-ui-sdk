@@ -136,7 +136,10 @@ impl Menu {
             payload_reason: ChangeReason::TriggerPress,
             event,
         };
-        if self.request_root_open(0, None, request, cx) && !was_open && self.is_open() {
+        if self.request_root_open(0, MenuInitialFocus::Popup, request, cx)
+            && !was_open
+            && self.is_open()
+        {
             self.focus.focus(window, cx);
         }
     }
@@ -506,6 +509,44 @@ mod tests {
             child.focus_trigger(window, cx);
             assert!(trigger.focus.is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn reopening_with_none_keeps_the_button_focused_while_popup_focus_returns_to_content(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = crate::menu::create_menu_controller();
+        let mut view = mount_external(cx, &controller, Default::default());
+        view.context().update(|window, cx| {
+            window.activate_window();
+            drop(controller.open(Default::default(), window, cx));
+        });
+        view.settle();
+        view.context()
+            .update(|window, cx| controller.focus_trigger(window, cx));
+        for (focus, button_focused) in [
+            (MenuInitialFocus::None, true),
+            (MenuInitialFocus::Popup, false),
+        ] {
+            view.context().update(|window, cx| {
+                drop(controller.show(
+                    crate::menu::MenuOpenOptions {
+                        focus,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                ));
+            });
+            view.settle();
+            view.read(|host, window, cx| {
+                let button = controller.trigger_element(cx).unwrap();
+                let panel = controller.popup_element(cx).unwrap();
+                assert_eq!(button.focus.is_focused(window), button_focused);
+                assert_eq!(panel.focus.is_focused(window), !button_focused);
+                assert_eq!(host.menu.read(cx).highlighted().unwrap().value, "copy");
+            });
+        }
     }
 
     #[gpui::test]

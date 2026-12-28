@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2371
+  "extra": 2367
  },
  "present": [
   "accordion",
@@ -8658,10 +8658,6 @@
   "menu::MenuFeature::slots [field]",
   "menu::MenuGroup::entry [method]",
   "menu::MenuGroupLabel::bind [method]",
-  "menu::MenuInitialFocus [enum]",
-  "menu::MenuInitialFocus::First [variant]",
-  "menu::MenuInitialFocus::Last [variant]",
-  "menu::MenuInitialFocus::Popup [variant]",
   "menu::MenuItem::action [method]",
   "menu::MenuItem::checkbox [method]",
   "menu::MenuItem::from_props [method]",
