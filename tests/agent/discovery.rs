@@ -727,6 +727,94 @@ fn a_custom_list_action_passes_literal_text_to_its_own_decoder(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn command_agent_keeps_query_highlight_and_pages_independent(cx: &mut TestAppContext) {
+    use gpui_ui_sdk::command::{Command, CommandApi, CommandDataItem, CommandOptions};
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let captured = calls.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        Command::new(
+            "Palette",
+            CommandOptions {
+                items: vec![
+                    "Calendar".into(),
+                    CommandDataItem {
+                        label: "Choose theme".into(),
+                        items: Some(vec!["Light".into(), "Dark".into()]),
+                        ..CommandDataItem::new("theme")
+                    }
+                    .into(),
+                ],
+                on_action: Some(Rc::new(move |key, details| {
+                    assert_eq!(details.source, gpui_ui_sdk::kernel::ChangeSource::Agent);
+                    captured.borrow_mut().push(key.to_owned());
+                    Box::pin(async { Ok(()) })
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let api = CommandApi::new(&view);
+    let agent = cx.new(|_| Agent::new(0));
+    let pages = Rc::new(RefCell::new(Vec::new()));
+    let captured = pages.clone();
+    let _sub = cx.update(|_, cx| {
+        gpui_ui_sdk::agent::observe(
+            &agent,
+            gpui_ui_sdk::agent::Observation::Committed,
+            move |change, _| {
+                if change.key == "pages" {
+                    captured.borrow_mut().push(change.value.clone());
+                }
+            },
+            cx,
+        )
+    });
+    agent.update(cx, |agent, cx| {
+        let id = agent.track(&view, Access::Interactive, cx);
+        agent
+            .act(&[step(&id, "setValue", json!("Choose theme"))], cx)
+            .unwrap();
+        assert_eq!(api.get_value(cx).as_deref(), Some("theme"));
+        assert_eq!(api.get_query(cx), "");
+        let state = &agent.snapshot(cx)[0].state;
+        assert_eq!(state.value, "theme");
+        assert_eq!(state.properties["query"], "");
+        assert_eq!(state.properties["pages"], json!([]));
+        assert!(state.actions.contains(&"setPages"));
+
+        agent
+            .act(
+                &[
+                    step(&id, "setPages", json!("theme")),
+                    step(&id, "setQuery", json!("dar")),
+                ],
+                cx,
+            )
+            .unwrap();
+        assert_eq!(api.get_pages(cx), ["theme"]);
+        assert_eq!(api.get_query(cx), "dar");
+        assert_eq!(api.get_value(cx).as_deref(), Some("Dark"));
+        assert!(agent.act(&[step(&id, "run", json!("Light"))], cx).is_err());
+        assert!(calls.borrow().is_empty());
+        assert!(
+            agent
+                .act(&[step(&id, "setPages", json!(["theme", 1]))], cx)
+                .is_err()
+        );
+        assert_eq!(api.get_pages(cx), ["theme"]);
+        agent.act(&[step(&id, "run", json!("Dark"))], cx).unwrap();
+        assert_eq!(*calls.borrow(), ["Dark"]);
+        agent.act(&[step(&id, "setPages", json!([]))], cx).unwrap();
+        assert!(api.get_pages(cx).is_empty());
+        assert_eq!(api.get_query(cx), "dar");
+    });
+    cx.run_until_parked();
+    assert_eq!(*pages.borrow(), [json!(["theme"]), json!([])]);
+}
+
+#[gpui::test]
 fn command_search_keeps_literal_text_when_an_option_key_has_that_label(cx: &mut TestAppContext) {
     use gpui_ui_sdk::command::{Command, CommandApi, CommandDataItem, CommandOptions};
     let (view, cx) = cx.add_window_view(|window, cx| {

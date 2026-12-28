@@ -15,8 +15,8 @@
 
 use crate::{
     kernel::{
-        ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent, PropKind, PropSchema,
-        TextChangeDetails, dispatch, with_source,
+        ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent, TextChangeDetails,
+        dispatch, with_source,
     },
     lists::{
         AsyncOptionsStatus, ListAnnouncement, ListFilter, ListItem, SearchFilter, describe_list,
@@ -27,6 +27,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc};
+
+mod schema;
+
 type Engine = search::Command<String>;
 
 /// A command or command page.
@@ -1311,9 +1314,8 @@ impl Command {
             _ => CommandValueChangeReason::ItemPress,
         });
         self.details.replace(CommandActionDetails {
-            source: event
-                .as_ref()
-                .map_or(ChangeSource::Programmatic, InputEvent::source),
+            source: ChangeReason::InputChange
+                .source(event.as_ref().map(InputEvent::source), Default::default()),
             event,
         });
     }
@@ -1769,45 +1771,6 @@ impl CommandPrimitive {
             "status",
         ]
     }
-    /// Option schema.
-    #[must_use]
-    pub fn options() -> PropSchema {
-        let mut schema = PropSchema::default();
-        for name in [
-            "value",
-            "defaultValue",
-            "query",
-            "defaultQuery",
-            "status",
-            "pendingAnnouncement",
-        ] {
-            schema = schema.with(name, PropKind::String);
-        }
-        for name in [
-            "items",
-            "emptyItems",
-            "pages",
-            "defaultPages",
-            "filter",
-            "controller",
-            "announcement",
-        ] {
-            schema = schema.with(name, PropKind::Value);
-        }
-        for name in [
-            "onQueryChange",
-            "onValueChange",
-            "onPagesChange",
-            "onAction",
-            "onLoadMore",
-        ] {
-            schema = schema.with(name, PropKind::Callback);
-        }
-        for name in ["autoHighlight", "loop", "debug"] {
-            schema = schema.with(name, PropKind::Boolean);
-        }
-        schema
-    }
 }
 
 impl crate::agent::Control for Command {
@@ -1817,8 +1780,8 @@ impl crate::agent::Control for Command {
     fn inspect(&self) -> crate::agent::State {
         use serde_json::json;
         let mut state = crate::agent::State {
-            value: json!(self.agent_query),
-            actions: vec!["setValue", "setQuery", "press", "run"],
+            value: json!(self.agent_highlight),
+            actions: vec!["run", "setValue", "setQuery", "setPages"],
             ..Default::default()
         };
         let mut disabled = Vec::new();
@@ -1837,9 +1800,12 @@ impl crate::agent::Control for Command {
         state
             .properties
             .insert("highlighted".into(), json!(self.agent_highlight));
-        if !self.agent_pages.is_empty() {
-            state.actions.push("back");
-        }
+        state
+            .properties
+            .insert("query".into(), json!(self.agent_query));
+        state
+            .properties
+            .insert("pages".into(), json!(self.agent_pages));
         state
     }
     fn apply(
@@ -1856,33 +1822,54 @@ impl crate::agent::Control for Command {
         self.sync_agent(engine.read(cx));
         self.input_event(None);
         let accepted = match (action, args) {
-            ("setValue" | "setQuery", [Value::String(query)]) => {
-                engine.update(cx, |engine, cx| engine.request_query(query.clone(), cx))
+            ("setQuery", [Value::String(query)]) => engine.update(cx, |engine, cx| {
+                engine.query() == query || engine.request_query(query.clone(), cx)
+            }),
+            ("setValue", [value]) if value.is_string() || value.is_null() => {
+                let key = value.as_str().map(str::to_owned);
+                engine.update(cx, |engine, cx| {
+                    engine.highlighted() == key.as_ref() || engine.highlight(key, cx)
+                })
             }
-            ("back", []) => engine.update(cx, Engine::pop_page),
-            ("run", []) => {
-                let key = engine
-                    .read(cx)
-                    .highlighted()
-                    .cloned()
-                    .ok_or("No highlighted command")?;
-                engine.update(cx, |e, cx| e.run(&key, cx))
+            ("setPages", [Value::Array(path)]) => {
+                let pages = path
+                    .iter()
+                    .map(|key| key.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or("Expected a list of command page names")?;
+                engine.update(cx, |engine, cx| {
+                    engine.pages() == pages || engine.replace_pages(&pages, cx)
+                })
             }
-            ("press" | "run", [Value::String(target)]) => {
-                let key = if let Some(item) = self.agent_items().find(|item| item.value == *target)
-                {
-                    item.value.clone()
-                } else {
-                    let needle = crate::fold(target);
-                    let mut choices = self
-                        .agent_items()
-                        .filter(|item| crate::fold(&item.label) == needle);
-                    let item = choices.next().ok_or("Unknown command")?;
-                    if choices.next().is_some() {
-                        return Err("Ambiguous command label".into());
+            ("run", [] | [Value::String(_)]) => {
+                let key = if let Some(target) = args.first().and_then(Value::as_str) {
+                    if let Some(item) = self.agent_items().find(|item| item.value == target) {
+                        item.value.clone()
+                    } else {
+                        let needle = crate::fold(target);
+                        let mut choices = self
+                            .agent_items()
+                            .filter(|item| crate::fold(&item.label) == needle);
+                        let item = choices.next().ok_or("Unknown command")?;
+                        if choices.next().is_some() {
+                            return Err("Ambiguous command label".into());
+                        }
+                        item.value.clone()
                     }
-                    item.value.clone()
+                } else {
+                    engine
+                        .read(cx)
+                        .highlighted()
+                        .cloned()
+                        .ok_or("No highlighted command")?
                 };
+                // Controllers can run hidden data commands. Agent actions must
+                // stay within the results whose item marks are on this page.
+                if !engine.read(cx).visible().iter().any(|row| row.key == key) {
+                    return Err(
+                        "Show this command with setQuery or setPages before running it".into(),
+                    );
+                }
                 engine.update(cx, |e, cx| e.run(&key, cx))
             }
             _ => return Err("Invalid command action".into()),

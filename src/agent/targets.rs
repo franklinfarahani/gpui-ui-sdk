@@ -614,8 +614,15 @@ impl Component {
             }
             goal.args.push(self.state.choice_key(index));
         }
-        if self.component == "command" && matches!(goal.action.as_str(), "run" | "press") {
-            if goal.action == "run" && goal.args.is_empty() {
+        if self.component == "command" && goal.action == "setPages" {
+            match goal.args.as_mut_slice() {
+                [name @ Value::String(_)] => *name = Value::Array(vec![name.take()]),
+                [Value::Array(path)] if path.iter().all(Value::is_string) => {}
+                _ => return Err("Expected a command page name or list of page names".into()),
+            }
+        }
+        if self.component == "command" && goal.action == "run" {
+            if goal.args.is_empty() {
                 let highlighted = self
                     .state
                     .properties
@@ -762,8 +769,8 @@ impl Component {
                         .ok_or("Expected a finite number")?;
                     *arg = json!(number);
                 }
-                "listbox" | "combobox" | "select" | "toggle-group" | "accordion" | "tabs"
-                | "radio" | "radio-group" | "segmented-control" | "stepper"
+                "command" | "listbox" | "combobox" | "select" | "toggle-group" | "accordion"
+                | "tabs" | "radio" | "radio-group" | "segmented-control" | "stepper"
                     if !arg.is_null() =>
                 {
                     let state = &self.state;

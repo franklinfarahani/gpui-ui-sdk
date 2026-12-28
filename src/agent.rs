@@ -1055,7 +1055,7 @@ impl Agent {
         };
         if entry.requests.is_none() {
             for field in [
-                "open", "query", "expanded", "playing", "page", "pressed", "checked",
+                "open", "query", "expanded", "playing", "page", "pages", "pressed", "checked",
             ] {
                 if field == state.field() || field == previous.field() {
                     continue;
@@ -1459,6 +1459,8 @@ impl Agent {
             "setOpen" => "open",
             "setVisible" => "visible",
             "setPage" => "page",
+            "setQuery" if before.component == "command" => "query",
+            "setPages" if before.component == "command" => "pages",
             _ => return Ok(true),
         };
         let sorted;
