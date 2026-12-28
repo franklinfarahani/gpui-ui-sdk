@@ -589,3 +589,93 @@ fn development_logger_can_list_changes_for_one_popup(cx: &mut TestAppContext) {
         .collect();
     assert_eq!(button_pending, [true, false]);
 }
+
+#[test]
+fn suggestion_schemas_distinguish_attributes_from_application_values() {
+    use gpui_ui_sdk::{
+        autocomplete::AutocompletePrimitive,
+        combobox::{ComboboxAutoHighlight, ComboboxModal, ComboboxPrimitive},
+        lists::{ListFilter, SearchFilter},
+    };
+
+    fn read<T: 'static>(schema: &PropSchema, key: &str, raw: Option<&str>) -> Option<T> {
+        let PropSpec::Parse(parse) = schema.fields[key] else {
+            panic!("missing attribute parser for {key}");
+        };
+        *parse(raw).downcast::<Option<T>>().unwrap()
+    }
+
+    let combo = ComboboxPrimitive::options();
+    let auto = AutocompletePrimitive::options();
+    for schema in [&combo, &auto] {
+        for name in ["value", "defaultValue"] {
+            assert!(
+                matches!(schema.fields[name], PropSpec::Kind(PropKind::String)),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            schema.fields["debug"],
+            PropSpec::Kind(PropKind::Boolean)
+        ));
+        assert!(matches!(
+            schema.fields["onValueChange"],
+            PropSpec::Kind(PropKind::Callback)
+        ));
+        assert!(matches!(
+            schema.fields["announcement"],
+            PropSpec::Kind(PropKind::Value)
+        ));
+        for (raw, expected) in [
+            (None, None),
+            (Some("false"), Some(ComboboxModal::None)),
+            (Some("pointer"), Some(ComboboxModal::Pointer)),
+            (Some(""), Some(ComboboxModal::Full)),
+            (Some("trap-focus"), Some(ComboboxModal::Full)),
+        ] {
+            assert_eq!(read(schema, "modal", raw), expected);
+        }
+    }
+    for name in ["itemToValue", "itemToLabel", "isItemEqualToValue"] {
+        assert!(
+            matches!(combo.fields[name], PropSpec::Kind(PropKind::Value)),
+            "{name}"
+        );
+    }
+    for (raw, expected) in [
+        (None, None),
+        (Some("false"), Some(ComboboxAutoHighlight::Off)),
+        (Some("always"), Some(ComboboxAutoHighlight::Always)),
+        (Some("selected"), Some(ComboboxAutoHighlight::Selected)),
+        (Some(""), Some(ComboboxAutoHighlight::OnQuery)),
+        (Some("other"), Some(ComboboxAutoHighlight::OnQuery)),
+    ] {
+        assert_eq!(read(&combo, "autoHighlight", raw), expected);
+    }
+    assert!(matches!(
+        auto.fields["autoHighlight"],
+        PropSpec::Kind(PropKind::Boolean)
+    ));
+    let list = |raw| read::<ListFilter>(&combo, "filter", raw);
+    let search = |raw| read::<SearchFilter>(&auto, "filter", raw);
+    assert!(list(None).is_none() && search(None).is_none());
+    assert!(matches!(
+        list(Some("startsWith")),
+        Some(ListFilter::StartsWith)
+    ));
+    assert!(matches!(list(Some("false")), Some(ListFilter::Off)));
+    assert!(matches!(list(Some("fuzzy")), Some(ListFilter::Contains)));
+    assert!(matches!(search(Some("fuzzy")), Some(SearchFilter::Fuzzy)));
+    assert!(matches!(
+        search(Some("startsWith")),
+        Some(SearchFilter::List(ListFilter::StartsWith))
+    ));
+    assert!(matches!(
+        search(Some("false")),
+        Some(SearchFilter::List(ListFilter::Off))
+    ));
+    assert!(matches!(
+        search(Some("unknown")),
+        Some(SearchFilter::List(ListFilter::Contains))
+    ));
+}

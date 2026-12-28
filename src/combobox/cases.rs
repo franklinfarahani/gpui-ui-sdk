@@ -3314,19 +3314,14 @@ fn public_combobox_writes_distinguish_restore_reset_clear_and_query(cx: &mut Tes
         for guard in ["disabled", "read-only", "fieldset"] {
             let controller = create_combobox_controller();
             let (root, cx) = cx.add_window_view(|_, cx| {
-                let options = ComboboxOptions {
-                    multiple,
-                    shared: ComboboxSharedOptions {
-                        disabled: guard == "disabled",
-                        read_only: guard == "read-only",
-                        controller: Some(controller.clone()),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }
-                .on_value_change(|_, details| {
-                    assert_eq!(details.reason, ComboboxValueChangeReason::Reset)
-                });
+                let mut options = ComboboxOptions::default()
+                    .disabled(guard == "disabled")
+                    .read_only(guard == "read-only")
+                    .controller(Some(controller.clone()))
+                    .on_value_change(|_, details| {
+                        assert_eq!(details.reason, ComboboxValueChangeReason::Reset)
+                    });
+                options.multiple = multiple;
                 let mut combo = Combobox::new(options, cx);
                 combo.field.disabled = guard == "fieldset";
                 combo

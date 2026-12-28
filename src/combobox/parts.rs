@@ -657,13 +657,14 @@ impl ComboboxValueState {
 pub struct ComboboxPrimitive;
 
 impl ComboboxPrimitive {
-    /// Option schema shared by the parts.
+    /// Attribute readers produce an `Option` of [`ListFilter`], [`ComboboxModal`]
+    /// or [`ComboboxAutoHighlight`]. A missing attribute leaves the default in effect.
     #[must_use]
     pub fn options() -> crate::kernel::PropSchema {
-        use crate::kernel::{PropKind, PropSchema};
+        use crate::kernel::{PropKind, PropSchema, PropSpec};
         PropSchema::default()
-            .with("value", PropKind::Value)
-            .with("defaultValue", PropKind::Value)
+            .with("value", PropKind::String)
+            .with("defaultValue", PropKind::String)
             .with("onValueChange", PropKind::Callback)
             .with("query", PropKind::String)
             .with("defaultQuery", PropKind::String)
@@ -676,20 +677,36 @@ impl ComboboxPrimitive {
             .with("maxSelected", PropKind::Number)
             .with("items", PropKind::Value)
             .with("emptyItems", PropKind::Value)
-            .with("filter", PropKind::Value)
-            .with("itemToValue", PropKind::Callback)
-            .with("itemToLabel", PropKind::Callback)
-            .with("isItemEqualToValue", PropKind::Callback)
-            .with("autoHighlight", PropKind::Value)
+            .with(
+                "filter",
+                PropSpec::Parse(|raw| Box::new(raw.map(ListFilter::attribute))),
+            )
+            .with("itemToValue", PropKind::Value)
+            .with("itemToLabel", PropKind::Value)
+            .with("isItemEqualToValue", PropKind::Value)
+            .with(
+                "autoHighlight",
+                PropSpec::Parse(|raw| {
+                    Box::new(raw.map(|value| match value {
+                        "always" => ComboboxAutoHighlight::Always,
+                        "selected" => ComboboxAutoHighlight::Selected,
+                        "false" => ComboboxAutoHighlight::Off,
+                        _ => ComboboxAutoHighlight::OnQuery,
+                    }))
+                }),
+            )
             .with("keepQuery", PropKind::Boolean)
             .with("allowCustomValue", PropKind::Boolean)
             .with("pendingAnnouncement", PropKind::String)
             .with("status", PropKind::String)
             .with("onHighlight", PropKind::Callback)
             .with("onLoadMore", PropKind::Callback)
-            .with("announcement", PropKind::Callback)
+            .with("announcement", PropKind::Value)
             .with("loop", PropKind::Boolean)
-            .with("modal", PropKind::Value)
+            .with(
+                "modal",
+                PropSpec::Parse(|raw| Box::new(raw.map(ComboboxModal::attribute))),
+            )
             .with("presentation", PropKind::String)
             .with("disabled", PropKind::Boolean)
             .with("readOnly", PropKind::Boolean)
@@ -707,32 +724,32 @@ impl ComboboxPrimitive {
     pub const fn slots() -> &'static [&'static str] {
         &[
             "root",
-            "input",
             "label",
+            "input",
             "trigger",
             "content",
-            "header",
             "viewport",
+            "header",
             "list",
             "item",
             "item-text",
             "item-indicator",
-            "item-icon",
             "group",
             "group-label",
             "separator",
             "empty",
             "status",
-            "arrow",
             "clear",
             "value",
+            "arrow",
+            "chips",
             "chip",
             "chip-remove",
-            "chips",
             "chips-overflow",
-            "select-all",
             "create",
+            "item-icon",
             "value-icon",
+            "select-all",
         ]
     }
 }

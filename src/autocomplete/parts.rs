@@ -1,8 +1,8 @@
 //! Autocomplete slots and the public schema of the native root.
 use super::*;
 use crate::{
-    combobox::ComboboxArrow,
-    kernel::{PropKind, PropSchema},
+    combobox::{ComboboxArrow, ComboboxModal},
+    kernel::{PropKind, PropSchema, PropSpec},
     lists::{ListEntry, ListItem},
     platform::{Align, Anchor, PositionProps, Side},
 };
@@ -48,7 +48,8 @@ crate::combobox::suggestion_reasons!(AutocompleteDismissReason, "Reasons accepte
 #[derive(Debug)]
 pub struct AutocompletePrimitive;
 impl AutocompletePrimitive {
-    /// Native options accepted by adapters.
+    /// Attribute readers produce an `Option` of [`SearchFilter`] or [`ComboboxModal`].
+    /// A missing attribute leaves the default in effect.
     #[must_use]
     pub fn options() -> PropSchema {
         PropSchema::default()
@@ -62,7 +63,15 @@ impl AutocompletePrimitive {
             .with("onSubmit", PropKind::Callback)
             .with("items", PropKind::Value)
             .with("emptyItems", PropKind::Value)
-            .with("filter", PropKind::String)
+            .with(
+                "filter",
+                PropSpec::Parse(|raw| {
+                    Box::new(raw.map(|value| match value {
+                        "fuzzy" => SearchFilter::Fuzzy,
+                        value => SearchFilter::List(ListFilter::attribute(value)),
+                    }))
+                }),
+            )
             .with("inlineComplete", PropKind::Boolean)
             .with("autoHighlight", PropKind::Boolean)
             .with("openOnFocus", PropKind::Boolean)
@@ -72,7 +81,10 @@ impl AutocompletePrimitive {
             .with("onLoadMore", PropKind::Callback)
             .with("announcement", PropKind::Value)
             .with("loop", PropKind::Boolean)
-            .with("modal", PropKind::String)
+            .with(
+                "modal",
+                PropSpec::Parse(|raw| Box::new(raw.map(ComboboxModal::attribute))),
+            )
             .with("presentation", PropKind::String)
             .with("disabled", PropKind::Boolean)
             .with("readOnly", PropKind::Boolean)
@@ -82,28 +94,29 @@ impl AutocompletePrimitive {
             .with("controller", PropKind::Value)
             .with("dismissible", PropKind::Boolean)
             .with("onDismissAttempt", PropKind::Callback)
+            .with("debug", PropKind::Boolean)
     }
     /// Public parts in declaration order.
     #[must_use]
     pub fn slots() -> &'static [&'static str] {
         &[
-            "arrow",
+            "label",
+            "input",
+            "trigger",
             "clear",
             "content",
-            "empty",
+            "viewport",
+            "header",
+            "list",
+            "item",
+            "item-text",
+            "item-icon",
             "group",
             "group-label",
-            "header",
-            "input",
-            "item",
-            "item-icon",
-            "item-text",
-            "label",
-            "list",
             "separator",
+            "empty",
             "status",
-            "trigger",
-            "viewport",
+            "arrow",
         ]
     }
 }

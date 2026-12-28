@@ -52,6 +52,14 @@ impl From<ListFilter> for SearchFilter {
 }
 
 impl ListFilter {
+    pub(crate) fn attribute(raw: &str) -> Self {
+        match raw {
+            "false" => Self::Off,
+            "startsWith" => Self::StartsWith,
+            _ => Self::Contains,
+        }
+    }
+
     fn same_filter(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Rank(a), Self::Rank(b)) => Rc::ptr_eq(a, b),

@@ -128,6 +128,17 @@ pub enum ComboboxModal {
     /// The popup excludes input and traps focus.
     Full,
 }
+impl ComboboxModal {
+    // Suggestion popups support pointer modality but no trap-focus-only mode.
+    pub(crate) fn attribute(raw: &str) -> Self {
+        match raw {
+            "false" => Self::None,
+            "pointer" => Self::Pointer,
+            _ => Self::Full,
+        }
+    }
+}
+
 impl From<ComboboxModal> for Modal {
     fn from(modal: ComboboxModal) -> Self {
         match modal {
@@ -316,10 +327,11 @@ impl fmt::Debug for ComboboxSharedOptions {
 }
 
 /// Controlled and initial values, data, and native interactions.
+/// Access common fields such as `options.items` through [`ComboboxSharedOptions`]
+/// using the automatic dereference.
 #[derive(Clone, Default)]
 pub struct ComboboxOptions {
-    /// Options common to either selection mode.
-    pub shared: ComboboxSharedOptions,
+    shared: ComboboxSharedOptions,
     /// The controlled selection.
     pub value: Option<ComboboxSelection>,
     /// The initial uncontrolled selection.
