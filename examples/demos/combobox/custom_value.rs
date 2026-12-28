@@ -21,7 +21,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     };
                     let label =
                         title.map_or_else(|| "No title".to_owned(), |title| format!("“{title}”"));
-                    log(format!("{label} ({})", details.reason.as_str()));
+                    log(format!("{label} ({})", details.reason.as_ref()));
                     pending.replace(Some(selection.clone()));
                 }
             });

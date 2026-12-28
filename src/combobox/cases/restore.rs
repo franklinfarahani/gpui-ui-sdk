@@ -97,7 +97,7 @@ fn combobox_history_submits_saved_keys_and_fills_late_items_quietly(cx: &mut Tes
                 }
             });
         }
-        assert_eq!(*reasons.borrow(), [ChangeReason::Restore]);
+        assert_eq!(*reasons.borrow(), [ComboboxValueChangeReason::Restore]);
     }
 }
 
@@ -109,7 +109,9 @@ fn pending_combobox_history_yields_to_veto_owner_and_reset(cx: &mut TestAppConte
                 combo: cx.new(|cx| {
                     Combobox::new(
                         choices(multiple).on_value_change(move |_, details| {
-                            if write == "veto" && details.reason == ChangeReason::Restore {
+                            if write == "veto"
+                                && details.reason == ComboboxValueChangeReason::Restore
+                            {
                                 details.cancel();
                             }
                         }),

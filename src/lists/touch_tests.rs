@@ -104,14 +104,17 @@ fn shown(cx: &mut TestAppContext, kind: Kind) -> Case {
                 .default_open(matches!(kind, Kind::PopupEditor))
                 .items(items)
                 .on_open_change(move |open, details| {
-                    heard.open.borrow_mut().push((*open, details.reason))
+                    heard.open.borrow_mut().push((*open, details.reason.into()))
                 })
                 .on_value_change(move |value, details| {
                     let ComboboxSelection::Single(Some(value)) = value else {
                         panic!("expected one chosen fruit, got {value:?}");
                     };
                     let value = value.get::<SharedString>().unwrap().to_string();
-                    heard.value.borrow_mut().push((value, details.reason));
+                    heard
+                        .value
+                        .borrow_mut()
+                        .push((value, details.reason.into()));
                 });
             let mut field = Combobox::new(options, cx);
             let mut parts = parts(apple);
@@ -129,13 +132,13 @@ fn shown(cx: &mut TestAppContext, kind: Kind) -> Case {
                 ..Default::default()
             }
             .on_open_change(move |open, details| {
-                heard.open.borrow_mut().push((*open, details.reason))
+                heard.open.borrow_mut().push((*open, details.reason.into()))
             })
             .on_value_change(move |text, details| {
                 heard
                     .value
                     .borrow_mut()
-                    .push((text.to_string(), details.reason))
+                    .push((text.to_string(), details.reason.into()))
             });
             let mut field = Autocomplete::new(options, cx);
             field.set_parts(parts(apple), cx);

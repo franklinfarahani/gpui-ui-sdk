@@ -66,7 +66,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     } else {
                         "Cleared"
                     };
-                    log(format!("{label} ({})", details.reason.as_str()));
+                    log(format!("{label} ({})", details.reason.as_ref()));
                     pending.replace(Some(selection.clone()));
                 }
             });

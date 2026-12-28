@@ -146,7 +146,7 @@ fn menu_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppCo
 fn combobox_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppContext) {
     use crate::combobox::ComboboxOpenChangeReason as Open;
     use crate::combobox::{Combobox, ComboboxChangeOptions, ComboboxOptions};
-    use ChangeReason::{EscapeKey, Imperative};
+    use Open::{EscapeKey, Imperative};
     for (blocked, expected) in [(true, Imperative), (false, EscapeKey)] {
         let attempts = Rc::new(RefCell::new(Vec::new()));
         let changes = Rc::new(RefCell::new(Vec::new()));
@@ -194,7 +194,7 @@ fn combobox_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestA
 fn autocomplete_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppContext) {
     use crate::autocomplete::AutocompleteOpenChangeReason as Open;
     use crate::autocomplete::{Autocomplete, AutocompleteChangeOptions, AutocompleteOptions};
-    use ChangeReason::{EscapeKey, Imperative};
+    use Open::{EscapeKey, Imperative};
     for (blocked, expected) in [(true, Imperative), (false, EscapeKey)] {
         let attempts = Rc::new(RefCell::new(Vec::new()));
         let changes = Rc::new(RefCell::new(Vec::new()));

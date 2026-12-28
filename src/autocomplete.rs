@@ -70,7 +70,7 @@ pub struct AutocompleteSuggestion {
 /// Cancelable text change, including IME state and the chosen suggestion.
 #[derive(Clone, Debug)]
 pub struct AutocompleteValueChangeDetails {
-    pub(crate) change: ChangeDetails<ChangeReason, InputEvent>,
+    pub(crate) change: ChangeDetails<AutocompleteValueChangeReason, InputEvent>,
     /// Whether the native input still holds marked text.
     pub composing: bool,
     /// The chosen suggestion for an item press.
@@ -78,7 +78,7 @@ pub struct AutocompleteValueChangeDetails {
 }
 
 impl std::ops::Deref for AutocompleteValueChangeDetails {
-    type Target = ChangeDetails<ChangeReason, InputEvent>;
+    type Target = ChangeDetails<AutocompleteValueChangeReason, InputEvent>;
     fn deref(&self) -> &Self::Target {
         &self.change
     }
@@ -92,7 +92,8 @@ type Submit = Rc<dyn Fn(&SharedString, AutocompleteSubmitDetails)>;
 type Announcement = dyn Fn(&crate::lists::ListAnnouncement) -> Option<SharedString>;
 
 pub(crate) type ValueChange = Rc<dyn Fn(&SharedString, &mut AutocompleteValueChangeDetails)>;
-type OpenChange = Rc<dyn Fn(&bool, &mut ChangeDetails<ChangeReason, InputEvent>)>;
+pub(crate) type OpenChange =
+    Rc<dyn Fn(&bool, &mut ChangeDetails<AutocompleteOpenChangeReason, InputEvent>)>;
 type HighlightChange = Rc<dyn Fn(Option<&str>, ListHighlightDetails)>;
 
 /// Text, suggestions, popup options and callbacks.
@@ -245,7 +246,7 @@ impl AutocompleteOptions {
     #[must_use]
     pub fn on_open_change(
         mut self,
-        listener: impl Fn(&bool, &mut ChangeDetails<ChangeReason, InputEvent>) + 'static,
+        listener: impl Fn(&bool, &mut ChangeDetails<AutocompleteOpenChangeReason, InputEvent>) + 'static,
     ) -> Self {
         self.on_open_change = Some(Rc::new(listener));
         self
@@ -320,9 +321,7 @@ impl Autocomplete {
         combo.label = options.label;
         combo.placeholder = options.placeholder;
         combo.on_text_change = options.on_value_change;
-        if let Some(listener) = options.on_open_change {
-            combo = combo.on_open_change(move |open, details| listener(open, details));
-        }
+        combo.on_text_open_change = options.on_open_change;
         if let Some(listener) = options.on_highlight {
             combo = combo.on_highlight(move |value, details| {
                 listener(
@@ -724,6 +723,113 @@ mod tests {
     }
 
     #[gpui::test]
+    fn autocomplete_trigger_focus_can_be_vetoed_without_blocking_typing(cx: &mut TestAppContext) {
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let events = heard.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    open_on_focus: true,
+                    items: Rc::from([ListItem::new("astro", "Astro").into()]),
+                    ..Default::default()
+                }
+                .on_open_change(move |open, details| {
+                    let mut events = events.borrow_mut();
+                    events.push((*open, details.reason));
+                    if events.len() == 1 {
+                        details.cancel();
+                    }
+                }),
+                cx,
+            )
+        });
+        cx.update(|window, _| window.activate_window());
+        crate::testing::settle(cx);
+        view.update_in(cx, |input, window, cx| input.focus(window, cx));
+        crate::testing::settle(cx);
+        assert_eq!(
+            *heard.borrow(),
+            [(true, AutocompleteOpenChangeReason::TriggerFocus)]
+        );
+        view.read_with(cx, |input, cx| assert!(!input.is_open(cx)));
+        cx.simulate_keystrokes("a");
+        view.read_with(cx, |input, cx| assert!(input.is_open(cx)));
+        assert_eq!(
+            *heard.borrow(),
+            [
+                (true, AutocompleteOpenChangeReason::TriggerFocus),
+                (true, AutocompleteOpenChangeReason::InputChange)
+            ]
+        );
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn autocomplete_press_reopens_suggestions_after_escape_only_for_open_on_focus(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::{div, prelude::*, px};
+        for open_on_focus in [true, false] {
+            let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let events = heard.clone();
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                let mut input = Autocomplete::new(
+                    AutocompleteOptions {
+                        open_on_focus,
+                        items: Rc::from([ListItem::new("astro", "Astro").into()]),
+                        ..Default::default()
+                    }
+                    .on_open_change(move |open, details| {
+                        events
+                            .borrow_mut()
+                            .push((*open, details.reason, details.event.clone()));
+                    }),
+                    cx,
+                );
+                input.set_parts(
+                    ComboboxParts {
+                        input: Rc::new(|input| {
+                            div()
+                                .debug_selector(|| "search-editor".into())
+                                .w(px(180.))
+                                .child(input)
+                        }),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                input
+            });
+            cx.update(|window, _| window.activate_window());
+            view.update_in(cx, |input, window, cx| input.focus(window, cx));
+            crate::testing::settle(cx);
+            if open_on_focus {
+                view.read_with(cx, |input, cx| assert!(input.is_open(cx)));
+                cx.simulate_keystrokes("escape");
+                crate::testing::settle(cx);
+            }
+            view.read_with(cx, |input, cx| assert!(!input.is_open(cx)));
+            heard.borrow_mut().clear();
+            let field = cx.debug_bounds("search-editor").unwrap().center();
+            cx.simulate_click(field, Default::default());
+            crate::testing::settle(cx);
+            view.read_with(cx, |input, cx| assert_eq!(input.is_open(cx), open_on_focus));
+            if open_on_focus {
+                assert!(matches!(
+                    heard.borrow().as_slice(),
+                    [(
+                        true,
+                        AutocompleteOpenChangeReason::TriggerPress,
+                        Some(InputEvent::MouseDown(_))
+                    )]
+                ));
+            } else {
+                assert!(heard.borrow().is_empty());
+            }
+        }
+    }
+
+    #[gpui::test]
     fn inline_completion_selects_a_suffix_and_keeps_the_typed_query(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             Autocomplete::new(
@@ -970,11 +1076,11 @@ mod tests {
         cx.simulate_keystrokes("e x down down enter");
         let events = picked.borrow();
         assert_eq!(events[1].0, "ex");
-        assert_eq!(events[1].1, ChangeReason::InputChange);
+        assert_eq!(events[1].1, AutocompleteValueChangeReason::InputChange);
         assert!(events[1].2.is_none());
         let (text, reason, item, event) = events.last().unwrap();
         assert_eq!(text, "Example");
-        assert_eq!(*reason, ChangeReason::ItemPress);
+        assert_eq!(*reason, AutocompleteValueChangeReason::ItemPress);
         assert_eq!(
             item.as_ref(),
             Some(&AutocompleteSuggestion {

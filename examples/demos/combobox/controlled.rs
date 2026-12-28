@@ -31,14 +31,14 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                 .unwrap_or("null"),
                             _ => "null",
                         };
-                        log(format!("value: {key} ({})", details.reason.as_str()));
+                        log(format!("value: {key} ({})", details.reason.as_ref()));
                         pending.borrow_mut().value = Some(value.clone());
                     }
                 })
                 .on_query_change({
                     let pending = pending.clone();
                     move |query, details| {
-                        log(format!("query: “{query}” ({})", details.reason.as_str()));
+                        log(format!("query: “{query}” ({})", details.reason.as_ref()));
                         pending.borrow_mut().query = Some(query.clone());
                     }
                 })
@@ -46,7 +46,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     let pending = pending.clone();
                     let owner = owner.clone();
                     move |open, details| {
-                        log(format!("open: {open} ({})", details.reason.as_str()));
+                        log(format!("open: {open} ({})", details.reason.as_ref()));
                         pending.borrow_mut().open = Some(*open);
                         if let Some(combo) = owner.borrow().clone() {
                             async_window

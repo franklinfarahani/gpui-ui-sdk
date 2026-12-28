@@ -127,7 +127,9 @@ takes precedence over the form.
   For controller writes, pass the reason type for that operation. For example,
   `set_query` takes `ComboboxQueryChangeReason` in its options, while
   `clear` takes `ComboboxValueChangeReason`. Use `Default::default()` for
-  an imperative write without an input event. For `open` on Select, Combobox
+  an imperative write without an input event. Change callbacks also carry the
+  operation’s reason type. Match on its variants or use `details.reason.as_ref()`
+  for the upstream spelling, such as `"item-press"`. For `open` on Select, Combobox
   or Autocomplete, pass `lists::ListOpenOptions` with an optional open reason,
   input event and cancellation signal.
 - For commands that lead to another page, set `command::CommandDataItem::items`.

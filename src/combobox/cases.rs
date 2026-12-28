@@ -553,10 +553,10 @@ fn combobox_owner_close_uses_the_requested_reason_only_once(cx: &mut TestAppCont
     assert_eq!(
         *changes.borrow(),
         [
-            ("ap".into(), ChangeReason::Imperative),
-            ("".into(), ChangeReason::EscapeKey),
-            ("ba".into(), ChangeReason::Imperative),
-            ("".into(), ChangeReason::Imperative),
+            ("ap".into(), ComboboxQueryChangeReason::Imperative),
+            ("".into(), ComboboxQueryChangeReason::EscapeKey),
+            ("ba".into(), ComboboxQueryChangeReason::Imperative),
+            ("".into(), ComboboxQueryChangeReason::Imperative),
         ]
     );
     view.read_with(cx, |combo, cx| {
@@ -1222,7 +1222,11 @@ fn custom_text_is_trimmed_and_proposed_as_input_once_on_enter_or_close(cx: &mut 
         crate::testing::settle(cx);
         assert_eq!(
             changes.take(),
-            [(single("Librarian"), ChangeReason::InputChange, enter)]
+            [(
+                single("Librarian"),
+                ComboboxValueChangeReason::InputChange,
+                enter
+            )]
         );
         view.read_with(cx, |combo, _| {
             assert_eq!(combo.get_value(), &single("Librarian"));
@@ -1480,7 +1484,7 @@ fn combobox_focus_out_emits_a_single_close(cx: &mut TestAppContext) {
             .default_open(true)
             .on_open_change(move |open, details| {
                 assert!(!open);
-                assert_eq!(details.reason, ChangeReason::FocusOut);
+                assert_eq!(details.reason, ComboboxOpenChangeReason::FocusOut);
                 let n = attempts.get();
                 attempts.set(n + 1);
                 if n == 0 {
@@ -1528,7 +1532,7 @@ fn anchored_combobox_allows_tab_out_of_its_popup_and_reports_focus_out(cx: &mut 
                     .items(frameworks())
                     .on_open_change(move |open, details| {
                         requests.borrow_mut().push((*open, details.reason));
-                        if !*open && details.reason == ChangeReason::FocusOut {
+                        if !*open && details.reason == ComboboxOpenChangeReason::FocusOut {
                             details.cancel();
                         }
                     }),
@@ -1566,7 +1570,7 @@ fn anchored_combobox_allows_tab_out_of_its_popup_and_reports_focus_out(cx: &mut 
     });
     assert_eq!(
         requests.borrow().as_slice(),
-        &[(false, ChangeReason::FocusOut)]
+        &[(false, ComboboxOpenChangeReason::FocusOut)]
     );
 }
 
@@ -2220,7 +2224,7 @@ fn inline_trigger_keeps_focus_and_forwards_cancelable_clicks(cx: &mut TestAppCon
     }
     assert_eq!(
         *proposals.borrow(),
-        [true, true, false].map(|open| (open, ChangeReason::TriggerPress, true))
+        [true, true, false].map(|open| (open, ComboboxOpenChangeReason::TriggerPress, true))
     );
 }
 
@@ -2286,7 +2290,7 @@ fn adaptive_popup_avoids_the_keyboard_on_touch(cx: &mut TestAppContext) {
         proposals.borrow().as_slice(),
         [(
             true,
-            ChangeReason::TriggerPress,
+            ComboboxOpenChangeReason::TriggerPress,
             Some(InputEvent::Click(gpui::ClickEvent::Touch(_)))
         )]
     ));
@@ -2307,7 +2311,11 @@ fn adaptive_popup_avoids_the_keyboard_on_touch(cx: &mut TestAppContext) {
     });
     assert!(matches!(
         proposals.borrow().last(),
-        Some((true, ChangeReason::TriggerPress, Some(InputEvent::Key(_))))
+        Some((
+            true,
+            ComboboxOpenChangeReason::TriggerPress,
+            Some(InputEvent::Key(_))
+        ))
     ));
 }
 
@@ -2656,7 +2664,10 @@ fn controlled_value_and_new_items_report_the_new_label_once(cx: &mut TestAppCont
     });
     assert_eq!(
         *changes.borrow(),
-        [(SharedString::from("Blackberry"), ChangeReason::Imperative)]
+        [(
+            SharedString::from("Blackberry"),
+            ComboboxQueryChangeReason::Imperative
+        )]
     );
 }
 
@@ -2811,7 +2822,7 @@ fn combobox_change_reports_programmatic_source_and_no_cancellation(cx: &mut Test
         *heard.borrow(),
         [(
             single("astro"),
-            ChangeReason::Imperative,
+            ComboboxValueChangeReason::Imperative,
             crate::kernel::ChangeSource::Programmatic,
             false
         )]
@@ -3313,7 +3324,9 @@ fn public_combobox_writes_distinguish_restore_reset_clear_and_query(cx: &mut Tes
                     },
                     ..Default::default()
                 }
-                .on_value_change(|_, details| assert_eq!(details.reason, ChangeReason::Reset));
+                .on_value_change(|_, details| {
+                    assert_eq!(details.reason, ComboboxValueChangeReason::Reset)
+                });
                 let mut combo = Combobox::new(options, cx);
                 combo.field.disabled = guard == "fieldset";
                 combo
@@ -3586,7 +3599,10 @@ fn combobox_reset_uses_the_initial_selection_instead_of_the_mount_query(cx: &mut
                 assert_eq!(combo.get_value(), &single("next"));
             }
             if controlled && has_default {
-                assert_eq!(*proposals.borrow(), [(initial, ChangeReason::Reset)]);
+                assert_eq!(
+                    *proposals.borrow(),
+                    [(initial, ComboboxValueChangeReason::Reset)]
+                );
             } else {
                 assert!(proposals.borrow().is_empty());
             }

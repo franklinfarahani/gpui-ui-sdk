@@ -9,136 +9,41 @@ use crate::{
 use gpui::{
     Div, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
 };
-/// Reasons accepted for changes to text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AutocompleteValueChangeReason {
-    /// Clear press.
-    #[doc(alias = "clear-press")]
-    ClearPress,
-    /// Escape key.
-    #[doc(alias = "escape-key")]
-    EscapeKey,
-    /// Imperative.
-    #[doc(alias = "imperative")]
-    Imperative,
-    /// Input change.
-    #[doc(alias = "input-change")]
-    InputChange,
-    /// Item press.
-    #[doc(alias = "item-press")]
-    ItemPress,
-    /// List navigation.
-    #[doc(alias = "list-navigation")]
-    ListNavigation,
-    /// Reset.
-    #[doc(alias = "reset")]
-    Reset,
-}
-impl From<AutocompleteValueChangeReason> for ChangeReason {
-    fn from(reason: AutocompleteValueChangeReason) -> Self {
-        match reason {
-            AutocompleteValueChangeReason::ClearPress => Self::ClearPress,
-            AutocompleteValueChangeReason::EscapeKey => Self::EscapeKey,
-            AutocompleteValueChangeReason::Imperative => Self::Imperative,
-            AutocompleteValueChangeReason::InputChange => Self::InputChange,
-            AutocompleteValueChangeReason::ItemPress => Self::ItemPress,
-            AutocompleteValueChangeReason::ListNavigation => Self::ListNavigation,
-            AutocompleteValueChangeReason::Reset => Self::Reset,
-        }
-    }
-}
-/// Reasons accepted for opening and closing suggestions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AutocompleteOpenChangeReason {
-    /// Anchor hidden.
-    #[doc(alias = "anchor-hidden")]
-    AnchorHidden,
-    /// Back.
-    #[doc(alias = "back")]
-    Back,
-    /// Close press.
-    #[doc(alias = "close-press")]
-    ClosePress,
-    /// Escape key.
-    #[doc(alias = "escape-key")]
-    EscapeKey,
-    /// Focus out.
-    #[doc(alias = "focus-out")]
-    FocusOut,
-    /// Imperative.
-    #[doc(alias = "imperative")]
-    Imperative,
-    /// Input change.
-    #[doc(alias = "input-change")]
-    InputChange,
-    /// Input commit.
-    #[doc(alias = "input-commit")]
-    InputCommit,
-    /// Item press.
-    #[doc(alias = "item-press")]
-    ItemPress,
-    /// Outside press.
-    #[doc(alias = "outside-press")]
-    OutsidePress,
-    /// Swipe.
-    #[doc(alias = "swipe")]
-    Swipe,
-    /// Trigger focus.
-    #[doc(alias = "trigger-focus")]
-    TriggerFocus,
-    /// Trigger press.
-    #[doc(alias = "trigger-press")]
-    TriggerPress,
-    /// Window blur.
-    #[doc(alias = "window-blur")]
-    WindowBlur,
-}
-impl From<AutocompleteOpenChangeReason> for ChangeReason {
-    fn from(reason: AutocompleteOpenChangeReason) -> Self {
-        match reason {
-            AutocompleteOpenChangeReason::AnchorHidden => Self::AnchorHidden,
-            AutocompleteOpenChangeReason::Back => Self::Back,
-            AutocompleteOpenChangeReason::ClosePress => Self::ClosePress,
-            AutocompleteOpenChangeReason::EscapeKey => Self::EscapeKey,
-            AutocompleteOpenChangeReason::FocusOut => Self::FocusOut,
-            AutocompleteOpenChangeReason::Imperative => Self::Imperative,
-            AutocompleteOpenChangeReason::InputChange => Self::InputChange,
-            AutocompleteOpenChangeReason::InputCommit => Self::InputCommit,
-            AutocompleteOpenChangeReason::ItemPress => Self::ItemPress,
-            AutocompleteOpenChangeReason::OutsidePress => Self::OutsidePress,
-            AutocompleteOpenChangeReason::Swipe => Self::Swipe,
-            AutocompleteOpenChangeReason::TriggerFocus => Self::TriggerFocus,
-            AutocompleteOpenChangeReason::TriggerPress => Self::TriggerPress,
-            AutocompleteOpenChangeReason::WindowBlur => Self::WindowBlur,
-        }
-    }
-}
-/// Reasons accepted for dismissal attempts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AutocompleteDismissReason {
-    /// Back.
-    #[doc(alias = "back")]
-    Back,
-    /// Escape key.
-    #[doc(alias = "escape-key")]
-    EscapeKey,
-    /// Outside press.
-    #[doc(alias = "outside-press")]
-    OutsidePress,
-    /// Swipe.
-    #[doc(alias = "swipe")]
-    Swipe,
-}
-impl From<AutocompleteDismissReason> for ChangeReason {
-    fn from(reason: AutocompleteDismissReason) -> Self {
-        match reason {
-            AutocompleteDismissReason::Back => Self::Back,
-            AutocompleteDismissReason::EscapeKey => Self::EscapeKey,
-            AutocompleteDismissReason::OutsidePress => Self::OutsidePress,
-            AutocompleteDismissReason::Swipe => Self::Swipe,
-        }
-    }
-}
+
+crate::combobox::suggestion_reasons!(AutocompleteValueChangeReason, "Reasons accepted for changes to text.",
+    ClearPress => "clear-press",
+    EscapeKey => "escape-key",
+    Imperative => "imperative",
+    InputChange => "input-change",
+    ItemPress => "item-press",
+    ListNavigation => "list-navigation",
+    Reset => "reset",
+);
+
+crate::combobox::suggestion_reasons!(AutocompleteOpenChangeReason, "Reasons accepted for opening and closing suggestions.",
+    AnchorHidden => "anchor-hidden",
+    Back => "back",
+    ClosePress => "close-press",
+    EscapeKey => "escape-key",
+    FocusOut => "focus-out",
+    Imperative => "imperative",
+    InputChange => "input-change",
+    InputCommit => "input-commit",
+    ItemPress => "item-press",
+    OutsidePress => "outside-press",
+    Swipe => "swipe",
+    TriggerFocus => "trigger-focus",
+    TriggerPress => "trigger-press",
+    WindowBlur => "window-blur",
+);
+
+crate::combobox::suggestion_reasons!(AutocompleteDismissReason, "Reasons accepted for dismissal attempts.",
+    Back => "back",
+    EscapeKey => "escape-key",
+    OutsidePress => "outside-press",
+    Swipe => "swipe",
+);
+
 /// Adapter metadata from the pinned autocomplete definition.
 #[derive(Debug)]
 pub struct AutocompletePrimitive;

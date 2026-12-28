@@ -67,8 +67,9 @@ impl ComboboxSelection {
 /// Options supplied to an imperative change.
 pub type ComboboxChangeOptions<Reason> = ChangeOptions<Reason>;
 
-type OnChange<T> = Rc<dyn Fn(&T, &mut ChangeDetails<ChangeReason, InputEvent>)>;
-type OnQueryChange = Rc<dyn Fn(&SharedString, &mut crate::kernel::TextChangeDetails)>;
+type OnChange<T, R> = Rc<dyn Fn(&T, &mut ChangeDetails<R, InputEvent>)>;
+type OnQueryChange =
+    Rc<dyn Fn(&SharedString, &mut crate::kernel::TextChangeDetails<ComboboxQueryChangeReason>)>;
 type OnHighlight = Rc<dyn Fn(Option<&Value>, ListHighlightDetails)>;
 type ItemConfirmation = dyn Fn(&Value) -> Option<SharedString>;
 type ItemTextRender = dyn Fn(ComboboxItemState, ComboboxItemTextState) -> Div;
@@ -206,7 +207,7 @@ pub struct ComboboxSharedOptions {
     pub on_query_change: Option<OnQueryChange>,
     /// Receives open proposals before they apply.
     #[doc(alias = "onOpenChange")]
-    pub on_open_change: Option<OnChange<bool>>,
+    pub on_open_change: Option<OnChange<bool, ComboboxOpenChangeReason>>,
     /// Receives the active value and its data index.
     #[doc(alias = "onHighlight")]
     pub on_highlight: Option<OnHighlight>,
@@ -327,8 +328,9 @@ pub struct ComboboxOptions {
     /// Selects whether multiple values are allowed.
     pub multiple: bool,
     control: ListControlOptions,
-    on_value_change: Option<OnChange<ComboboxSelection>>,
+    on_value_change: Option<OnChange<ComboboxSelection, ComboboxValueChangeReason>>,
     pub(crate) text_value: bool,
+    pub(crate) on_text_open_change: Option<crate::autocomplete::OpenChange>,
     pub(crate) on_text_change: Option<crate::autocomplete::ValueChange>,
     pub(crate) inline_complete: bool,
     pub(crate) open_on_focus: bool,
@@ -492,7 +494,8 @@ impl ComboboxOptions {
     #[doc(alias = "onValueChange")]
     pub fn on_value_change(
         mut self,
-        callback: impl Fn(&ComboboxSelection, &mut ChangeDetails<ChangeReason, InputEvent>) + 'static,
+        callback: impl Fn(&ComboboxSelection, &mut ChangeDetails<ComboboxValueChangeReason, InputEvent>)
+        + 'static,
     ) -> Self {
         self.on_value_change = Some(Rc::new(callback));
         self
@@ -503,7 +506,10 @@ impl ComboboxOptions {
     #[doc(alias = "onQueryChange")]
     pub fn on_query_change(
         mut self,
-        callback: impl Fn(&SharedString, &mut crate::kernel::TextChangeDetails) + 'static,
+        callback: impl Fn(
+            &SharedString,
+            &mut crate::kernel::TextChangeDetails<ComboboxQueryChangeReason>,
+        ) + 'static,
     ) -> Self {
         self.on_query_change = Some(Rc::new(callback));
         self
@@ -514,7 +520,7 @@ impl ComboboxOptions {
     #[doc(alias = "onOpenChange")]
     pub fn on_open_change(
         mut self,
-        callback: impl Fn(&bool, &mut ChangeDetails<ChangeReason, InputEvent>) + 'static,
+        callback: impl Fn(&bool, &mut ChangeDetails<ComboboxOpenChangeReason, InputEvent>) + 'static,
     ) -> Self {
         self.on_open_change = Some(Rc::new(callback));
         self
@@ -1510,6 +1516,7 @@ impl ComboboxApi {
         self.popup
             .set_enter_duration(self.parts.content_props.enter_duration);
         let on_open_change = self.options.on_open_change.clone();
+        let on_text_open_change = self.options.on_text_open_change.clone();
         let pending = self.pending_close.clone();
         let complete = self.options.on_open_change_complete.clone();
         let inspecting = self.agent_inspecting.clone();
@@ -1524,8 +1531,10 @@ impl ComboboxApi {
                 on_dismiss_attempt: self.options.on_dismiss_attempt.clone(),
                 disabled: self.is_disabled(),
                 on_open_change: Some(Rc::new(move |open, details| {
-                    if let Some(callback) = &on_open_change {
-                        callback(&open, details);
+                    if let Some(callback) = &on_text_open_change {
+                        reasons::notify(&open, details, callback);
+                    } else if let Some(callback) = &on_open_change {
+                        reasons::notify(&open, details, callback);
                     }
                     if !details.canceled() && !inspecting.get() {
                         pending.replace((!open).then(|| ComboboxChangeOptions {
@@ -1594,11 +1603,17 @@ impl ComboboxApi {
         #[cfg(debug_assertions)]
         let proposal = crate::kernel::dev::enabled()
             .then(|| self.proposal("value", self.options.selection_keys(&value), &interaction));
-        let canceled = dispatch(&value, interaction.clone(), |value, details| {
-            if let Some(callback) = &self.options.on_value_change {
-                callback(value, details);
-            }
-        });
+        let canceled = self
+            .options
+            .on_value_change
+            .as_ref()
+            .is_some_and(|callback| {
+                dispatch(
+                    &value,
+                    reasons::interaction(interaction.clone()),
+                    callback.as_ref(),
+                )
+            });
         #[cfg(debug_assertions)]
         if let Some((write, keys)) = proposal {
             write.change(keys, canceled, self.options.value.is_some());
@@ -1703,12 +1718,11 @@ impl ComboboxApi {
             };
             self.proposal(key, value.as_str().into(), &interaction)
         });
-        let text_canceled = self
-            .options
-            .on_text_change
-            .as_ref()
-            .is_some_and(|callback| {
-                dispatch(value, interaction.clone(), |value, details| {
+        let canceled = if let Some(callback) = &self.options.on_text_change {
+            dispatch(
+                value,
+                reasons::interaction(interaction),
+                |value, details| {
                     let mut text = crate::autocomplete::AutocompleteValueChangeDetails {
                         change: details.clone(),
                         item,
@@ -1718,17 +1732,19 @@ impl ComboboxApi {
                     if text.canceled() {
                         details.cancel();
                     }
-                })
-            });
-        let canceled =
-            crate::kernel::TextChangeDetails::dispatch(interaction, composing, |details| {
-                if text_canceled {
-                    details.cancel();
-                }
-                if let Some(callback) = &self.options.on_query_change {
+                },
+            )
+        } else if let Some(callback) = &self.options.on_query_change {
+            crate::kernel::TextChangeDetails::dispatch(
+                reasons::interaction(interaction),
+                composing,
+                |details| {
                     callback(value, details);
-                }
-            });
+                },
+            )
+        } else {
+            false
+        };
         #[cfg(debug_assertions)]
         if let Some((write, text)) = proposal {
             write.change(text, canceled, self.options.query.is_some());
@@ -1940,7 +1956,7 @@ impl ComboboxApi {
                     && combo.change_open(
                         true,
                         ComboboxChangeOptions {
-                            reason: Some(ChangeReason::FocusIn),
+                            reason: Some(ChangeReason::TriggerFocus),
                             event: None,
                         },
                         window,
@@ -1994,7 +2010,8 @@ impl ComboboxApi {
         });
         let placeholder = self.options.placeholder.clone();
         let embed = !self.options.text_value || self.bound_to_form;
-        let open_on_input_press = !self.options.text_value;
+        // Autocomplete reopens on a press after Escape when focus never left.
+        let open_on_input_press = !self.options.text_value || self.options.open_on_focus;
 
         let name = self.options.name.clone();
         let form = self.options.form.clone();
@@ -2007,7 +2024,8 @@ impl ComboboxApi {
                     .when(open_on_input_press, |input| {
                         input.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                             _ = press.update(cx, |combo, cx| {
-                                if !combo.options.read_only
+                                if !combo.is_open()
+                                    && !combo.options.read_only
                                     && !combo
                                         .editor
                                         .as_ref()

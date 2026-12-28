@@ -1,7 +1,9 @@
 use crate::shared::styles;
 use gpui::{App, SharedString, Task, WeakEntity, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
-    autocomplete::{Autocomplete, AutocompleteList, AutocompleteOptions},
+    autocomplete::{
+        Autocomplete, AutocompleteList, AutocompleteOptions, AutocompleteValueChangeReason,
+    },
     combobox::ComboboxParts,
     lists::{ListFilter, ListItem, SearchFilter},
 };
@@ -37,7 +39,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             ..Default::default()
         }
         .on_value_change(move |query, details| {
-            if details.reason != gpui_ui_sdk::kernel::ChangeReason::InputChange {
+            if details.reason != AutocompleteValueChangeReason::InputChange {
                 return;
             }
             let Some(entity) = entity.borrow().clone() else {

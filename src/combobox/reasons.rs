@@ -7,6 +7,36 @@ pub(super) fn native<R: Into<ChangeReason>>(options: ComboboxChangeOptions<R>) -
     }
 }
 
+// The native popup and editor share one reason vocabulary internally.
+// A component listener sees only the reasons of its own operation.
+pub(crate) trait ListenerReason {
+    fn from_interaction(reason: ChangeReason) -> Self;
+}
+
+pub(super) fn interaction<R: ListenerReason>(
+    details: crate::kernel::EventDetails<ChangeReason, InputEvent>,
+) -> crate::kernel::EventDetails<R, InputEvent> {
+    crate::kernel::EventDetails {
+        reason: R::from_interaction(details.reason),
+        event: details.event,
+        source: details.source,
+    }
+}
+
+pub(super) fn notify<R: ListenerReason>(
+    open: &bool,
+    details: &mut ChangeDetails<ChangeReason, InputEvent>,
+    callback: &OnChange<bool, R>,
+) {
+    if dispatch(
+        open,
+        interaction(details.interaction.clone()),
+        callback.as_ref(),
+    ) {
+        details.cancel();
+    }
+}
+
 macro_rules! reasons {
     ($ty:ident, $doc:literal, $($variant:ident => $alias:literal),+ $(,)?) => {
         #[doc = $doc]
@@ -19,6 +49,21 @@ macro_rules! reasons {
             )+
         }
 
+        impl $crate::combobox::ListenerReason for $ty {
+            fn from_interaction(reason: ChangeReason) -> Self {
+                match reason {
+                    $(ChangeReason::$variant => Self::$variant,)+
+                    _ => unreachable!("unexpected {} for {}", reason.as_str(), stringify!($ty)),
+                }
+            }
+        }
+
+        impl AsRef<str> for $ty {
+            fn as_ref(&self) -> &str {
+                ChangeReason::from(*self).as_str()
+            }
+        }
+
         impl From<$ty> for ChangeReason {
             fn from(reason: $ty) -> Self {
                 match reason {
@@ -28,6 +73,8 @@ macro_rules! reasons {
         }
     };
 }
+
+pub(crate) use reasons as suggestion_reasons;
 
 reasons!(ComboboxValueChangeReason, "Why a combobox's selected value changed.",
     ItemPress => "item-press", InputChange => "input-change", ClearPress => "clear-press",
