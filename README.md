@@ -189,14 +189,18 @@ Read `snapshot` or `query` for current values and available actions. Use
 `track_in_row` to distinguish controls with the same label. A snapshot can
 retain up to 50 previously visible public fields after they unmount. A control
 with the same kind, name and row can reclaim its reference when it remounts.
-Call `remove` to revoke the reference and forget the saved field.
+Use `place` to identify a collapsed section. A closed query can still find
+its controls. Call `remove` to revoke the reference and forget the saved
+field before placing sensitive data in a previously public control.
 
 Choose access per view. Use `Access::Secret` or `track_password` for observation
 without actions. Use `Access::Redacted` or `track_editable_password` to let an
 agent edit a private field. An agent can see whether the field is filled and
 whether a password is visible. It cannot compare guesses with `expect`, read
 the value or inspect private choices. Supply public labels and section names.
-Page staging skips private fields because it cannot restore the original value.
+Page staging can write an editable private field. Reverting reports the
+failure and leaves the staged value in place when the old value was hidden.
+Keep reports private because they include your proposed values.
 
 Use `input::TextAgentBinding` for a mounted Input or Textarea and
 `accordion::AccordionAgentBinding` for an Accordion. Give each binding the

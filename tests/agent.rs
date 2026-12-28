@@ -2615,6 +2615,8 @@ mod page_observers;
 mod page_restores;
 #[path = "agent/page_save.rs"]
 mod page_save;
+#[path = "agent/page_visibility.rs"]
+mod page_visibility;
 
 #[path = "agent/controls.rs"]
 mod controls;

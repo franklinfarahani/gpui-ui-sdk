@@ -133,3 +133,89 @@ async fn page_history_observes_checkbox_timeline_and_releases_listeners(cx: &mut
     });
     cx.update(|_, cx| assert_eq!(history.read(cx).entries().len(), 1));
 }
+
+#[gpui::test]
+fn scoped_observation_follows_registered_sections_even_behind_a_closed_parent(
+    cx: &mut TestAppContext,
+) {
+    use gpui_ui_sdk::{
+        agent::Observation,
+        page::{element_of, observe},
+    };
+    let scoped = Rc::new(RefCell::new(Vec::new()));
+    let visible = Rc::new(RefCell::new(Vec::new()));
+    let (page, parent, admin, target, history, _scoped, _visible) = cx.update(|cx| {
+        let page = create_agent(Default::default(), cx);
+        let parent = cx.new(|_| super::Disclosure::new("Settings", false));
+        let admin = cx.new(|cx| AgentCheckbox::new("Make admin", Default::default(), cx));
+        let target = page.entity().update(cx, |a, cx| {
+            let owner = a.track(&parent, Access::Interactive, cx);
+            let target = a.track_in_row(&admin, Access::Interactive, "Alice", cx);
+            a.place_behind(&target, &owner, json!(true), "Settings > Team", cx)
+                .unwrap();
+            target
+        });
+        let within = Some("Settings".to_owned());
+        let history = create_history(
+            &page,
+            HistoryOptions {
+                within: within.clone(),
+                ..Default::default()
+            },
+            cx,
+        );
+        let events = scoped.clone();
+        let scoped = observe(
+            &page,
+            Observation::Committed,
+            within,
+            move |c, _| events.borrow_mut().push(c.clone()),
+            cx,
+        );
+        let events = visible.clone();
+        let visible = page.subscribe(
+            move |c, _| {
+                if c.key == "checked" {
+                    events.borrow_mut().push(c.clone())
+                }
+            },
+            cx,
+        );
+        (page, parent, admin, target, history, scoped, visible)
+    });
+    admin.update(cx, |c, cx| {
+        assert!(c.set_checked(CheckedState::Checked, cx))
+    });
+    assert!(visible.borrow().is_empty());
+    assert_eq!(scoped.borrow().len(), 1);
+    cx.update(|cx| {
+        assert_eq!(history.read(cx).entries().len(), 1);
+        assert_eq!(element_of(&page, &target, cx), None);
+        assert!(!parent.read(cx).is_open());
+    });
+    parent.update(cx, |p, cx| p.set_open(true, cx));
+    admin.update(cx, |c, cx| {
+        assert!(c.set_checked(CheckedState::Unchecked, cx))
+    });
+    assert_eq!(visible.borrow().as_slice(), &scoped.borrow()[1..]);
+    assert_eq!(scoped.borrow().len(), 2);
+    cx.update(|cx| {
+        let snapshot = page.snapshot(cx);
+        let control = snapshot.iter().find(|c| c.r#ref == target).unwrap();
+        assert_eq!(control.label, "Make admin");
+        assert_eq!(control.row.as_deref(), Some("Alice"));
+        let change = &scoped.borrow()[1];
+        assert_eq!(change.row, control.row);
+        assert_eq!(change.label, control.label);
+        assert_eq!(change.id, admin.entity_id());
+        assert_eq!(element_of(&page, &target, cx), Some(change.id));
+    });
+    page.entity()
+        .update(cx, |a, cx| a.place(&target, "Settings backup", true, cx));
+    admin.update(cx, |c, cx| {
+        assert!(c.set_checked(CheckedState::Checked, cx))
+    });
+    assert_eq!(scoped.borrow().len(), 2);
+    assert_eq!(visible.borrow().len(), 2);
+    cx.update(|cx| assert_eq!(history.read(cx).entries().len(), 2));
+}

@@ -473,6 +473,10 @@ impl Entry {
         (matches!(action, "setValue" | "clear") && wants(cx)).then_some((normalize, begin))
     }
 
+    fn public_row(&self) -> &str {
+        if self.access.private() { "" } else { &self.row }
+    }
+
     fn current(&self, cx: &App) -> Option<Component> {
         let mut info = self.info.clone();
         if self.access != Access::Secret {
@@ -485,7 +489,7 @@ impl Entry {
             if info.component == "toast" && info.state.actions.is_empty() {
                 return None;
             }
-            if !self.row.is_empty() && !self.access.private() {
+            if !self.public_row().is_empty() {
                 info.state
                     .properties
                     .insert("row".into(), self.row.clone().into());
@@ -1949,17 +1953,32 @@ pub(crate) fn item_index(items: &[crate::navigation::Item], arg: &Value) -> Resu
 }
 
 impl Agent {
-    pub(crate) fn registration(&self, id: &str) -> Option<(gpui::EntityId, &str, bool)> {
+    pub(crate) fn registration(&self, id: &str) -> Option<(gpui::EntityId, bool)> {
         let entry = self.entries.values().find(|entry| entry.info.id == id)?;
         Some((
             entry.entity_id,
-            if entry.access.private() {
-                ""
-            } else {
-                &entry.row
-            },
             entry.access.private() || entry.info.component == "password-input",
         ))
+    }
+
+    pub(crate) fn observation_target(
+        &self,
+        change: &Change,
+        within: Option<&str>,
+    ) -> Option<(gpui::EntityId, &str)> {
+        // A public ref may already have been reused by another entity.
+        let entry = self.entries.get(&change.registration)?;
+        if let Some(path) = within {
+            let section = &entry.info.section;
+            if section != path
+                && !section
+                    .strip_prefix(path)
+                    .is_some_and(|rest| rest.starts_with(" > "))
+            {
+                return None;
+            }
+        }
+        Some((entry.entity_id, entry.public_row()))
     }
     pub(crate) fn restore_registration(&self, target: &str) -> Option<u64> {
         self.resolve(target).ok()

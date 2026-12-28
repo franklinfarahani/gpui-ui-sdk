@@ -2248,3 +2248,38 @@ async fn selective_undo_publishes_one_consistent_history_after_all_writes(cx: &m
     });
     assert_eq!(seen.take(), [vec![true, true]]);
 }
+
+#[gpui::test]
+fn delayed_change_cannot_borrow_the_identity_of_a_remounted_field(cx: &mut TestAppContext) {
+    let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = changes.clone();
+    let (page, original, target, _watch) = cx.update(|cx| {
+        let page = create_agent(Default::default(), cx);
+        let original = field(&page, "City", Access::Interactive, cx);
+        let target = page.snapshot(cx)[0].r#ref.clone();
+        let watch = agent::observe(
+            &page.0,
+            Observation::Committed,
+            move |c, _| events.borrow_mut().push(c.clone()),
+            cx,
+        );
+        (page, original, target, watch)
+    });
+    cx.update(|cx| page.act(&[set("City", "Rome")], cx).unwrap());
+    let old = changes.take().pop().unwrap();
+    cx.update(|cx| {
+        assert_eq!(
+            page.0.read(cx).observation_target(&old, None).unwrap().0,
+            original.entity_id()
+        );
+    });
+    cx.update(|_| drop(original));
+    cx.run_until_parked();
+    cx.update(|cx| assert!(page.snapshot(cx).is_empty()));
+    let new = cx.update(|cx| field(&page, "City", Access::Interactive, cx));
+    cx.update(|cx| {
+        assert_eq!(page.snapshot(cx)[0].r#ref, target);
+        assert_eq!(element_of(&page, &target, cx), Some(new.entity_id()));
+        assert_eq!(page.0.read(cx).observation_target(&old, None), None);
+    });
+}

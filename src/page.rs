@@ -466,30 +466,9 @@ fn observe_changes(
         }
         let Some(entity) = weak.upgrade() else { return };
         let registry = entity.read(cx);
-        let Some((id, row, _)) = registry.registration(&c.id) else {
+        let Some((id, row)) = registry.observation_target(c, within.as_deref()) else {
             return;
         };
-        if within.as_ref().is_some_and(|path| {
-            !registry
-                .query(
-                    &Query {
-                        within: Some(c.id.clone()),
-                        closed: true,
-                        ..Query::default()
-                    },
-                    cx,
-                )
-                .iter()
-                .any(|info| {
-                    info.section == *path
-                        || info
-                            .section
-                            .strip_prefix(path)
-                            .is_some_and(|s| s.starts_with(" > "))
-                })
-        }) {
-            return;
-        }
         let observed = ObservedChange {
             r#ref: c.id.clone(),
             component: c.component.clone(),

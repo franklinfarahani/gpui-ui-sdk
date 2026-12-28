@@ -164,7 +164,7 @@ fn secret(agent: &PageAgent, id: &str, cx: &App) -> bool {
         .0
         .read(cx)
         .registration(id)
-        .is_some_and(|(_, _, secret)| secret)
+        .is_some_and(|(_, secret)| secret)
 }
 async fn apply_proposal(
     agent: &PageAgent,
