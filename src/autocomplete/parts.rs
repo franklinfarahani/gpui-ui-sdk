@@ -1,10 +1,10 @@
 //! Autocomplete slots and the public schema of the native root.
 use super::*;
 use crate::{
-    combobox::{ComboboxArrow, ComboboxModal},
+    combobox::{ComboboxArrow, ComboboxContentProps, ComboboxModal},
     kernel::{PropKind, PropSchema, PropSpec},
     lists::{ListEntry, ListItem},
-    platform::{Align, Anchor, PositionProps, Side},
+    platform::{Align, Anchor, Side},
 };
 use gpui::{
     Div, InteractiveElement, IntoElement, ParentElement, Pixels, StatefulInteractiveElement,
@@ -125,9 +125,10 @@ impl AutocompletePrimitive {
 pub struct AutocompleteItemProps {
     /// Disabled.
     pub disabled: bool,
-    /// Group.
+    /// Registered group for renderers. Compose an `AutocompleteGroup` to group native list rows.
     pub group: Option<SharedString>,
-    /// Index.
+    /// Visible position for renderers mounting a subset. The native list derives
+    /// positions from the full filtered list before virtualizing.
     pub index: Option<usize>,
     /// Keywords.
     pub keywords: Vec<SharedString>,
@@ -356,21 +357,22 @@ impl AutocompleteClear {
 /// Popup content placement.
 #[derive(Debug, Clone, Default)]
 pub struct AutocompleteContent(pub AutocompleteContentProps);
-impl AutocompleteContent {
-    /// Position relative to the editor or a custom anchor.
-    #[must_use]
-    pub fn position(&self) -> PositionProps {
-        let p = &self.0;
-        PositionProps {
-            align: p.align,
-            anchor: p.anchor.clone(),
-            side: p.side,
-            side_offset: p.side_offset.or(Some(gpui::px(4.))),
-            align_offset: p.align_offset,
-            collision_padding: p.collision_padding,
-            arrow_padding: p.arrow_padding,
+impl From<AutocompleteContent> for ComboboxContentProps {
+    fn from(AutocompleteContent(props): AutocompleteContent) -> Self {
+        Self {
+            align: props.align,
+            anchor: props.anchor,
+            side: props.side,
+            side_offset: props.side_offset.or(Some(gpui::px(4.))),
+            align_offset: props.align_offset,
+            collision_padding: props.collision_padding,
+            arrow_padding: props.arrow_padding,
+            keep_mounted: props.keep_mounted,
+            ..Self::default()
         }
     }
+}
+impl AutocompleteContent {
     /// Wrap the scrolling results.
     pub fn wrap(parts: &mut ComboboxParts, render: impl Fn() -> Div + 'static) {
         parts.content = Rc::new(render)
@@ -379,10 +381,8 @@ impl AutocompleteContent {
 /// One suggestion in a composed list.
 #[derive(Clone, Debug)]
 pub struct AutocompleteItem(pub AutocompleteItemProps);
-impl AutocompleteItem {
-    /// Keep the group and virtual index when registering this suggestion.
-    #[must_use]
-    pub fn meta(self) -> AutocompleteItemMeta {
+impl From<AutocompleteItem> for AutocompleteItemMeta {
+    fn from(AutocompleteItem(props): AutocompleteItem) -> Self {
         let AutocompleteItemProps {
             value,
             label,
@@ -390,8 +390,8 @@ impl AutocompleteItem {
             keywords,
             group,
             index,
-        } = self.0;
-        AutocompleteItemMeta {
+        } = props;
+        Self {
             value,
             label,
             disabled,
@@ -400,6 +400,8 @@ impl AutocompleteItem {
             index,
         }
     }
+}
+impl AutocompleteItem {
     /// Supply an item renderer driven by the shared navigation state.
     pub fn render(
         parts: &mut ComboboxParts,
@@ -429,7 +431,7 @@ impl From<AutocompleteItemMeta> for ListItem {
 }
 impl From<AutocompleteItem> for ListEntry {
     fn from(item: AutocompleteItem) -> Self {
-        Self::Item(item.meta().into())
+        Self::Item(AutocompleteItemMeta::from(item).into())
     }
 }
 /// Label shown above a set of suggestions.
@@ -442,7 +444,11 @@ impl From<AutocompleteGroup> for ListEntry {
     fn from(group: AutocompleteGroup) -> Self {
         Self::Group {
             label: group.0.0.group.unwrap_or_default(),
-            items: group.1.into_iter().map(|item| item.meta().into()).collect(),
+            items: group
+                .1
+                .into_iter()
+                .map(|item| AutocompleteItemMeta::from(item).into())
+                .collect(),
         }
     }
 }
@@ -542,14 +548,6 @@ impl AutocompleteArrow {
         ComboboxArrow::bind(root.suggestions.read(cx), |state| {
             render(AutocompleteArrowState { open: state.open })
         })
-    }
-
-    /// Follow the popup state, including when kept mounted.
-    #[must_use]
-    pub fn state(api: &AutocompleteApi, cx: &App) -> AutocompleteArrowState {
-        AutocompleteArrowState {
-            open: api.is_open(cx),
-        }
     }
 }
 

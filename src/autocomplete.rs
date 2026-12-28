@@ -627,6 +627,79 @@ mod tests {
     use crate::lists::ListItem;
     use gpui::TestAppContext;
 
+    #[test]
+    fn authored_content_reaches_the_shared_popup_including_presence_and_anchor() {
+        use crate::platform::{Align, Anchor, Side, VirtualAnchor};
+        use gpui::{point, px};
+        let origin = point(px(22.), px(38.));
+        let parts = ComboboxParts {
+            content_props: AutocompleteContent(AutocompleteContentProps {
+                align: Some(Align::End),
+                align_offset: Some(px(-5.)),
+                anchor: Some(Anchor::Virtual(VirtualAnchor::Point(origin))),
+                arrow_padding: Some(px(3.)),
+                collision_padding: Some(px(12.)),
+                keep_mounted: true,
+                side: Some(Side::Top),
+                side_offset: Some(px(0.)),
+            })
+            .into(),
+            ..Default::default()
+        };
+        let props = parts.content_props;
+        assert!(props.keep_mounted);
+        assert_eq!(props.anchor.unwrap().rect().unwrap().origin, origin);
+        assert_eq!(props.side, Some(Side::Top));
+        assert_eq!(props.side_offset, Some(px(0.)));
+        assert_eq!(props.align, Some(Align::End));
+        assert_eq!(props.align_offset, Some(px(-5.)));
+        assert_eq!(props.arrow_padding, Some(px(3.)));
+        assert_eq!(props.collision_padding, Some(px(12.)));
+        let defaults: crate::combobox::ComboboxContentProps =
+            AutocompleteContent(Default::default()).into();
+        assert!(!defaults.keep_mounted);
+        assert!(defaults.anchor.is_none());
+        assert_eq!(defaults.side_offset, Some(px(4.)));
+    }
+
+    #[test]
+    fn renderer_metadata_and_native_group_order_survive_composition() {
+        use crate::lists::ListEntry;
+        let item = AutocompleteItem(AutocompleteItemProps {
+            value: "pear".into(),
+            label: Some("Pear".into()),
+            keywords: vec!["green".into()],
+            disabled: true,
+            group: Some("Fruit".into()),
+            index: Some(19),
+        });
+        let meta: crate::renderer::AutocompleteItemMeta = item.clone().into();
+        assert_eq!(meta.index, Some(19));
+        assert_eq!(meta.group.as_deref(), Some("Fruit"));
+        let group = AutocompleteGroup(
+            AutocompleteGroupLabel(AutocompleteGroupLabelProps {
+                group: Some("Fruit".into()),
+            }),
+            vec![
+                item,
+                AutocompleteItem(AutocompleteItemProps {
+                    value: "Apple".into(),
+                    ..Default::default()
+                }),
+            ],
+        );
+        let ListEntry::Group { label, items } = group.into() else {
+            panic!("missing group")
+        };
+        assert_eq!(label, "Fruit");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].label, "Pear");
+        assert_eq!(items[0].value, "pear".into());
+        assert!(items[0].disabled);
+        assert_eq!(items[0].keywords[0], "green");
+        assert_eq!(items[1].label, "Apple");
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn diagnostics_report_controlled_text_as_value_even_without_debug(cx: &mut TestAppContext) {
