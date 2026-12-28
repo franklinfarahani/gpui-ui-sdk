@@ -1,39 +1,45 @@
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{autocomplete::*, combobox::ComboboxParts, lists::ListItem};
+use super::variant::{matched_row, search_parts};
+use gpui::{App, Window, div, prelude::*};
+use gpui_ui_sdk::{
+    autocomplete::{Autocomplete, AutocompleteOptions},
+    combobox::ComboboxParts,
+    lists::{ListAnnouncement, ListEntry, ListItem},
+};
 use std::rc::Rc;
+
+const RECENT: [&str; 4] = [
+    "react hooks",
+    "tailwind grid",
+    "web components",
+    "vue v-model",
+];
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let field = window.use_state(cx, |_, cx| {
+    window.use_state(cx, |_, cx| {
         let mut field = Autocomplete::new(
             AutocompleteOptions {
-                items: [
-                    "react hooks",
-                    "tailwind grid",
-                    "web components",
-                    "vue v-model",
-                    "react server components",
-                    "tailwind colors",
-                    "vue router",
-                ]
-                .into_iter()
-                .map(|word| ListItem::new(word, word).into())
-                .collect::<Vec<_>>()
-                .into(),
+                items: RECENT
+                    .into_iter()
+                    .chain(["react server components", "tailwind colors", "vue router"])
+                    .map(|topic| ListItem::new(topic, topic).into())
+                    .collect(),
                 label: Some("Search docs".into()),
                 placeholder: Some("Search docs…".into()),
                 open_on_focus: true,
-                empty_items: Some(Rc::from([gpui_ui_sdk::lists::ListEntry::Group {
+                empty_items: Some(Rc::from([ListEntry::Group {
                     label: "Recent searches".into(),
-                    items: [
-                        "react hooks",
-                        "tailwind grid",
-                        "web components",
-                        "vue v-model",
-                    ]
-                    .into_iter()
-                    .map(|text| ListItem::new(text, text))
-                    .collect(),
+                    items: RECENT
+                        .into_iter()
+                        .map(|topic| ListItem::new(topic, topic))
+                        .collect(),
                 }])),
+                announcement: Some(Rc::new(|change| match change {
+                    ListAnnouncement::Results { count, .. } => {
+                        let noun = if *count == 1 { "topic" } else { "topics" };
+                        Some(format!("{count} {noun}").into())
+                    }
+                    _ => None,
+                })),
                 ..Default::default()
             },
             cx,
@@ -41,41 +47,12 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
 
         field.set_parts(
             ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    div().flex().flex_col().gap_2().child("Search docs").child(
-                        input
-                            .border_1()
-                            .border_color(styles::colors().input_edge)
-                            .rounded_md()
-                            .px_3()
-                            .py_2(),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(230.))
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .bg(styles::colors().paper)
-                        .rounded_md()
-                }),
-                empty: Some(Rc::new(|_| div().p_2().child("No results found."))),
-                item: Rc::new(move |item| {
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .map(|row| styles::search_option(row, item.highlighted))
-                        .child(item.label)
-                }),
-
-                ..Default::default()
+                empty: Some(Rc::new(|_| div().p_2().child("No topics found."))),
+                item_text: Some(Rc::new(matched_row)),
+                ..search_parts("")
             },
             cx,
         );
         field
-    });
-    div().w(px(330.)).max_w_full().child(field)
+    })
 }

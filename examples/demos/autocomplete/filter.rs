@@ -1,32 +1,37 @@
+use super::variant::search_parts;
 use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::{autocomplete::*, combobox::ComboboxParts, lists::ListItem};
+use gpui::{App, Window, div, prelude::*};
+use gpui_ui_sdk::{
+    autocomplete::{Autocomplete, AutocompleteOptions},
+    combobox::ComboboxParts,
+    lists::{ListFilter, ListItem, SearchFilter},
+};
 use std::rc::Rc;
+
+const TAGS: [(&str, &[&str]); 6] = [
+    ("feature", &["enhancement", "request"]),
+    ("fix", &["bug", "patch"]),
+    ("docs", &["documentation", "readme"]),
+    ("performance", &["speed", "slow"]),
+    ("security", &["vulnerability"]),
+    ("refactor", &["cleanup"]),
+];
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let field = window.use_state(cx, |_, cx| {
+    window.use_state(cx, |_, cx| {
         let mut field = Autocomplete::new(
             AutocompleteOptions {
-                items: [
-                    ("feature", "enhancement", "request"),
-                    ("fix", "bug", "patch"),
-                    ("docs", "documentation", "readme"),
-                    ("performance", "speed", "slow"),
-                    ("security", "vulnerability", ""),
-                    ("refactor", "cleanup", ""),
-                ]
-                .into_iter()
-                .map(|(name, first, second)| {
-                    let mut tag = ListItem::new(name, name);
-                    tag.keywords = vec![first.into(), second.into()];
-                    tag.into()
-                })
-                .collect::<Vec<_>>()
-                .into(),
+                items: TAGS
+                    .into_iter()
+                    .map(|(label, keywords)| {
+                        let mut tag = ListItem::new(label, label);
+                        tag.keywords = keywords.iter().copied().map(Into::into).collect();
+                        tag.into()
+                    })
+                    .collect(),
                 label: Some("Tag".into()),
                 placeholder: Some("Try “bug”".into()),
-                filter: gpui_ui_sdk::lists::SearchFilter::List(
-                    gpui_ui_sdk::lists::ListFilter::StartsWith,
-                ),
+                filter: SearchFilter::List(ListFilter::StartsWith),
                 ..Default::default()
             },
             cx,
@@ -34,41 +39,35 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
 
         field.set_parts(
             ComboboxParts {
-                input: Rc::new(move |input| {
-                    let input = input.focus_visible(styles::search_focus);
-                    div().flex().flex_col().gap_2().child("Tag").child(
-                        input
-                            .border_1()
-                            .border_color(styles::colors().input_edge)
-                            .rounded_md()
-                            .px_3()
-                            .py_2(),
-                    )
-                }),
-                content: Rc::new(move || {
-                    div()
-                        .max_h(px(230.))
-                        .p_1()
-                        .border_1()
-                        .border_color(styles::colors().input_edge)
-                        .bg(styles::colors().paper)
-                        .rounded_md()
-                }),
                 empty: Some(Rc::new(|_| div().p_2().child("No tags found."))),
-                item: Rc::new(move |item| {
+                item: Rc::new(|item| {
+                    let hint = TAGS
+                        .iter()
+                        .find(|(label, _)| *label == item.label.as_ref())
+                        .and_then(|(_, keywords)| keywords.first().copied());
                     div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
                         .px_3()
                         .py_2()
                         .rounded_md()
                         .map(|row| styles::search_option(row, item.highlighted))
                         .child(item.label)
+                        .when_some(hint, |row, hint| {
+                            row.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(styles::colors().muted)
+                                    .child(hint),
+                            )
+                        })
                 }),
-
-                ..Default::default()
+                ..search_parts("Tag")
             },
             cx,
         );
         field
-    });
-    div().w(px(330.)).max_w_full().child(field)
+    })
 }

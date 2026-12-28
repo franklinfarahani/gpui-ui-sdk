@@ -142,6 +142,11 @@ impl Render for Stage {
             | "autocomplete/controlled"
             | "autocomplete/form"
             | "autocomplete/search"
+            | "autocomplete/async"
+            | "autocomplete/filter"
+            | "autocomplete/highlight"
+            | "autocomplete/recent"
+            | "autocomplete/open-on-focus"
             | "combobox/animation"
             | "combobox/clear"
             | "combobox/demo"
@@ -288,36 +293,38 @@ impl Render for Stage {
                     .child((self.example)(window, cx)),
             )
             .when(
-                matches!(
-                    self.id.as_str(),
-                    "behaviors/auto-scroll-day"
-                        | "behaviors/auto-scroll-board"
-                        | "behaviors/auto-scroll-queue"
-                        | "behaviors/transfer-board"
-                        | "behaviors/transfer"
-                        | "behaviors/transfer-teams"
-                        | "behaviors/transfer-meals"
-                        | "behaviors/transfer-columns"
-                        | "behaviors/reorder-preview"
-                        | "behaviors/reorder"
-                        | "behaviors/reorder-messages"
-                        | "behaviors/reorder-queue"
-                        | "behaviors/reorder-buttons"
-                        | "behaviors/reorder-form"
-                        | "behaviors/reorder-group"
-                        | "behaviors/reorder-grid"
-                        | "behaviors/reorder-apps"
-                        | "behaviors/tree-reorder"
-                        | "behaviors/tree-reorder-limits"
-                        | "behaviors/tree-reorder-outline"
-                        | "behaviors/tree-reorder-folders"
-                        | "behaviors/tree-reorder-layers"
-                        | "behaviors/virtualizer-contacts"
-                        | "behaviors/popup-share"
-                        | "behaviors/drag-preview-cart"
-                        | "behaviors/drag-preview-files"
-                        | "behaviors/drag-preview-album"
-                ),
+                self.id.starts_with("autocomplete/")
+                    || self.id.starts_with("combobox/")
+                    || matches!(
+                        self.id.as_str(),
+                        "behaviors/auto-scroll-day"
+                            | "behaviors/auto-scroll-board"
+                            | "behaviors/auto-scroll-queue"
+                            | "behaviors/transfer-board"
+                            | "behaviors/transfer"
+                            | "behaviors/transfer-teams"
+                            | "behaviors/transfer-meals"
+                            | "behaviors/transfer-columns"
+                            | "behaviors/reorder-preview"
+                            | "behaviors/reorder"
+                            | "behaviors/reorder-messages"
+                            | "behaviors/reorder-queue"
+                            | "behaviors/reorder-buttons"
+                            | "behaviors/reorder-form"
+                            | "behaviors/reorder-group"
+                            | "behaviors/reorder-grid"
+                            | "behaviors/reorder-apps"
+                            | "behaviors/tree-reorder"
+                            | "behaviors/tree-reorder-limits"
+                            | "behaviors/tree-reorder-outline"
+                            | "behaviors/tree-reorder-folders"
+                            | "behaviors/tree-reorder-layers"
+                            | "behaviors/virtualizer-contacts"
+                            | "behaviors/popup-share"
+                            | "behaviors/drag-preview-cart"
+                            | "behaviors/drag-preview-files"
+                            | "behaviors/drag-preview-album"
+                    ),
                 |stage| stage.child(gpui_ui_sdk::platform::prepare_announcements(window, cx)),
             )
             .children(Self::end(self.ends.as_ref().map(|(_, last)| last)))

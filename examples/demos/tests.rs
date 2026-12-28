@@ -6932,14 +6932,17 @@ fn combobox_people_search_uses_names_and_handles_but_not_roles(cx: &mut TestAppC
                 "Wren Takahashi"
             ]
         );
+        assert_eq!(nodes("Status", view).len(), 1);
         view.simulate_input("admin");
         view.run_until_parked();
         assert!(labels(view).is_empty());
-        assert_eq!(nodes("Status", view).len(), 1);
+        // The result list adds one empty status beside the window announcer.
+        assert_eq!(nodes("Status", view).len(), 2);
         press("ctrl-a", view);
         view.simulate_input("ines");
         view.run_until_parked();
         assert_eq!(labels(view), ["Inès Moreau"]);
+        assert_eq!(nodes("Status", view).len(), 1);
         press("down", view);
         assert_eq!(
             view.debug_bounds("people-enter").is_some(),
@@ -7181,10 +7184,12 @@ fn combobox_custom_value_accepts_an_unlisted_title_and_a_listed_replacement(
 ) {
     let view = mount("combobox/custom-value", cx);
     press("tab", view);
+    assert_eq!(nodes("Status", view).len(), 1);
     view.simulate_input("Cartographer");
     view.run_until_parked();
     assert!(labels(view).is_empty());
-    assert_eq!(nodes("Status", view).len(), 1);
+    // The result list adds one empty status beside the window announcer.
+    assert_eq!(nodes("Status", view).len(), 2);
     press("enter", view);
     assert_eq!(focused(view)["value"], "Cartographer");
     assert!(!is_open(view));
@@ -7193,6 +7198,7 @@ fn combobox_custom_value_accepts_an_unlisted_title_and_a_listed_replacement(
     view.simulate_input("design");
     view.run_until_parked();
     assert_eq!(labels(view), ["Designer"]);
+    assert_eq!(nodes("Status", view).len(), 1);
     press("down enter", view);
     assert_eq!(focused(view)["value"], "Designer");
     assert!(
@@ -7210,6 +7216,9 @@ fn combobox_country_recent_switches_between_recent_and_keyword_results(cx: &mut 
     view.simulate_input("suisse");
     view.run_until_parked();
     assert_eq!(labels(view), ["Switzerland"]);
+    wait(500, view);
+    wait(100, view);
+    assert_eq!(nodes("Status", view)[0]["label"], "1 countries match");
     press("ctrl-a backspace", view);
     assert_eq!(labels(view), ["France", "Japan", "Sweden"]);
 }
@@ -7622,6 +7631,111 @@ fn autocomplete_search_submits_both_suggestion_and_free_query_once(cx: &mut Test
     view.run_until_parked();
     press("enter", view);
     assert_eq!(LOGGED.take(), ["Searched “other”"]);
+}
+
+#[gpui::test]
+fn autocomplete_async_debounces_replaces_and_counts_city_prefixes(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/async", cx);
+    view.simulate_resize(gpui::size(gpui::px(326.), gpui::px(320.)));
+    view.run_until_parked();
+    let status = |view: &mut VisualTestContext, expected: &str| {
+        let labels = nodes("Label", view);
+        assert!(
+            labels.iter().any(|node| node["label"] == expected),
+            "{expected}: {labels:?}"
+        );
+    };
+    press("tab", view);
+    view.simulate_input("b");
+    view.run_until_parked();
+    status(view, "Searching…");
+    wait(200, view);
+    wait(290, view);
+    assert!(labels(view).is_empty());
+    wait(10, view);
+    status(view, "5 cities");
+    assert!(view.debug_bounds("autocomplete-popup").unwrap().bottom() <= gpui::px(312.));
+    assert_eq!(
+        labels(view),
+        ["Barcelona", "Berlin", "Boston", "Brussels", "Buenos Aires"]
+    );
+    press("ctrl-a", view);
+    view.simulate_input("am");
+    view.run_until_parked();
+    wait(200, view);
+    wait(150, view);
+    press("ctrl-a", view);
+    view.simulate_input("  PaR  ");
+    view.run_until_parked();
+    wait(200, view);
+    status(view, "Searching…");
+    assert_eq!(labels(view).len(), 5);
+    wait(300, view);
+    status(view, "1 city");
+    assert_eq!(labels(view), ["Paris"]);
+    press("ctrl-a", view);
+    view.simulate_input("aris");
+    view.run_until_parked();
+    wait(200, view);
+    wait(300, view);
+    assert!(labels(view).is_empty());
+    assert!(view.debug_bounds("no-cities").is_some());
+}
+
+#[gpui::test]
+fn autocomplete_keywords_and_matches_commit_only_the_label(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/filter", cx);
+    press("tab", view);
+    view.simulate_input("atch");
+    view.run_until_parked();
+    assert!(labels(view).is_empty());
+    press("home p", view);
+    assert_eq!(labels(view), ["fix"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "fix");
+
+    let view = mount("autocomplete/highlight", cx);
+    press("tab", view);
+    view.simulate_input("berry");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Blackberry", "Blueberry", "Strawberry"]);
+    press("down down enter", view);
+    assert_eq!(focused(view)["value"], "Blueberry");
+}
+
+#[gpui::test]
+fn autocomplete_recent_switches_from_saved_searches_to_all_topics(cx: &mut TestAppContext) {
+    let view = mount("autocomplete/recent", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search docs");
+    assert_eq!(nodes("Heading", view)[0]["label"], "Recent searches");
+    assert_eq!(labels(view).len(), 4);
+    view.simulate_input("react");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["react hooks", "react server components"]);
+    assert!(nodes("Heading", view).is_empty());
+    wait(500, view);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "2 topics"),
+        "{:?}",
+        nodes("Status", view)
+    );
+    press("ctrl-a", view);
+    view.simulate_input("router");
+    view.run_until_parked();
+    wait(500, view);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "1 topic")
+    );
+    press("ctrl-a backspace", view);
+    assert_eq!(labels(view).len(), 4);
+    assert_eq!(nodes("Heading", view)[0]["label"], "Recent searches");
 }
 
 #[gpui::test]

@@ -1,7 +1,7 @@
 use crate::shared::{search_popup::SearchPopup, styles};
-use gpui::{div, prelude::*, px};
+use gpui::{Div, div, prelude::*, px};
 use gpui_ui_sdk::{
-    combobox::ComboboxParts,
+    combobox::{ComboboxItemState, ComboboxItemTextState, ComboboxParts},
     lists::{ListData, ListItem},
 };
 use std::rc::Rc;
@@ -32,6 +32,17 @@ pub(super) fn fruits() -> ListData {
 }
 
 pub(super) fn fruit_parts(label: &'static str) -> ComboboxParts {
+    ComboboxParts {
+        empty: Some(Rc::new(|_| div().p_2().child("No fruits found."))),
+        ..search_parts(label)
+    }
+}
+
+pub(super) fn search_parts(label: &'static str) -> ComboboxParts {
+    search_parts_with_header(label, 0.)
+}
+
+pub(super) fn search_parts_with_header(label: &'static str, header_height: f32) -> ComboboxParts {
     let popup = SearchPopup::default();
     let anchor = popup.clone();
     ComboboxParts {
@@ -44,7 +55,7 @@ pub(super) fn fruit_parts(label: &'static str) -> ComboboxParts {
                 .gap_2()
                 .on_children_prepainted(move |children, window, _| {
                     if let Some(field) = children.last() {
-                        anchor.measure(field, window);
+                        anchor.measure_with_clearance(field, window, px(12. + header_height));
                     }
                 })
                 .when(!label.is_empty(), |column| column.child(label))
@@ -72,7 +83,6 @@ pub(super) fn fruit_parts(label: &'static str) -> ComboboxParts {
                 .child(label)
         }),
         separator: Rc::new(|| div().my_1().h(px(1.)).bg(styles::colors().line_faint)),
-        empty: Some(Rc::new(|_| div().p_2().child("No fruits found."))),
         item: Rc::new(|item| {
             div()
                 .px_3()
@@ -84,4 +94,19 @@ pub(super) fn fruit_parts(label: &'static str) -> ComboboxParts {
         }),
         ..Default::default()
     }
+}
+
+// The example stylesheet gives both strong and mark an underline.
+pub(super) fn matched_row(item: ComboboxItemState, text: ComboboxItemTextState) -> Div {
+    div()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .flex()
+        .map(|row| styles::search_option(row, item.highlighted))
+        .children(
+            text.segments.into_iter().map(|(segment, matched)| {
+                div().when(matched, |run| run.underline()).child(segment)
+            }),
+        )
 }

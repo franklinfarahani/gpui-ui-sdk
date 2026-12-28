@@ -1,4 +1,4 @@
-use super::variant::fruit_parts;
+use super::variant::search_parts;
 use crate::shared::log;
 use gpui::{App, Role, Window, div, prelude::*};
 use gpui_ui_sdk::{
@@ -34,7 +34,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         field.set_parts(
             ComboboxParts {
                 empty: Some(Rc::new(|_| div().p_2().child("No results."))),
-                ..fruit_parts("")
+                ..search_parts("")
             },
             cx,
         );
