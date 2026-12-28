@@ -5914,6 +5914,11 @@
       "reason": "Menu controller open and close accept inline options, including anchor, abort signal and close result. Rust names those object types and fields."
     },
     {
+      "path": "menu::MenuContextTrigger::bind",
+      "kind": "method",
+      "reason": "menu-parts.ts:740–805 binds keyed context areas independently. GPUI needs an explicit element ID and controller to mount each area and release its hold without clearing the selected key."
+    },
+    {
       "path": "menu::MenuTrigger::bind",
       "kind": "method",
       "reason": "menu-trigger-unmount.test.ts needs independent trigger lifetimes. The GPUI binding tracks mounted element leases."

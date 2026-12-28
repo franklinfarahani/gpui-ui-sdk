@@ -1,7 +1,7 @@
 //! A trigger mounted independently of its menu content.
 
 use super::*;
-use crate::menu::{MenuController, MenuTrigger};
+use crate::menu::{MenuContextTrigger, MenuContextTriggerState, MenuController, MenuTrigger};
 use gpui::{Div, ElementId, Subscription, canvas};
 
 // Selection belongs to the menu and can outlive a particular mounted button.
@@ -12,7 +12,14 @@ pub(super) struct Triggers {
     mounted: RefCell<Vec<Rc<Trigger>>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Button,
+    Context,
+}
+
 struct Trigger {
+    kind: Kind,
     key: ElementId,
     focus: FocusHandle,
     disabled: Cell<bool>,
@@ -35,6 +42,12 @@ impl Triggers {
         trigger.focusable.get().then(|| trigger.focus.clone())
     }
 
+    pub(super) fn context_focused(&self, window: &Window, cx: &App) -> bool {
+        self.mounted.borrow().iter().any(|trigger| {
+            trigger.kind == Kind::Context && trigger.focus.contains_focused(window, cx)
+        })
+    }
+
     pub(super) fn native_part(&self) -> Option<crate::menu::MenuNativePart> {
         let trigger = self.active()?;
         Some(crate::menu::MenuNativePart {
@@ -43,12 +56,29 @@ impl Triggers {
         })
     }
 
-    pub(super) fn contains(&self, point: Point<Pixels>, press: bool) -> bool {
-        // An enabled sibling can take over. A disabled one counts only
-        // while it is still the active trigger.
-        self.mounted.borrow().iter().any(|trigger| {
-            trigger.bounds.get().contains(&point)
-                && (!press || !trigger.disabled.get() || self.expanded(&trigger.key))
+    pub(super) fn is_context(&self) -> bool {
+        self.active()
+            .is_some_and(|trigger| trigger.kind == Kind::Context)
+    }
+
+    fn at(&self, point: Point<Pixels>, matches: impl Fn(&Trigger) -> bool) -> bool {
+        self.mounted
+            .borrow()
+            .iter()
+            .any(|t| t.bounds.get().contains(&point) && matches(t))
+    }
+
+    pub(super) fn on_enabled_context(&self, point: Point<Pixels>) -> bool {
+        self.at(point, |t| t.kind == Kind::Context && !t.disabled.get())
+    }
+
+    pub(super) fn contains(&self, point: Point<Pixels>, button: Option<MouseButton>) -> bool {
+        self.at(point, |t| match (button, t.kind) {
+            (None, _) => true,
+            (Some(_), Kind::Button) => !t.disabled.get() || self.expanded(&t.key),
+            (Some(button), Kind::Context) => {
+                button == MouseButton::Right && self.selected.borrow().as_ref() == Some(&t.key)
+            }
         })
     }
 
@@ -67,7 +97,75 @@ struct BoundTrigger {
     watch: Option<Subscription>,
 }
 
+impl Trigger {
+    fn measure(self: Rc<Self>, target: Weak<MenuState>) -> impl IntoElement {
+        canvas(
+            move |bounds, _, cx| {
+                if self.bounds.replace(bounds) != bounds
+                    && let Some(state) = target.upgrade()
+                    && state.open.get()
+                    && state.external.expanded(&self.key)
+                {
+                    cx.notify(state.entity.entity_id());
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 impl BoundTrigger {
+    fn register(
+        id: &ElementId,
+        kind: Kind,
+        target: &Weak<MenuState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Entity<Self>, Rc<Trigger>) {
+        let binding = window.use_keyed_state(id.clone(), cx, |window, cx| {
+            cx.on_release(BoundTrigger::unbind).detach();
+            BoundTrigger {
+                trigger: Rc::new(Trigger {
+                    kind,
+                    key: id.clone(),
+                    focus: cx.focus_handle(),
+                    disabled: Cell::default(),
+                    focusable: Cell::default(),
+                    bounds: Cell::default(),
+                }),
+                window: window.window_handle(),
+                menu: Weak::new(),
+                watch: None,
+            }
+        });
+
+        let trigger = binding.update(cx, |binding, cx| {
+            if !binding.menu.ptr_eq(target) {
+                binding.unbind(cx);
+                if let Some(state) = target.upgrade()
+                    && let Some(menu) = state.entity.upgrade()
+                {
+                    state
+                        .external
+                        .selected
+                        .borrow_mut()
+                        .get_or_insert_with(|| id.clone());
+                    state
+                        .external
+                        .mounted
+                        .borrow_mut()
+                        .push(binding.trigger.clone());
+                    binding.watch = Some(cx.observe(&menu, |_, _, cx| cx.notify()));
+                    binding.menu = target.clone();
+                }
+            }
+            binding.trigger.clone()
+        });
+        (binding, trigger)
+    }
+
     fn unbind(&mut self, cx: &mut App) {
         self.watch.take();
         let Some(state) = std::mem::take(&mut self.menu).upgrade() else {
@@ -79,6 +177,11 @@ impl BoundTrigger {
             .mounted
             .borrow_mut()
             .retain(|t| !Rc::ptr_eq(t, &self.trigger));
+        // Core only cancels the hold on context unbind. The selected
+        // key, payload and popup survive even if no area replaces it.
+        if self.trigger.kind == Kind::Context {
+            return;
+        }
         let key = self.trigger.key.clone();
         if triggers.selected.borrow().as_ref() != Some(&key) || triggers.active().is_some() {
             return;
@@ -112,7 +215,8 @@ impl BoundTrigger {
 
 impl Menu {
     /// Places the menu content independently of its triggers. Render the
-    /// triggers with [`MenuTrigger::bind`] using the same controller.
+    /// triggers with [`MenuTrigger::bind`] or [`MenuContextTrigger::bind`] using
+    /// the same controller. The first trigger bound is the initial anchor.
     #[must_use]
     pub fn external_triggers(mut self) -> Self {
         self.external_triggers = true;
@@ -165,13 +269,61 @@ impl Menu {
     }
 }
 
+impl MenuContextTrigger {
+    /// Binds a context area to a [`Menu::external_triggers`] menu. Give each
+    /// mounted trigger a distinct, stable ID. Removing an area cancels its
+    /// hold but preserves the selected ID and any open session. Binding the
+    /// same ID again restores the area without changing the payload.
+    ///
+    /// Keyboard gestures use the measured area, including when a child has
+    /// focus. GPUI key events do not carry a target rectangle.
+    pub fn bind(
+        &self,
+        id: impl Into<ElementId>,
+        controller: &MenuController,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        let id = id.into();
+        let target = controller.0.borrow().clone();
+        window.with_id(id.clone(), |window| {
+            let (_, trigger) = BoundTrigger::register(&id, Kind::Context, &target, window, cx);
+            let disabled = self.props.disabled;
+            let open = target.upgrade().is_some_and(|state| {
+                state.open.get() && state.external.selected.borrow().as_ref() == Some(&id)
+            });
+            let area = (self.render)(MenuContextTriggerState { open, disabled })
+                .relative()
+                .id(id.clone())
+                .role(Role::Group)
+                .aria_expanded(open)
+                .when(disabled, |area| {
+                    area.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                        .on_any_mouse_down(|_, window, _| window.prevent_default())
+                });
+            trigger.disabled.set(disabled);
+            trigger.focusable.set(!disabled);
+            let focus = trigger.focus.clone();
+            let area = area.child(trigger.measure(target));
+            let Some(menu) = controller.target() else {
+                return area.into_any_element();
+            };
+            ContextGesture {
+                menu,
+                opener: Some(id),
+                payload: self.props.payload.clone(),
+            }
+            .bind(area, &focus, disabled, window, cx)
+        })
+    }
+}
+
 impl MenuTrigger {
     /// Renders an independently mounted trigger for a menu configured with
     /// [`Menu::external_triggers`]. Give every simultaneously mounted
-    /// trigger its own stable element ID. The first button is the default
-    /// anchor. Opening from another button selects it across closes. Removing
-    /// the selected button requests an imperative close unless it rebinds
-    /// before the next foreground task.
+    /// trigger its own stable element ID. Opening from another button
+    /// selects it across closes. Removing the selected button requests an
+    /// imperative close unless it rebinds before the next foreground task.
     pub fn bind(
         &self,
         id: impl Into<ElementId>,
@@ -182,44 +334,8 @@ impl MenuTrigger {
     ) -> gpui::Stateful<Div> {
         let id = id.into();
         let label = label.into();
-        let binding = window.use_keyed_state(id.clone(), cx, |window, cx| {
-            cx.on_release(BoundTrigger::unbind).detach();
-            BoundTrigger {
-                trigger: Rc::new(Trigger {
-                    key: id.clone(),
-                    focus: cx.focus_handle(),
-                    disabled: Cell::default(),
-                    focusable: Cell::default(),
-                    bounds: Cell::default(),
-                }),
-                window: window.window_handle(),
-                menu: Weak::new(),
-                watch: None,
-            }
-        });
         let target = controller.0.borrow().clone();
-        let trigger = binding.update(cx, |binding, cx| {
-            if !binding.menu.ptr_eq(&target) {
-                binding.unbind(cx);
-                if let Some(state) = target.upgrade()
-                    && let Some(menu) = state.entity.upgrade()
-                {
-                    state
-                        .external
-                        .selected
-                        .borrow_mut()
-                        .get_or_insert_with(|| id.clone());
-                    state
-                        .external
-                        .mounted
-                        .borrow_mut()
-                        .push(binding.trigger.clone());
-                    binding.watch = Some(cx.observe(&menu, |_, _, cx| cx.notify()));
-                    binding.menu = target.clone();
-                }
-            }
-            binding.trigger.clone()
-        });
+        let (binding, trigger) = BoundTrigger::register(&id, Kind::Button, &target, window, cx);
         if let Some(state) = target.upgrade() {
             window.with_id(("menu-button", binding.entity_id()), |window| {
                 state.bind_shortcuts(Some(id.clone()), &self.props, &trigger.focus, window, cx);
@@ -278,22 +394,7 @@ impl MenuTrigger {
             }
         })
         .track_focus(&trigger.focus.clone().tab_stop(focusable))
-        .child(
-            canvas(
-                move |bounds, _, cx| {
-                    if trigger.bounds.replace(bounds) != bounds
-                        && let Some(state) = target.upgrade()
-                        && state.open.get()
-                        && state.external.expanded(&trigger.key)
-                    {
-                        cx.notify(state.entity.entity_id());
-                    }
-                },
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
+        .child(trigger.measure(target))
         .when(disabled, |element| {
             element.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
         })

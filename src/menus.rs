@@ -643,26 +643,83 @@ impl ContextArea {
     fn focus(&self, cx: &App) -> FocusHandle {
         self.focus.get_or_init(|| cx.focus_handle()).clone()
     }
+}
 
-    // A context area observes touch without becoming a second focusable button.
-    // Let GPUI arbitrate taps, scrolling and long presses. Only the initial
-    // offer and the recognized gesture reach us unless we claim the drag.
-    fn listen(
+#[derive(Clone)]
+struct ContextGesture {
+    menu: gpui::WeakEntity<Menu>,
+    opener: Option<gpui::ElementId>,
+    payload: Option<crate::lists::Value>,
+}
+
+impl ContextGesture {
+    fn open(
         &self,
-        child: gpui::AnyElement,
-        menu: gpui::WeakEntity<Menu>,
+        position: Option<Point<Pixels>>,
+        event: InputEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        _ = self.menu.update(cx, |menu, cx| {
+            menu.context_open(self, position, event, window, cx);
+        });
+    }
+
+    fn bind(
+        self,
+        child: gpui::Stateful<gpui::Div>,
+        focus: &FocusHandle,
+        disabled: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui::AnyElement {
+        let child = child.track_focus(&focus.clone().tab_stop(!disabled));
+        let key = self.clone();
+        let mouse = self.clone();
+        let child = child.when(!disabled, |child| {
+            child
+                .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    let stroke = &event.keystroke;
+                    let mods = stroke.modifiers;
+                    // XKB calls the key Menu and the web host calls it ContextMenu.
+                    if window.default_prevented()
+                        || mods.control
+                        || mods.alt
+                        || mods.platform
+                        || mods.function
+                    {
+                        return;
+                    }
+                    if matches!(stroke.key.as_str(), "menu" | "contextmenu")
+                        || stroke.key == "f10" && mods.shift
+                    {
+                        key.open(None, InputEvent::Key(event.clone()), window, cx);
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    mouse.open(
+                        Some(event.position),
+                        InputEvent::MouseDown(event.clone()),
+                        window,
+                        cx,
+                    );
+                })
+        });
+
+        // Let GPUI arbitrate taps, scrolling and long presses without
+        // introducing a second focusable element.
+        let menu = self.menu.clone();
         let hold = window.use_keyed_state(("menu-context", menu.entity_id()), cx, |window, cx| {
             let hold = Rc::new(ContextHold::default());
-            let blur = cx.on_focus_out(&self.focus(cx), window, {
+            let blur = cx.on_focus_out(focus, window, {
                 let menu = menu.clone();
                 let hold = hold.clone();
                 move |_, _, window, cx| {
                     hold.cancel();
                     _ = menu.update(cx, |menu, cx| {
-                        if !menu.focus.contains_focused(window, cx) {
+                        if !menu.focus.contains_focused(window, cx)
+                            && !menu.state.external.context_focused(window, cx)
+                        {
                             menu.close(cx);
                         }
                     });
@@ -688,8 +745,11 @@ impl ContextArea {
             (hold, [blur, activation, escape])
         });
         let hold = hold.read(cx).0.clone();
+        if disabled {
+            hold.origin.set(None);
+        }
         crate::motion::Listen {
-            child,
+            child: child.into_any_element(),
             listener: Some(Box::new(move |hitbox, window, _| {
                 let down = menu.clone();
                 let start = hold.clone();
@@ -700,7 +760,8 @@ impl ContextArea {
                     if phase.capture() {
                         start.origin.set(None);
                         start.canceled.set(false);
-                    } else if !window.default_prevented()
+                    } else if !disabled
+                        && !window.default_prevented()
                         && hitbox.is_hovered_at(event.start_position, window)
                         && down
                             .upgrade()
@@ -734,14 +795,12 @@ impl ContextArea {
                         && hold.origin.take() == Some(event.start_position)
                         && !window.default_prevented()
                     {
-                        _ = menu.update(cx, |menu, cx| {
-                            menu.context_open(
-                                Some(event.start_position),
-                                InputEvent::LongPress(event.clone()),
-                                window,
-                                cx,
-                            );
-                        });
+                        self.open(
+                            Some(event.start_position),
+                            InputEvent::LongPress(event.clone()),
+                            window,
+                            cx,
+                        );
                     }
                 });
             })),
@@ -1741,11 +1800,12 @@ impl Menu {
             {
                 return;
             }
-            if this
-                .state
-                .external
-                .native_part()
-                .is_some_and(|trigger| trigger.focus.is_focused(window))
+            if this.state.external.context_focused(window, cx)
+                || this
+                    .state
+                    .external
+                    .native_part()
+                    .is_some_and(|trigger| trigger.focus.is_focused(window))
             {
                 return;
             }
@@ -2521,14 +2581,12 @@ impl Menu {
 
     fn context_open(
         &mut self,
+        gesture: &ContextGesture,
         position: Option<Point<Pixels>>,
         event: InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(area) = &self.context_area else {
-            return;
-        };
         if !self.has_panel(0) {
             return;
         }
@@ -2542,10 +2600,10 @@ impl Menu {
         };
         let request = RootOpen {
             placement: position.map_or(Placement::ContextArea, Placement::Context),
-            opener: None,
+            opener: gesture.opener.clone(),
             reason: ChangeReason::TriggerPress,
             payload_reason: ChangeReason::TriggerPress,
-            payload: area.payload.clone(),
+            payload: gesture.payload.clone(),
             event: Some(event),
         };
         if !self.request_root_open(0, focus, request, cx) || !self.is_open() {
@@ -2555,19 +2613,6 @@ impl Menu {
             self.refocus_root(focus, window, cx);
         } else if !was_open && (focus == MenuInitialFocus::Popup || self.active.is_some()) {
             self.focus.focus(window, cx);
-        }
-    }
-
-    fn context_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = &event.keystroke;
-        let mods = key.modifiers;
-        // XKB calls the key Menu and the web host calls it ContextMenu.
-        if window.default_prevented() || mods.control || mods.alt || mods.platform || mods.function
-        {
-            return;
-        }
-        if matches!(key.key.as_str(), "menu" | "contextmenu") || key.key == "f10" && mods.shift {
-            self.context_open(None, InputEvent::Key(event.clone()), window, cx);
         }
     }
 
@@ -3569,7 +3614,7 @@ impl Menu {
                             if *hovered {
                                 // A context popup can appear beneath a stationary
                                 // pointer. Only a real move should highlight a row.
-                                if this.context_area.is_none() && !hover.canceled(window) {
+                                if !this.is_context_menu() && !hover.canceled(window) {
                                     this.hover_row(depth, id, window, cx);
                                 }
                             } else {
@@ -3587,7 +3632,7 @@ impl Menu {
                             move |this, event: &gpui::MouseMoveEvent, window, cx| {
                                 // The panel records the new point after this row.
                                 // Moving within a submenu trigger restarts its delay.
-                                let moved = this.context_area.is_some()
+                                let moved = this.is_context_menu()
                                     && this.panel_input.get(depth).is_some_and(|panel| {
                                         panel.last != Some(event.position) || this.active.is_none()
                                     });
@@ -3650,7 +3695,7 @@ impl Menu {
         // A context area has its own focus handle. As with a press on
         // a disabled sibling button, leave focus to the pressed target.
         let on_trigger = self.on_inline_trigger(event.position)
-            || self.state.external.contains(event.position, false);
+            || self.state.external.contains(event.position, None);
         self.propose_close(
             ChangeReason::OutsidePress,
             Some(input),
@@ -3660,7 +3705,13 @@ impl Menu {
         );
         if modal != Some(MenubarModal::None) {
             window.prevent_default();
-            cx.stop_propagation();
+            // Core delivers contextmenu after pointerdown. GPUI delivers
+            // both on right-down, so let the new area handle the second step.
+            if event.button != MouseButton::Right
+                || !self.state.external.on_enabled_context(event.position)
+            {
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -3685,9 +3736,13 @@ impl Menu {
             .any(|bounds| bounds.contains(&position))
     }
 
+    fn is_context_menu(&self) -> bool {
+        self.context_area.is_some() || self.state.external.is_context()
+    }
+
     fn contains_pointer(&self, position: Point<Pixels>, button: Option<MouseButton>) -> bool {
         self.contains_panel(position)
-            || self.state.external.contains(position, button.is_some())
+            || self.state.external.contains(position, button)
             || self
                 .menubar
                 .upgrade()
@@ -4030,7 +4085,7 @@ impl Render for Menu {
         if self.is_open() && self.presentation_session != Some(self.open_session) {
             self.presentation_session = Some(self.open_session);
             self.resolved_sheet = self.menubar.upgrade().is_none()
-                && self.context_area.is_none()
+                && !self.is_context_menu()
                 && self.state.point().is_none()
                 && (self.presentation == crate::popups::Presentation::Sheet
                     || (self.presentation == crate::popups::Presentation::Auto
@@ -4166,7 +4221,7 @@ impl Render for Menu {
                                 })
                             },
                         );
-                        let trigger = div()
+                        div()
                             .on_children_prepainted(move |children, _, cx| {
                                 if let Some(&bounds) = children.first() {
                                     if let Some(trigger) = &bar_trigger {
@@ -4212,15 +4267,6 @@ impl Render for Menu {
                                     .when(disabled && bar.is_none() && !self.trigger_props.focusable_when_disabled, |d| {
                                         // A GPUI handle outside the tab order still takes mouse focus.
                                         d.on_any_mouse_down(|_, window, _| window.prevent_default())
-                                    })
-                                    .when_some(self.context_area.as_ref(), |d, area| {
-                                        d.track_focus(&area.focus(cx).tab_stop(!disabled))
-                                            .on_key_down(cx.listener(Self::context_key))
-                                            .on_mouse_down(MouseButton::Right, cx.listener(
-                                                |this, event: &gpui::MouseDownEvent, window, cx| {
-                                                    this.context_open(Some(event.position), InputEvent::MouseDown(event.clone()), window, cx);
-                                                },
-                                            ))
                                     })
                                     .when(!disabled && self.context_area.is_none(), |d| {
                                         d.cursor_pointer()
@@ -4274,13 +4320,19 @@ impl Render for Menu {
                                                     }
                                                 },
                                             ))
+                                    })
+                                    .map(|trigger| {
+                                        if let Some(area) = &self.context_area {
+                                            ContextGesture {
+                                                menu: cx.weak_entity(),
+                                                opener: None,
+                                                payload: area.payload.clone(),
+                                            }.bind(trigger, &area.focus(cx), disabled, window, cx)
+                                        } else {
+                                            trigger.into_any_element()
+                                        }
                                     }),
-                            );
-                        if let Some(area) = &self.context_area {
-                            area.listen(trigger.into_any_element(), cx.weak_entity(), window, cx)
-                        } else {
-                            trigger.into_any_element()
-                        }
+                            )
                     }),
             )
             .children(exiting.into_iter().flatten())
@@ -4432,6 +4484,9 @@ mod context_owner_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod context_trigger_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod external_context_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;
