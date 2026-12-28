@@ -4,6 +4,80 @@ use crate::menu::{MenuOptions, MenuTrigger, MenuTriggerProps, create_menu_contro
 use gpui::{Modifiers, TestAppContext, TouchEvent, TouchPhase};
 
 #[gpui::test]
+fn inline_trigger_arrows_deliver_the_key_to_payload_and_open(cx: &mut TestAppContext) {
+    for (key, expected) in [("down", "copy"), ("up", "paste"), ("alt-up", "paste")] {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut view = crate::testing::mount(cx, |window, cx| {
+            Menu::from_options(
+                "Actions",
+                MenuOptions {
+                    items: vec![
+                        MenuItem::action("copy", "Copy").into(),
+                        MenuItem::action("paste", "Paste").into(),
+                    ],
+                    on_payload_change: Some(Rc::new({
+                        let calls = calls.clone();
+                        move |payload, details| {
+                            assert_eq!(payload, Some(&"Ada".into()));
+                            assert_eq!(details.source, ChangeSource::Keyboard);
+                            assert_eq!(details.reason, MenuPayloadChangeReason::TriggerPress);
+                            let Some(InputEvent::Key(event)) = &details.event else {
+                                panic!("expected key")
+                            };
+                            calls
+                                .borrow_mut()
+                                .push(("payload", event.keystroke.clone()));
+                        }
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .trigger(
+                MenuTrigger::new(
+                    MenuTriggerProps {
+                        payload: Some("Ada".into()),
+                        ..Default::default()
+                    },
+                    |_| div().size(px(50.)),
+                ),
+                window,
+                cx,
+            )
+            .on_open_change({
+                let calls = calls.clone();
+                move |open, details| {
+                    assert!(open);
+                    assert_eq!(details.reason, MenuOpenChangeReason::TriggerPress);
+                    assert_eq!(details.source, ChangeSource::Keyboard);
+                    let Some(InputEvent::Key(event)) = &details.event else {
+                        panic!("expected key")
+                    };
+                    calls.borrow_mut().push(("open", event.keystroke.clone()));
+                }
+            })
+        });
+        let focus = view.read(|menu, _, _| menu.focus.clone());
+        view.context().update(|window, cx| {
+            window.activate_window();
+            focus.focus(window, cx);
+        });
+        view.keys(key);
+        view.settle();
+        let stroke = gpui::Keystroke::parse(key).unwrap();
+        assert_eq!(
+            *calls.borrow(),
+            [("payload", stroke.clone()), ("open", stroke)]
+        );
+        view.read(|menu, window, _| {
+            assert!(menu.focus.is_focused(window));
+            assert_eq!(menu.highlighted().unwrap().value, expected);
+        });
+    }
+}
+
+#[gpui::test]
 fn menu_primary_press_toggles_once_before_release(cx: &mut TestAppContext) {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let (menu, cx) = cx.add_window_view(|window, cx| {

@@ -116,7 +116,7 @@ impl Menu {
         self
     }
 
-    fn press_external_trigger(
+    fn activate_external_trigger(
         &mut self,
         opener: ElementId,
         payload: Option<crate::lists::Value>,
@@ -125,6 +125,13 @@ impl Menu {
         cx: &mut Context<Self>,
     ) {
         let was_open = self.is_open();
+        let focus = trigger_focus(event.as_ref());
+        // Only arrows arrive as keydown. Enter and Space produce a click,
+        // which can close the menu or take it over from another trigger.
+        if was_open && matches!(event, Some(InputEvent::Key(_))) {
+            self.refocus_root(focus, window, cx);
+            return;
+        }
         let keep_open = self.consume_hover_press(event.as_ref());
         if was_open && self.state.external.expanded(&opener) {
             if keep_open {
@@ -134,7 +141,6 @@ impl Menu {
             }
             return;
         }
-        let focus = trigger_focus(event.as_ref());
         let press = TriggerPress::new(event.as_ref(), Some(opener.clone()), cx);
         let request = RootOpen {
             placement: Placement::Trigger,
@@ -146,7 +152,10 @@ impl Menu {
         };
         if self.request_root_open(0, focus, request, cx) {
             self.state.press.replace(press);
-            if !was_open && self.is_open() {
+            if !was_open
+                && self.is_open()
+                && (focus == MenuInitialFocus::Popup || self.active.is_some())
+            {
                 self.focus.focus(window, cx);
             }
         }
@@ -220,7 +229,13 @@ impl MenuTrigger {
         let activate = Rc::new(move |event, window: &mut Window, cx: &mut App| {
             if let Some(menu) = &menu {
                 _ = menu.update(cx, |menu, cx| {
-                    menu.press_external_trigger(opener.clone(), payload.clone(), event, window, cx);
+                    menu.activate_external_trigger(
+                        opener.clone(),
+                        payload.clone(),
+                        event,
+                        window,
+                        cx,
+                    );
                 });
             }
         });
@@ -315,11 +330,35 @@ mod tests {
         controller: MenuController,
         content: bool,
         first_disabled: bool,
+        first_focusable_when_disabled: bool,
         first: bool,
         second: bool,
     }
 
     fn mount_external(
+        cx: &mut TestAppContext,
+        controller: &MenuController,
+        options: MenuOptions,
+    ) -> crate::testing::Mounted<Fixture> {
+        mount_bound(
+            cx,
+            controller,
+            MenuOptions {
+                items: vec![
+                    MenuItem::action("copy", "Copy").into(),
+                    MenuItem::submenu(
+                        "share",
+                        "Share",
+                        vec![MenuItem::action("link", "Link").into()],
+                    )
+                    .into(),
+                ],
+                ..options
+            },
+        )
+    }
+
+    fn mount_bound(
         cx: &mut TestAppContext,
         controller: &MenuController,
         options: MenuOptions,
@@ -330,15 +369,6 @@ mod tests {
                     "External",
                     MenuOptions {
                         controller: Some(controller.clone()),
-                        items: vec![
-                            MenuItem::action("copy", "Copy").into(),
-                            MenuItem::submenu(
-                                "share",
-                                "Share",
-                                vec![MenuItem::action("link", "Link").into()],
-                            )
-                            .into(),
-                        ],
                         ..options
                     },
                     window,
@@ -349,6 +379,7 @@ mod tests {
             controller: controller.clone(),
             content: true,
             first_disabled: false,
+            first_focusable_when_disabled: false,
             first: true,
             second: true,
         })
@@ -367,6 +398,7 @@ mod tests {
                             MenuTriggerProps {
                                 payload: Some(label.into()),
                                 disabled: label == "First" && self.first_disabled,
+                                focusable_when_disabled: self.first_focusable_when_disabled,
                                 ..Default::default()
                             },
                             |state| {
@@ -828,9 +860,274 @@ mod tests {
         }
     }
 
+    fn assert_opener_focused(view: &mut crate::testing::Mounted<Fixture>) {
+        view.read(|host, window, cx| {
+            let button = host.controller.trigger_element(cx).unwrap();
+            assert!(button.focus.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn open_menu_arrows_refocus_without_pressing_either_trigger(cx: &mut TestAppContext) {
+        use crate::kernel::ChangeSource;
+        use futures_util::FutureExt;
+
+        for controlled in [false, true] {
+            let controller = crate::menu::create_menu_controller();
+            let opens = Rc::new(RefCell::new(Vec::new()));
+            let payloads = Rc::new(RefCell::new(Vec::new()));
+            let mut view = mount_external(
+                cx,
+                &controller,
+                MenuOptions {
+                    open: controlled.then_some(false),
+                    on_open_change: Some(Rc::new({
+                        let opens = opens.clone();
+                        move |open, details| {
+                            assert_eq!(details.source, ChangeSource::Keyboard);
+                            assert_eq!(
+                                details.reason,
+                                if open {
+                                    MenuOpenChangeReason::TriggerPress
+                                } else {
+                                    MenuOpenChangeReason::EscapeKey
+                                }
+                            );
+                            let Some(InputEvent::Key(event)) = &details.event else {
+                                panic!("expected key")
+                            };
+                            opens.borrow_mut().push((open, event.keystroke.key.clone()));
+                        }
+                    })),
+                    on_payload_change: Some(Rc::new({
+                        let payloads = payloads.clone();
+                        move |payload, _| payloads.borrow_mut().push(payload.cloned())
+                    })),
+                    ..Default::default()
+                },
+            );
+            view.context().update(|window, cx| {
+                window.activate_window();
+                controller.focus_trigger(window, cx);
+            });
+            view.settle();
+            view.keys("up");
+            view.settle();
+            let menu = view.read(|host, _, _| host.menu.clone());
+            if controlled {
+                assert!(!controller.is_open());
+                assert_opener_focused(&mut view);
+                menu.update(view.context(), |menu, cx| {
+                    menu.set_controlled_open(true, cx)
+                });
+                view.settle();
+            }
+            view.read(|_, window, cx| {
+                assert!(menu.read(cx).focus.is_focused(window));
+                assert_eq!(menu.read(cx).highlighted().unwrap().value, "share");
+            });
+            let anchor = point(px(180.), px(200.));
+            let result = view.context().update(|window, cx| {
+                controller.open(
+                    crate::menu::MenuOpenOptions {
+                        anchor: Some(anchor.into()),
+                        payload: Some(Some("current".into())),
+                        focus: MenuInitialFocus::None,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            let mut result = std::pin::pin!(result);
+            view.settle();
+            for other in [true, false] {
+                for (key, edge) in [("down", "copy"), ("up", "share")] {
+                    view.context()
+                        .update(|window, cx| controller.focus_trigger(window, cx));
+                    view.settle();
+                    if other {
+                        view.context().update(|window, cx| window.focus_next(cx));
+                        view.settle();
+                    }
+                    view.read(|_, window, cx| {
+                        let triggers = &menu.read(cx).state.external;
+                        assert!(
+                            triggers.mounted.borrow()[usize::from(other)]
+                                .focus
+                                .is_focused(window)
+                        );
+                    });
+                    view.keys(key);
+                    view.settle();
+                    assert!(controller.is_open());
+                    assert_eq!(controller.anchor().unwrap().origin, anchor);
+                    assert_eq!(controller.get_payload(), Some("current".into()));
+                    assert!(view.part("First-open").is_some());
+                    assert!(view.part("Second-open").is_none());
+                    assert!(result.as_mut().now_or_never().is_none());
+                    view.read(|_, window, cx| {
+                        assert!(menu.read(cx).focus.is_focused(window));
+                        assert_eq!(menu.read(cx).highlighted().unwrap().value, edge);
+                    });
+                }
+            }
+            assert_eq!(*opens.borrow(), [(true, "up".into())]);
+            assert_eq!(
+                *payloads.borrow(),
+                [Some("First".into()), Some("current".into())]
+            );
+            view.keys("escape");
+            view.settle();
+            if controlled {
+                assert!(result.as_mut().now_or_never().is_none());
+                menu.update(view.context(), |menu, cx| {
+                    menu.set_controlled_open(false, cx)
+                });
+                view.settle();
+            }
+            let result = result.now_or_never().unwrap();
+            assert_eq!(
+                result.reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::EscapeKey)
+            );
+            assert_eq!(result.source, ChangeSource::Keyboard);
+            assert_eq!(
+                *opens.borrow(),
+                [(true, "up".into()), (false, "escape".into())]
+            );
+            assert_opener_focused(&mut view);
+        }
+    }
+
+    #[gpui::test]
+    fn external_arrows_without_an_edge_leave_focus_on_the_button(cx: &mut TestAppContext) {
+        let controller = crate::menu::create_menu_controller();
+        let mut view = mount_bound(cx, &controller, Default::default());
+        view.context().update(|window, cx| {
+            window.activate_window();
+            controller.focus_trigger(window, cx);
+        });
+        view.settle();
+        for key in ["up", "down"] {
+            view.keys(key);
+            view.settle();
+            assert!(controller.is_open());
+            assert_opener_focused(&mut view);
+        }
+        view.keys("escape");
+        view.settle();
+        assert!(!controller.is_open());
+    }
+
+    #[gpui::test]
+    fn external_keyboard_clicks_still_take_over_and_close(cx: &mut TestAppContext) {
+        let controller = crate::menu::create_menu_controller();
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        let mut view = mount_external(
+            cx,
+            &controller,
+            MenuOptions {
+                on_open_change: Some(Rc::new({
+                    let opens = opens.clone();
+                    move |open, details| {
+                        assert_eq!(details.reason, MenuOpenChangeReason::TriggerPress);
+                        assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                        assert!(matches!(
+                            details.event,
+                            Some(InputEvent::Click(ClickEvent::Keyboard(_)))
+                        ));
+                        opens.borrow_mut().push(open);
+                    }
+                })),
+                on_payload_change: Some(Rc::new(|_, details| {
+                    assert_eq!(details.reason, MenuPayloadChangeReason::TriggerPress);
+                    assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                    assert!(matches!(
+                        details.event,
+                        Some(InputEvent::Click(ClickEvent::Keyboard(_)))
+                    ));
+                })),
+                ..Default::default()
+            },
+        );
+        view.context().update(|window, cx| {
+            window.activate_window();
+            controller.focus_trigger(window, cx);
+        });
+        view.settle();
+        view.keys("enter");
+        view.settle();
+        assert_eq!(controller.get_payload(), Some("First".into()));
+        view.keys("end");
+        view.context()
+            .update(|window, cx| controller.focus_trigger(window, cx));
+        view.settle();
+        view.context().update(|window, cx| window.focus_next(cx));
+        view.settle();
+        view.keys("space");
+        view.settle();
+        assert_eq!(*opens.borrow(), [true]);
+        assert_eq!(controller.get_payload(), Some("Second".into()));
+        assert!(
+            controller
+                .anchor()
+                .unwrap()
+                .contains(&view.part("Second").unwrap())
+        );
+        view.read(|host, window, cx| {
+            assert!(
+                controller
+                    .trigger_element(cx)
+                    .unwrap()
+                    .focus
+                    .is_focused(window)
+            );
+            assert_eq!(host.menu.read(cx).highlighted().unwrap().value, "share");
+        });
+        view.keys("enter");
+        view.settle();
+        assert!(!controller.is_open());
+        assert_eq!(*opens.borrow(), [true, false]);
+    }
+
+    #[gpui::test]
+    fn focusable_disabled_external_trigger_ignores_arrows_and_clicks(cx: &mut TestAppContext) {
+        let controller = crate::menu::create_menu_controller();
+        let mut view = mount_external(
+            cx,
+            &controller,
+            MenuOptions {
+                on_open_change: Some(Rc::new(|_, _| panic!("disabled trigger proposed a change"))),
+                ..Default::default()
+            },
+        );
+        view.root().clone().update(view.context(), |host, cx| {
+            host.first_disabled = true;
+            host.first_focusable_when_disabled = true;
+            cx.notify();
+        });
+        view.settle();
+        view.context().update(|window, cx| {
+            window.activate_window();
+            controller.focus_trigger(window, cx);
+        });
+        view.settle();
+        view.keys("up down enter space");
+        view.settle();
+        assert_opener_focused(&mut view);
+        assert!(!controller.is_open());
+        assert_eq!(controller.get_payload(), None);
+    }
+
     #[gpui::test]
     fn external_menu_press_consumes_hover_even_on_takeover(cx: &mut TestAppContext) {
-        for name in ["First", "Second"] {
+        for (name, refocus) in [
+            ("First", false),
+            ("Second", false),
+            ("First", true),
+            ("Second", true),
+        ] {
             let controller = crate::menu::create_menu_controller();
             let mut view = mount_external(cx, &controller, Default::default());
             view.context().update(|window, cx| {
@@ -846,11 +1143,27 @@ mod tests {
                 ));
             });
             view.settle();
+            if refocus {
+                view.context()
+                    .update(|window, cx| controller.focus_trigger(window, cx));
+                view.settle();
+                view.keys("up");
+                view.settle();
+            }
             let trigger = view.part(name).unwrap();
             view.click(trigger, Modifiers::default());
             view.settle();
             assert!(controller.is_open());
             assert!(controller.anchor().unwrap().contains(&trigger));
+            view.read(|host, _, cx| {
+                assert_eq!(
+                    host.menu
+                        .read(cx)
+                        .highlighted()
+                        .map(|item| item.value.as_ref()),
+                    refocus.then_some("share")
+                )
+            });
             assert!(view.read(|view, window, cx| view.menu.read(cx).focus.is_focused(window)));
             view.click(trigger, Modifiers::default());
             view.settle();
@@ -1149,7 +1462,9 @@ mod tests {
                 MenuOptions {
                     open: controlled.then_some(false),
                     on_open_change: Some(Rc::new(move |open, details| {
-                        if !open {
+                        if open {
+                            assert!(matches!(details.event, Some(InputEvent::MouseDown(_))));
+                        } else {
                             assert_eq!(details.reason, MenuOpenChangeReason::TriggerRelease);
                             assert_eq!(details.source, ChangeSource::Mouse);
                             assert!(matches!(
@@ -1211,6 +1526,11 @@ mod tests {
                         .is_focused(window)
                 );
             });
+            // The detached panel's handle can retain focus after an outside
+            // release. It isn't an inline trigger when the menu is closed.
+            view.keys("alt-up down enter space");
+            view.settle();
+            assert!(!controller.is_open());
         }
     }
 

@@ -1494,10 +1494,7 @@ impl Menu {
             {
                 self.state.placement.replace(Placement::Anchor(anchor));
             }
-            if self.apply_root_focus(options.focus) {
-                self.focus.focus(window, cx);
-                cx.notify();
-            }
+            self.refocus_root(options.focus, window, cx);
             true
         } else {
             self.request_controller_open(options, reason, window, cx)
@@ -2362,6 +2359,18 @@ impl Menu {
         )
     }
 
+    fn refocus_root(
+        &mut self,
+        focus: MenuInitialFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.apply_root_focus(focus) {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
     // The native menu has one focus handle. The active row represents
     // item focus within that handle, including for disabled menu items.
     fn apply_root_focus(&mut self, focus: MenuInitialFocus) -> bool {
@@ -2894,13 +2903,16 @@ impl Menu {
         cx.notify();
     }
 
-    fn enter_from_trigger(&mut self, first: bool, cx: &mut Context<Self>) {
-        let focus = if first {
-            MenuInitialFocus::First
-        } else {
-            MenuInitialFocus::Last
-        };
-        self.open_root(self.root, focus, None, cx);
+    fn enter_from_trigger(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let input = InputEvent::Key(event.clone());
+        self.open_root_with_event(
+            self.root,
+            trigger_focus(Some(&input)),
+            None,
+            ChangeReason::TriggerPress,
+            Some(input),
+            cx,
+        );
     }
 
     // A controlled child can stay visible after a controller refocuses
@@ -2924,7 +2936,8 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sections.is_empty() {
+        // A closed external menu has no trigger on this focus handle.
+        if self.sections.is_empty() || (self.external_triggers && !self.is_open()) {
             return;
         }
         let stroke = &event.keystroke;
@@ -2932,12 +2945,25 @@ impl Menu {
         if self.is_open() && self.panel_input[depth].key(stroke) {
             cx.notify();
         }
+        let menubar = self.menubar.upgrade();
+        // A standalone trigger handles vertical arrows even with modifiers.
+        // In a menubar the bar decides which keys open a member.
+        if !self.is_open()
+            && menubar.is_none()
+            && !self.context_only
+            && self.has_panel(self.root)
+            && matches!(stroke.key.as_str(), "up" | "down")
+        {
+            self.enter_from_trigger(event, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let modifiers = stroke.modifiers;
         if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
             return;
         }
         self.submenu_hover = None;
-        let menubar = self.menubar.upgrade();
         let rtl = menubar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
         let key = match (stroke.key.as_str(), rtl) {
             ("left", true) => "right",
@@ -2961,7 +2987,7 @@ impl Menu {
                 };
                 let last = !vertical && key == "up";
                 if !disabled && (first || last) {
-                    self.enter_from_trigger(!last, cx);
+                    self.enter_from_trigger(event, cx);
                     window.prevent_default();
                     cx.stop_propagation();
                     return;
@@ -3032,12 +3058,6 @@ impl Menu {
                         Some(InputEvent::Key(event.clone())),
                         cx,
                     );
-                }
-                "down" | "up" => {
-                    if self.context_only || !self.has_panel(self.root) {
-                        return;
-                    }
-                    self.enter_from_trigger(key == "down", cx);
                 }
                 _ => return,
             }
@@ -5936,6 +5956,58 @@ mod tests {
         assert!(!controller.is_open());
         cx.update(|_, cx| assert!(!controller.close(Default::default(), cx)));
         assert_eq!(calls.get(), 2);
+    }
+
+    #[gpui::test]
+    fn menubar_trigger_delegates_before_opening_with_the_original_key(cx: &mut TestAppContext) {
+        for (orientation, into, expected) in [
+            (MenubarOrientation::Horizontal, "up", "last"),
+            (MenubarOrientation::Horizontal, "down", "first"),
+            (MenubarOrientation::Vertical, "right", "first"),
+        ] {
+            let controller = crate::menubar::create_menubar_controller();
+            let calls = Rc::new(Cell::new(0));
+            let mut view = crate::testing::mount(cx, |window, cx| {
+                BarView {
+                options: crate::menubar::MenubarOptions {
+                    orientation,
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                },
+                menus: vec![cx.new(|cx| {
+                    let calls = calls.clone();
+                    Menu::new("File", vec![
+                        MenuItem::action("first", "New").into(),
+                        MenuItem::action("last", "Quit").into(),
+                    ], window, cx).on_open_change(move |open, details| {
+                        assert!(open);
+                        assert_eq!(details.reason, MenuOpenChangeReason::TriggerPress);
+                        assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                        assert!(matches!(&details.event, Some(InputEvent::Key(event)) if event.keystroke.key == into));
+                        calls.set(calls.get() + 1);
+                    })
+                })],
+                after: cx.focus_handle().tab_stop(true),
+                downs: 0,
+                wheels: 0,
+            }
+            });
+            view.context().update(|window, cx| {
+                window.activate_window();
+                controller.focus(window, cx);
+            });
+            view.settle();
+            view.keys(&format!("alt-{into}"));
+            assert!(!controller.is_open());
+            view.keys(into);
+            view.settle();
+            assert_eq!(calls.get(), 1);
+            view.read(|host, window, cx| {
+                let menu = host.menus[0].read(cx);
+                assert!(menu.focus.is_focused(window));
+                assert_eq!(menu.highlighted().unwrap().value, expected);
+            });
+        }
     }
 
     #[gpui::test]
