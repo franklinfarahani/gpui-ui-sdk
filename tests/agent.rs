@@ -869,12 +869,12 @@ fn query_pages_keep_original_keys_and_snapshot_hides_long_lists(cx: &mut TestApp
             json!({"label":"Country 60","value":59})
         );
         for bad in [
-            json!({}),
             json!({"text":"Country","from":0}),
+            json!({"text":"Country","from":50}),
             json!({"within":"Country","from":-1}),
             json!({"within":"Country","from":1.5}),
         ] {
-            assert!(page(bad, a, cx)["error"].is_string());
+            assert_eq!(page(bad,a,cx)["error"],r#"from goes with within and counts the items to skip, like { "within": "Country", "from": 50 }."#);
         }
     });
 }
@@ -1898,7 +1898,10 @@ fn word_targets_never_prefer_exact_untrusted_labels(cx: &mut TestAppContext) {
                 .len(),
             3
         );
-        assert!(a.call("query", &json!({}), cx).get("error").is_some());
+        assert_eq!(
+            a.call("query", &json!({}), cx)["error"],
+            "query takes text, within, kind or closed. snapshot lists what is on the page."
+        );
     });
 }
 
@@ -2916,5 +2919,37 @@ fn synchronous_native_action_finishes_without_a_window_or_frame(cx: &mut TestApp
         );
         assert_eq!(outcome["ok"], true, "{outcome}");
         assert!(terms.read(cx).checked());
+    });
+}
+
+#[gpui::test]
+fn folded_names_find_the_same_controls_for_scoped_queries_and_writes(cx: &mut TestAppContext) {
+    use gpui_ui_sdk::{agent::AgentCheckbox, forms::CheckedState};
+    let fields = ["Région", "İl", "Straße", "Łódź", "Ørsted"]
+        .map(|label| cx.new(|cx| AgentCheckbox::new(label, Default::default(), cx)));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default();
+        for field in &fields {
+            agent.track(field, Access::Interactive, cx);
+        }
+        agent
+    });
+    agent.update(cx, |agent, cx| {
+        let targets = ["Region", "il", "STRASSE", "lodz", "orsted"];
+        for (index, target) in targets.iter().enumerate() {
+            let scoped = agent.call("query", &json!({"within":target}), cx);
+            assert_eq!(scoped[0]["ref"], format!("@{}", index + 1), "{scoped}");
+        }
+        let result = agent.call(
+            "act",
+            &json!({"steps":targets.map(|target|step(target,"setChecked",json!(true)))}),
+            cx,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(
+            fields
+                .iter()
+                .all(|field| field.read(cx).checked() == CheckedState::Checked)
+        );
     });
 }

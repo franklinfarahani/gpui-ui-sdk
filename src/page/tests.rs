@@ -1639,3 +1639,97 @@ fn accordion_look_and_reveal_use_the_same_section_key_and_do_not_repeat_open(
         assert_eq!(page.snapshot(cx).len(), 2);
     });
 }
+
+#[gpui::test]
+async fn typed_queries_match_tool_words_rows_kinds_and_original_item_keys(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let (page, _fields, _list) = cx.update(|_, cx| {
+        let page = create_agent(Default::default(), cx);
+        let fields = ["Username", "Display name", "Straße"]
+            .map(|label| cx.new(|cx| agent::AgentSwitch::new(label, Default::default(), cx)));
+        let list = cx.new(|_| ());
+        page.entity().update(cx, |agent, cx| {
+            for (field, row) in fields.iter().zip(["Alice", "Jäne Doe", "Région"]) {
+                agent.track_in_row(field, Access::Interactive, row, cx);
+            }
+            agent.bind(
+                &list,
+                ("async-select", "Country"),
+                Access::Interactive,
+                |_| State {
+                    items: (1..=70).map(|i| format!("Country {i}")).collect(),
+                    ..State::writable(0)
+                },
+                |_, _, _, _| unreachable!(),
+                cx,
+            );
+        });
+        (page, fields, list)
+    });
+    for (input, expected) in [
+        (json!({"text":"name"}), vec!["Display name"]),
+        (json!({"text":"jane doe"}), vec!["Display name"]),
+        (json!({"text":"name jane"}), vec!["Display name"]),
+        (json!({"text":"STRASSE"}), vec!["Straße"]),
+        (json!({"kind":"select"}), vec!["Country"]),
+        (json!({"text":"!!!"}), vec![]),
+        (
+            json!({"within":"Country","text":"Country 6","from":1}),
+            vec!["Country"],
+        ),
+        (json!({"within":"Country","from":70}), vec!["Country"]),
+    ] {
+        let typed = cx
+            .update(|window, cx| {
+                page.query(serde_json::from_value(input.clone()).unwrap(), window, cx)
+            })
+            .await
+            .unwrap();
+        let json = cx.update(|_, cx| {
+            page.entity()
+                .update(cx, |agent, cx| agent.call("query", &input, cx))
+        });
+        assert_eq!(
+            typed.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+            expected,
+            "{input}"
+        );
+        assert_eq!(json.as_array().unwrap().len(), typed.len(), "{input}");
+        for (c, item) in typed.iter().zip(json.as_array().unwrap()) {
+            assert_eq!(item["ref"], c.r#ref);
+            assert_eq!(item["more"].as_u64().unwrap_or_default() as usize, c.more);
+            assert_eq!(item["items"].as_array().map_or(0, Vec::len), c.items.len());
+            for (index, (key, label)) in c.items.iter().enumerate() {
+                assert_eq!(item["items"][index], json!({"value":key,"label":label}));
+            }
+            if input.get("kind").is_some() {
+                assert_eq!(c.more, 70);
+                assert!(c.items.is_empty());
+            } else if input["from"] == 1 {
+                assert_eq!(c.items.len(), 10);
+                assert_eq!(c.items[0], (json!(59), "Country 60".into()));
+            } else if input["from"] == 70 {
+                assert_eq!(item["items"], json!([]));
+                assert!(item.get("more").is_none());
+            }
+        }
+    }
+
+    for input in [
+        json!({}),
+        json!({"text":"Country","from":50}),
+        json!({"within":"Unknown"}),
+    ] {
+        let error = cx
+            .update(|window, cx| {
+                page.query(serde_json::from_value(input.clone()).unwrap(), window, cx)
+            })
+            .await
+            .unwrap_err();
+        let tool = cx.update(|_, cx| {
+            page.entity()
+                .update(cx, |agent, cx| agent.call("query", &input, cx))
+        });
+        assert_eq!(tool["error"], error);
+    }
+}

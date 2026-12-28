@@ -169,10 +169,14 @@ impl ClosedRead {
 impl Agent {
     pub(crate) fn page_query(
         &mut self,
-        query: Query,
+        mut query: Query,
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<Vec<crate::page::AgentComponent>, String>> {
+        if let Err(error) = query.validate(query.from > 0) {
+            return gpui::Task::ready(Err(error.to_owned()));
+        }
+        query.within = query.within.filter(|s| !s.is_empty());
         self.queue_query(
             query,
             (self.approval_timeout(), None),
@@ -180,11 +184,16 @@ impl Agent {
             window,
             cx,
             |agent, query, read, cx| {
-                agent
-                    .query_authorized(query, read, cx)
-                    .into_iter()
-                    .map(Into::into)
-                    .collect()
+                let found = if let Some(target) = &query.within {
+                    agent
+                        .scoped_control(target, cx)?
+                        .into_query_result(query)
+                        .into_iter()
+                        .collect()
+                } else {
+                    agent.query_authorized(query, read, cx)
+                };
+                Ok(found.into_iter().map(Into::into).collect())
             },
         )
     }
@@ -196,7 +205,7 @@ impl Agent {
         allow: impl Fn(Component, Step) -> F + 'static,
         window: &gpui::Window,
         cx: &mut Context<Self>,
-        describe: impl FnOnce(&Agent, &Query, &ClosedRead, &App) -> T + 'static,
+        describe: impl FnOnce(&Agent, &Query, &ClosedRead, &App) -> Result<T, String> + 'static,
     ) -> gpui::Task<Result<T, String>> {
         use futures_util::{
             FutureExt,
@@ -265,7 +274,7 @@ impl Agent {
             }
             agent
                 .update(cx, |agent, cx| describe(agent, &query, &read, cx))
-                .map_err(removed)
+                .map_err(removed)?
         })
     }
 }

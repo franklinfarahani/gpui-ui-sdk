@@ -76,14 +76,104 @@ fn parse_steps(input: &Value) -> Result<Vec<Step>, Failure> {
 }
 
 pub(super) fn words(text: &str) -> String {
-    crate::fold(text)
+    super::folded_button(text)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
 }
 
+struct ItemPage {
+    choices: Vec<(Value, String)>,
+    more: usize,
+}
+
+impl Component {
+    pub(super) fn into_query_result(mut self, q: &Query) -> Option<Self> {
+        let page = self.matching_items(Some(q))?;
+        self.more = page.more;
+        self.state.items = page
+            .choices
+            .iter()
+            .map(|(_, label)| label.clone())
+            .collect();
+        if self.state.choice_labels.is_some() || !q.text.is_empty() || q.from > 0 {
+            self.state.choice_labels = Some(page.choices);
+        }
+        Some(self)
+    }
+
+    fn matching_items(&self, query: Option<&Query>) -> Option<ItemPage> {
+        let state = &self.state;
+        let within = query.is_some_and(|q| q.within.is_some());
+        if !within
+            && let Some(kind) = query
+                .and_then(|q| q.kind.as_deref())
+                .filter(|k| !k.is_empty())
+            && self.component != kind
+            && !self.component.ends_with(&format!("-{kind}"))
+        {
+            return None;
+        }
+        let text = query.map_or("", |q| q.text.as_str());
+        let named = !within
+            && (text.is_empty() || {
+                let term = words(text);
+                let row = state
+                    .properties
+                    .get("row")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                !term.is_empty()
+                    && format!(" {} ", words(&format!("{} {row}", self.label)))
+                        .contains(&format!(" {term} "))
+            });
+        // A name hit has the same summary as a snapshot. Only a scoped search
+        // or a hit on an item instead of the name pages the matching items.
+        if named && state.items.len() > 10 {
+            return Some(ItemPage {
+                choices: Vec::new(),
+                more: state.items.len(),
+            });
+        }
+        let needle = super::folded_button(text);
+        let mut matches = state
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, label)| {
+                let key = match &state.choice_labels {
+                    Some(keys) => Some(&keys.get(index).filter(|(_, text)| text == label)?.0),
+                    None => None,
+                };
+                (named
+                    || needle.is_empty()
+                    || super::folded_button(label).contains(&needle)
+                    || key
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| super::folded_button(s).contains(&needle)))
+                .then_some((index, key, label))
+            })
+            .skip(query.map_or(0, |q| q.from));
+        let choices: Vec<_> = matches
+            .by_ref()
+            .take(50)
+            .map(|(index, key, label)| {
+                (key.cloned().unwrap_or_else(|| json!(index)), label.clone())
+            })
+            .collect();
+        if !within && !named && choices.is_empty() {
+            return None;
+        }
+        Some(ItemPage {
+            choices,
+            more: matches.count(),
+        })
+    }
+}
+
 fn describe(info: &Component, query: Option<&Query>) -> Option<Value> {
+    let page = info.matching_items(query)?;
     let state = &info.state;
     let mut out = json!(state.properties);
     out["ref"] = json!(info.id);
@@ -101,73 +191,52 @@ fn describe(info: &Component, query: Option<&Query>) -> Option<Value> {
     if let Some(prompt) = &info.confirm {
         out["confirm"] = json!(prompt);
     }
-    let text = query.map_or("", |q| q.text.as_str());
-    let needle = crate::fold(text);
-    let within = query.is_some_and(|q| q.within.is_some());
-    let name_matches = text.is_empty() || {
-        let term = words(text);
-        !term.is_empty()
-            && [
-                &info.label,
-                &info.section,
-                state
-                    .properties
-                    .get("row")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-            ]
-            .iter()
-            .any(|s| format!(" {} ", words(s)).contains(&format!(" {term} ")))
-    };
-    let mut choices = state
-        .items
-        .iter()
-        .enumerate()
-        .filter_map(|(index, label)| {
-            let key = match &state.choice_labels {
-                Some(keys) => &keys.get(index).filter(|(_, text)| text == label)?.0,
-                None => &json!(index),
-            };
-            if crate::fold(label).contains(&needle)
-                || key
-                    .as_str()
-                    .is_some_and(|s| crate::fold(s).contains(&needle))
-            {
-                Some(json!({"value":key,"label":label}))
-            } else {
-                None
-            }
-        })
-        .peekable();
-    if !within && !name_matches && choices.peek().is_none() {
-        return None;
+    if !page.choices.is_empty() || query.is_some_and(|q| q.within.is_some()) {
+        out["items"] = Value::Array(
+            page.choices
+                .into_iter()
+                .map(|(key, label)| json!({"value":key,"label":label}))
+                .collect(),
+        );
     }
-    if query.is_none() && state.items.len() > 10 {
-        out["more"] = json!(state.items.len());
-    } else if within || choices.peek().is_some() {
-        let mut choices = choices.skip(query.map_or(0, |q| q.from));
-        out["items"] = Value::Array(choices.by_ref().take(50).collect());
-        let more = choices.count();
-        if more > 0 {
-            out["more"] = json!(more);
-        }
+    if page.more > 0 {
+        out["more"] = json!(page.more);
     }
     Some(out)
 }
 
+const FROM_ERROR: &str = r#"from goes with within and counts the items to skip, like { "within": "Country", "from": 50 }."#;
+
+impl Query {
+    fn validate(&self, has_from: bool) -> Result<(), &'static str> {
+        if self.within.as_deref().is_none_or(str::is_empty) {
+            if self.text.is_empty()
+                && self.kind.as_deref().is_none_or(str::is_empty)
+                && !self.closed
+            {
+                return Err(
+                    "query takes text, within, kind or closed. snapshot lists what is on the page.",
+                );
+            }
+            if has_from {
+                return Err(FROM_ERROR);
+            }
+        }
+        Ok(())
+    }
+}
+
 fn parse_query(input: &Value) -> Result<Query, Value> {
-    let Ok(query) = serde_json::from_value::<Query>(input.clone()) else {
+    if input.get("from").is_some_and(|n| !n.is_u64()) {
+        return Err(json!({"error":FROM_ERROR}));
+    }
+    let Ok(mut query) = serde_json::from_value::<Query>(input.clone()) else {
         return Err(json!({"error":"Invalid query arguments"}));
     };
-    if query.within.as_deref().is_none_or(str::is_empty) {
-        if input.get("from").is_some() {
-            return Err(json!({"error":"from requires within"}));
-        }
-        if query.text.is_empty() && query.kind.as_deref().is_none_or(str::is_empty) && !query.closed
-        {
-            return Err(json!({"error":"Expected text, within, kind or closed"}));
-        }
-    }
+    query
+        .validate(input.get("from").is_some())
+        .map_err(|error| json!({"error":error}))?;
+    query.within = query.within.filter(|s| !s.is_empty());
     Ok(query)
 }
 
@@ -201,18 +270,19 @@ impl Agent {
         }
     }
 
+    fn scoped_control(&self, target: &str, cx: &App) -> Result<Component, String> {
+        self.current(self.resolve(target)?, cx)
+            .filter(|info| !info.off_page)
+            .ok_or_else(|| "Control is off the page or was removed".into())
+    }
+
     fn describe_controls(&self, query: Option<&Query>, read: &ClosedRead, cx: &App) -> Value {
         if let Some(target) = query.and_then(|q| q.within.as_deref()) {
-            return match self.resolve(target).and_then(|key| {
-                self.current(key, cx)
-                    .filter(|info| !info.off_page)
-                    .ok_or("Control is off the page or was removed".into())
-            }) {
+            return match self.scoped_control(target, cx) {
                 Ok(info) => json!([describe(&info, query)]),
                 Err(message) => json!({"error":message}),
             };
         }
-        let kind = query.and_then(|q| q.kind.as_deref());
         let mut results: Vec<_> = self
             .entries
             .keys()
@@ -223,11 +293,6 @@ impl Agent {
             })
             .chain(self.retired.fields.iter().map(|(_, info)| info.clone()))
             .filter(Component::listed)
-            .filter(|info| {
-                kind.is_none_or(|kind| {
-                    info.component == kind || info.component.ends_with(&format!("-{kind}"))
-                })
-            })
             .filter_map(|info| describe(&info, query))
             .collect();
         let sample = query.is_some_and(|q| q.closed && q.text.is_empty() && q.kind.is_none());
@@ -467,7 +532,7 @@ impl Agent {
                 allow,
                 window,
                 cx,
-                |agent, query, read, cx| agent.describe_controls(Some(query), read, cx),
+                |agent, query, read, cx| Ok(agent.describe_controls(Some(query), read, cx)),
             );
             return cx.spawn(async move |_, _| {
                 task.await.unwrap_or_else(|error| json!({"error":error}))

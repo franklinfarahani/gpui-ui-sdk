@@ -508,14 +508,14 @@ impl Component {
     }
 
     fn matches(&self, target: &str) -> bool {
-        let target = crate::fold(target);
+        let target = folded_button(target);
         [
             &self.label,
             &self.component,
             &format!("{} > {}", self.section, self.label),
         ]
         .iter()
-        .any(|s| !target.is_empty() && crate::fold(s) == target)
+        .any(|s| !target.is_empty() && folded_button(s) == target)
     }
 }
 
@@ -889,7 +889,7 @@ impl Agent {
         cx.notify();
     }
 
-    /// Read active controls, returning at most 50 choices per control.
+    /// Read active controls, reporting a count for lists longer than ten items.
     pub fn snapshot(&self, cx: &App) -> Vec<Component> {
         self.query(&Query::default(), cx)
     }
@@ -901,50 +901,19 @@ impl Agent {
     }
 
     fn query_authorized(&self, q: &Query, read: &tools::ClosedRead, cx: &App) -> Vec<Component> {
-        let needle = crate::fold(&q.text);
         let within = q.within.as_deref().map(|target| self.resolve(target).ok());
         self.entries
-            .iter()
-            .filter_map(|(&key, e)| {
-                if within.is_some_and(|id| id != Some(key))
-                    || q.kind
-                        .as_ref()
-                        .is_some_and(|kind| *kind != e.info.component)
-                {
+            .keys()
+            .filter_map(|&key| {
+                if within.is_some_and(|id| id != Some(key)) {
                     return None;
                 }
-                let mut info = self.current(key, cx)?;
+                let info = self.current(key, cx)?;
                 if !info.listed() || (info.off_page && (!q.closed || !read.permits(self, key, cx)))
                 {
                     return None;
                 }
-                let all = needle.is_empty()
-                    || within.is_none()
-                        && (crate::fold(&info.label).contains(&needle)
-                            || crate::fold(&info.section).contains(&needle));
-                let mut choices = info
-                    .state
-                    .items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, label)| (info.state.choice_key(index), label.clone()))
-                    .filter(|(key, label)| {
-                        all || crate::fold(label).contains(&needle)
-                            || key
-                                .as_str()
-                                .is_some_and(|k| crate::fold(k).contains(&needle))
-                    })
-                    .peekable();
-                if !all && choices.peek().is_none() && within.is_none() {
-                    return None;
-                }
-                let page: Vec<_> = choices.by_ref().skip(q.from).take(50).collect();
-                info.more = choices.count();
-                info.state.items = page.iter().map(|(_, label)| label.clone()).collect();
-                if info.state.choice_labels.is_some() || !all || q.from > 0 {
-                    info.state.choice_labels = Some(page);
-                }
-                Some(info)
+                info.into_query_result(q)
             })
             .collect()
     }
