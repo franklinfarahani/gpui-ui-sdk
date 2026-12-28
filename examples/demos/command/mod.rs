@@ -15,6 +15,7 @@ demos!(
     highlight,
     pages,
     pending,
+    rtl,
     shortcuts,
     virtualized,
     r#async

@@ -111,6 +111,10 @@ test("shared demo modules are real source files behind the same example", () => 
     "async",
     "pending",
     "virtualized",
+    "filter",
+    "highlight",
+    "custom-rendering",
+    "rtl",
     "pages",
   ]) {
     expect(sharedSources(`command/${name}`)).toEqual([

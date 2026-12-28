@@ -18,7 +18,7 @@ pub(super) fn suggestions() -> Vec<CommandDataItem> {
     ]
 }
 
-fn command(value: &str, label: &'static str) -> CommandDataItem {
+pub(super) fn command(value: &str, label: &'static str) -> CommandDataItem {
     CommandDataItem {
         label: label.into(),
         ..CommandDataItem::new(value)
@@ -159,6 +159,21 @@ fn render_rows(command: Command, cx: &App, icons: bool) -> Command {
                     )
                 })
         })
+}
+
+pub(super) fn matched(
+    label: &gpui::SharedString,
+    query: &str,
+    style: gpui::HighlightStyle,
+) -> gpui::StyledText {
+    let text = CommandItemText::state(label, query, gpui_ui_sdk::text::MatchMode::Fuzzy);
+    let mut offset = 0;
+    let ranges = text.segments.into_iter().filter_map(|(segment, matched)| {
+        let start = offset;
+        offset += segment.len();
+        matched.then_some((start..offset, style))
+    });
+    gpui::StyledText::new(label.clone()).with_highlights(ranges)
 }
 
 pub(super) fn empty() -> CommandEmpty {

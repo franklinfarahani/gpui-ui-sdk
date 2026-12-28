@@ -696,9 +696,64 @@ fn collection_and_popup_examples_mount_their_native_views(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn command_matching_keeps_the_original_labels_and_follows_guide_sections(cx: &mut TestAppContext) {
+    let view = mount("command/highlight", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search commands");
+    assert_eq!(focused(view)["placeholder"], "Try “prf” or “emo”…");
+    press("p r f", view);
+    assert_eq!(labels(view), ["Profile"]);
+    press("escape e m o", view);
+    assert_eq!(labels(view), ["Search Emoji"]);
+    press("escape down down", view);
+    assert_eq!(selected_options(view), ["Profile"]);
+
+    let view = mount("command/custom-rendering", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search docs");
+    assert_eq!(focused(view)["placeholder"], "Search docs…");
+    assert_eq!(labels(view), ["Composition", "Installation", "Styling"]);
+    press("s t y enter", view);
+    assert_eq!(LOGGED.take(), ["#styling"]);
+    press("escape i n s enter", view);
+    assert_eq!(LOGGED.take(), ["#installation"]);
+}
+
+#[gpui::test]
+fn command_arabic_search_keeps_the_authored_labels(cx: &mut TestAppContext) {
+    let view = mount("command/rtl", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "ابحث عن أمر");
+    assert_eq!(focused(view)["placeholder"], "ابحث…");
+    assert_eq!(
+        labels(view),
+        ["التقويم", "البحث", "الإعدادات", "الملف الشخصي"]
+    );
+    view.simulate_input("البح");
+    view.run_until_parked();
+    assert_eq!(selected_options(view), ["البحث"]);
+    press("escape", view);
+    assert_eq!(labels(view).len(), 4);
+    view.simulate_input("ززز");
+    view.run_until_parked();
+    assert!(labels(view).is_empty());
+    assert!(
+        nodes("Label", view)
+            .iter()
+            .any(|label| label["label"] == "لا توجد نتائج.")
+    );
+}
+
+#[gpui::test]
 fn command_filter_switches_live_between_fuzzy_words_and_keyword_search(cx: &mut TestAppContext) {
     let view = mount("command/filter", cx);
-    press("tab tab n f", view);
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Search commands");
+    assert_eq!(
+        focused(view)["placeholder"],
+        "Try “nf”, “zo in” or “smiley”"
+    );
+    press("n f", view);
     assert_eq!(labels(view), ["New file", "New folder"]);
     press("shift-tab down end enter", view);
     assert_eq!(value(view), "Words");

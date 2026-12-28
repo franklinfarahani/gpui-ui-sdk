@@ -1,3 +1,4 @@
+use super::variant;
 use crate::shared::styles;
 use crate::shared::styles::{check_icon, trigger_icon};
 use gpui::{App, Window, div, prelude::*, px};
@@ -59,36 +60,11 @@ fn options(filter: SearchFilter) -> CommandOptions {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
-
     let command = window.use_state(cx, |window, cx| {
-        Command::new(
-            "Try “nf”, “zo in” or “smiley”",
-            options(SearchFilter::Fuzzy),
-            window,
-            cx,
-        )
-        .input(CommandInput::new(move |_, editor| {
-            div()
-                .p_3()
-                .border_b_1()
-                .border_color(colors.line)
-                .child(editor)
-        }))
-        .empty(CommandEmpty::new(|_| {
-            div().p_4().child("No results found.")
-        }))
-        .item(move |props, state| {
-            div()
-                .px_2()
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .rounded_sm()
-                .when(state.highlighted, |row| row.bg(colors.surface_2))
-                .when(state.disabled, |row| row.opacity(0.5))
-                .child(props.label.clone())
-        })
+        let command = Command::new("Search commands", options(SearchFilter::Fuzzy), window, cx)
+            .input(variant::input("Try “nf”, “zo in” or “smiley”"))
+            .empty(variant::empty());
+        variant::plain_rows(command, cx).list(CommandList::new(|_| div().p_1().max_h(px(218.))))
     });
     styles::stack()
         .child(
@@ -131,14 +107,5 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         ),
                 ),
         )
-        .child(
-            div()
-                .w(px(360.))
-                .max_w_full()
-                .bg(colors.paper)
-                .border_1()
-                .border_color(colors.line)
-                .rounded_lg()
-                .child(command),
-        )
+        .child(variant::frame(command))
 }

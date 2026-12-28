@@ -1,3 +1,4 @@
+use super::variant;
 use crate::shared::styles;
 use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::command::*;
@@ -6,26 +7,12 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let command = window.use_state(cx, |window, cx| {
         let query = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let write = query.clone();
-        let items = [
-            "Calendar",
-            "Search Emoji",
-            "Calculator",
-            "Profile",
-            "Billing",
-            "Settings",
-        ]
-        .map(|label| {
-            CommandDataItem {
-                disabled: label == "Calculator",
-                ..CommandDataItem::new(label)
-            }
-            .into()
-        })
-        .into();
+        let mut items = variant::suggestions();
+        items.extend(variant::settings(false));
         Command::new(
-            "Search commands…",
+            "Search commands",
             CommandOptions {
-                items,
+                items: items.into_iter().map(Into::into).collect(),
                 on_query_change: Some(std::rc::Rc::new(move |value, _| {
                     *write.borrow_mut() = value.to_owned()
                 })),
@@ -34,16 +21,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             window,
             cx,
         )
-        .input(CommandInput::new(move |_, editor| {
-            div()
-                .p_3()
-                .border_b_1()
-                .border_color(colors.line)
-                .child(editor)
-        }))
-        .empty(CommandEmpty::new(|_| {
-            div().p_4().child("No results found.")
-        }))
+        .input(variant::search("Try “prf” or “emo”…"))
+        .empty(variant::empty())
+        .list(CommandList::new(|_| div().p_1()))
         .item(move |props, state| {
             div()
                 .px_2()
@@ -51,32 +31,27 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .flex()
                 .items_center()
                 .rounded_sm()
-                .when(state.highlighted, |row| row.bg(colors.surface_2))
-                .when(state.disabled, |row| row.opacity(0.5))
-                .child(
-                    div().flex().children(
-                        CommandItemText::state(
-                            &props.label,
-                            &query.borrow(),
-                            gpui_ui_sdk::text::MatchMode::Fuzzy,
-                        )
-                        .segments
-                        .into_iter()
-                        .map(|(segment, matched)| {
-                            div()
-                                .when(matched, |d| d.font_weight(gpui::FontWeight::BOLD))
-                                .child(segment)
+                .when(state.highlighted, |row| row.bg(colors.option_fill))
+                .gap_2()
+                .when(state.disabled, |row| row.opacity(0.45))
+                .when(!state.highlighted && !query.borrow().is_empty(), |row| {
+                    row.text_color(colors.muted)
+                })
+                .child(CommandItemIcon::default().bind(|_| super::icons::icon(&props.value)))
+                .child(variant::matched(
+                    &props.label,
+                    &query.borrow(),
+                    gpui::HighlightStyle {
+                        font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                        underline: Some(gpui::UnderlineStyle {
+                            thickness: px(1.),
+                            color: None,
+                            wavy: false,
                         }),
-                    ),
-                )
+                        ..Default::default()
+                    },
+                ))
         })
     });
-    div()
-        .w(px(360.))
-        .max_w_full()
-        .bg(colors.paper)
-        .border_1()
-        .border_color(colors.line)
-        .rounded_lg()
-        .child(command)
+    variant::frame(command)
 }
