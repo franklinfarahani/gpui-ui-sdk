@@ -69,18 +69,11 @@ impl CommandDataItem {
         }
     }
 }
-/// The group discriminator in a command data source.
-#[derive(Clone, Copy, Debug, Default)]
-pub enum CommandGroupType {
-    /// A labelled group.
-    #[default]
-    Group,
-}
 /// A group of commands at one level.
 #[derive(Debug, Clone, Default)]
 pub struct CommandDataGroup {
     /// Group discriminator.
-    pub r#type: CommandGroupType,
+    pub r#type: crate::lists::GroupType,
     /// Heading.
     pub label: SharedString,
     /// Children, in source order.
@@ -1286,25 +1279,6 @@ impl Command {
         }
     }
 
-    /// Replace asynchronous results while retaining the active command if possible.
-    pub fn set_items(
-        &mut self,
-        items: CommandData,
-        status: AsyncOptionsStatus,
-        cx: &mut Context<Self>,
-    ) {
-        self.requested_more = false;
-        self.options.status = status;
-        self.options.items = items;
-        let rows = flatten(&self.options.items);
-        self.input_event(None);
-        self.cause.set(CommandValueChangeReason::ItemRemoved);
-        self.engine.update(cx, |engine, cx| {
-            engine.set_status(status, self.options.on_load_more.is_some(), cx);
-            engine.set_items(rows, cx);
-        });
-        cx.notify();
-    }
     /// Apply a complete option set to this palette. Omitted controlled fields
     /// keep their current values. Defaults apply only at construction.
     #[doc(alias = "setOptions")]
@@ -1332,7 +1306,7 @@ impl Command {
         self.page_cause(options.pages.as_deref(), cx);
         self.options = options;
         self.engine.update(cx, |engine, cx| {
-            engine.configure(
+            let refresh = engine.configure(
                 flatten(&self.options.items),
                 self.options.search_options(),
                 self.options.status,
@@ -1350,7 +1324,7 @@ impl Command {
                 self.options.pages.as_deref(),
                 self.options.query.as_deref(),
                 self.options.value.clone(),
-                true,
+                refresh,
                 cx,
             );
         });
@@ -1402,7 +1376,7 @@ impl Command {
                 self.options.pages.as_deref(),
                 self.options.query.as_deref(),
                 self.options.value.clone(),
-                false,
+                search::ResultsChange::Unchanged,
                 cx,
             );
         });
@@ -2604,11 +2578,23 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(calls.get(), 1);
         view.update(cx, |command, cx| {
-            command.set_items(page("the", 22), AsyncOptionsStatus::Idle, cx);
+            command.set_options(
+                CommandOptions {
+                    items: page("the", 22),
+                    ..command.options.clone()
+                },
+                cx,
+            );
         });
         cx.update(|_, cx| assert!(controller.set_query("for", Default::default(), cx)));
         view.update(cx, |command, cx| {
-            command.set_items(page("for", 12), AsyncOptionsStatus::Idle, cx);
+            command.set_options(
+                CommandOptions {
+                    items: page("for", 12),
+                    ..command.options.clone()
+                },
+                cx,
+            );
         });
         cx.simulate_keystrokes("end");
         cx.run_until_parked();

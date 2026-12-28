@@ -445,9 +445,9 @@ fn nested_list_data_keeps_channel_specific_fields() {
     let commands: CommandData = vec![
         command.clone().into(),
         CommandEntry::Group(CommandDataGroup {
+            r#type: gpui_ui_sdk::lists::GroupType::Group,
             label: "Edit".into(),
             items: vec![command, CommandDataItem::new("Cut")],
-            ..Default::default()
         }),
         CommandEntry::Separator,
         "Undo".into(),

@@ -176,6 +176,13 @@ pub(crate) struct CommandProposals<K> {
     pub(crate) highlight: HighlightProposal<K>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultsChange {
+    Unchanged,
+    Refreshed,
+    HighlightRemoved,
+}
+
 /// Unstyled command list and editor behavior.
 pub(crate) struct Command<K = String> {
     pub(crate) input: Entity<TextInput>,
@@ -338,7 +345,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
         options: SearchOptions<K>,
         status: AsyncOptionsStatus,
         more: bool,
-    ) {
+    ) -> ResultsChange {
+        let contained = self.controlled_highlight && self.contains_highlight();
         self.items = items;
         self.mode = options.filter.unwrap_or(MatchMode::Fuzzy);
         self.auto_highlight = options.auto_highlight.unwrap_or(AutoHighlight::Always);
@@ -346,6 +354,24 @@ impl<K: Clone + Eq + 'static> Command<K> {
         self.status = status;
         self.more = more;
         self.action = None;
+        if contained && !self.contains_highlight() {
+            ResultsChange::HighlightRemoved
+        } else {
+            ResultsChange::Refreshed
+        }
+    }
+
+    fn contains_highlight(&self) -> bool {
+        // Check membership with the active filter without ranking the full
+        // collection again just to find one retained key.
+        self.highlighted
+            .as_ref()
+            .and_then(|key| self.current_items().iter().find(|item| &item.key == key))
+            .is_some_and(|item| {
+                !self
+                    .filter_items(std::slice::from_ref(item), &self.query)
+                    .is_empty()
+            })
     }
 
     pub(crate) fn apply_owner(
@@ -353,9 +379,10 @@ impl<K: Clone + Eq + 'static> Command<K> {
         pages: Option<&[K]>,
         query: Option<&str>,
         value: Option<Option<K>>,
-        refresh: bool,
+        results: ResultsChange,
         cx: &mut Context<Self>,
     ) {
+        let refresh = results != ResultsChange::Unchanged;
         self.controlled_pages = pages.is_some();
         self.controlled_query = query.is_some();
         self.controlled_highlight = value.is_some();
@@ -378,9 +405,10 @@ impl<K: Clone + Eq + 'static> Command<K> {
             self.composing_query = None;
         }
         if let Some(key) = value {
+            let removed = results == ResultsChange::HighlightRemoved && key == self.highlighted;
             self.set_controlled_highlight(key, cx);
-            if page_changed {
-                // Only the accepted page can propose its first visible command.
+            if page_changed || removed {
+                // Never move a controlled highlight until its owner accepts it.
                 self.reconcile(cx);
             }
         } else {
@@ -437,37 +465,6 @@ impl<K: Clone + Eq + 'static> Command<K> {
         if choose_default && !self.controlled_highlight {
             self.highlighted = self.reconciled_highlight().map(|(_, key)| key);
         }
-        cx.notify();
-    }
-
-    pub(crate) fn set_items(&mut self, items: Vec<SearchItem<K>>, cx: &mut Context<Self>) {
-        self.items = items;
-        let mut level = self.items.as_slice();
-        let valid_depth = self
-            .pages
-            .iter()
-            .take_while(|key| {
-                if let Some(inner) = child_page(level, *key) {
-                    level = inner;
-                    true
-                } else {
-                    false
-                }
-            })
-            .count();
-        if self.proposals.is_none() && self.controlled_pages && self.pages.len() > valid_depth {
-            cx.emit(SearchEvent::PagesChanged(
-                self.pages[..valid_depth].to_vec(),
-            ));
-        } else {
-            while self.proposals.is_none() && self.pages.len() > valid_depth {
-                self.pop(cx);
-            }
-        }
-        if !self.controlled_highlight && self.highlighted.is_some() {
-            self.highlight_moved = true;
-        }
-        self.reconcile(cx);
         cx.notify();
     }
 
@@ -694,7 +691,10 @@ impl<K: Clone + Eq + 'static> Command<K> {
     }
 
     fn filter_rows(&self, query: &str) -> Vec<&SearchItem<K>> {
-        let items = self.items_for(query);
+        self.filter_items(self.items_for(query), query)
+    }
+
+    fn filter_items<'a>(&self, items: &'a [SearchItem<K>], query: &str) -> Vec<&'a SearchItem<K>> {
         if query.trim().is_empty() {
             return items.iter().collect();
         }

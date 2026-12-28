@@ -349,11 +349,25 @@ fn command_empty_tracks_loading_and_results_outside_the_listbox(cx: &mut TestApp
     cx.update(|_, cx| assert!(api.set_query("no", Default::default(), cx)));
     check(cx, true, false, "no");
     view.update(cx, |v, cx| {
-        v.set_items(vec![], AsyncOptionsStatus::Loading, cx)
+        v.set_options(
+            CommandOptions {
+                items: vec![],
+                status: AsyncOptionsStatus::Loading,
+                ..v.options.clone()
+            },
+            cx,
+        )
     });
     check(cx, true, true, "no");
     view.update(cx, |v, cx| {
-        v.set_items(vec!["Notes".into()], AsyncOptionsStatus::Idle, cx)
+        v.set_options(
+            CommandOptions {
+                items: vec!["Notes".into()],
+                status: AsyncOptionsStatus::Idle,
+                ..v.options.clone()
+            },
+            cx,
+        )
     });
     check(cx, false, false, "no");
 }

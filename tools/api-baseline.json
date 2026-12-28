@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2374
+  "extra": 2371
  },
  "present": [
   "accordion",
@@ -7931,7 +7931,6 @@
   "command::Command::item [method]",
   "command::Command::list [method]",
   "command::Command::new [method]",
-  "command::Command::set_items [method]",
   "command::Command::sync [method]",
   "command::Command::virtualized [method]",
   "command::CommandApi::new [method]",
@@ -7941,8 +7940,6 @@
   "command::CommandEntry::Group [variant]",
   "command::CommandEntry::Item [variant]",
   "command::CommandEntry::Separator [variant]",
-  "command::CommandGroupType [enum]",
-  "command::CommandGroupType::Group [variant]",
   "command::CommandInput::new [method]",
   "command::CommandItemIcon::bind [method]",
   "command::CommandItemText::state [method]",

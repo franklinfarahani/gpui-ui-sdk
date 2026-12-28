@@ -657,7 +657,13 @@ fn command_controlled_unfiltered_query_waits_for_replacement_items(cx: &mut Test
     assert_eq!(*events.borrow(), [SearchEvent::QueryChanged("se".into())]);
     view.update(cx, |command, cx| {
         command.set_controlled_query("se", cx);
-        command.set_items(vec![SearchItem::new("settings", "Settings")], cx);
+        let change = command.configure(
+            vec![SearchItem::new("settings", "Settings")],
+            command.options.clone(),
+            Default::default(),
+            false,
+        );
+        command.apply_owner(None, Some("se"), Some(Some("profile")), change, cx);
     });
     assert_eq!(
         events.borrow().last(),
@@ -752,15 +758,24 @@ fn command_shortcuts_run_across_pages_and_refresh_preserves_highlight(cx: &mut T
     assert_eq!(*actions.borrow(), [3]);
     view.update(cx, |v, cx| {
         assert_eq!(v.highlighted(), Some(&1));
-        v.set_items(
+        let change = v.configure(
             vec![
                 SearchItem::new(4, "Settings"),
                 SearchItem::new(1, "Profile"),
             ],
-            cx,
+            v.options.clone(),
+            Default::default(),
+            false,
         );
+        v.apply_owner(None, None, None, change, cx);
         assert_eq!(v.highlighted(), Some(&1));
-        v.set_items(vec![SearchItem::new(4, "Settings")], cx);
+        let change = v.configure(
+            vec![SearchItem::new(4, "Settings")],
+            v.options.clone(),
+            Default::default(),
+            false,
+        );
+        v.apply_owner(None, None, None, change, cx);
         assert_eq!(v.highlighted(), Some(&4));
     });
 }

@@ -90,17 +90,20 @@ fn data_shortcuts_follow_the_mounted_palette_across_focus_and_options(app: &mut 
     crate::testing::settle(cx);
     assert_eq!(*calls.borrow(), ["profile"]);
     command.update(cx, |command, cx| {
-        command.set_items(
-            vec![
-                item("billing", "ctrl+b"),
-                CommandDataItem {
-                    shortcut: Some("ctrl+p".into()),
-                    disabled: true,
-                    ..CommandDataItem::new("disabled")
-                }
-                .into(),
-            ],
-            AsyncOptionsStatus::Idle,
+        command.set_options(
+            CommandOptions {
+                items: vec![
+                    item("billing", "ctrl+b"),
+                    CommandDataItem {
+                        shortcut: Some("ctrl+p".into()),
+                        disabled: true,
+                        ..CommandDataItem::new("disabled")
+                    }
+                    .into(),
+                ],
+                status: AsyncOptionsStatus::Idle,
+                ..command.options.clone()
+            },
             cx,
         )
     });

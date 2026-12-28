@@ -1,9 +1,9 @@
 use super::variant;
 use crate::shared::styles;
-use gpui::{App, Role, Window, div, prelude::*, px};
+use gpui::{App, Entity, Role, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     command::*,
-    lists::{AsyncOptionsOptions, ListFilter, create_async_options},
+    lists::{AsyncOptions, AsyncOptionsOptions, ListFilter, create_async_options},
 };
 use std::{rc::Rc, time::Duration};
 
@@ -54,82 +54,53 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         );
         let owner = cx.weak_entity();
         window
-            .observe(&issues, cx, move |issues, _, cx| {
-                let state = issues.read(cx).get_state();
-                let items = state.items.to_vec();
-                let status = state.status;
+            .observe(&issues, cx, move |issues, window, cx| {
+                let options = issue_options(&issues, window, cx);
                 _ = owner.update(cx, |command: &mut Command, cx| {
-                    command.set_items(items, status, cx)
+                    command.set_options(options, cx)
                 });
             })
             .detach();
-        let more = issues.downgrade();
-        let app = window.to_async(cx);
-        let load = app.clone();
-        let command = Command::new(
-            "Search issues",
-            CommandOptions {
-                status: issues.read(cx).get_state().status,
-                filter: Some(ListFilter::Off.into()),
-                on_query_change: Some(Rc::new(move |query, details| {
-                    let query = query.to_owned();
-                    let composing = details.composing;
-                    let issues = issues.clone();
-                    app.spawn(async move |cx| {
-                        issues.update(cx, |issues, cx| issues.set_query(query, composing, cx));
-                    })
-                    .detach();
-                })),
-                on_load_more: Some(Rc::new(move || {
-                    let more = more.clone();
-                    load.spawn(async move |cx| {
-                        _ = more.update(cx, |issues, cx| issues.load_more(cx));
-                    })
-                    .detach();
-                })),
-                ..Default::default()
-            },
-            window,
-            cx,
-        )
-        .input(variant::input("Search issues…"))
-        .status(CommandStatus::new(move |state| {
-            let text = if state.loading {
-                "Searching…".to_owned()
-            } else if state.count == 1 {
-                "1 issue".to_owned()
-            } else {
-                format!("{} issues", state.count)
-            };
-            div()
-                .debug_selector(|| "issues-status".into())
-                .px_3()
-                .py_1()
-                .text_xs()
-                .text_color(colors.muted)
-                .border_b_1()
-                .border_color(colors.line)
-                .child(
-                    div()
-                        .id("issue-count")
-                        .role(Role::Label)
-                        .aria_label(text.clone())
-                        .child(text),
-                )
-        }))
-        .empty(CommandEmpty::new(|state| {
-            if !state.empty || state.loading {
-                return div();
-            }
-            let message = format!("No issues match “{}”.", state.query);
-            div().p_3().child(
+        let options = issue_options(&issues, window, cx);
+        let command = Command::new("Search issues", options, window, cx)
+            .input(variant::input("Search issues…"))
+            .status(CommandStatus::new(move |state| {
+                let text = if state.loading {
+                    "Searching…".to_owned()
+                } else if state.count == 1 {
+                    "1 issue".to_owned()
+                } else {
+                    format!("{} issues", state.count)
+                };
                 div()
-                    .id("no-issues")
-                    .role(Role::Label)
-                    .aria_label(message.clone())
-                    .child(message),
-            )
-        }));
+                    .debug_selector(|| "issues-status".into())
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(colors.muted)
+                    .border_b_1()
+                    .border_color(colors.line)
+                    .child(
+                        div()
+                            .id("issue-count")
+                            .role(Role::Label)
+                            .aria_label(text.clone())
+                            .child(text),
+                    )
+            }))
+            .empty(CommandEmpty::new(|state| {
+                if !state.empty || state.loading {
+                    return div();
+                }
+                let message = format!("No issues match “{}”.", state.query);
+                div().p_3().child(
+                    div()
+                        .id("no-issues")
+                        .role(Role::Label)
+                        .aria_label(message.clone())
+                        .child(message),
+                )
+            }));
         variant::plain_rows(command, cx).list(CommandList::new(|_| {
             div()
                 .debug_selector(|| "issues-list".into())
@@ -138,4 +109,38 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         }))
     });
     variant::frame(command)
+}
+
+fn issue_options(
+    issues: &Entity<AsyncOptions<CommandEntry>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> CommandOptions {
+    let more = issues.downgrade();
+    let app = window.to_async(cx);
+    let load = app.clone();
+    let issues = issues.clone();
+    let state = issues.read(cx).get_state();
+    CommandOptions {
+        items: state.items.to_vec(),
+        status: state.status,
+        filter: Some(ListFilter::Off.into()),
+        on_query_change: Some(Rc::new(move |query, details| {
+            let query = query.to_owned();
+            let composing = details.composing;
+            let issues = issues.clone();
+            app.spawn(async move |cx| {
+                issues.update(cx, |issues, cx| issues.set_query(query, composing, cx));
+            })
+            .detach();
+        })),
+        on_load_more: Some(Rc::new(move || {
+            let more = more.clone();
+            load.spawn(async move |cx| {
+                _ = more.update(cx, |issues, cx| issues.load_more(cx));
+            })
+            .detach();
+        })),
+        ..Default::default()
+    }
 }

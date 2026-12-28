@@ -193,3 +193,74 @@ fn command_reconfigures_controlled_paths_without_intermediate_writes(cx: &mut Te
         assert!(api.get_pages(cx).is_empty());
     });
 }
+
+#[gpui::test]
+fn replacing_command_results_proposes_only_a_missing_owner_highlight(cx: &mut TestAppContext) {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let capture = changes.clone();
+    let mut options = CommandOptions {
+        items: vec!["Inbox".into(), "Profile".into()],
+        filter: Some(ListFilter::Off.into()),
+        query: Some(String::new()),
+        value: Some(Some("Profile".into())),
+        on_value_change: Some(Rc::new(move |key, details| {
+            capture
+                .borrow_mut()
+                .push((key.map(str::to_owned), details.index, details.reason));
+        })),
+        ..Default::default()
+    };
+    let (view, cx) =
+        cx.add_window_view(|window, cx| Command::new("Search", options.clone(), window, cx));
+    let api = CommandApi::new(&view);
+    let refresh = |options: &CommandOptions, cx: &mut VisualTestContext| {
+        view.update(cx, |cmd, cx| cmd.set_options(options.clone(), cx));
+        cx.run_until_parked();
+    };
+    options.query = Some("se".into());
+    options.status = AsyncOptionsStatus::Loading;
+    refresh(&options, cx);
+    assert!(changes.borrow().is_empty());
+    options.items = vec!["Settings".into(), "Profile".into()];
+    options.status = AsyncOptionsStatus::Idle;
+    refresh(&options, cx);
+    assert!(changes.borrow().is_empty());
+    options.items = vec!["Settings".into()];
+    refresh(&options, cx);
+    assert_eq!(
+        changes.take(),
+        [(
+            Some("Settings".into()),
+            Some(0),
+            CommandValueChangeReason::ItemRemoved
+        )]
+    );
+    cx.update(|_, cx| assert_eq!(api.get_value(cx).as_deref(), Some("Profile")));
+    refresh(&options, cx);
+    assert!(changes.borrow().is_empty());
+    options.value = Some(Some("Settings".into()));
+    refresh(&options, cx);
+    cx.update(|_, cx| assert_eq!(api.get_value(cx).as_deref(), Some("Settings")));
+    assert!(changes.borrow().is_empty());
+
+    // A stable key can also leave the results when its label changes.
+    options.filter = Some(ListFilter::StartsWith.into());
+    options.items.push("Search".into());
+    refresh(&options, cx);
+    assert!(changes.borrow().is_empty());
+    options.items[0] = CommandDataItem {
+        label: "Preferences".into(),
+        ..CommandDataItem::new("Settings")
+    }
+    .into();
+    refresh(&options, cx);
+    assert_eq!(
+        changes.take(),
+        [(
+            Some("Search".into()),
+            Some(0),
+            CommandValueChangeReason::ItemRemoved
+        )]
+    );
+    cx.update(|_, cx| assert_eq!(api.get_value(cx).as_deref(), Some("Settings")));
+}

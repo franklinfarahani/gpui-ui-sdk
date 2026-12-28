@@ -142,14 +142,17 @@ fn mounted_command_projects_pending_settlement_and_late_items(app: &mut TestAppC
     cx.update(|_, cx| {
         assert!(controller.set_query("e", Default::default(), cx));
         view.update(cx, |command, cx| {
-            command.set_items(
-                vec![
-                    "apple".into(),
-                    "banana".into(),
-                    "grape".into(),
-                    "pear".into(),
-                ],
-                AsyncOptionsStatus::Idle,
+            command.set_options(
+                CommandOptions {
+                    items: vec![
+                        "apple".into(),
+                        "banana".into(),
+                        "grape".into(),
+                        "pear".into(),
+                    ],
+                    status: AsyncOptionsStatus::Idle,
+                    ..command.options.clone()
+                },
                 cx,
             )
         });
