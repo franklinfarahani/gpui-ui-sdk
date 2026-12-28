@@ -15,7 +15,6 @@ use std::collections::HashMap;
 pub(crate) enum Example {
     Access,
     Backup,
-    Strategies,
 }
 
 type Row = (&'static str, Option<&'static str>, &'static str);
@@ -51,13 +50,6 @@ impl Example {
                 ("music", None, "Music"),
                 ("downloads", None, "Downloads"),
             ],
-            Self::Strategies => &[
-                ("photos", None, "Photos"),
-                ("beach", Some("photos"), "beach.jpg"),
-                ("city", Some("photos"), "city.jpg"),
-                ("locked", Some("photos"), "locked.jpg"),
-                ("notes", None, "notes.txt"),
-            ],
         }
     }
 }
@@ -71,7 +63,6 @@ struct Browser {
     checked: Vec<SharedString>,
     selected: Option<SharedString>,
     stop: Option<SharedString>,
-    strategy: TreeCheckStrategy,
 }
 
 fn load(mode: Example) -> (TreeCollection, HashMap<SharedString, SharedString>) {
@@ -101,10 +92,7 @@ impl Browser {
     }
 
     fn locked(&self, key: &str) -> bool {
-        matches!(
-            (self.mode, key),
-            (Example::Access, "view") | (Example::Strategies, "locked")
-        )
+        matches!((self.mode, key), (Example::Access, "view"))
     }
 
     fn toggle(&mut self, key: &SharedString) {
@@ -120,7 +108,7 @@ impl Browser {
             &self.tree,
             &self.checked,
             key,
-            self.strategy,
+            TreeCheckStrategy::Leaf,
             Some(&|key| !self.locked(key.as_ref())),
         );
         log(format!("{:?}", self.checked));
@@ -195,29 +183,7 @@ impl Render for Browser {
         let mut shell = styles::stack()
             .id("tree-behavior-demo")
             .debug_selector(|| "tree-behavior-demo".to_owned());
-        if mode == Example::Strategies {
-            shell = shell.child(
-                styles::row().children(
-                    [
-                        ("Leaf", TreeCheckStrategy::Leaf),
-                        ("Branch", TreeCheckStrategy::Branch),
-                        ("Trunk", TreeCheckStrategy::Trunk),
-                        ("Independent", TreeCheckStrategy::Independent),
-                    ]
-                    .map(|(label, strategy)| {
-                        styles::button(Button::new(), self.strategy == strategy)
-                            .aria_label(label)
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.strategy = strategy;
-                                log(format!("{strategy:?}: {:?}", this.checked));
-                                cx.notify();
-                            }))
-                    }),
-                ),
-            );
-        }
-        let states = tree_checked_states(&self.tree, &self.checked, self.strategy);
+        let states = tree_checked_states(&self.tree, &self.checked, TreeCheckStrategy::Leaf);
         let shown = self.tree.visible(&self.expanded);
         let focused = self
             .stop
@@ -323,13 +289,12 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
     window.use_state(cx, |_, _| {
         let (tree, names) = load(mode);
         let expanded = match mode {
-            Example::Access | Example::Strategies => tree.keys(),
+            Example::Access => tree.keys(),
             Example::Backup => Vec::new(),
         };
         let checked = match mode {
             Example::Access => vec!["view".into()],
             Example::Backup => vec!["reports".into(), "2023".into()],
-            Example::Strategies => Vec::new(),
         };
         Browser {
             mode,
@@ -340,7 +305,6 @@ pub(crate) fn open(mode: Example, window: &mut Window, cx: &mut App) -> Entity<i
             checked,
             selected: None,
             stop: None,
-            strategy: TreeCheckStrategy::Leaf,
         }
     })
 }

@@ -70,10 +70,6 @@ fn row(item: &TreeItemData) -> AnyElement {
 }
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    with_strategy(TreeCheckStrategy::Trunk)
-}
-
-pub(in crate::shared) fn with_strategy(strategy: TreeCheckStrategy) -> impl IntoElement + use<> {
     let items = vec![
         node(
             "frontend",
@@ -104,7 +100,7 @@ pub(in crate::shared) fn with_strategy(strategy: TreeCheckStrategy) -> impl Into
         items: items.clone(),
         mode: TreeMode::None,
         checkable: true,
-        check_strategy: strategy,
+        check_strategy: TreeCheckStrategy::Trunk,
         default_checked: vec!["react".into(), "postgres".into()],
         default_expanded: vec!["frontend".into(), "backend".into(), "databases".into()],
         on_checked_change: Some(Rc::new(|checked, _, _, _| {

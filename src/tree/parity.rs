@@ -1362,8 +1362,13 @@ fn tree_checked_strategies_report_and_toggle_branches(cx: &mut TestAppContext) {
     ] {
         let controller = create_tree_controller();
         let (_, cx) = cx.add_window_view(|_, _| {
+            let mut items = files();
+            items.push(TreeItemData {
+                children: Some(Vec::new()),
+                ..leaf("empty")
+            });
             DataTree(TreeOptions {
-                items: files(),
+                items,
                 controller: Some(controller.clone()),
                 checkable: true,
                 check_strategy: strategy,
@@ -1390,7 +1395,24 @@ fn tree_checked_strategies_report_and_toggle_branches(cx: &mut TestAppContext) {
         );
         press(cx, "space");
         assert!(controller.get_checked().is_empty());
-        if strategy != Strategy::Independent {
+        cx.update(|window, app| {
+            controller.set_checked(keys(&["empty"]), Default::default(), window, app);
+        });
+        assert_eq!(
+            controller.checked_state(&"empty".into()),
+            TreeCheckedState::Checked
+        );
+        if strategy == Strategy::Independent {
+            cx.update(|window, app| {
+                controller.set_checked(keys(&["src"]), Default::default(), window, app);
+                controller.focus(Some("src/a"), window, app);
+            });
+            press(cx, "space");
+            assert_eq!(controller.get_checked(), keys(&["src", "src/a"]));
+            cx.update(|window, app| controller.focus(Some("src"), window, app));
+            press(cx, "space");
+            assert_eq!(controller.get_checked(), keys(&["src/a"]));
+        } else {
             cx.update(|window, app| {
                 controller.set_checked(keys(&["src/a", "docs"]), Default::default(), window, app);
             });

@@ -5,6 +5,7 @@ mod animated_items;
 pub(crate) mod appearance;
 mod canvas_connect_examples;
 mod canvas_viewport_examples;
+pub(crate) mod check_tree;
 mod color_examples;
 pub(crate) mod date_examples;
 mod drag_pointer_examples;

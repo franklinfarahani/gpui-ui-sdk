@@ -6596,7 +6596,7 @@ fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppCon
         assert!(view.debug_bounds("tree-behavior-demo").is_some(), "{name}");
         let role = match name {
             "nav" | "flat" => "Link",
-            "check-filters" => "CheckBox",
+            "check-filters" | "check-strategies" => "CheckBox",
             "replies" => "Article",
             "expand" => "Button",
             "outline" | "paths" => "Label",
@@ -8641,4 +8641,101 @@ fn tree_check_filters_removing_shoes_returns_to_its_box_and_space_checks_the_bra
     assert_eq!(nodes("ListItem", view).len(), 5);
     catalog_filter_products(view, "5 products", "Canvas Sneakers, Sneakers, $64");
     assert!(view.debug_bounds("remove-shoes").is_some());
+}
+
+fn assert_tree_check_state(view: &mut VisualTestContext, role: &str, name: &str, state: &str) {
+    let matches = nodes(role, view);
+    let row = matches
+        .iter()
+        .find(|row| row["label"] == name)
+        .unwrap_or_else(|| panic!("missing {role} {name}"));
+    assert_eq!(row["toggled"], state, "{name}");
+}
+
+#[gpui::test]
+fn tree_check_strategies_keeps_locked_children_and_switches_reporting(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-check-strategies", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|group| group["label"] == "Backup")
+    );
+    assert!(
+        nodes("RadioGroup", view)
+            .iter()
+            .any(|group| group["label"] == "Strategy")
+    );
+    for (label, state) in [
+        ("Leaf", "True"),
+        ("Trunk", "False"),
+        ("Branch", "False"),
+        ("Independent", "False"),
+    ] {
+        assert_tree_check_state(view, "RadioButton", label, state);
+    }
+    for name in ["Photos", "beach.jpg", "city.jpg", "locked.jpg", "notes.txt"] {
+        assert_tree_check_state(view, "CheckBox", name, "False");
+    }
+
+    click("check-photos", view);
+    assert_eq!(LOGGED.take(), ["Value: beach.jpg, city.jpg"]);
+    assert_tree_check_state(view, "CheckBox", "Photos", "Mixed");
+    assert_tree_check_state(view, "CheckBox", "locked.jpg", "False");
+    click("check-notes.txt", view);
+    assert_eq!(LOGGED.take(), ["Value: beach.jpg, city.jpg, notes.txt"]);
+    click("strategy-trunk", view);
+    assert!(LOGGED.take().is_empty());
+    click("check-locked.jpg", view);
+    assert_eq!(LOGGED.take(), ["Value: beach.jpg, city.jpg, notes.txt"]);
+    assert_tree_check_state(view, "CheckBox", "locked.jpg", "False");
+    click("check-photos", view);
+    assert_eq!(LOGGED.take(), ["Value: notes.txt"]);
+    assert_tree_check_state(view, "CheckBox", "Photos", "False");
+    click("strategy-branch", view);
+    click("check-city.jpg", view);
+    assert_eq!(LOGGED.take(), ["Value: city.jpg, notes.txt"]);
+    click("strategy-independent", view);
+    assert_tree_check_state(view, "RadioButton", "Independent", "True");
+    assert_tree_check_state(view, "CheckBox", "city.jpg", "True");
+    assert_tree_check_state(view, "CheckBox", "Photos", "False");
+    assert!(LOGGED.take().is_empty());
+    click("check-photos", view);
+    assert_eq!(LOGGED.take(), ["Value: city.jpg, notes.txt, photos"]);
+    assert_tree_check_state(view, "CheckBox", "Photos", "True");
+    assert_tree_check_state(view, "CheckBox", "beach.jpg", "False");
+}
+
+#[gpui::test]
+fn core_tree_checkboxes_reports_leaf_and_trunk_values_after_keyboard_activation(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("core/tree-checkboxes", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|group| group["label"] == "Files")
+    );
+    assert_tree_check_state(view, "RadioButton", "Leaf", "True");
+    assert_tree_check_state(view, "CheckBox", "src", "False");
+    for _ in 0..6 {
+        press("tab", view);
+        if focused(view)["label"] == "src" {
+            break;
+        }
+    }
+    assert_eq!(focused(view)["label"], "src");
+    complete_key("space", view);
+    assert_eq!(LOGGED.take(), ["Value: src/index.ts, src/util.ts"]);
+    assert_tree_check_state(view, "CheckBox", "src", "True");
+
+    click("strategy-trunk", view);
+    assert_tree_check_state(view, "RadioButton", "Trunk", "True");
+    assert_tree_check_state(view, "CheckBox", "index.ts", "True");
+    assert!(LOGGED.take().is_empty());
+    click("check-src", view);
+    assert_eq!(LOGGED.take(), ["Value: none"]);
+    click("check-src", view);
+    assert_eq!(LOGGED.take(), ["Value: src"]);
+    assert_tree_check_state(view, "CheckBox", "util.ts", "True");
+    assert_tree_check_state(view, "CheckBox", "README.md", "False");
 }
