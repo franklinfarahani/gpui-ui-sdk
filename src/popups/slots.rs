@@ -237,7 +237,7 @@ impl TriggerTarget {
 }
 
 impl<P, R> PopupController<P, R> {
-    pub(crate) fn reconcile_trigger_policy(
+    pub(super) fn reconcile_trigger_policy(
         &self,
         disabled: bool,
         open_on_hover: bool,
@@ -551,7 +551,7 @@ where
         .close_delay
         .or(preset.close_delay)
         .unwrap_or_default();
-    let disabled = props.disabled || popup.options.disabled;
+    let disabled = props.disabled;
     let active = popup.state.trigger.get_or_insert_with(|| id.clone()) == &id;
     let open = popup.state.open && active;
     let expanded = trigger_expanded(preset, popup.state.modal, open);
@@ -717,17 +717,25 @@ where
             };
             let controller = PopupController(inner);
             let mut popup = controller.0.borrow_mut();
-            if popup.options.disabled
-                || (matches!(
-                    reason,
-                    ChangeReason::TriggerHover | ChangeReason::TriggerFocus
-                ) && trigger.hover_revision.get() != hover_revision)
+            if (matches!(
+                reason,
+                ChangeReason::TriggerHover | ChangeReason::TriggerFocus
+            ) && (popup.options.disabled || trigger.hover_revision.get() != hover_revision))
                 || (reason == ChangeReason::TriggerHover
                     && (!preset.hover || (preset.press && !popup.options.open_on_hover)))
             {
                 return;
             }
             let was_open = popup.state.open;
+            // A toggleable tooltip has its own press policy. Disabling it
+            // still permits a press to close a previously pinned tooltip.
+            if tooltip_toggle
+                && reason == ChangeReason::TriggerPress
+                && popup.options.disabled
+                && (!was_open || popup.opening_reason == ChangeReason::TriggerHover)
+            {
+                return;
+            }
             let active = was_open && popup.state.trigger.as_ref() == Some(&id);
             let close_tooltip = reason == ChangeReason::TriggerPress
                 && popup.preset.behavior == PopupBehavior::Tooltip
@@ -945,7 +953,8 @@ where
         el = el.on_hover(move |hovered, window, cx| {
             let activate = activate.clone();
             if *hovered {
-                if hover_move.canceled(window)
+                if controller.0.borrow().options.disabled
+                    || hover_move.canceled(window)
                     || window.last_input_was_touch()
                     || (preset.group && super::warm::hover_blocked(&controller, window, cx))
                 {

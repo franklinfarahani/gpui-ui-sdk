@@ -334,6 +334,34 @@ fn tooltip_opens_on_keyboard_focus_and_escape_dismisses(cx: &mut TestAppContext)
 
 #[gpui::test]
 #[cfg(debug_assertions)]
+fn disabled_toggleable_tooltip_blocks_opening_but_allows_a_closing_press(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        pair(
+            TooltipOptions {
+                toggleable: true,
+                disabled: true,
+                delay: Some(Duration::ZERO),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let point = cx.debug_bounds("tooltip-mon").unwrap().center();
+    let api = view.read_with(cx, |view, _| view.tip.api().clone());
+    cx.simulate_click(point, Modifiers::default());
+    crate::testing::settle(cx);
+    assert!(!api.is_open());
+    cx.update(|window, cx| drop(api.open(Default::default(), window, cx)));
+    crate::testing::settle(cx);
+    assert!(api.is_open());
+    cx.simulate_click(point, Modifiers::default());
+    crate::testing::settle(cx);
+    assert!(!api.is_open());
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
 fn disabled_tooltip_can_open_by_controller(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         pair(

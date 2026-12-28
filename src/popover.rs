@@ -294,8 +294,6 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
 
     /// Reconciles the options and controlled open state on a subsequent render.
     pub fn configure(&self, options: PopoverOptions<P, R>, window: &mut Window, cx: &mut App) {
-        self.api
-            .reconcile_trigger_policy(false, options.open_on_hover, window);
         let on_open_change = options.on_open_change.map(|callback| {
             Rc::new(
                 move |open: bool, details: &mut crate::popups::PopupOpenChangeDetails<'_, R>| {

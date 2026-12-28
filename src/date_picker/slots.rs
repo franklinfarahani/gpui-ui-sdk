@@ -214,12 +214,19 @@ impl DatePickerTrigger {
         cx: &mut App,
         render: impl FnOnce(DatePickerTriggerState) -> E,
     ) -> AnyElement {
+        let disabled = card
+            .api
+            .model
+            .borrow()
+            .as_ref()
+            .is_none_or(|model| model.disabled());
         popup_trigger_with_options(
             &card.api.popup,
             id,
             focus,
             None,
             PopupTriggerProps {
+                disabled,
                 label: Some(card.api.get_value().first().map_or_else(
                     || "Choose date".into(),
                     |day| {

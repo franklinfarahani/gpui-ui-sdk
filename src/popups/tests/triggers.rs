@@ -6,6 +6,7 @@ use std::cell::Cell;
 struct Page {
     popup: PopupController,
     authored_role: Option<Role>,
+    trigger_disabled: bool,
     nested_field: Option<FocusHandle>,
     props: PopupContentProps,
     close_value: Option<String>,
@@ -25,6 +26,7 @@ impl Page {
         Self {
             popup,
             authored_role,
+            trigger_disabled: false,
             nested_field: None,
             props: Default::default(),
             close_value: None,
@@ -51,6 +53,7 @@ impl Render for Page {
             None,
             PopupTriggerProps {
                 label: Some("Projects".into()),
+                disabled: self.trigger_disabled,
                 ..Default::default()
             },
             window,
@@ -1000,7 +1003,7 @@ fn mounted_popover_stays_open_when_focus_leaves_until_dismissal_is_enabled(
 fn hover_card_disabled_during_pointer_or_focus_delay_stays_closed(cx: &mut TestAppContext) {
     let clock = cx.background_executor.clone();
     let delay = std::time::Duration::from_millis(200);
-    for keyboard in [false, true] {
+    for (keyboard, reenable) in [(false, false), (true, false), (false, true), (true, true)] {
         let popup = create_popup(HOVER_CARD_PRESET, None, None);
         let (view, visual) = cx.add_window_view(|window, cx| {
             popup.configure(
@@ -1040,6 +1043,16 @@ fn hover_card_disabled_during_pointer_or_focus_delay_stays_closed(cx: &mut TestA
                 window,
                 cx,
             );
+            if reenable {
+                popup.configure(
+                    PopupOptions {
+                        delay: Some(delay),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+            }
         });
         clock.advance_clock(delay + std::time::Duration::from_millis(100));
         visual.run_until_parked();
@@ -1190,6 +1203,49 @@ fn retained_popup_close_leaves_the_tab_order_during_exit(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn disabling_automatic_opening_keeps_press_triggers_available(cx: &mut TestAppContext) {
+    for preset in [POPOVER_PRESET, DIALOG_PRESET] {
+        let popup = create_popup(preset, None, None);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            popup.configure(
+                PopupOptions {
+                    disabled: true,
+                    open_on_hover: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            Page::new(popup.clone(), cx)
+        });
+        redraw(cx);
+        let target = cx.debug_bounds("preview-project-trigger").unwrap().center();
+        cx.simulate_mouse_move(target, None, Default::default());
+        crate::testing::settle(cx);
+        assert!(!popup.is_open());
+        cx.simulate_click(target, Default::default());
+        crate::testing::settle(cx);
+        assert!(popup.is_open(), "an enabled trigger still accepts a press");
+        cx.simulate_keystrokes("escape");
+        crate::testing::settle(cx);
+        assert!(cx.update(|w, cx| view.read(cx).trigger.is_focused(w)));
+        cx.simulate_keystrokes("enter");
+        crate::testing::settle(cx);
+        assert!(popup.is_open());
+        cx.simulate_keystrokes("escape");
+        crate::testing::settle(cx);
+        view.update_in(cx, |view, _, cx| {
+            view.trigger_disabled = true;
+            cx.notify();
+        });
+        redraw(cx);
+        cx.simulate_click(target, Default::default());
+        crate::testing::settle(cx);
+        assert!(!popup.is_open());
+    }
+}
+
+#[gpui::test]
 fn trigger_opening_distinguishes_enter_and_mouse_press(cx: &mut TestAppContext) {
     let popup = create_popup(POPOVER_PRESET, None, None);
     let sources = Rc::new(RefCell::new(Vec::new()));
@@ -1275,15 +1331,9 @@ fn assistive_popup_click_opens_like_a_key_without_a_pointer_press(cx: &mut TestA
     crate::testing::settle(cx);
     assert!(!popup.is_open());
     let stale = press();
-    cx.update(|w, cx| {
-        popup.configure(
-            PopupOptions {
-                disabled: true,
-                ..Default::default()
-            },
-            w,
-            cx,
-        )
+    view.update_in(cx, |view, _, cx| {
+        view.trigger_disabled = true;
+        cx.notify();
     });
     redraw(cx);
     assert!(target.accessible_press.borrow().is_none());

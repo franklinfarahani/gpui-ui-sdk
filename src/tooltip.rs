@@ -272,8 +272,6 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
 
     /// Reconciles the options and controlled open state on a subsequent render.
     pub fn configure(&self, options: TooltipOptions<P>, window: &mut Window, cx: &mut App) {
-        self.api
-            .reconcile_trigger_policy(options.disabled, false, window);
         if *self.shortcut.borrow() != options.shortcut {
             window.refresh();
         }

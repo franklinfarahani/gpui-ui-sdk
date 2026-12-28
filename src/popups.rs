@@ -4,6 +4,35 @@
 //! then compose the trigger and content around the app's own elements.
 //! Native focus handles stand in for DOM selectors. The platform layer
 //! dispatches dismissals and deferred placement replaces a DOM portal.
+//!
+//! ```no_run
+//! use gpui::{App, Window, div, prelude::*, rgb};
+//! use gpui_ui_sdk::popups::*;
+//!
+//! fn invite(window: &mut Window, cx: &mut App) -> impl IntoElement {
+//!     let state = window.use_keyed_state("invite-popup", cx, |_, cx| {
+//!         let popup: PopupController = create_popup(POPOVER_PRESET, None, None);
+//!         (popup, cx.focus_handle().tab_stop(true), cx.focus_handle())
+//!     });
+//!     let (popup, trigger, panel) = state.read(cx).clone();
+//!     let button = popup_trigger(
+//!         &popup, "invite".into(), trigger, None,
+//!         PopupTriggerProps { label: Some("Invite".into()), ..Default::default() },
+//!         window, cx, |_| div().child("Invite"),
+//!     );
+//!     let close = popup.clone();
+//!     let content = popup_content(
+//!         &popup, panel, PopupContentProps::default(), window, cx,
+//!         move |_| {
+//!             let done = div().id("done").aria_label("Done").child("Done");
+//!             div().p_3().bg(rgb(0xffffff)).text_color(rgb(0x141414))
+//!                 .child("Anyone with the link can join.")
+//!                 .child(popup_close(&close, "done", None, done))
+//!         },
+//!     );
+//!     div().child(button).children(content)
+//! }
+//! ```
 
 use crate::kernel::{
     Cause, ChangeDetails, ChangeReason, ChangeSource, DismissAttemptDetails, EventDetails,
@@ -240,7 +269,7 @@ pub struct PopupOptions<P = (), R = String> {
     pub close_delay: Option<std::time::Duration>,
     /// Keep the closing surface mounted for this exit animation duration.
     pub exit_duration: std::time::Duration,
-    /// Suppress interaction-driven opening.
+    /// Suppress hover and focus opening. Disable a press on the individual trigger.
     pub disabled: bool,
     /// Whether dismissal gestures, focus leaving, or window deactivation can close the popup.
     pub dismissible: Option<bool>,
@@ -874,6 +903,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
 
     /// Refreshes live options and reconciles the owner's controlled value.
     pub fn configure(&self, options: PopupOptions<P, R>, window: &mut Window, cx: &mut gpui::App) {
+        self.reconcile_trigger_policy(options.disabled, options.open_on_hover, window);
         let mut popup = self.0.borrow_mut();
         let previous = (popup.state.presentation, popup.state.modal);
         if !popup.state.mounted || popup.options.presentation != options.presentation {
@@ -1243,9 +1273,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             && callbacks.disabled
             && matches!(
                 reason,
-                ChangeReason::TriggerPress
-                    | ChangeReason::TriggerHover
-                    | ChangeReason::TriggerFocus
+                ChangeReason::TriggerHover | ChangeReason::TriggerFocus
             )
         {
             return false;

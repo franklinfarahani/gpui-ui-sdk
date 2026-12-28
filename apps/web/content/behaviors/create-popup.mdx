@@ -20,62 +20,124 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-
 
 ## What It Does
 
-Use `popups::create_popup` to compose a popup with an app-owned trigger, content and behavior. The controller acts on the native window layer, independently of the app's layout decorations.
+Start with a trigger and a panel. The preset tells `create_popup` which interactions to handle. In the Account example, a press on the avatar opens the panel, the notification switch leaves it open, and choosing Profile closes it. The console shows what caused each change.
+
+- **Opening and closing.** A press, hover or keyboard focus can open a popup. Escape, an outside press, focus leaving the popup or a close button can dismiss it, depending on the preset.
+- **Placement.** An anchored popup follows its trigger. It can flip to another side when space runs out.
+- **Focus.** A modal dialog holds focus inside. A tooltip leaves focus on its trigger.
+- **Naming.** The preset supplies a role. A title can name the panel and a description can explain it.
+- **Shared content.** Several triggers can use one panel. Each supplies its own data.
 
 ## Use It
 
-Create a controller with a preset, supply its options, and mount a trigger and content in the same window.
+Import the controller, preset and part builders from `gpui_ui_sdk::popups`. Use the window and app context passed to your GPUI view when you bind the parts.
 
 ### Keep the State
 
-The controller holds the current visibility and payload. A controlled caller supplies `open` and accepts changes through `on_open_change`.
+Keep one `PopupController` for the life of the view. `create_popup` initializes its `PopupState` through `popup_state`. The second argument is the controlled open value. The third is the initial value when the popup manages itself. With both set to `None`, Invite starts closed.
+
+<Snippet file="examples/demos/behaviors/popup_own.rs" item="struct Invite" />
+
+Keep the trigger and content focus handles with the controller. Recreating them during a render would lose the targets for focus return.
 
 ### Add the Behavior
 
-Pass a PopupPreset to `create_popup`. Use the existing preset constants for common dialog, popover, hover-card and tooltip behavior.
+Invite uses the popover preset. The keyed window state lets GPUI reuse this view on the next render.
+
+<Snippet file="examples/demos/behaviors/popup_own.rs" item="fn example" />
+
+To add an action of your own, keep the controller as a field and call its [methods](#methods) from your view. For example, a picker can record a selection and close the popup in one click.
 
 ### Connect the Parts
 
-Render the trigger with `popup_trigger` and content with `popup_content`. Keep their focus handles stable across frames.
+Give each trigger a stable ID and label. Bind the content every frame and pass the same controller to the close button. This small version of Invite uses the default placement.
+
+<Snippet file="src/popups.rs" doctest />
+
+The full example adds a read-only link and leaves six pixels between the button and its panel.
 
 <Demo
   name="behaviors/popup-own"
   caption="Press Invite, then close it with Escape, a press outside, or Done. Escape and Done return focus to Invite."
 />
 
+`popup_content` returns an optional element. Attach it with `children` even when `is_open()` is false. The panel can remain mounted through an exit animation, and a controller opened without a trigger can still be waiting for a pointer release. Set `keep_mounted` to retain hidden content between openings.
+
+The builder functions take your elements directly. You can call the parts `InviteButton` and `InvitePanel` in your view and still use `popup_trigger` and `popup_content` to bind them.
+
 ## Pick Its Behavior
 
-Presets choose which triggers open the popup, its modal policy, focus behavior and its dismissal route.
+Change the preset when the interaction changes. Rename uses a dialog so that Tab cycles through the name and Save.
+
+<Snippet file="examples/demos/behaviors/popup_presets.rs" item="fn example" />
 
 <Demo
   name="behaviors/popup-presets"
   caption="Open Filters, then Rename, and compare how Tab behaves. Hover or focus Help to open the tooltip."
 />
 
+| Preset in `gpui_ui_sdk::popups` | When to use it                                                               |
+| ------------------------------- | ---------------------------------------------------------------------------- |
+| `POPOVER_PRESET`                | Interactive content next to a trigger, as in [Popover](/components/popover/) |
+| `DIALOG_PRESET`                 | A modal task, as in [Dialog](/components/dialog/)                            |
+| `TOOLTIP_PRESET`                | A short description on hover or focus, as in [Tooltip](/components/tooltip/) |
+| `HOVER_CARD_PRESET`             | A preview with links or actions, as in [Hover Card](/components/hover-card/) |
+
+An untitled modal dialog can use its trigger's label. Give the dialog a visible title when the task needs more context. Changing `PopupPreset::role` changes what assistive technology receives. Use [Alert Dialog](/components/alert-dialog/) for the full confirmation behavior.
+
 ## Options It Reads
 
-Each close carries a reason. Use `kernel::is_dismissal` to identify Escape, an outside press, focus leaving, window blur, Back or a swipe.
+Call `configure` with `PopupOptions` to update a running popup. Cart owns the open flag and supplies it on every render.
 
-<Snippet file="src/kernel/dismiss.rs" item="fn is_dismissal" />
+<Snippet
+  file="examples/demos/behaviors/popup_options.rs"
+  item="fn render"
+  line="open: Some(self.open.get())"
+/>
 
-The tests below each check one reason. They do not cover every reason in the list.
-
-An alert dialog can refuse a backdrop press. <Source file="src/overlays.rs" item="fn alert_dialog_refuses_backdrop_and_traps_tab_in_both_directions">The test</Source> checks that the dialog stays open and reports `OutsidePress` to `on_dismiss_attempt`. It also checks that Shift+Tab from the first control wraps to the last, and Tab wraps back.
-
-A controlled dialog hands each close request to its owner. In <Source file="src/dialog/tests.rs" item="fn controlled_dialog_proposals_preserve_return_values_and_restore_vetoed_payloads">this test</Source> the owner refuses the first close and accepts the second. The dialog stays open until the owner configures it as closed. The result carries the accepted close value.
+The <Source file="examples/demos/behaviors/popup_options.rs" item="fn render" line="desired_open.set(open)">change handler</Source> records the proposed value. A controlled popup waits for the owner to supply the new value. A handler can call `details.cancel()` to veto a change.
 
 <Demo
   name="behaviors/popup-options"
   caption="Open Cart and watch the reason when it closes. Try Modal, Open on hover, and clearing Dismissible. Check Out still closes the cart."
 />
 
+| Field                                   | Effect                                                                                                                                      |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `open`, `on_open_change`                | Control visibility or listen for changes with their reason, input source and event.                                                         |
+| `on_open_change_complete`               | Run after an opening or closing transition completes. `exit_duration` reserves time for the closing animation.                              |
+| `modal`                                 | `Modal::Full` traps focus and blocks pointer input underneath. `TrapFocus`, `Pointer` and `None` let you choose either behavior or neither. |
+| `open_on_hover`, `delay`, `close_delay` | Enable hover on a press trigger and set the delays with `Duration`.                                                                         |
+| `dismissible`, `on_dismiss_attempt`     | Protect unfinished work and respond to a refused dismissal. An explicit close button still works.                                           |
+| `presentation`, `sheet_snap_points`     | Choose `Presentation::Sheet` for a bottom sheet, or `Auto` to use one on narrow touch screens.                                              |
+| `disabled`                              | Suppress hover and focus opening. Set `PopupTriggerProps::disabled` to disable a press on a particular trigger.                             |
+| `on_payload_change`                     | Follow the active trigger's data, even if the popup stays open.                                                                             |
+
+A trigger can report `trigger-press`, `trigger-hover` or `trigger-focus`. Check the reason before treating a close as a dismissal. A close button reports `close-press`, and a call from code defaults to `imperative`. The shared predicate lists the dismissal reasons.
+
+<Snippet file="src/kernel/dismiss.rs" item="fn is_dismissal" />
+
 ## Place It and Move Focus
 
-Use the trigger or an explicit anchor for placement, then supply initial and final focus targets to control what happens on open and close.
+A popover normally opens four pixels below the center of its trigger. A tooltip starts above it. Account sets `side` to `Side::Bottom`, `align` to `Align::End` and a larger gap for its arrow.
+
+<Snippet file="examples/demos/behaviors/popup_account.rs" item="fn render" line="side_offset:" />
+
+[Position](/behaviors/position/) handles collisions. Supply an `anchor` to place content against a different element or a point. The dialog preset leaves placement to your layout. Rename uses a <Source file="examples/demos/styles.rs" item="fn centered_dialog">centered surface</Source>.
+
+Use `initial_focus` to select the first target and `final_focus` to choose where to return. `PopupFocusTarget::Auto` looks for a focusable child on entry. To choose a specific control, pass `PopupFocusTarget::Handle` with its focus handle. Use `None` on the enum to leave focus alone. See [Content Props](#content-props).
 
 ## One Popup, Many Triggers
 
-Give each trigger its own identity and optional payload. The active trigger identifies its open session and can carry the record its content displays.
+Give every avatar its own ID and focus handle. Each trigger passes a person to the same controller.
+
+<Snippet
+  file="examples/demos/behaviors/popup_payload.rs"
+  item="fn render"
+  line="payload: Some(person)"
+/>
+
+Read `state.payload` in the content renderer. Pressing another avatar moves the panel and replaces the person without a close and reopen. The <Source file="examples/demos/behaviors/popup_payload.rs" item="fn example" line="on_payload_change:">payload callback</Source> records the new name and reason.
 
 <Demo
   name="behaviors/popup-payload"
@@ -84,7 +146,11 @@ Give each trigger its own identity and optional payload. The active trigger iden
 
 ## Every Part, and Parts of Your Own
 
-Use native wrapper functions around your existing elements. Set the popup title and description where the content needs an accessible name.
+Use `popup_title` and `popup_description` to connect visible text to the panel. `popup_arrow` points to the active anchor. For a custom part, render just the children you need from the payload. The link preview gives each page an optional cover.
+
+<Snippet file="examples/demos/behaviors/link_preview.rs" item="struct Page" />
+
+The <Source file="examples/demos/behaviors/link_preview.rs" item="fn render" line=".when_some(page.cover">cover renderer</Source> skips the graphic entirely for Motion. Keyboard focus and hover both update the same preview.
 
 <Demo
   file="examples/demos/behaviors/link_preview.rs"
@@ -92,9 +158,19 @@ Use native wrapper functions around your existing elements. Set the popup title 
   caption="Hover or focus popup layer, focus, and motion. The preview follows each link; motion has no image, so its image part doesn't render."
 />
 
+Bind `popup_backdrop` before modal content and pass both builders the same `PopupContentProps`. A press on the backdrop counts as an outside press. `popup_viewport` wraps a sheet in a full-window surface. `popup_content` applies that wrapper for you.
+
 ## Compose Ours
 
-The [Dialog](/components/dialog/), [Popover](/components/popover/), [Hover Card](/components/hover-card/) and [Select](/components/select/) guides show the composed native uses.
+If a component already has the interaction you need, compose it into your view. The emoji picker owns its open flag and lets `Popover` handle placement, focus and dismissal.
+
+<Snippet file="examples/demos/behaviors/compose.rs" item="struct EmojiPicker" />
+
+Pass the stored flag to `PopoverOptions::open` and accept the next value through `on_open_change`. A parent that reports the change can use the reason, event and source it receives there.
+
+<Snippet file="examples/demos/behaviors/compose.rs" item="fn render" line="on_open_change:" />
+
+The <Source file="examples/demos/behaviors/compose.rs" item="fn emoji_button">emoji button</Source> records the reaction and closes with `ChangeReason::ItemPress`. It keeps the activation source so a keyboard pick remains a keyboard action.
 
 <Demo
   name="behaviors/compose"
@@ -103,33 +179,42 @@ The [Dialog](/components/dialog/), [Popover](/components/popover/), [Hover Card]
 
 ## Open from Code
 
-Use the controller's `open` method to wait for the next close result. It can carry a payload, reason, optional abort signal and return value.
+Call `open` from an event handler and await the result. The note example attaches a controller to its popover and keeps the handle across renders.
+
+<Snippet file="examples/demos/behaviors/popup_controller.rs" item="fn example" />
+
+The <Source file="examples/demos/behaviors/popup_controller.rs" item="fn render" line="let answer = open.open(">click handler</Source> gives `PopupOpenOptions` a window anchor and a payload. The payload stores coordinates relative to the card. Keyboard activation uses the center of the card.
+
+<Snippet file="examples/demos/behaviors/popup_controller.rs" item="struct Spot" />
+
+Keep passes a value to the outstanding future. Read `reason`, `source` and `return_value` from the result to distinguish Keep from Escape.
+
+<Snippet file="examples/demos/behaviors/popup_controller.rs" item="fn render" line="close.close(" />
 
 <Demo
   name="behaviors/popup-controller"
   caption="Click the card to open a note at that point. Press Keep or Escape and read the result. Select Close by itself to close after two seconds."
 />
 
+For a timeout, supply a fresh one-shot receiver as `signal` for each opening. The example sends a value after two seconds. This requests an imperative close. A canceled close leaves the future pending. Removing the mounted popup resolves it with `Unmount`. A timer from an earlier opening cannot close the next note.
+
 ## The Top Layer
 
-A modal dialog closes on an outside press only when the press and the release both land outside. The click does not reach the page behind it.
+GPUI draws the panel after its surrounding view with deferred painting. The popup stays in the same window. The window's layer stack routes Escape and outside presses to the topmost eligible layer. When you [bind a layer](/behaviors/bind-layer/) to your own element, provide its placement and appearance too.
 
-<Source
-  file="src/popups/tests/triggers.rs"
-  item="fn dialog_dismissal_requires_an_outside_release_and_shields_lower_layers"
->
-  The test
-</Source>
-presses inside and releases outside, and the dialog stays open. A press and release outside then
-closes it, and the page behind receives no press.
+A modal dialog requires the press and release to land outside. <Source file="src/popups/tests/triggers.rs" item="fn dialog_dismissal_requires_an_outside_release_and_shields_lower_layers">The mounted test</Source> checks both directions across the boundary and verifies that the page underneath receives no press.
 
 ## Examples
 
-Use the same controller for a product-specific popup that follows an existing preset, and put the app's content inside the supplied surface.
-
 ### Share Dialog
 
-The [Dialog guide](/components/dialog/) has a native share dialog with ordinary tab navigation inside the modal layer.
+Share makes dismissal depend on the draft. A refused Escape or backdrop press shows how to continue. A successful invitation clears the address, and Done closes even with text left in the field.
+
+<Snippet
+  file="examples/demos/behaviors/popup_share.rs"
+  item="fn render"
+  line="dismissible: Some("
+/>
 
 <Demo
   name="behaviors/popup-share"
@@ -139,7 +224,7 @@ The [Dialog guide](/components/dialog/) has a native share dialog with ordinary 
 
 ### Profile Card
 
-The [Hover Card guide](/components/hover-card/) shows a profile card anchored next to its trigger.
+The profile card keeps the name's link action and the panel's Send Message action separate. Move directly between names to switch the person in the same panel.
 
 <Demo
   name="behaviors/popup-profile"
@@ -148,33 +233,62 @@ The [Hover Card guide](/components/hover-card/) shows a profile card anchored ne
 
 ## Keyboard
 
-Select lets focus continue past its trigger. <Source file="src/select/tests.rs" item="fn tab_closes_the_list_and_moves_on_from_the_trigger">The test</Source> opens it, presses Tab, then checks that the list is closed and the next tab stop has focus. In <Source file="src/menus.rs" item="fn menu_preset_tab_closes_the_panel">the menu test</Source>, Tab and Shift+Tab with an item highlighted move focus to the next and previous stops without choosing an item. Dialogs trap Tab instead, as shown above.
+| Input                                                   | Result                                                                                                                                        |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Enter or Space on a button trigger                      | Toggle a press-enabled popup. A link keeps its own activation behavior.                                                                       |
+| Tab on a trigger with an open popover or hover card     | Enter the panel if it has a focusable control.                                                                                                |
+| Tab and Shift+Tab in a nonmodal popover                 | Move through the panel in page order. Shift+Tab from its first control returns to the trigger. Tab from the last continues after the trigger. |
+| Tab and Shift+Tab in a modal dialog                     | Cycle through controls inside the dialog.                                                                                                     |
+| Escape                                                  | Request dismissal of the topmost popup. Focus inside returns to the opener unless you set another target.                                     |
+| Focus a tooltip or hover-card trigger with the keyboard | Show the preview while keeping focus on the trigger.                                                                                          |
 
-A tooltip opens when its trigger takes keyboard focus. <Source file="src/tooltip/tests.rs" item="fn tooltip_opens_on_keyboard_focus_and_escape_dismisses">The test</Source> checks that Escape closes it.
-
-A hover card can take focus. In <Source file="src/hover_card/tests.rs" item="fn keyboard_can_tab_into_hover_card_and_escape_back_to_trigger">this test</Source>, Tab moves focus into the open card. Escape then closes it and returns focus to the trigger.
+Moving focus outside a popover or hover card and its trigger closes it. Controls inside the panel handle their own keys. For example, the first Escape in an open access list closes the list and leaves Share open.
 
 ## API Reference
 
-Native focus handles, deferred placement and the window layer replace DOM selectors, portals and top-layer dismissal.
+The public builders and presets live in `gpui_ui_sdk::popups`. `P` is the payload type and `R` is the type a close action returns.
 
 ### Creation Options
+
+`create_popup(preset, open, default_open)` returns a `PopupController<P, R>`. `open` takes precedence over `default_open`. Start from a preset and override fields such as `role` on `PopupPreset` if your component needs them. The controller's `configure` method takes these live options.
 
 <Fields file="src/popups.rs" name="PopupOptions" />
 
 ### Methods
 
+`is_open` tells you whether the panel is open. `state` also reports whether it is still mounted. Use `set_open` or `toggle` for a visibility change, and `open` when the caller needs a result. `get_payload` reads the current data. `focus` targets the active trigger or a registered fallback.
+
 <Methods file="src/popups.rs" of="PopupController" />
 
 ### Parts
+
+| Builder             | Purpose                                                                          |
+| ------------------- | -------------------------------------------------------------------------------- |
+| `popup_trigger`     | Bind a stable ID, focus handle, optional anchor and trigger props to an element. |
+| `popup_content`     | Render the panel with its role, placement, focus policy and dismissal layer.     |
+| `popup_title`       | Register a visible title as the accessible name.                                 |
+| `popup_description` | Associate explanatory text with the panel.                                       |
+| `popup_close`       | Attach a button action that closes with `close-press` and an optional result.    |
+| `popup_arrow`       | Position an authored graphic on the edge facing the trigger.                     |
+| `popup_backdrop`    | Draw a window-sized surface behind the panel and treat a press there as outside. |
+| `popup_viewport`    | Wrap content for a resolved sheet presentation and pass other content through.   |
+| `popup_slots`       | Return the eight standard part names.                                            |
+
+A disabled trigger can remain in the tab order with `focusable_when_disabled`. It cannot open the popup.
 
 <Fields file="src/popups/slots.rs" name="PopupTriggerProps" />
 
 ### Content Props
 
+Placement fields apply to anchored panels. A dialog ignores them. Supply a `label` when the panel has no visible title or suitable trigger name.
+
 <Fields file="src/popups/slots.rs" name="PopupContentProps" />
 
 ### Types
+
+`PopupTriggerState` reports whether this trigger owns the open panel and whether the trigger is disabled. `PopupContentState` carries the current payload, modality and resolved presentation. `PopupOpenChangeDetails` exposes the proposed return value alongside the change details. Use `on_open_change_with_details` to attach typed data in `extra`.
+
+Use `Anchor`, `Side`, `Align` and `PositionProps` from `gpui_ui_sdk::platform` for placement. `PopupOpenOptions` supplies data for a single opening. `PopupResult` reports how it ended.
 
 <Fields file="src/popups.rs" name="PopupOpenOptions" />
 
