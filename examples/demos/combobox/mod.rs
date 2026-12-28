@@ -28,7 +28,8 @@ demos!(
     controlled,
     positioning,
     custom_rendering,
-    icons
+    icons,
+    rtl
 );
 
 mod multi;

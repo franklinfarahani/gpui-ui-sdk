@@ -7344,6 +7344,66 @@ fn combobox_country_overflow_exposes_hidden_names_and_updates_the_summary(cx: &m
 }
 
 #[gpui::test]
+fn combobox_shipping_requires_a_country_and_submits_each_interest(cx: &mut TestAppContext) {
+    let view = mount("combobox/form", cx);
+    assert!(has_remove("Design", view));
+    press("tab tab tab enter", view);
+    assert!(LOGGED.take().is_empty());
+    assert_eq!(focused(view)["label"], "Country", "{}", focused(view));
+    view.simulate_input("ja");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["Japan"]);
+    press("down enter tab", view);
+    assert_eq!(focused(view)["label"], "Interests", "{}", focused(view));
+    view.simulate_input("re");
+    view.run_until_parked();
+    press("down enter escape tab enter", view);
+    assert_eq!(
+        LOGGED.take(),
+        ["Submitted country=jp&interests=Design&interests=Research"]
+    );
+    press("tab enter", view);
+    assert!(has_remove("Design", view));
+    assert!(!has_remove("Research", view));
+    assert!(LOGGED.take().is_empty());
+    press("shift-tab shift-tab", view);
+    assert_eq!(focused(view)["label"], "Interests");
+    assert_eq!(focused(view)["value"], "");
+    press("tab enter", view);
+    assert_eq!(focused(view)["label"], "Country");
+    assert!(LOGGED.take().is_empty());
+}
+
+#[gpui::test]
+fn combobox_shipping_skips_disabled_fields_and_countries(cx: &mut TestAppContext) {
+    let view = mount("combobox/disabled", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Shipping from", "{}", focused(view));
+    view.simulate_input("ja");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "France");
+    assert!(!is_open(view));
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Shipping to");
+    assert!(labels(view).contains(&"Denmark".to_owned()));
+    press("down down down down down down down enter", view);
+    assert_eq!(focused(view)["value"], "Finland");
+}
+
+#[gpui::test]
+fn combobox_arabic_city_trigger_opens_and_filters_by_local_name(cx: &mut TestAppContext) {
+    let view = mount("combobox/rtl", cx);
+    click("search-trigger", view);
+    assert_eq!(focused(view)["label"], "المدينة");
+    assert_eq!(labels(view).len(), 6);
+    view.simulate_input("دب");
+    view.run_until_parked();
+    assert_eq!(labels(view), ["دبي"]);
+    press("down enter", view);
+    assert_eq!(focused(view)["value"], "دبي");
+}
+
+#[gpui::test]
 fn combobox_status_icons_leave_search_and_selection_labels_intact(cx: &mut TestAppContext) {
     let view = mount("combobox/icons", cx);
     press("tab down", view);
@@ -7363,7 +7423,8 @@ fn combobox_status_icons_leave_search_and_selection_labels_intact(cx: &mut TestA
     assert_eq!(focused(view)["value"], "Done");
 
     let fresh = mount("combobox/icons", cx);
-    press("tab", fresh);
+    click("search-trigger", fresh);
+    assert!(is_open(fresh));
     fresh.simulate_input("prog");
     fresh.run_until_parked();
     assert_eq!(labels(fresh), ["In progress"]);

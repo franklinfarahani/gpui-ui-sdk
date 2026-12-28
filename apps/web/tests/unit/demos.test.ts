@@ -86,6 +86,10 @@ test("shared demo modules are real source files behind the same example", () => 
     "examples/demos/behaviors/stick_stream_examples/video.rs",
   );
   expect(sharedSources("combobox/infinite")).toContain("examples/demos/combobox/async.rs");
+  expect(sharedSources("combobox/form")).toEqual([
+    "examples/demos/combobox/multi.rs",
+    "examples/demos/combobox/variant.rs",
+  ]);
   expect(sharedSources("combobox/recent")).toEqual(["examples/demos/combobox/variant.rs"]);
   expect(sharedSources("behaviors/listbox")).toEqual([]);
   for (const page of mdxPages()) {

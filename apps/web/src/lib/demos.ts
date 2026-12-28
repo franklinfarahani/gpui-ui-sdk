@@ -15,6 +15,8 @@ const minHeights: Record<string, number> = {
   // The GPUI popup stays inside its canvas. Leave room for the results
   // when all thirteen selected timezones wrap onto five lines.
   "combobox/select-all": 31,
+  "combobox/disabled": 31,
+  "combobox/form": 31,
   "select/controlled": 24,
   "select/modal": 24,
   "select/align-item": 24,

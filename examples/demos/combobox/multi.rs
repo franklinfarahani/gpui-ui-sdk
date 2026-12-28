@@ -33,6 +33,26 @@ pub(super) fn field(
         &mut Context<Combobox>,
     ),
 ) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .child(label)
+        .child(control(label, window, cx, configure))
+}
+
+pub(super) fn control(
+    label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    configure: impl FnOnce(
+        &mut ComboboxOptions,
+        &mut ComboboxParts,
+        &mut Window,
+        &mut Context<Combobox>,
+    ),
+) -> impl IntoElement {
     let state = window.use_state(cx, |window, cx| {
         let popup = SearchPopup::default();
         let content = popup.clone();
@@ -115,6 +135,5 @@ pub(super) fn field(
                 popup.measure_with_clearance(field, window, clearance);
             }
         })
-        .child(label)
-        .child(combo)
+        .child(Combobox::bind(&combo))
 }

@@ -3547,6 +3547,54 @@ fn locale_changes_reformat_mounted_combobox_value_for_anchor_and_popup_inputs(
 }
 
 #[gpui::test]
+fn combobox_reset_uses_the_initial_selection_instead_of_the_mount_query(cx: &mut TestAppContext) {
+    for (multiple, controlled, has_default, expected) in [
+        (true, false, true, ""),
+        (false, false, true, "Astro"),
+        (false, true, true, "Astro"),
+        (false, true, false, "mount search"),
+    ] {
+        let initial = if multiple {
+            ComboboxSelection::Multiple(vec!["astro".into()])
+        } else {
+            single("astro")
+        };
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let heard = proposals.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| FormView {
+            combo: cx.new(|cx| {
+                let mut options = ComboboxOptions::default()
+                    .items(frameworks())
+                    .on_value_change(move |value, details| {
+                        heard.borrow_mut().push((value.clone(), details.reason));
+                    });
+                options.multiple = multiple;
+                options.default_query = Some("mount search".into());
+                options.value = controlled.then(|| single("next"));
+                options.default_value = has_default.then(|| initial.clone());
+                Combobox::new(options, cx)
+            }),
+            submitted: Rc::default(),
+            form: crate::form::FormController::new(),
+        });
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.combo.read(cx).get_query(), "mount search");
+            view.form.reset(window, cx);
+            let combo = view.combo.read(cx);
+            assert_eq!(combo.get_query(), expected);
+            if controlled {
+                assert_eq!(combo.get_value(), &single("next"));
+            }
+            if controlled && has_default {
+                assert_eq!(*proposals.borrow(), [(initial, ChangeReason::Reset)]);
+            } else {
+                assert!(proposals.borrow().is_empty());
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn a_native_form_reset_can_restore_a_disabled_combobox(cx: &mut TestAppContext) {
     let controller = create_combobox_controller();
     let (view, cx) = cx.add_window_view(|_, cx| FormView {

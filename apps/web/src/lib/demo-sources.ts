@@ -55,6 +55,9 @@ examples(
     "combobox/animation",
     "combobox/clear",
     "combobox/demo",
+    "combobox/disabled",
+    "combobox/icons",
+    "combobox/rtl",
     "combobox/popup",
     "combobox/positioning",
     "combobox/presentation",
@@ -78,7 +81,13 @@ examples(
   "combobox/variant",
 );
 examples(
-  ["combobox/create", "combobox/multiple", "combobox/max-selected", "combobox/select-all"],
+  [
+    "combobox/create",
+    "combobox/form",
+    "combobox/multiple",
+    "combobox/max-selected",
+    "combobox/select-all",
+  ],
   "combobox/multi",
   "combobox/variant",
 );

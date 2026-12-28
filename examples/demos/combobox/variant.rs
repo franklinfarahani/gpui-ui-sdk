@@ -215,7 +215,7 @@ fn search_parts_with_actions(
                         anchor.measure(field, window);
                     }
                 })
-                .child(label)
+                .when(!label.is_empty(), |column| column.child(label))
                 .child(
                     div()
                         .flex()

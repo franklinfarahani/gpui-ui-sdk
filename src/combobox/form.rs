@@ -133,7 +133,7 @@ impl Control for Member {
                         );
                         self.refresh(combo, &combo.field);
                     }
-                } else if combo.options.value.is_none() {
+                } else if combo.options.value.is_none() || combo.options.default_value.is_some() {
                     let value = combo.options.default_value.clone().unwrap_or_else(|| {
                         if combo.options.multiple {
                             ComboboxSelection::Multiple(Vec::new())
@@ -145,25 +145,11 @@ impl Control for Member {
                         reason: Some(ChangeReason::Reset),
                         event: None,
                     };
+                    // default_query only seeds the editor on mount. Reset shows
+                    // the initial single label or an empty search beside chips.
+                    let query = selection_query(&combo.options, &value);
                     combo.request_value(value, how.clone(), cx);
-                    let query = combo
-                        .options
-                        .default_query
-                        .clone()
-                        .or_else(|| {
-                            combo
-                                .selected
-                                .values()
-                                .first()
-                                .map(|value| value_label(&combo.options, value))
-                        })
-                        .unwrap_or_default();
-                    let write = if combo.options.default_query.is_some() {
-                        QueryWrite::Search
-                    } else {
-                        QueryWrite::Display
-                    };
-                    combo.change_query(query, write, how, window, cx);
+                    combo.change_query(query, QueryWrite::Display, how, window, cx);
                     self.refresh(combo, &combo.field);
                 }
             });

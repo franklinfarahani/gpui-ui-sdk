@@ -842,14 +842,7 @@ impl ComboboxApi {
                 .query
                 .clone()
                 .or_else(|| options.default_query.clone())
-                .or_else(|| {
-                    if options.multiple {
-                        return None;
-                    }
-                    let value = selected.values().first()?;
-                    Some(value_label(&options, value))
-                })
-                .unwrap_or_default(),
+                .unwrap_or_else(|| selection_query(&options, &selected)),
         ));
         let dirty = Rc::new(Cell::new(
             options.text_value
@@ -3307,6 +3300,17 @@ fn data_items(items: &ListData) -> impl Iterator<Item = &crate::lists::ListItem>
         ListEntry::Group { items, .. } => items.as_slice(),
         ListEntry::Separator => &[],
     })
+}
+
+fn selection_query(options: &ComboboxOptions, selection: &ComboboxSelection) -> SharedString {
+    if options.multiple {
+        return SharedString::default();
+    }
+    selection
+        .values()
+        .first()
+        .map(|value| value_label(options, value))
+        .unwrap_or_default()
 }
 
 fn value_label(options: &ComboboxOptions, value: &Value) -> SharedString {
