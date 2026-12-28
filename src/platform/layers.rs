@@ -4,8 +4,8 @@
 use crate::kernel::InputEvent;
 use gpui::{
     AnyElement, App, AppContext, Bounds, DispatchPhase, Element, ElementId, Entity, Global,
-    GlobalElementId, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseDownEvent,
-    Pixels, Point, Subscription, Window, WindowId, deferred,
+    GlobalElementId, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, Pixels, Point, Subscription, Window, WindowId, deferred,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -89,11 +89,19 @@ pub(crate) struct DialogLayer {
     pub(crate) order: Rc<Cell<Option<u32>>>,
 }
 
+// A context area belongs to its popup for secondary presses only. Use
+// the same test for the layer itself and for layers underneath it.
+pub(crate) type PopupContains = Rc<dyn Fn(Point<Pixels>, MouseButton, &App) -> bool>;
+
+fn point_hit(contains: Contains) -> PopupContains {
+    Rc::new(move |at, _, _| contains(at))
+}
+
 struct LayerOptions {
     shield_content: bool,
     scope: Option<DialogLayer>,
     on_dismiss: OnDismiss,
-    contains: Option<Contains>,
+    contains: Option<PopupContains>,
     modal: bool,
     close_on_blur: bool,
     dialog: bool,
@@ -116,7 +124,7 @@ impl Entry {
             .is_some_and(|options| options.dialog)
     }
 
-    fn holds(&self, at: Point<Pixels>, cx: &App) -> bool {
+    fn holds(&self, at: Point<Pixels>, button: MouseButton, cx: &App) -> bool {
         if let Some(hit) = &self.native {
             return hit(at, cx);
         }
@@ -126,7 +134,7 @@ impl Entry {
                 .borrow()
                 .as_ref()
                 .and_then(|options| options.contains.as_ref())
-                .is_some_and(|contains| contains(at))
+                .is_some_and(|contains| contains(at, button, cx))
     }
 }
 
@@ -187,12 +195,12 @@ impl NativeLayer {
             .is_some_and(|entry| Rc::ptr_eq(entry, &self.0))
     }
 
-    pub(crate) fn covered(&self, at: Point<Pixels>, cx: &mut App) -> bool {
-        covered(&self.0, at, cx)
+    pub(crate) fn covered(&self, event: &MouseDownEvent, cx: &mut App) -> bool {
+        covered(&self.0, event.position, event.button, cx)
     }
 }
 
-fn covered(entry: &Rc<Entry>, at: Point<Pixels>, cx: &mut App) -> bool {
+fn covered(entry: &Rc<Entry>, at: Point<Pixels>, button: MouseButton, cx: &mut App) -> bool {
     let layers = cx.default_global::<Stack>().live(entry.window);
     let mut above = false;
     for layer in layers {
@@ -201,7 +209,7 @@ fn covered(entry: &Rc<Entry>, at: Point<Pixels>, cx: &mut App) -> bool {
         } else if above || layer.persistent {
             // A dialog shields the stack beneath it. A modal layer above a
             // dialog consumes the press before it reaches the dialog.
-            if layer.holds(at, cx)
+            if layer.holds(at, button, cx)
                 || layer
                     .options
                     .borrow()
@@ -246,7 +254,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         LayerOptions {
             shield_content: false,
             scope: None,
-            contains,
+            contains: contains.map(point_hit),
             modal,
             close_on_blur,
             dialog: false,
@@ -258,7 +266,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
 #[track_caller]
 pub(crate) fn bind_popup_layer(
     el: impl IntoElement,
-    contains: Option<Contains>,
+    contains: Option<PopupContains>,
     modal: bool,
     close_on_blur: bool,
     dialog: bool,
@@ -354,7 +362,9 @@ fn dismiss_on_press(entry: &Rc<Entry>, event: &MouseDownEvent, window: &mut Wind
     let mut dismissed = Vec::new();
     for layer in managed.rev() {
         layer.pressed_outside.set(false);
-        if layer.holds(event.position, cx) || covered(layer, event.position, cx) {
+        if layer.holds(event.position, event.button, cx)
+            || covered(layer, event.position, event.button, cx)
+        {
             continue;
         }
         if layer.is_dialog() {
@@ -457,7 +467,7 @@ pub(crate) fn bind_dialog_layer(
             shield_content: true,
             scope: Some(scope),
             modal,
-            contains: Some(contains),
+            contains: Some(point_hit(contains)),
             dialog: true,
             close_on_blur: false,
             on_dismiss: Rc::new(on_dismiss),
@@ -711,8 +721,8 @@ impl Element for Layer {
                 if phase == DispatchPhase::Capture
                     && event.button == gpui::MouseButton::Left
                     && release.pressed_outside.replace(false)
-                    && !release.holds(event.position, cx)
-                    && !covered(&release, event.position, cx)
+                    && !release.holds(event.position, event.button, cx)
+                    && !covered(&release, event.position, event.button, cx)
                 {
                     dismiss(
                         &release,

@@ -763,3 +763,203 @@ fn context_hold_yields_to_a_child_gesture(cx: &mut TestAppContext) {
         assert_eq!(controller.is_open(), open);
     }
 }
+
+#[gpui::test]
+fn context_primary_press_dismisses_at_the_area_but_not_an_overlapping_panel(
+    cx: &mut TestAppContext,
+) {
+    for (disabled, button) in [
+        (false, MouseButton::Left),
+        (true, MouseButton::Left),
+        (false, MouseButton::Middle),
+    ] {
+        let (mut view, controller) = area(cx, false);
+        let bounds = view.read(|_, _, cx| controller.trigger_element(cx).unwrap().bounds);
+        let start = bounds.center();
+        let outside = start - point(px(80.), px(0.));
+        view.context()
+            .simulate_mouse_down(start, MouseButton::Right, Modifiers::none());
+        view.context()
+            .simulate_mouse_up(start, MouseButton::Right, Modifiers::none());
+        view.settle();
+        let panel = view.read(|_, _, cx| controller.popup_element(cx).unwrap().bounds);
+        assert!(bounds.contains(&panel.center()));
+        assert!(view.read(|_, _, cx| controller.tree_contains(panel.center(), cx)));
+        assert!(!panel.contains(&outside));
+        view.context()
+            .simulate_mouse_down(panel.center(), MouseButton::Left, Modifiers::none());
+        assert!(controller.is_open());
+        view.context()
+            .simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+        assert!(controller.is_open());
+        if disabled {
+            view.root().clone().update(view.context(), |menu, cx| {
+                menu.set_trigger_disabled(true, cx)
+            });
+            view.settle();
+        }
+        view.context()
+            .simulate_mouse_down(outside, MouseButton::Right, Modifiers::none());
+        view.context()
+            .simulate_mouse_up(outside, MouseButton::Right, Modifiers::none());
+        view.settle();
+        assert_eq!(
+            controller.anchor().unwrap().origin,
+            if disabled { start } else { outside }
+        );
+        let at = bounds.origin + point(px(10.), px(10.));
+        assert!(!view.read(|_, _, cx| controller.tree_contains(at, cx)));
+        view.context()
+            .simulate_mouse_down(at, button, Modifiers::none());
+        assert!(!controller.is_open());
+        view.context()
+            .simulate_mouse_up(at, button, Modifiers::none());
+        view.settle();
+        assert!(!view.read(|_, _, cx| controller.tree_contains(panel.center(), cx)));
+    }
+}
+
+#[gpui::test]
+fn context_child_press_respects_modality_and_preserves_the_dismissal_input(
+    cx: &mut TestAppContext,
+) {
+    for modal in [
+        None,
+        Some(MenubarModal::Pointer),
+        Some(MenubarModal::Full),
+        Some(MenubarModal::None),
+    ] {
+        for tap in [false, true] {
+            let controller = create_menu_controller();
+            let child = cx.update(|cx| cx.focus_handle());
+            let clicks = Rc::new(Cell::new(0));
+            let changes = Rc::new(RefCell::new(Vec::new()));
+            let mut view = mount(cx, |window, cx| {
+                let child = child.clone();
+                let clicks = clicks.clone();
+                let changes = changes.clone();
+                Menu::from_options(
+                    "Context",
+                    MenuOptions {
+                        controller: Some(controller.clone()),
+                        items: vec![MenuItem::action("copy", "Copy").into()],
+                        modal,
+                        on_open_change: Some(Rc::new(move |open, details| {
+                            if !open {
+                                assert_eq!(details.reason, MenuOpenChangeReason::OutsidePress);
+                                changes
+                                    .borrow_mut()
+                                    .push((details.source, details.event.clone().unwrap()));
+                            }
+                        })),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+                .context_trigger(MenuContextTrigger::new(
+                    Default::default(),
+                    move |_| {
+                        let clicks = clicks.clone();
+                        div().w(px(260.)).h(px(100.)).child(
+                            div()
+                                .id("child")
+                                .track_focus(&child)
+                                .size(px(70.))
+                                .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                        )
+                    },
+                ))
+            });
+            let bounds = view.context().update(|window, cx| {
+                window.activate_window();
+                controller.trigger_element(cx).unwrap().bounds
+            });
+            let at = bounds.origin + point(px(20.), px(20.));
+            view.context().simulate_mouse_down(
+                bounds.center(),
+                MouseButton::Right,
+                Modifiers::none(),
+            );
+            view.context().simulate_mouse_up(
+                bounds.center(),
+                MouseButton::Right,
+                Modifiers::none(),
+            );
+            view.settle();
+            assert!(controller.is_open());
+            let result = view.context().update(|window, cx| {
+                controller.open(
+                    MenuOpenOptions {
+                        focus: MenuInitialFocus::None,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            if tap {
+                touch(&mut view, gpui::TouchPhase::Started, at);
+                advance(&mut view, 100);
+                assert!(controller.is_open());
+                touch(&mut view, gpui::TouchPhase::Ended, at);
+            } else {
+                view.context()
+                    .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+                assert!(!controller.is_open(), "{modal:?}");
+                view.context()
+                    .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            }
+            view.settle();
+            assert!(!controller.is_open(), "{modal:?} tap={tap}");
+            assert_eq!(
+                clicks.get(),
+                usize::from(modal == Some(MenubarModal::None)),
+                "{modal:?} tap={tap}"
+            );
+            view.read(|_, window, cx| {
+                assert_eq!(
+                    child.is_focused(window),
+                    modal == Some(MenubarModal::None),
+                    "{modal:?} tap={tap}"
+                );
+                assert!(
+                    !controller
+                        .trigger_element(cx)
+                        .unwrap()
+                        .focus
+                        .is_focused(window)
+                );
+            });
+            let result = std::pin::pin!(result).now_or_never().unwrap();
+            assert_eq!(
+                result.reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::OutsidePress)
+            );
+            assert_eq!(result.return_value, None);
+            assert_eq!(
+                result.source,
+                if tap {
+                    ChangeSource::Touch
+                } else {
+                    ChangeSource::Mouse
+                }
+            );
+            let changes = changes.borrow();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].0, result.source);
+            match &changes[0].1 {
+                InputEvent::Click(ClickEvent::Touch(event)) if tap => {
+                    assert_eq!(event.position, at);
+                    assert!(!event.long_press);
+                    assert_eq!(event.tap_count, 1);
+                }
+                InputEvent::MouseDown(event) if !tap => {
+                    assert_eq!(event.position, at);
+                    assert_eq!(event.button, MouseButton::Left);
+                }
+                event => panic!("unexpected input {event:?}"),
+            }
+        }
+    }
+}

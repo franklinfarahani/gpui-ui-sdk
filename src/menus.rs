@@ -1249,6 +1249,9 @@ impl Menu {
     /// Opens at the pointer on right-click or long press, or at the focused
     /// context area on Shift+F10 or the context-menu key.
     ///
+    /// A secondary press moves an open menu. A primary press or tap on
+    /// the area outside the panels requests an outside-press dismissal.
+    ///
     /// A touch hold anchors at the original contact point. GPUI recognizes
     /// the gesture after 500 ms and starts scrolling beyond 8 px of movement,
     /// before the upstream hold tolerance of 10 px. The change callbacks
@@ -3630,32 +3633,67 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.contains_pointer(event.position) {
-            let modal = self.effective_modal();
-            self.close_with_reason(
-                ChangeReason::OutsidePress,
-                Some(InputEvent::MouseDown(event.clone())),
-                cx,
-            );
-            if modal != Some(MenubarModal::None) {
-                window.prevent_default();
-                cx.stop_propagation();
-            }
+        if self.contains_pointer(event.position, Some(event.button)) {
+            return;
+        }
+        let modal = self.effective_modal();
+        // GPUI dispatches a synthetic mouse pair only after recognizing a tap.
+        let input = if window.last_input_was_touch() {
+            InputEvent::Click(ClickEvent::Touch(gpui::TouchClickEvent {
+                position: event.position,
+                tap_count: event.click_count,
+                long_press: false,
+            }))
+        } else {
+            InputEvent::MouseDown(event.clone())
+        };
+        // A context area has its own focus handle. As with a press on
+        // a disabled sibling button, leave focus to the pressed target.
+        let on_trigger = self.on_inline_trigger(event.position)
+            || self.state.external.contains(event.position, false);
+        self.propose_close(
+            ChangeReason::OutsidePress,
+            Some(input),
+            None,
+            !on_trigger,
+            cx,
+        );
+        if modal != Some(MenubarModal::None) {
+            window.prevent_default();
+            cx.stop_propagation();
         }
     }
 
-    pub(crate) fn contains_pointer(&self, position: Point<Pixels>) -> bool {
-        let first_trigger = self.rows.len();
-        let last_panel = first_trigger + self.sections.len() + self.trail.len();
+    pub(crate) fn contains_panel(&self, position: Point<Pixels>) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let first = self.rows.len() + self.sections.len();
+        let last = first + self.trail.len();
         let geometry = self.state.geometry.borrow();
-        (first_trigger..=last_panel)
+        let visible = if self.resolved_sheet { last } else { first };
+        (visible..=last)
             .filter_map(|id| geometry.get(&id))
             .any(|bounds| bounds.contains(&position))
-            || self.state.external.contains(position)
+    }
+
+    fn on_inline_trigger(&self, position: Point<Pixels>) -> bool {
+        let first = self.rows.len();
+        let geometry = self.state.geometry.borrow();
+        (first..first + self.sections.len())
+            .filter_map(|id| geometry.get(&id))
+            .any(|bounds| bounds.contains(&position))
+    }
+
+    fn contains_pointer(&self, position: Point<Pixels>, button: Option<MouseButton>) -> bool {
+        self.contains_panel(position)
+            || self.state.external.contains(position, button.is_some())
             || self
                 .menubar
                 .upgrade()
                 .is_some_and(|bar| bar.on_trigger(position))
+            || (self.context_area.is_none() || button.is_none_or(|b| b == MouseButton::Right))
+                && self.on_inline_trigger(position)
     }
 
     fn panel_anchor(&self, depth: usize) -> usize {
@@ -3763,7 +3801,8 @@ impl Menu {
                                     if phase.capture()
                                         && menu.upgrade().is_some_and(|menu| {
                                             let menu = menu.read(cx);
-                                            menu.is_open() && !menu.contains_pointer(event.position)
+                                            menu.is_open()
+                                                && !menu.contains_pointer(event.position, None)
                                         })
                                     {
                                         window.prevent_default();
@@ -3820,17 +3859,10 @@ impl Menu {
             panel
         };
         let panel = if (depth == 0 || self.resolved_sheet) && self.parts.is_some() {
-            let geometry = self.state.geometry.clone();
-            let first = self.rows.len();
-            let last = first + self.sections.len() + self.trail.len();
-            let bar = self.menubar.clone();
-            let external = self.state.external.clone();
-            let contains: crate::platform::Contains = Rc::new(move |position| {
-                (first..=last)
-                    .filter_map(|id| geometry.borrow().get(&id).copied())
-                    .any(|bounds| bounds.contains(&position))
-                    || external.contains(position)
-                    || bar.upgrade().is_some_and(|bar| bar.on_trigger(position))
+            let hit = cx.weak_entity();
+            let contains: crate::platform::PopupContains = Rc::new(move |position, button, cx| {
+                hit.upgrade()
+                    .is_some_and(|menu| menu.read(cx).contains_pointer(position, Some(button)))
             });
             let menu = cx.weak_entity();
             // The Menubar triggers are external to the panel and keep their own

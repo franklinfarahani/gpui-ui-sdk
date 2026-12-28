@@ -328,7 +328,7 @@ impl SelectApi {
                 .layer
                 .borrow()
                 .as_ref()
-                .is_some_and(|layer| layer.covered(event.position, cx))
+                .is_some_and(|layer| layer.covered(event, cx))
         {
             return;
         }

@@ -2404,7 +2404,7 @@ impl OverlayHost {
         let mut layers = Vec::new();
         let mut consume = false;
         for entry in self.entries.iter().rev() {
-            if entry.layer.covered(event.position, cx) {
+            if entry.layer.covered(event, cx) {
                 break;
             }
             let popup = entry.popup.read(cx);

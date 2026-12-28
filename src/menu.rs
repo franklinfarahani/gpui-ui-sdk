@@ -1369,12 +1369,12 @@ impl MenuController {
         })
     }
 
-    /// Whether a point is within the visible panels or their triggers.
+    /// Whether a point is within the open menu panel or any of its submenu panels.
     #[must_use]
     #[doc(alias = "treeContains")]
     pub fn tree_contains(&self, point: gpui::Point<gpui::Pixels>, cx: &gpui::App) -> bool {
         let menu = self.entity();
-        menu.is_some_and(|menu| menu.read(cx).contains_pointer(point))
+        menu.is_some_and(|menu| menu.read(cx).contains_panel(point))
     }
 
     /// The current native anchor bounds.

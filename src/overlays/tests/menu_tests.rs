@@ -128,6 +128,96 @@ fn context_menu_outside_dialog_bounds_receives_clicks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn context_hold_escape_reaches_dialog_and_area_press_closes_menu(cx: &mut TestAppContext) {
+    use crate::kernel::ChangeSource;
+    use crate::menu::{MenuContextTrigger, create_menu_controller};
+    use gpui::{TouchEvent, TouchId, TouchPhase};
+
+    let (host, cx) = cx.add_window_view(OverlayHost::empty);
+    let controller = create_menu_controller();
+    let dismiss_attempts = Rc::new(RefCell::new(Vec::new()));
+    let id = cx.update(|window, cx| {
+        let menu = cx.new(|cx| {
+            Menu::new(
+                "File",
+                vec![MenuItem::action("save", "Save").into()],
+                window,
+                cx,
+            )
+            .controller(controller.clone(), cx)
+            .context_trigger(MenuContextTrigger::new(Default::default(), |_| {
+                div().w(px(240.)).h(px(100.))
+            }))
+        });
+        let dialog = Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
+            div().child(menu.clone()).into_any_element()
+        })
+        .on_close_request(|_, _| false)
+        .on_dismiss_attempt({
+            let dismiss_attempts = dismiss_attempts.clone();
+            move |details| dismiss_attempts.borrow_mut().push(details)
+        });
+        host.update(cx, |host, cx| host.open(dialog, window, cx).0)
+    });
+    cx.run_until_parked();
+    let trigger = cx.update(|window, cx| {
+        window.activate_window();
+        let trigger = controller.trigger_element(cx).unwrap();
+        trigger.focus.focus(window, cx);
+        trigger
+    });
+    cx.run_until_parked();
+    let origin = trigger.bounds.center();
+    let touch = |cx: &mut gpui::VisualTestContext, phase| {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            phase,
+            position: origin,
+            ..Default::default()
+        });
+    };
+    let advance_hold = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(550));
+        cx.run_until_parked();
+    };
+
+    for cancel_before_escape in [false, true] {
+        touch(cx, TouchPhase::Started);
+        if cancel_before_escape {
+            touch(cx, TouchPhase::Cancelled);
+        }
+        cx.simulate_keystrokes("escape");
+        assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
+        let details = dismiss_attempts.borrow_mut().pop().unwrap();
+        assert_eq!(details.reason, DismissAttemptReason::EscapeKey);
+        let Some(InputEvent::Key(key)) = details.event.as_ref() else {
+            panic!("dialog dismissal lost the Escape key event");
+        };
+        assert_eq!(key.keystroke.key, "escape");
+        assert_eq!(details.event.unwrap().source(), ChangeSource::Keyboard);
+        advance_hold(cx);
+        assert!(!controller.is_open());
+        if !cancel_before_escape {
+            touch(cx, TouchPhase::Ended);
+        }
+    }
+
+    touch(cx, TouchPhase::Started);
+    advance_hold(cx);
+    assert!(controller.is_open());
+    touch(cx, TouchPhase::Ended);
+    let outside_panel = point(trigger.bounds.left() + px(2.), origin.y);
+    let panel = cx.update(|_, cx| controller.popup_element(cx).unwrap().bounds);
+    assert!(trigger.bounds.contains(&outside_panel));
+    assert!(!panel.contains(&outside_panel));
+    cx.simulate_mouse_down(outside_panel, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(outside_panel, MouseButton::Left, Modifiers::default());
+    assert!(!controller.is_open());
+    assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
+    assert!(dismiss_attempts.borrow().is_empty());
+}
+
+#[gpui::test]
 fn scrollable_dialog_keeps_submenu_above_controls_and_inside_window(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollSource, TouchPhase};
 

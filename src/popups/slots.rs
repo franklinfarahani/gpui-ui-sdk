@@ -4,8 +4,8 @@ use super::{
 };
 use crate::kernel::{ChangeReason, ChangeSource, InputEvent};
 use crate::platform::{
-    Align, Anchor, Contains, PositionOptions, PositionProps, Side, VirtualAnchor, bind_popup_layer,
-    position_with_anchor,
+    Align, Anchor, PopupContains, PositionOptions, PositionProps, Side, VirtualAnchor,
+    bind_popup_layer, position_with_anchor,
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Div, FocusHandle, Pixels, Role,
@@ -1553,10 +1553,10 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         let controller = controller.clone();
         let owner = Rc::downgrade(&controller.0);
         let dialog = preset.behavior == PopupBehavior::Dialog;
-        let mut contains: Option<Contains> = None;
+        let mut contains: Option<PopupContains> = None;
         if !dialog {
             let anchor = trigger.clone();
-            contains = Some(Rc::new(move |point| {
+            contains = Some(Rc::new(move |point, _, _| {
                 anchor
                     .as_ref()
                     .and_then(|anchor| anchor.rect())

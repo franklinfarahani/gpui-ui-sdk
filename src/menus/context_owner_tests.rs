@@ -147,3 +147,111 @@ fn context_key_delivers_payload_and_waits_for_controlled_owner(cx: &mut TestAppC
     assert_eq!(result.source, ChangeSource::Keyboard);
     assert_eq!(result.return_value, None);
 }
+
+#[gpui::test]
+fn context_outside_press_waits_for_owner_and_respects_refusal(cx: &mut TestAppContext) {
+    fn assert_primary(event: Option<&InputEvent>) {
+        let Some(InputEvent::MouseDown(down)) = event else {
+            panic!("expected the initiating press");
+        };
+        assert_eq!(down.button, MouseButton::Left);
+    }
+
+    for dismissible in [true, false] {
+        let controller = create_menu_controller();
+        let proposals = Rc::new(Cell::new(0));
+        let attempts = Rc::new(Cell::new(0));
+        let mut view = mount(cx, |window, cx| {
+            let proposals = proposals.clone();
+            let attempts = attempts.clone();
+            Menu::from_options(
+                "Editor",
+                MenuOptions {
+                    controller: Some(controller.clone()),
+                    items: vec![MenuItem::action("copy", "Copy").into()],
+                    open: Some(false),
+                    dismissible,
+                    on_open_change: Some(Rc::new(move |open, details| {
+                        if !open {
+                            assert_eq!(details.reason, MenuOpenChangeReason::OutsidePress);
+                            assert_eq!(details.source, ChangeSource::Mouse);
+                            assert_primary(details.event.as_ref());
+                            proposals.set(proposals.get() + 1);
+                            if proposals.get() == 1 {
+                                details.cancel();
+                            }
+                        }
+                    })),
+                    on_dismiss_attempt: Some(Rc::new(move |details| {
+                        assert_eq!(
+                            details.reason,
+                            crate::kernel::DismissAttemptReason::OutsidePress
+                        );
+                        assert_primary(details.event.as_ref());
+                        attempts.set(attempts.get() + 1);
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .context_trigger(MenuContextTrigger::new(Default::default(), |_| {
+                div().size(px(100.))
+            }))
+        });
+        let root = view.root().clone();
+        let (at, result) = view.context().update(|window, cx| {
+            window.activate_window();
+            let at = controller.trigger_element(cx).unwrap().bounds.center();
+            let result = controller.open(
+                MenuOpenOptions {
+                    anchor: Some(point(px(250.), px(150.)).into()),
+                    focus: MenuInitialFocus::Popup,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            (at, result)
+        });
+        root.update(view.context(), |menu, cx| {
+            menu.set_controlled_open(true, cx)
+        });
+        view.settle();
+        let mut result = std::pin::pin!(result);
+        for n in 1..=2 {
+            view.context()
+                .simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());
+            view.context()
+                .simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
+            view.settle();
+            assert_eq!(proposals.get(), if dismissible { n } else { 0 });
+            assert_eq!(attempts.get(), if dismissible { 0 } else { n });
+            assert!(controller.is_open());
+            assert!(result.as_mut().now_or_never().is_none());
+            view.read(|menu, window, cx| assert!(menu.focus_handle(cx).is_focused(window)));
+        }
+        if dismissible {
+            root.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(false, cx)
+            });
+            view.settle();
+            let result = result.now_or_never().unwrap();
+            assert_eq!(
+                result.reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::OutsidePress)
+            );
+            assert_eq!(result.source, ChangeSource::Mouse);
+            assert_eq!(result.return_value, None);
+            view.read(|_, window, cx| {
+                assert!(
+                    !controller
+                        .trigger_element(cx)
+                        .unwrap()
+                        .focus
+                        .is_focused(window)
+                )
+            });
+        }
+    }
+}

@@ -15,6 +15,7 @@ pub(super) struct Triggers {
 struct Trigger {
     key: ElementId,
     focus: FocusHandle,
+    disabled: Cell<bool>,
     focusable: Cell<bool>,
     bounds: Cell<Bounds<Pixels>>,
 }
@@ -42,11 +43,13 @@ impl Triggers {
         })
     }
 
-    pub(super) fn contains(&self, point: Point<Pixels>) -> bool {
-        self.mounted
-            .borrow()
-            .iter()
-            .any(|t| t.bounds.get().contains(&point))
+    pub(super) fn contains(&self, point: Point<Pixels>, press: bool) -> bool {
+        // An enabled sibling can take over. A disabled one counts only
+        // while it is still the active trigger.
+        self.mounted.borrow().iter().any(|trigger| {
+            trigger.bounds.get().contains(&point)
+                && (!press || !trigger.disabled.get() || self.expanded(&trigger.key))
+        })
     }
 
     fn expanded(&self, key: &ElementId) -> bool {
@@ -185,6 +188,7 @@ impl MenuTrigger {
                 trigger: Rc::new(Trigger {
                     key: id.clone(),
                     focus: cx.focus_handle(),
+                    disabled: Cell::default(),
                     focusable: Cell::default(),
                     bounds: Cell::default(),
                 }),
@@ -226,6 +230,7 @@ impl MenuTrigger {
             .is_some_and(|state| state.open.get() && state.external.expanded(&id));
         let disabled = self.props.disabled;
         let focusable = !disabled || self.props.focusable_when_disabled;
+        trigger.disabled.set(disabled);
         trigger.focusable.set(focusable);
         let focused = trigger.focus.is_focused(window);
         let opener = id.clone();
@@ -544,6 +549,57 @@ mod tests {
         );
         assert_eq!(result.source, crate::kernel::ChangeSource::Programmatic);
         assert_eq!(result.return_value, None);
+    }
+
+    #[gpui::test]
+    fn disabled_external_button_is_inside_only_when_it_owns_the_menu(cx: &mut TestAppContext) {
+        for focusable in [false, true] {
+            let controller = crate::menu::create_menu_controller();
+            let mut view = mount_external(
+                cx,
+                &controller,
+                MenuOptions {
+                    on_open_change: Some(Rc::new(|open, details| {
+                        if !open {
+                            assert_eq!(details.reason, MenuOpenChangeReason::OutsidePress);
+                        }
+                    })),
+                    ..Default::default()
+                },
+            );
+            view.context().update(|window, _| window.activate_window());
+            view.settle();
+            let first = view.part("First").unwrap();
+            let second = view.part("Second").unwrap();
+            view.click(first, Modifiers::none());
+            view.settle();
+            assert!(controller.is_open());
+            view.root().clone().update(view.context(), |host, cx| {
+                host.first_disabled = true;
+                host.first_focusable_when_disabled = focusable;
+                cx.notify();
+            });
+            view.settle();
+            view.click(first, Modifiers::none());
+            view.settle();
+            assert!(controller.is_open());
+            view.click(second, Modifiers::none());
+            view.settle();
+            assert_eq!(view.part("Second-open"), Some(second));
+            view.click(first, Modifiers::none());
+            view.settle();
+            assert!(!controller.is_open());
+            assert_eq!(controller.get_payload(), Some("Second".into()));
+            view.read(|_, window, cx| {
+                assert!(
+                    !controller
+                        .trigger_element(cx)
+                        .unwrap()
+                        .focus
+                        .is_focused(window)
+                )
+            });
+        }
     }
 
     #[gpui::test]

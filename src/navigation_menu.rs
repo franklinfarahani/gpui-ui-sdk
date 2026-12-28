@@ -1497,7 +1497,7 @@ fn render_panel(
                         }
                     }
                 }),
-            Some(Rc::new(move |point| {
+            Some(Rc::new(move |point, _, _| {
                 contains.upgrade().is_some_and(|api| {
                     api.context.parts().all("trigger").iter().any(|trigger| {
                         trigger
