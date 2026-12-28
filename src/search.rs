@@ -3,6 +3,7 @@
 use crate::{
     collections::{Command as RankedItem, rank_commands},
     lists::AsyncOptionsStatus,
+    platform::ShortcutPlatform,
     text::{MatchMode, TextInput, fuzzy_score, match_ranges},
 };
 use gpui::{prelude::*, *};
@@ -28,7 +29,7 @@ pub(crate) struct SearchItem<K> {
     /// Whether the item is unavailable.
     pub disabled: bool,
     /// Optional command shortcut.
-    pub shortcut: Option<Keystroke>,
+    pub shortcut: Option<String>,
     /// Child page, if selecting this command opens a page.
     pub page: Option<Vec<Self>>,
 }
@@ -169,6 +170,7 @@ type PagesProposal<K> = Box<dyn Fn(&[K]) -> bool>;
 type HighlightProposal<K> = Box<dyn Fn(Option<&K>, Option<usize>) -> bool>;
 
 pub(crate) struct CommandProposals<K> {
+    pub(crate) shortcut: Box<dyn Fn()>,
     pub(crate) query: QueryProposal,
     pub(crate) pages: PagesProposal<K>,
     pub(crate) highlight: HighlightProposal<K>,
@@ -484,6 +486,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
     fn propose_controlled_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.proposed_query = Some(query.clone());
         cx.emit(SearchEvent::QueryChanged(query.clone()));
+        cx.notify();
         if self.controlled_highlight
             && self.filters_command()
             && self.auto_highlight != AutoHighlight::None
@@ -625,22 +628,32 @@ impl<K: Clone + Eq + 'static> Command<K> {
             return;
         }
         let stroke = &event.keystroke;
-        if !event.is_held
+        let modifiers = stroke.modifiers;
+        let modified = modifiers.control || modifiers.platform || modifiers.alt;
+        let platform = ShortcutPlatform::current(cx);
+        if modified
+            && !event.prefer_character_input
+            && !event.is_held
             && let Some(item) = self
                 .current_items()
                 .iter()
-                .find(|item| self.matches_shortcut(item, stroke))
-                .or_else(|| find_shortcut(&self.items, |item| self.matches_shortcut(item, stroke)))
+                .find(|item| self.matches_shortcut(item, stroke, platform))
+                .or_else(|| {
+                    find_shortcut(&self.items, |item| {
+                        self.matches_shortcut(item, stroke, platform)
+                    })
+                })
                 .cloned()
         {
+            if let Some(callbacks) = &self.proposals {
+                (callbacks.shortcut)();
+            }
             self.run_item(item, cx);
             cx.stop_propagation();
             window.prevent_default();
             return;
         }
         let key = stroke.key.as_str();
-        let modifiers = stroke.modifiers;
-        let modified = modifiers.control || modifiers.platform || modifiers.alt;
         match key {
             "down" | "up" if !modified => self.navigate(key, cx),
             "home" | "end" | "pagedown" | "pageup"
@@ -750,6 +763,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
         }
         if !self.controlled_pages {
             self.sync_pages(next, cx);
+        } else {
+            cx.notify();
         }
         cx.emit(SearchEvent::PagesChanged(next.to_vec()));
         true
@@ -924,8 +939,8 @@ impl<K: Clone + Eq + 'static> Command<K> {
         } else {
             self.highlighted = key;
             cx.emit(SearchEvent::HighlightChanged(self.highlighted.clone()));
-            cx.notify();
         }
+        cx.notify();
         true
     }
 
@@ -1132,10 +1147,15 @@ impl<K: Clone + Eq + 'static> Command<K> {
         accepted
     }
 
-    fn matches_shortcut(&self, item: &SearchItem<K>, stroke: &Keystroke) -> bool {
+    fn matches_shortcut(
+        &self,
+        item: &SearchItem<K>,
+        stroke: &Keystroke,
+        platform: ShortcutPlatform,
+    ) -> bool {
         self.can_highlight(item)
             && item.shortcut.as_ref().is_some_and(|shortcut| {
-                shortcut.key == stroke.key && shortcut.modifiers == stroke.modifiers
+                crate::platform::matches_shortcut(stroke, shortcut, platform)
             })
     }
 

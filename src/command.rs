@@ -183,8 +183,8 @@ pub fn page_items<'a>(
     }
     items
 }
-fn flatten(data: &CommandData, os: OperatingSystem) -> Vec<SearchItem<String>> {
-    flatten_page(data, os, &mut |key| {
+fn flatten(data: &CommandData) -> Vec<SearchItem<String>> {
+    flatten_page(data, &mut |key| {
         crate::kernel::warn(
             format_args!("Two items have the value {key:?}"),
             Some(("command", None)),
@@ -194,7 +194,6 @@ fn flatten(data: &CommandData, os: OperatingSystem) -> Vec<SearchItem<String>> {
 
 fn flatten_page(
     data: &CommandData,
-    os: OperatingSystem,
     warn_duplicate: &mut dyn FnMut(&str),
 ) -> Vec<SearchItem<String>> {
     #[cfg(debug_assertions)]
@@ -213,17 +212,11 @@ fn flatten_page(
                 entry,
                 child,
                 disabled: item.disabled,
-                shortcut: item.shortcut.as_ref().and_then(|key| {
-                    Keystroke::parse_with_os(
-                        &key.replace("mod+", "secondary-").replace('+', "-"),
-                        os,
-                    )
-                    .ok()
-                }),
+                shortcut: item.shortcut.clone(),
                 page: item
                     .items
                     .as_ref()
-                    .map(|page| flatten_page(page, os, warn_duplicate)),
+                    .map(|page| flatten_page(page, warn_duplicate)),
             }
         })
         .collect()
@@ -842,7 +835,7 @@ impl ComposedPage {
 }
 
 impl CommandOptions {
-    fn search_options(&self, platform: OperatingSystem) -> search::SearchOptions<String> {
+    fn search_options(&self) -> search::SearchOptions<String> {
         let mut score: Option<Rc<search::Filter<String>>> = None;
         let filter = match self.filter.as_ref() {
             None | Some(SearchFilter::Fuzzy) => MatchMode::Fuzzy,
@@ -871,10 +864,7 @@ impl CommandOptions {
             } else {
                 search::AutoHighlight::None
             }),
-            empty_items: self
-                .empty_items
-                .as_ref()
-                .map(|items| flatten(items, platform)),
+            empty_items: self.empty_items.as_ref().map(flatten),
             looping: self.r#loop.unwrap_or(true),
             ..Default::default()
         }
@@ -899,6 +889,10 @@ impl CommandOptions {
             controlled,
         };
         engine.set_proposals(search::CommandProposals {
+            shortcut: Box::new({
+                let cause = cause.clone();
+                move || cause.set(CommandValueChangeReason::Shortcut)
+            }),
             query: Box::new({
                 let cause = cause.clone();
                 let details = details.clone();
@@ -1003,7 +997,6 @@ impl Command {
         let id: SharedString = format!("command-{:?}", cx.entity_id()).into();
         #[cfg(debug_assertions)]
         options.instance(&id, "create");
-        let platform = cx.platform_info().os;
         let label = label.into();
         let details = Rc::new(RefCell::new(CommandActionDetails {
             event: None,
@@ -1013,14 +1006,14 @@ impl Command {
         let engine = cx.new(|cx| {
             let mut engine = Engine::new(
                 label.clone(),
-                flatten(&options.items, platform),
+                flatten(&options.items),
                 search::CommandOptions {
                     query: options
                         .query
                         .clone()
                         .unwrap_or_else(|| options.default_query.clone()),
                     pages: Vec::new(),
-                    search: options.search_options(platform),
+                    search: options.search_options(),
                 },
                 window,
                 cx,
@@ -1168,10 +1161,9 @@ impl Command {
                 .map(|(index, page)| ComposedPage::new(page, cx.entity_id(), index))
                 .collect(),
         );
-        let platform = cx.platform_info().os;
         let rows = pages
             .iter()
-            .map(|page| (page.name.clone(), flatten(&page.entries, platform)))
+            .map(|page| (page.name.clone(), flatten(&page.entries)))
             .collect();
         let details = self.details.clone();
         self.composed = pages.clone();
@@ -1241,7 +1233,7 @@ impl Command {
         self.requested_more = false;
         self.options.status = status;
         self.options.items = items;
-        let rows = flatten(&self.options.items, cx.platform_info().os);
+        let rows = flatten(&self.options.items);
         self.input_event(None);
         self.cause.set(CommandValueChangeReason::ItemRemoved);
         self.engine.update(cx, |engine, cx| {
@@ -1275,11 +1267,10 @@ impl Command {
             self.cause.set(CommandValueChangeReason::ItemRemoved);
         }
         self.options = options;
-        let platform = cx.platform_info().os;
         self.engine.update(cx, |engine, cx| {
             engine.configure(
-                flatten(&self.options.items, platform),
-                self.options.search_options(platform),
+                flatten(&self.options.items),
+                self.options.search_options(),
                 self.options.status,
                 self.options.on_load_more.is_some(),
             );
@@ -1389,6 +1380,7 @@ impl Render for Command {
         let page = engine.pages().last().cloned();
         let rows = engine.visible();
         let count = rows.len();
+        let platform = ShortcutPlatform::current(cx);
         let loading = self.options.status == AsyncOptionsStatus::Loading;
         let level = self.entries(engine.pages(), engine.showing_empty_items());
         let composed = self
@@ -1502,6 +1494,19 @@ impl Render for Command {
                         .id(("command-item", index))
                         .role(Role::ListBoxOption)
                         .aria_label(props.label.clone())
+                        .aria_position_in_set(index + 1)
+                        .aria_size_of_set(count)
+                        .when_some(
+                            props
+                                .shortcut
+                                .as_deref()
+                                .filter(|keys| !keys.trim().is_empty()),
+                            |row, keys| {
+                                row.aria_keyshortcuts(crate::platform::aria_keyshortcuts(
+                                    keys, platform,
+                                ))
+                            },
+                        )
                         .aria_selected(state.highlighted)
                         .when(state.highlighted, |d| d.aria_active_descendant())
                         .when(!state.disabled, |d| {
@@ -1945,11 +1950,15 @@ impl crate::agent::Control for Command {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod composed_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod delivery_tests;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod list_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod live_options;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod pending_tests;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod projections;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
 mod tests {
@@ -2400,7 +2409,6 @@ mod tests {
         let mut warnings = Vec::new();
         let rows = flatten_page(
             &vec![parent.into(), CommandDataItem::new(key).into()],
-            OperatingSystem::Linux,
             &mut |key| warnings.push(key.to_owned()),
         );
         assert_eq!(rows.len(), 2);

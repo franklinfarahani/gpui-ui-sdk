@@ -1,5 +1,15 @@
 use gpui::{App, Global, Keystroke, OperatingSystem};
 
+impl ShortcutPlatform {
+    pub(crate) fn current(cx: &App) -> Self {
+        if is_apple(cx) {
+            Self::Apple
+        } else {
+            Self::Other
+        }
+    }
+}
+
 struct PlatformOverride(ShortcutPlatform);
 
 impl Global for PlatformOverride {}

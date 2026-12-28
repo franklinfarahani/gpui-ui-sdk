@@ -132,16 +132,16 @@ fn command_page_path_selects_child_items(cx: &mut TestAppContext) {
 fn command_finds_nested_commands_and_shortcuts_from_every_page(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut profile = SearchItem::new("profile", "Profile");
-        profile.shortcut = Some(Keystroke::parse("ctrl-p").unwrap());
+        profile.shortcut = Some("ctrl+p".into());
         let mut light = SearchItem::new("light", "Light");
-        light.shortcut = Some(Keystroke::parse("ctrl-shift-l").unwrap());
+        light.shortcut = Some("ctrl+shift+l".into());
         let mut dark = SearchItem::new("dark", "Dark");
         dark.disabled = true;
-        dark.shortcut = Some(Keystroke::parse("ctrl-d").unwrap());
+        dark.shortcut = Some("ctrl+d".into());
         let mut theme = SearchItem::new("theme", "Theme");
         theme.page = Some(vec![light, dark]);
         let mut settings = SearchItem::new("settings", "Settings");
-        settings.shortcut = Some(Keystroke::parse("ctrl-s").unwrap());
+        settings.shortcut = Some("ctrl+s".into());
         Command::new(
             "Command",
             vec![profile, theme, settings],
@@ -701,7 +701,7 @@ fn shortcuts_open_a_sibling_command_page(cx: &mut TestAppContext) {
         theme.page = Some(vec![SearchItem::new(2, "Dark")]);
         let mut settings = SearchItem::new(3, "Settings");
         settings.page = Some(vec![SearchItem::new(4, "Profile")]);
-        settings.shortcut = Some(Keystroke::parse("ctrl-s").unwrap());
+        settings.shortcut = Some("ctrl+s".into());
         Command::new(
             "Menu",
             vec![theme, settings],
@@ -720,7 +720,7 @@ fn shortcuts_open_a_sibling_command_page(cx: &mut TestAppContext) {
 fn command_shortcuts_run_across_pages_and_refresh_preserves_highlight(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut dark = SearchItem::new(3, "Dark");
-        dark.shortcut = Some(Keystroke::parse("ctrl-d").unwrap());
+        dark.shortcut = Some("ctrl+d".into());
         let mut theme = SearchItem::new(2, "Theme");
         theme.page = Some(vec![dark]);
         Command::new(
@@ -764,7 +764,7 @@ fn command_can_run_shortcuts_and_restore_parent_queries(cx: &mut TestAppContext)
     let (view, cx) = cx.add_window_view(|window, cx| {
         let mut page = SearchItem::new("git", "Git");
         let mut leaf = SearchItem::new("push", "Push");
-        leaf.shortcut = Some(Keystroke::parse("ctrl-p").unwrap());
+        leaf.shortcut = Some("ctrl+p".into());
         page.page = Some(vec![leaf]);
         Command::new("Search", vec![page], Default::default(), window, cx)
     });
