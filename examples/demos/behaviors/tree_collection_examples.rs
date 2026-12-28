@@ -20,7 +20,6 @@ pub(crate) enum Example {
     Expand,
     Paths,
     Flat,
-    Replies,
     Access,
     Backup,
     Filters,
@@ -64,36 +63,6 @@ impl Example {
                 ("guides", None, "Guides"),
                 ("theming", Some("guides"), "Theming"),
                 ("faq", None, "FAQ"),
-            ],
-            Self::Replies => &[
-                (
-                    "sunflowers",
-                    None,
-                    "Maya: Could we plant sunflowers along the fence this spring?",
-                ),
-                (
-                    "shade",
-                    Some("sunflowers"),
-                    "Leo: They’d give the tomatoes shade in the afternoon.",
-                ),
-                (
-                    "seeds",
-                    Some("shade"),
-                    "Maya: I saved seeds from last year.",
-                ),
-                (
-                    "school",
-                    Some("seeds"),
-                    "Ana: Could you save me a few for the school bed?",
-                ),
-                (
-                    "plenty",
-                    Some("school"),
-                    "Maya: Of course, there are plenty.",
-                ),
-                ("north", Some("sunflowers"), "Sam: Maybe at the north end."),
-                ("herbs", None, "Ivy: Can we bring the herb spiral back?"),
-                ("saturday", Some("herbs"), "Leo: I can help on Saturday."),
             ],
             Self::Access => &[
                 ("pages", None, "Pages"),
@@ -366,7 +335,6 @@ impl Render for Browser {
             let branch = self.tree.is_branch(key);
             let expanded = self.expanded.contains(key);
             let locked = self.locked(key.as_ref());
-            let children = self.tree.children(Some(key)).len();
             let focus = self
                 .focus
                 .entry(key.clone())
@@ -443,24 +411,16 @@ impl Render for Browser {
                         }),
                 );
             }
-            let control = if mode == Example::Replies && branch {
-                if expanded {
-                    "Hide Replies".to_owned()
+            let control = format!(
+                "{}{name}",
+                if branch && expanded {
+                    "⌄ "
+                } else if branch {
+                    "› "
                 } else {
-                    format!("Show {children} Replies")
+                    ""
                 }
-            } else {
-                format!(
-                    "{}{name}",
-                    if branch && expanded {
-                        "⌄ "
-                    } else if branch {
-                        "› "
-                    } else {
-                        ""
-                    }
-                )
-            };
+            );
             row = row
                 .child(div().child(name.clone()).when(!hint.is_empty(), |row| {
                     row.child(div().text_xs().child(hint))
@@ -468,16 +428,14 @@ impl Render for Browser {
                 .when(branch || !mode.checking(), |row| {
                     row.child(
                         styles::button(Button::new(), false)
-                            .aria_label(control.clone())
+                            .aria_label(control)
                             .disabled(locked)
-                            .child(if mode == Example::Replies {
-                                control
-                            } else if branch && expanded {
-                                "−".into()
+                            .child(if branch && expanded {
+                                "−"
                             } else if branch {
-                                "+".into()
+                                "+"
                             } else {
-                                "Open".into()
+                                "Open"
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.stop = Some(hit.clone());

@@ -104,7 +104,7 @@ impl Render for Stage {
             "behaviors/listbox-assignee"
             | "behaviors/listbox-commands"
             | "behaviors/listbox-emoji" => 368.,
-            "behaviors/tree-nav" | "behaviors/tree-explorer" => 560.,
+            "behaviors/tree-nav" | "behaviors/tree-explorer" | "behaviors/tree-replies" => 560.,
             "behaviors/virtualizer" => 360.,
             "behaviors/virtualizer-contacts"
             | "behaviors/virtualizer-find"

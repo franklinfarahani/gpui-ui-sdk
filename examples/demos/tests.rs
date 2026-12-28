@@ -6594,7 +6594,11 @@ fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppCon
     ] {
         let view = mount(&format!("behaviors/tree-{name}"), cx);
         assert!(view.debug_bounds("tree-behavior-demo").is_some(), "{name}");
-        let role = if name == "nav" { "Link" } else { "TreeItem" };
+        let role = match name {
+            "nav" => "Link",
+            "replies" => "Article",
+            _ => "TreeItem",
+        };
         assert!(!nodes(role, view).is_empty(), "{name}");
     }
 }
@@ -8358,4 +8362,77 @@ fn tree_explorer_file_metadata_and_positions_use_the_visible_branch(cx: &mut Tes
     click("explorer-src", view);
     explorer_details(view, "src", &["Contents 6 files"]);
     assert!(view.debug_bounds("explorer-src/lib").is_none());
+}
+
+#[gpui::test]
+fn tree_replies_keyboard_opens_seeds_and_caps_nested_indentation(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-replies", cx);
+    assert!(
+        nodes("Region", view)
+            .iter()
+            .any(|region| region["label"] == "Comments")
+    );
+    assert!(
+        nodes("Article", view)
+            .iter()
+            .any(|comment| comment["label"] == "Maya, 3 hours ago")
+    );
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|group| group["label"] == "Replies to Leo")
+    );
+    assert!(view.debug_bounds("comment-school").is_none());
+    press("tab tab tab", view);
+    assert_eq!(focused(view)["label"], "Show 2 Replies");
+    assert_eq!(focused(view)["expanded"], false);
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "Hide Replies");
+    assert_eq!(focused(view)["expanded"], true);
+
+    let seeds = view.debug_bounds("comment-seeds").unwrap();
+    let school = view.debug_bounds("comment-school").unwrap();
+    let plenty = view.debug_bounds("comment-plenty").unwrap();
+    assert_eq!(school.left(), seeds.left());
+    assert_eq!(plenty.left(), seeds.left());
+    assert!(plenty.top() > school.top());
+    let times = nodes("Label", view);
+    for reply in ["to Maya, 1 hour ago", "to Ana, 45 minutes ago"] {
+        assert!(times.iter().any(|node| node["label"] == reply));
+    }
+}
+
+#[gpui::test]
+fn tree_replies_parent_line_counts_all_descendants_and_retains_nested_folds(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-replies", cx);
+    click("toggle-seeds", view);
+    click("toggle-school", view);
+    assert!(view.debug_bounds("comment-plenty").is_none());
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|button| button["label"] == "Show 1 Reply")
+    );
+
+    click("line-sunflowers", view);
+    assert!(view.debug_bounds("comment-seeds").is_none());
+    assert!(view.debug_bounds("comment-north").is_none());
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|button| button["label"] == "Show 5 Replies")
+    );
+    assert!(view.debug_bounds("comment-saturday").is_some());
+
+    click("toggle-sunflowers", view);
+    assert!(view.debug_bounds("comment-school").is_some());
+    assert!(view.debug_bounds("comment-north").is_some());
+    assert!(view.debug_bounds("comment-plenty").is_none());
+    click("toggle-herbs", view);
+    assert!(view.debug_bounds("comment-saturday").is_none());
+    assert!(view.debug_bounds("comment-school").is_some());
+    click("toggle-school", view);
+    assert!(view.debug_bounds("comment-plenty").is_some());
 }
