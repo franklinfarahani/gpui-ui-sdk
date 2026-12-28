@@ -7794,3 +7794,124 @@ fn listbox_assignee_skips_away_teammates_and_returns_focus_after_selection(
     assert!(!is_open(view));
     assert_eq!(focused(view)["label"], "Assignee, Amara");
 }
+
+fn listbox_demo_is_selected(view: &mut VisualTestContext, label: &str) -> bool {
+    nodes("ListBoxOption", view)
+        .iter()
+        .any(|option| option["label"] == label && option["selected"] == true)
+}
+
+#[gpui::test]
+fn listbox_fruit_pointer_changes_enter_target_and_retains_selection(cx: &mut TestAppContext) {
+    let view = mount("behaviors/listbox", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Fruit");
+    assert_eq!(nodes("ComboBox", view)[0]["expanded"], true);
+    press("up", view);
+    next_frame(view);
+    let viewport = view.debug_bounds("picker-results").unwrap();
+    assert!(view.debug_bounds("listbox-Plum").unwrap().bottom() <= viewport.bottom());
+    press("down", view);
+    next_frame(view);
+    assert!(view.debug_bounds("listbox-Apple").unwrap().top() >= viewport.top());
+    let banana = view.debug_bounds("listbox-Banana").unwrap().center();
+    view.simulate_mouse_move(banana, None, Modifiers::none());
+    view.run_until_parked();
+    press("enter down", view);
+    assert_eq!(LOGGED.take(), ["Chose Banana"]);
+    assert!(listbox_demo_is_selected(view, "Banana"));
+
+    click("listbox-Apple", view);
+    assert_eq!(focused(view)["label"], "Fruit");
+    assert_eq!(LOGGED.take(), ["Chose Apple"]);
+    assert!(listbox_demo_is_selected(view, "Apple"));
+    assert!(!listbox_demo_is_selected(view, "Banana"));
+}
+
+#[gpui::test]
+fn listbox_commands_keyboard_highlights_across_groups_and_runs_the_command(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/listbox-commands", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search commands");
+    assert!(listbox_demo_is_selected(view, "New Note"));
+    press("down down", view);
+    assert!(listbox_demo_is_selected(view, "New Reminder"));
+    press("down", view);
+    assert!(!listbox_demo_is_selected(view, "New Reminder"));
+    assert!(listbox_demo_is_selected(view, "Home"));
+    press("enter", view);
+    assert_eq!(LOGGED.take(), ["Ran Home"]);
+    assert_eq!(focused(view)["label"], "Search commands");
+    press("down down down down down down down", view);
+    next_frame(view);
+    assert!(listbox_demo_is_selected(view, "Sign Out"));
+    let viewport = view.debug_bounds("picker-results").unwrap();
+    let last = view.debug_bounds("listbox-sign-out").unwrap();
+    assert!(
+        last.bottom() <= viewport.bottom(),
+        "{last:?} vs {viewport:?}"
+    );
+    press("down", view);
+    next_frame(view);
+    assert!(listbox_demo_is_selected(view, "New Note"));
+    assert!(view.debug_bounds("listbox-new-note").unwrap().top() >= viewport.top() + gpui::px(28.));
+    view.simulate_input("no matches");
+    view.run_until_parked();
+    assert!(nodes("ListBoxOption", view).is_empty());
+    press("enter", view);
+    assert!(LOGGED.take().is_empty());
+}
+
+#[gpui::test]
+fn listbox_emoji_search_toggles_the_seeded_reaction_and_adds_another(cx: &mut TestAppContext) {
+    let view = mount("behaviors/listbox-emoji", cx);
+    let reaction = |view: &mut VisualTestContext, label: &str| {
+        nodes("ListItem", view)
+            .iter()
+            .any(|reaction| reaction["label"] == label)
+    };
+    assert!(reaction(view, "🎂 3"));
+    assert!(reaction(view, "🙌 1"));
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search emoji");
+    view.simulate_input("birthday cake");
+    view.run_until_parked();
+    assert!(listbox_demo_is_selected(view, "Birthday Cake"));
+    click("listbox-🎂", view);
+    assert_eq!(focused(view)["label"], "Search emoji");
+    assert!(!listbox_demo_is_selected(view, "Birthday Cake"));
+    assert!(reaction(view, "🎂 2"));
+    assert!(!reaction(view, "🎂 3"));
+
+    press("home shift-end", view);
+    view.simulate_input("rocket");
+    view.run_until_parked();
+    press("enter", view);
+    assert!(listbox_demo_is_selected(view, "Rocket"));
+    assert!(reaction(view, "🚀 1"));
+    assert!(reaction(view, "🙌 1"));
+}
+
+#[gpui::test]
+fn listbox_all_reactions_keep_the_search_results_in_reach(cx: &mut TestAppContext) {
+    let view = mount("behaviors/listbox-emoji", cx);
+    press("tab", view);
+    let top = view.debug_bounds("picker-results").unwrap().top();
+    for option in nodes("ListBoxOption", view) {
+        press("down", view);
+        if option["selected"] != true {
+            press("enter", view);
+        }
+    }
+    next_frame(view);
+    assert_eq!(nodes("ListItem", view).len(), 24);
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .all(|option| option["selected"] == true)
+    );
+    let after = view.debug_bounds("picker-results").unwrap();
+    assert!(after.top() <= top + gpui::px(30.), "{top:?} to {after:?}");
+}

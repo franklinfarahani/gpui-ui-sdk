@@ -100,7 +100,10 @@ impl Render for Stage {
             "behaviors/stick-to-bottom" | "behaviors/stick-chat" => 320.,
             "behaviors/stick-assistant" | "behaviors/stick-build" => 520.,
             "behaviors/stick-comments" => 600.,
-            "behaviors/listbox-assignee" => 368.,
+            "behaviors/listbox" => 224.,
+            "behaviors/listbox-assignee"
+            | "behaviors/listbox-commands"
+            | "behaviors/listbox-emoji" => 368.,
             "behaviors/virtualizer" => 360.,
             "behaviors/virtualizer-contacts"
             | "behaviors/virtualizer-find"

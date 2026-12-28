@@ -14,6 +14,7 @@ Build keyboard navigation and filtering for an app-owned collection and text edi
 
 <Demo
   name="behaviors/listbox-commands"
+  height={376}
   caption="Type to filter the commands, by name or by a word like dark or alarm. Use Up and Down to move the highlight, and press Enter or click a command to run it."
 />
 
@@ -41,12 +42,15 @@ Bind stable option keys with their native focus handles. Use `attrs` and `shows`
 
 Route input changes into the query and send keyboard events to `keydown`. The editable control can keep focus while the highlight moves.
 
+In the search examples, GPUI exposes the expanded combobox and the selected options. Its native text editor can only reference an active descendant inside the editor, so it cannot announce a highlighted option in a sibling list through that relationship.
+
 ## Filter as You Type
 
 Use ListFilter and SearchFilter to control matching and ranking. A query is independent from a selected option.
 
 <Demo
   name="behaviors/listbox"
+  height={344}
   caption="Type to filter the fruit. Use Up and Down to move the highlight, and Enter or a click to choose one."
 />
 
@@ -86,6 +90,7 @@ Keep the emoji or stable token as the value and provide words users can search f
 
 <Demo
   name="behaviors/listbox-emoji"
+  height={432}
   caption="Type cake or party to search the emoji. Use Up and Down to move the highlight, and press Enter or click one to add or remove your reaction."
 />
 
