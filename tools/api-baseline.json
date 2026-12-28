@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2416
+  "extra": 2414
  },
  "present": [
   "accordion",
@@ -8643,14 +8643,12 @@
   "lists::ScrollAxis [enum]",
   "lists::ScrollAxis::Horizontal [variant]",
   "lists::ScrollAxis::Vertical [variant]",
-  "lists::ScrollPicker::new [method]",
   "lists::ScrollPicker::option_offset [method]",
   "lists::ScrollPicker::selected [method]",
   "lists::ScrollPicker::set_option_extents [method]",
   "lists::ScrollPicker::set_selected [method]",
   "lists::ScrollPickerOption::disabled [field]",
   "lists::ScrollPickerOption::label [field]",
-  "lists::ScrollPickerSelection::index [field]",
   "lists::SeparatorType::Separator [variant]",
   "lists::TreeCycle [struct]",
   "lists::TreePosition::index [field]",

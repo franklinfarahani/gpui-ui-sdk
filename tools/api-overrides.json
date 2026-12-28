@@ -3694,21 +3694,6 @@
       "reason": "GPUI wheel rows have explicit label and disabled state instead of DOM queries"
     },
     {
-      "path": "lists::ScrollPickerSelection",
-      "kind": "struct",
-      "reason": "Native entity event for an option selected by wheel, pointer or keyboard"
-    },
-    {
-      "path": "lists::picker_position",
-      "kind": "function",
-      "reason": "Shared coordinate interpolation exported upstream from scroll-picker.ts"
-    },
-    {
-      "path": "lists::nearest_enabled",
-      "kind": "function",
-      "reason": "Shared disabled-row search exported upstream from scroll-picker.ts"
-    },
-    {
       "path": "lists::StickToBottom::resize",
       "kind": "method",
       "reason": "GPUI reports the viewport and row anchor measurements directly in place of resize observers"
