@@ -975,9 +975,14 @@ fn command_data_preserves_language_keys_and_hidden_shortcuts(cx: &mut TestAppCon
     let view = mount("command/data", cx);
     press("tab", view);
     assert_eq!(focused(view)["placeholder"], "Type a command…");
-    assert_eq!(nodes("Splitter", view).len(), 1);
+    assert_eq!(
+        view.debug_bounds("command-separator").unwrap().size.height,
+        gpui::px(1.)
+    );
+    assert!(nodes("Splitter", view).is_empty());
     press("s t a r t", view);
     assert_eq!(labels(view), ["Go home"]);
+    assert!(view.debug_bounds("command-separator").is_none());
     assert!(nodes("Splitter", view).is_empty());
     press("escape l a n g enter", view);
     assert_eq!(labels(view), ["English", "Français", "Deutsch", "日本語"]);

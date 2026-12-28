@@ -715,7 +715,7 @@ impl CommandSeparator {
     /// The application supplies the separator's appearance.
     #[must_use]
     pub fn bind(host: Div) -> impl IntoElement {
-        host.id("command-separator").role(Role::Splitter)
+        crate::lists::icons::graphic("command-separator", host)
     }
 }
 type Slot<T> = Rc<dyn Fn(&T) -> Div>;
@@ -724,7 +724,9 @@ type InputSlot = Rc<dyn Fn(&CommandInputState, Entity<crate::text::TextInput>) -
 /// List host.
 #[derive(Clone, Default)]
 pub struct CommandList(Option<Slot<CommandListState>>);
-/// Empty-state renderer.
+/// A live region outside the list. The renderer runs even when there are
+/// results. Show a message when `state.empty` and, for async results, check
+/// `state.loading` before reporting no matches.
 #[derive(Clone, Default)]
 pub struct CommandEmpty(Option<Slot<CommandEmptyState>>);
 /// Status renderer.
@@ -1461,6 +1463,18 @@ impl Focusable for Command {
         self.engine.read(cx).focus_handle(cx)
     }
 }
+
+fn live_region(id: &'static str, host: Div) -> AnyElement {
+    host.id(id)
+        .role(Role::Status)
+        .a11y_synthetic_children(|tree| {
+            let node = tree.parent_node();
+            node.set_live(gpui::accesskit::Live::Polite);
+            node.set_live_atomic();
+        })
+        .into_any_element()
+}
+
 impl Render for Command {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.bind_shortcuts(window, cx);
@@ -1501,6 +1515,9 @@ impl Render for Command {
         let mut list = list
             .id("command-list")
             .role(Role::ListBox)
+            .when(loading, |list| {
+                list.a11y_synthetic_children(|tree| tree.parent_node().set_busy())
+            })
             .when(!self.label.is_empty(), |list| {
                 list.aria_label(self.label.clone())
             });
@@ -1602,6 +1619,16 @@ impl Render for Command {
                             },
                         )
                         .aria_selected(state.highlighted)
+                        .when(state.disabled, |row| {
+                            let pending = state.pending;
+                            row.a11y_synthetic_children(move |tree| {
+                                let option = tree.parent_node();
+                                option.set_disabled();
+                                if pending {
+                                    option.set_busy();
+                                }
+                            })
+                        })
                         .when(state.highlighted, |d| d.aria_active_descendant())
                         .when(!state.disabled, |d| {
                             d.on_mouse_move(move |event, _, cx| {
@@ -1651,16 +1678,16 @@ impl Render for Command {
                 .track_scroll(&engine.scroll)
                 .children((0..count).map(draw));
         }
-        if count == 0
-            && !loading
-            && let Some(render) = &self.empty.0
-        {
-            list = list.child(render(&CommandEmptyState {
-                empty: true,
-                loading,
-                query: engine.query().to_owned().into(),
-            }));
-        }
+        let empty = self.empty.0.as_ref().map(|render| {
+            live_region(
+                "command-empty",
+                render(&CommandEmptyState {
+                    empty: count == 0,
+                    loading,
+                    query: engine.query().to_owned().into(),
+                }),
+            )
+        });
         let pending = engine
             .announce_pending
             .then(|| {
@@ -1671,16 +1698,14 @@ impl Render for Command {
             })
             .filter(|text| !text.is_empty());
         let status = if let Some(render) = &self.status.0 {
-            Some(
+            Some(live_region(
+                "command-status",
                 render(&CommandStatusState {
                     count,
                     loading,
                     status: self.options.status,
-                })
-                .id("command-status")
-                .role(Role::Status)
-                .into_any_element(),
-            )
+                }),
+            ))
         } else {
             let change = ListAnnouncement::Results {
                 count,
@@ -1731,6 +1756,7 @@ impl Render for Command {
             }))
             .child(input)
             .children(status)
+            .children(empty)
             .child(list)
             .children(
                 pending.map(|text| crate::foundation::forms::announcement("command-pending", text)),

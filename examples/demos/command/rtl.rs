@@ -36,7 +36,10 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             })
             .placeholder(|_| "ابحث…".into()),
         )
-        .empty(CommandEmpty::new(|_| {
+        .empty(CommandEmpty::new(|state| {
+            if !state.empty {
+                return div();
+            }
             div().text_right().p_3().child(
                 div()
                     .id("empty")

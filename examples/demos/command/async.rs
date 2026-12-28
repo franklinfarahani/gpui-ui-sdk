@@ -118,6 +118,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 )
         }))
         .empty(CommandEmpty::new(|state| {
+            if !state.empty || state.loading {
+                return div();
+            }
             let message = format!("No issues match “{}”.", state.query);
             div().p_3().child(
                 div()

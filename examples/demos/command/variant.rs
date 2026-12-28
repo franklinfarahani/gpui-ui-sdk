@@ -131,7 +131,13 @@ fn render_rows(command: Command, cx: &App, icons: bool) -> Command {
     };
     command
         .list(CommandList::new(|_| div().p_1().max_h(px(312.))))
-        .separator(move || div().my_1().h(px(1.)).bg(colors.line))
+        .separator(move || {
+            div()
+                .debug_selector(|| "command-separator".into())
+                .my_1()
+                .h(px(1.))
+                .bg(colors.line)
+        })
         .item(move |props, state| {
             let shortcut =
                 CommandShortcut::state(&CommandShortcutProps::default(), props, platform);
@@ -177,7 +183,17 @@ pub(super) fn matched(
 }
 
 pub(super) fn empty() -> CommandEmpty {
-    CommandEmpty::new(|_| div().p_4().child("No results found."))
+    CommandEmpty::new(|state| {
+        div().when(state.empty, |host| {
+            host.p_4().child(
+                div()
+                    .id("message")
+                    .role(gpui::Role::Label)
+                    .aria_label("No results found.")
+                    .child("No results found."),
+            )
+        })
+    })
 }
 
 pub(super) fn popup(
