@@ -1,7 +1,7 @@
 //! Select without elements: options, state, API and slots. Values and opening
 //! live here, keys and the pointer in `input.rs`, and parts in `slots.rs`.
 
-use super::slots::{SelectItemIconProps, SelectTriggerProps};
+use super::slots::{SelectItemIconProps, SelectItemProps, SelectTriggerProps};
 use crate::{
     field::FieldProps,
     foundation::{
@@ -446,6 +446,7 @@ pub struct SelectState {
     pub(super) highlighted: Option<SharedString>,
     pub(super) listing: Rc<BTreeMap<SharedString, OptionState>>,
     pub(super) listing_size: Option<usize>,
+    pub(super) virtual_focus: bool,
     pub(super) group_names: crate::lists::group_labels::Names,
     // Labels the list taught, which stay once their items leave.
     pub(super) labels: Rc<BTreeMap<SharedString, SharedString>>,
@@ -657,6 +658,7 @@ impl Primitive for SelectApi {
             group_names: Rc::default(),
             listing: Rc::default(),
             listing_size: None,
+            virtual_focus: false,
         }
     }
 
@@ -921,6 +923,26 @@ impl SelectApi {
             .collect()
     }
 
+    pub(super) fn item_present(&self, handle: &PartHandle, props: &SelectItemProps) -> bool {
+        let key = handle.key();
+        if self.listing.place(key).is_some() {
+            return true;
+        }
+        // A rendered item already asked the filter when joining this frame.
+        if self.context.parts().rendered(handle) {
+            return false;
+        }
+        let label = props
+            .label
+            .clone()
+            .or_else(|| self.listing.label(key))
+            .unwrap_or_else(|| key.clone());
+        self.matches(
+            key,
+            &crate::lists::ListItem::new(props.value.clone(), label).disabled(props.disabled),
+        )
+    }
+
     fn update_listing(&self, shown: Option<ListData>) -> bool {
         let value = self.value();
         let mounted = self.listing.rows();
@@ -938,7 +960,15 @@ impl SelectApi {
             value: value.clone(),
             list: options.list.clone(),
         });
+        let virtual_focus = self.is_virtual();
         if inputs.is_some() && *self.listing_inputs.borrow() == inputs {
+            if self.state().virtual_focus != virtual_focus {
+                self.context
+                    .store()
+                    .update(vec![SelectKey::Listing], false, |state| {
+                        state.virtual_focus = virtual_focus
+                    });
+            }
             return false;
         }
 
@@ -948,7 +978,7 @@ impl SelectApi {
             let (listing, count) = data.project();
             (listing, Some(count))
         } else {
-            let listing = mounted
+            let mut listing: BTreeMap<_, _> = mounted
                 .into_iter()
                 .filter(|row| !row.pinned)
                 .map(|row| {
@@ -961,6 +991,20 @@ impl SelectApi {
                     )
                 })
                 .collect();
+            // A subscribed item can be absent from the viewport, including
+            // while its first render and a query change share one turn.
+            for part in self.context.parts().registered("item") {
+                let key = part.key();
+                if !listing.contains_key(key)
+                    && let Some(props) = part.props::<SelectItemProps>()
+                {
+                    let shown = self.item_present(&part, &props);
+                    let selected = self.selected(&value, &props.value);
+                    if !shown || selected {
+                        listing.insert(key.clone(), OptionState { shown, selected });
+                    }
+                }
+            }
             (listing, None)
         };
         self.listing_inputs.replace(inputs);
@@ -970,6 +1014,7 @@ impl SelectApi {
             .update(vec![SelectKey::Listing], false, |state| {
                 state.listing = Rc::new(listing);
                 state.listing_size = size;
+                state.virtual_focus = virtual_focus;
             });
         resized
     }

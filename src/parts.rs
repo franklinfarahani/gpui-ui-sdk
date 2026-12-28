@@ -632,6 +632,14 @@ impl<S: PartSpec> Mount<S> {
         &self.context
     }
 
+    // Positions inferred from physical layout belong to the native accessibility
+    // tree. They are separate from an author's explicit virtual row index.
+    pub(crate) fn set_position(mut self, place: usize, count: usize) -> Self {
+        self.element.attrs.position_in_set = Some(place + 1);
+        self.element.attrs.size_of_set = (count > 0).then_some(count);
+        self
+    }
+
     /// Makes the element from the state the part has now.
     pub fn build(self, window: &mut Window, cx: &mut App) -> AnyElement {
         self.build_inner(false, window, cx)
@@ -717,6 +725,10 @@ impl<S: PartSpec> Mount<S> {
             scope = scope.with(ports.clone());
         }
         context.handle.scroll_path.replace(path);
+        if element.attrs.position_in_set.is_some() {
+            props.attrs_mut().position_in_set = element.attrs.position_in_set;
+            props.attrs_mut().size_of_set = element.attrs.size_of_set;
+        }
         if element.attrs.label.is_some() {
             props.attrs_mut().label = element.attrs.label;
         }

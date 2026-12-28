@@ -411,7 +411,22 @@ impl Parts {
             .borrow()
             .get(&(slot, SharedString::from(key.to_owned())))?
             .clone();
-        (part.frame.get() == Some(self.frame.get()) || part.is_connected()).then_some(part)
+        (self.rendered(&part) || part.is_connected()).then_some(part)
+    }
+
+    /// Binding a standalone part does not lay it out in the current frame.
+    pub(crate) fn rendered(&self, handle: &PartHandle) -> bool {
+        handle.frame.get() == Some(self.frame.get())
+    }
+
+    /// Standalone subscriptions can outlive a rendered row or precede its first frame.
+    pub(crate) fn registered(&self, slot: SlotName) -> Vec<Rc<PartHandle>> {
+        self.elements
+            .borrow()
+            .iter()
+            .filter(|((name, _), handle)| *name == slot && handle.registrations.get() > 0)
+            .map(|(_, handle)| handle.clone())
+            .collect()
     }
 
     /// The parts of a slot in the tree, in the order they joined.

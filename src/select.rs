@@ -1036,6 +1036,16 @@ parts! {
             slots::join_item(part, text);
         }
 
+        fn place(mut mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+            let part = mount.context();
+            let listing = &part.instance.listing;
+            if part.props.index.is_none() && let Some(place) = listing.place(part.handle.key()) {
+                let count = listing.settled_len();
+                mount = mount.set_position(place, count);
+            }
+            mount.build(window, cx)
+        }
+
         fn provide(part: &Part<SelectItemProps>) -> Scope {
             part.around.clone().with(Rc::new(AroundItem {
                 owner: Rc::downgrade(&part.instance),

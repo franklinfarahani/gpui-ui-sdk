@@ -494,17 +494,15 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         },
     )
     .role(Role::ListBoxOption)
-    .present(|_, part| part.instance.listing.place(part.handle.key()).is_some())
+    .present(|_, part| part.instance.item_present(&part.handle, &part.props))
     .focusable(|_, _| Focusable::Programmatic)
     .attrs(|state, part| {
         let api = &part.instance;
         let key = part.handle.key();
-        let (place, count) = match part.props.index {
-            Some(index) => (Some(index), state.listing_size),
-            None => (api.listing.place(key), Some(api.listing.settled_len())),
-        };
+        let place = part.props.index;
+        let count = place.and(state.listing_size);
         Attrs {
-            label: api.listing.label(key),
+            label: part.props.label.clone().or_else(|| api.listing.label(key)),
             description: part.props.disabled.then(|| "Unavailable".into()),
             selected: Some(part.instance.selected(&state.value, &part.props.value)),
             position_in_set: place.map(|place| place + 1),
@@ -528,6 +526,11 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
             keys
         },
         |before: &SelectState, after, moved| {
+            if before.virtual_focus != after.virtual_focus
+                && let Some(key) = &after.highlighted
+            {
+                moved(&format!("item:{key}"));
+            }
             if before.listing_size != after.listing_size {
                 moved("size");
             }
