@@ -43,3 +43,20 @@ console.log(`pub(super) const ENGLISH: usize = ${rows.find(([tag]) => tag === "e
 console.log("pub(super) const LOCALES: &[(&str, usize)] = &[");
 for (const [tag, index] of rows) console.log(`    ("${tag}", ${index}),`);
 console.log("];");
+
+// Hebrew uses a hyphen before non-Hebrew text. The script has gaps within
+// both Unicode blocks, so derive the exact ranges from the same ICU data.
+const hebrew = new Intl.ListFormat("he");
+const ranges = [];
+for (let code = 0; code <= 0x10ffff; code++) {
+  const char = String.fromCodePoint(code);
+  if (hebrew.format(["x", char]) !== "x ו" + char) continue;
+  const tail = ranges.at(-1);
+  if (tail && tail[1] + 1 === code) tail[1] = code;
+  else ranges.push([code, code]);
+}
+console.log("pub(super) const HEBREW: &[(u32, u32)] = &[");
+for (const [start, end] of ranges) {
+  console.log("    (0x" + start.toString(16) + ", 0x" + end.toString(16) + "),");
+}
+console.log("];");

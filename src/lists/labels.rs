@@ -53,9 +53,13 @@ fn pattern(locale: &str) -> (&str, &[&'static str; 8]) {
 fn final_separator(separator: &'static str, locale: &str, last: &str) -> &'static str {
     let language = locale.split('-').next().unwrap_or(locale);
     if language == "es" && separator == " y " {
-        let lower = last.to_lowercase();
-        if lower.starts_with('i')
-            || (lower.starts_with("hi") && !lower.starts_with("hia") && !lower.starts_with("hie"))
+        // ICU matches ASCII i/hi here. Unicode lowercasing also turns İ into i + dot.
+        let mut letters = last.bytes().map(|byte| byte.to_ascii_lowercase());
+        let first = letters.next();
+        if first == Some(b'i')
+            || (first == Some(b'h')
+                && letters.next() == Some(b'i')
+                && !matches!(letters.next(), Some(b'a' | b'e')))
         {
             return " e ";
         }
@@ -63,7 +67,9 @@ fn final_separator(separator: &'static str, locale: &str, last: &str) -> &'stati
     if language == "he"
         && separator == " ו-"
         && last.chars().next().is_none_or(|first| {
-            ('\u{0591}'..='\u{05f4}').contains(&first) || ('\u{fb1d}'..='\u{fb4f}').contains(&first)
+            data::HEBREW
+                .iter()
+                .any(|&(start, end)| (start..=end).contains(&u32::from(first)))
         })
     {
         return " ו";
@@ -153,6 +159,20 @@ mod tests {
             "Apple, Banana, Pear"
         );
         assert_eq!(join_labels(&[], Some(0), Some(&more), Some("es")), "");
+    }
+
+    #[test]
+    fn contextual_separator_checks_the_actual_first_letters_of_the_final_label() {
+        let labels = ["Pan", "İzmir"].map(SharedString::from);
+        let more = |count| format!("{count} más").into();
+        assert_eq!(
+            join_labels(&labels, Some(2), Some(&more), Some("es")),
+            "Pan y İzmir"
+        );
+        assert_eq!(conjunction(&["Madrid", "Ibiza"], "es"), "Madrid e Ibiza");
+        assert_eq!(conjunction(&["Pan", "HIELO"], "es"), "Pan y HIELO");
+        assert_eq!(conjunction(&["x", "\u{05c8}"], "he"), "x ו-\u{05c8}");
+        assert_eq!(conjunction(&["x", "\u{fb37}"], "he"), "x ו-\u{fb37}");
     }
 
     #[test]

@@ -2477,46 +2477,53 @@ fn locale_changes_reformat_mounted_combobox_value_for_anchor_and_popup_inputs(
 ) {
     struct Summary {
         combo: Entity<Combobox>,
-        label: Rc<RefCell<Option<SharedString>>>,
+        label: Option<SharedString>,
+        localized_count: bool,
+        limit: usize,
     }
 
     impl Render for Summary {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let label = self.label.clone();
+            let props = ComboboxValueProps {
+                max_labels: Some(self.limit),
+                get_more_label: if self.localized_count {
+                    Some(Rc::new(|count| format!("{count} más").into()))
+                } else {
+                    None
+                },
+            };
             div()
-                .child(ComboboxValue::bind(
-                    self.combo.read(cx),
-                    &ComboboxValueProps {
-                        max_labels: Some(1),
-                        get_more_label: Some(Rc::new(|count| format!("{count} más").into())),
-                    },
-                    |state| {
-                        label.replace(state.label.clone());
-                        div().children(state.label)
-                    },
-                ))
+                .child(ComboboxValue::bind(self.combo.read(cx), &props, |state| {
+                    self.label = state.label.clone();
+                    div().children(state.label)
+                }))
                 .child(self.combo.clone())
         }
     }
 
-    for placement in [
-        ComboboxInputPlacement::Anchor,
-        ComboboxInputPlacement::Popup,
-    ] {
-        let controller = create_combobox_controller();
-        let label = Rc::new(RefCell::new(None));
-        let (view, cx) = cx.add_window_view(|_, cx| Summary {
+    fn selection(keys: &[&'static str]) -> ComboboxSelection {
+        ComboboxSelection::Multiple(keys.iter().copied().map(Value::from).collect())
+    }
+
+    fn summary(
+        cx: &mut Context<Summary>,
+        placement: ComboboxInputPlacement,
+        controller: ComboboxController,
+        locale: Option<&'static str>,
+        keys: &[&'static str],
+    ) -> Summary {
+        Summary {
             combo: cx.new(|cx| {
                 let mut options = ComboboxOptions::default().items(Rc::from([
                     ListItem::new("apple", "Apple").into(),
                     ListItem::new("banana", "Banana").into(),
                     ListItem::new("orange", "Orange").into(),
+                    ListItem::new("pear", "Pear").into(),
                 ]));
-                options.controller = Some(controller.clone());
+                options.controller = Some(controller);
                 options.multiple = true;
-                options.default_value = Some(ComboboxSelection::Multiple(
-                    ["apple", "banana", "orange"].map(Value::from).into(),
-                ));
+                options.locale = locale.map(SharedString::from);
+                options.default_value = Some(selection(keys));
                 let mut combo = Combobox::new(options, cx);
                 combo.set_parts(
                     ComboboxParts {
@@ -2528,23 +2535,93 @@ fn locale_changes_reformat_mounted_combobox_value_for_anchor_and_popup_inputs(
                 );
                 combo
             }),
-            label: label.clone(),
-        });
+            label: None,
+            localized_count: true,
+            limit: 2,
+        }
+    }
+
+    fn label(view: &Entity<Summary>, cx: &mut gpui::VisualTestContext) -> SharedString {
         crate::testing::settle(cx);
-        assert_eq!(label.borrow().as_deref(), Some("Apple and 2 más"));
-        let combo = view.read_with(cx, |view, _| view.combo.clone());
-        cx.update(|window, cx| {
+        view.read_with(cx, |view, _| view.label.clone().expect("mounted label"))
+    }
+
+    for placement in [
+        ComboboxInputPlacement::Anchor,
+        ComboboxInputPlacement::Popup,
+    ] {
+        let controller = create_combobox_controller();
+        let (view, visual) = cx.add_window_view(|_, cx| Summary {
+            limit: 1,
+            ..summary(
+                cx,
+                placement,
+                controller.clone(),
+                None,
+                &["apple", "banana", "orange"],
+            )
+        });
+        assert_eq!(label(&view, visual), "Apple and 2 más");
+        let combo = view.read_with(visual, |view, _| view.combo.clone());
+        visual.update(|window, cx| {
             assert!(controller.set_open(true, Default::default(), window, cx));
             combo.update(cx, |combo, cx| combo.set_locale(Some("es".into()), cx));
-            // This view displays the summary beside the entity it reads.
+            // The sibling summary reads the live ComboBox.
             view.update(cx, |_, cx| cx.notify());
         });
-        crate::testing::settle(cx);
-        assert_eq!(label.borrow().as_deref(), Some("Apple y 2 más"));
-        cx.update(|_, cx| {
+        assert_eq!(label(&view, visual), "Apple y 2 más");
+
+        visual.update(|_, cx| {
             assert!(controller.is_open(cx));
             assert_eq!(controller.get_value(cx).unwrap().values().len(), 3);
+            assert!(controller.set_value(
+                selection(&["apple", "banana", "orange", "pear"]),
+                Default::default(),
+                cx
+            ));
         });
+        view.update(visual, |view, cx| {
+            view.limit = 2;
+            view.localized_count = false;
+            cx.notify();
+        });
+        assert_eq!(label(&view, visual), "Apple, Banana, and 2 more");
+
+        let samples = [
+            (&["apple", "banana", "pear"][..], "Apple, Banana y 1 más"),
+            (&["apple", "banana"][..], "Apple y Banana"),
+        ];
+        // Finish exercising the live window before borrowing the test context for a fresh one.
+        let mut live_labels = Vec::new();
+        for (keys, expected) in samples {
+            visual.update(|_, cx| {
+                assert!(controller.set_value(selection(keys), Default::default(), cx));
+                view.update(cx, |view, cx| {
+                    view.localized_count = true;
+                    cx.notify();
+                });
+            });
+            let live = label(&view, visual);
+            assert_eq!(live, expected);
+            visual.update(|_, cx| {
+                assert!(controller.is_open(cx));
+                assert_eq!(controller.get_value(cx).unwrap().values().len(), keys.len());
+            });
+
+            live_labels.push(live);
+        }
+        for ((keys, _), live) in samples.into_iter().zip(live_labels) {
+            let (fresh_view, fresh) = cx.add_window_view(|_, cx| {
+                summary(
+                    cx,
+                    placement,
+                    create_combobox_controller(),
+                    Some("es"),
+                    keys,
+                )
+            });
+            assert_eq!(label(&fresh_view, fresh), live);
+        }
     }
 }
 

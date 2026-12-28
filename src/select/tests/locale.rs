@@ -82,3 +82,48 @@ fn mounted_select_reformats_value_labels_when_the_locale_changes(cx: &mut TestAp
     assert_eq!(*default_label.borrow(), "Apple, Banana, and 2 more");
     assert!(changes.borrow().is_empty());
 }
+
+#[gpui::test]
+fn changing_the_visible_limit_joins_labels_without_requesting_an_overflow_count(
+    cx: &mut TestAppContext,
+) {
+    let limited = Rc::new(Cell::new(false));
+    let live = limited.clone();
+    let label = Label::default();
+    let current = label.clone();
+    let (cx, _, _, _) = mount_any(cx, move |_| {
+        let target = current.clone();
+        let value = SelectValue::new()
+            .get_more_label(|_| panic!("both labels fit"))
+            .with_state(move |element, state| {
+                target.replace(state.label.clone());
+                element
+            });
+        div().child(
+            Select::new()
+                .id("cities")
+                .multiple()
+                .default_value(["Madrid", "İzmir"])
+                .locale("es")
+                .child(
+                    SelectTrigger::new()
+                        .aria_label("Cities")
+                        .child(if live.get() {
+                            value.max_labels(2)
+                        } else {
+                            value
+                        }),
+                ),
+        )
+    });
+    assert_eq!(*label.borrow(), "Madrid, İzmir");
+    for (limit, expected) in [(true, "Madrid y İzmir"), (false, "Madrid, İzmir")] {
+        limited.set(limit);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*label.borrow(), expected);
+    }
+}
