@@ -3,8 +3,10 @@ title: Combobox
 description: Search a list of options and choose one or several values.
 ---
 
-import { Fields, Methods } from "@/components/Api";
+import { Fields, Methods, Specs } from "@/components/Api";
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -41,34 +43,25 @@ Set the native input's accessible name with `label`. Each option has a unique va
 
 ## Usage
 
-```rust
-use gpui::{App, AppContext as _, Entity};
-use gpui_ui_sdk::{
-    combobox::{Combobox, ComboboxOptions},
-    lists::ListItem,
-};
+Keep one Combobox entity for the lifetime of the field. The framework example uses `window.use_state` to keep the selection, focus and search text across renders.
 
-fn frameworks(cx: &mut App) -> Entity<Combobox> {
-    let mut options = ComboboxOptions::default();
-    options.label = Some("Framework".into());
-    options.placeholder = Some("Select a framework".into());
-    options.items = vec![
-        ListItem::new("next", "Next.js").into(),
-        ListItem::new("sveltekit", "SvelteKit").into(),
-    ].into();
-    cx.new(|cx| Combobox::new(options, cx))
-}
-```
+<Snippet file="examples/demos/combobox/demo.rs" item="fn example" />
 
-Render the returned entity. Give its parts your own layout and appearance with `set_parts`.
+Give the input an accessible name and supply the choices. Each <Source file="examples/demos/combobox/variant.rs" item="fn frameworks">framework</Source> has a stable key and a display label.
+
+<Snippet file="examples/demos/combobox/variant.rs" item="fn framework_options" />
 
 ## Autocomplete vs Combobox
 
-Combobox keeps a selected application value and a separate input query. Autocomplete uses the input text as its value. Use Combobox when a choice has a stable key or when people can select several options.
+Use [Autocomplete](/components/autocomplete/) when the text itself is the value. Combobox keeps the query separate from the selection. A user can type “sv”, see SvelteKit, then choose it to submit the key `sveltekit`. Combobox also supports multiple selections.
 
 ## Build Your Own
 
-Use `ComboboxOptions` for state and `ComboboxParts` for presentation. The `input` callback wraps the assembled native Input. The `content` callback styles the list container, and the `item` callback receives the option state and supplies its content. The framework demo shows a complete composition.
+Use `ComboboxOptions` for state and `ComboboxParts` for presentation. In the [render function](/gpui/rendering/), wrap the supplied input so it keeps its editing and focus behavior. The `content` callback builds the popup surface. The `item` callback draws each visible option.
+
+The example below reserves space for the trigger, measures the input to size the popup and draws a check beside the selection. The <Source file="examples/demos/combobox/variant.rs" item="fn framework_parts_with_actions">framework parts</Source> add an empty message. See [Custom Parts](/gpui/custom-parts/) for the binding pattern.
+
+<Snippet file="examples/demos/combobox/variant.rs" item="fn search_parts_with_actions" />
 
 ## Disabled
 
@@ -83,6 +76,8 @@ Set `disabled` to prevent focusing the editor and choosing an option. Set `read_
 
 Bind your own Button with `ComboboxClear` or `ComboboxTrigger`. A clear button clears both the selected value and the query. A trigger opens or closes the list and focuses the editor.
 
+Deleting all the text in a single-select field clears the selection immediately. Press Escape while the list is still open to bring that selection back. Closing another way leaves it cleared.
+
 <Demo
   name="combobox/clear"
   caption="Choose a framework, then press the clear button. The selection and text clear, focus stays in the input, and the console logs each change."
@@ -90,7 +85,9 @@ Bind your own Button with `ComboboxClear` or `ComboboxTrigger`. A clear button c
 
 ## Auto Highlight
 
-Set `auto_highlight` to `ComboboxAutoHighlight::OnQuery` to highlight the first matching option while typing. The policies `Always` and `Selected` also represent placement when opening.
+Set `auto_highlight` to `ComboboxAutoHighlight::OnQuery` to highlight the first enabled match while typing. With an empty search, `Selected` highlights the first selected option in list order. `Always` falls back to the first enabled option. Both prefer the first match during a search.
+
+New results move an automatic highlight to the best match. If the user moved the highlight, it stays on that option while the option remains visible.
 
 <Demo
   name="combobox/auto-highlight"
@@ -126,7 +123,7 @@ Use `ListEntry::Group` to organize source items and preserve their grouping duri
 
 ## Icons
 
-Use `ComboboxItemIcon::bind(props, ...)` inside the item renderer and return a GPUI `Div`. The binding hides the artwork from assistive technology. Use `ComboboxValueIcon` beside the input to render the icon for a single selected value.
+Use `ComboboxItemIcon::bind` to wrap decorative artwork in the item renderer. Set `mirror` for directional icons and use the flag in your renderer when the layout is right to left. `ComboboxValueIcon` can draw the icon of a single selected value beside the input. See the <Source file="examples/demos/combobox/icons.rs" item="fn example">status icon bindings</Source>.
 
 <Demo
   name="combobox/icons"
@@ -144,7 +141,7 @@ Return any GPUI `Div` structure from the item renderer. Keep the data label sepa
 
 ## Items as Data
 
-Provide `ListData` as items, groups, and separators. The root filters the list through the shared list engine and passes item states to the renderer.
+Supply `ListData` as items, groups and separators. The [list engine](/gpui/lists-and-menus/) filters the data and passes visible options to your renderer. Call `set_items` to replace the results while the popup is open. Reuse keys so the selection and keyboard highlight follow the same items.
 
 ## Recent Items
 
@@ -157,7 +154,14 @@ Pass a separate `empty_items` list to show suggestions while the editor is empty
 
 ## Object Values
 
-Use `item_to_value` for the key, `item_to_label` for display text, and `is_item_equal_to_value` for comparisons. Native values retain the original application type. Implement `kernel::ItemKey` as the default key when a root supplies no callback.
+Store the application object in a `ListItem`. Implement `kernel::ItemKey` to give it a stable key. In this example the reviewer’s ID is the form value, while the input displays the reviewer’s name.
+
+<Snippet
+  file="examples/demos/combobox/object_values.rs"
+  item="impl gpui_ui_sdk::kernel::ItemKey for Reviewer"
+/>
+
+The <Source file="examples/demos/combobox/object_values.rs" item="fn example">reviewer example</Source> sets `item_to_value`, `item_to_label` and `is_item_equal_to_value` explicitly. Compare by ID so that reloading an object preserves the selection. Read the original object in the selection callback with `value.get::<Reviewer>()`.
 
 <Demo
   name="combobox/object-values"
@@ -166,7 +170,7 @@ Use `item_to_value` for the key, `item_to_label` for display text, and `is_item_
 
 ## Multiple
 
-Set `multiple` and use `ComboboxSelection::Multiple` for selected values. Item presses toggle membership and the popup stays open. Set `keep_query` to keep the text after each choice.
+Set `multiple` and use `ComboboxSelection::Multiple` for selected values. Choosing an option toggles membership and keeps the popup open. The query clears after a choice unless you set `keep_query`. Supply `item_to_label` so a selected object still has a readable chip while its page is unloaded. Chips support [keyboard removal](/components/token-input/#deleting-tokens).
 
 <Demo
   name="combobox/multiple"
@@ -195,7 +199,7 @@ Use `ComboboxParts::chip` to draw each selected value and attach its remove cont
 
 ## Max Selected
 
-Set `max_selected` in multiple mode. When the limit is reached, the renderer receives `max_reached`, and additional options refuse activation.
+Set `max_selected` in multiple mode. At the limit, unselected rows report `max_reached` and refuse activation. Keyboard navigation can still reach them. Selected rows stay available so users can remove a choice.
 
 <Demo
   name="combobox/max-selected"
@@ -204,7 +208,9 @@ Set `max_selected` in multiple mode. When the limit is reached, the renderer rec
 
 ## Create Option
 
-Pass a create renderer and `ComboboxCreateProps` in `ComboboxParts::create`. A nonmatching query offers the creation option. The renderer receives the pending state and any error. Return the new application value from the async action to select it.
+Supply `ComboboxCreateProps` and a renderer through `ComboboxParts::create`. The action appears when the trimmed query reaches `min_length` and no existing label matches exactly. The renderer receives the query, highlight, pending state and any error.
+
+Return `Ok(Some(value))` from `on_create` to select the result. Return `Ok(None)` if the application handles the addition itself. An `Err` keeps the error available for display and lets the user retry.
 
 <Demo
   name="combobox/create"
@@ -213,7 +219,7 @@ Pass a create renderer and `ComboboxCreateProps` in `ComboboxParts::create`. A n
 
 ## Custom Value
 
-Set `allow_custom_value` to accept unmatched text with Enter. Custom values contain the typed string, so value callbacks must accept string payloads when this option is enabled.
+Set `allow_custom_value` to accept unmatched text with Enter. Closing a single-select popup, even with Escape, proposes the trimmed text as a custom value. If the application rejects it, the input returns to the selected label. Handle string values in the selection callback even when the other choices are objects.
 
 <Demo
   name="combobox/custom-value"
@@ -231,7 +237,7 @@ Set `input_placement` to `ComboboxInputPlacement::Popup` in the parts. The root 
 
 ## Async Search
 
-Attach a shared list loader through `connect_options` for asynchronously fetched data. The root syncs the active query, rejects stale results, and forwards loading status to the result renderer. Keep filtering off when the server has already filtered the list.
+Use `connect_options` with [Async Options](/gpui/hooks/async-options/) to load results for the current query. The control ignores stale results and forwards loading status to the renderer. Set `ListFilter::Off` when the server already filters the list. The <Source file="examples/demos/combobox/async.rs" item="fn movies">movie search</Source> uses the same loader for single and paged results.
 
 <Demo
   name="combobox/async"
@@ -240,7 +246,9 @@ Attach a shared list loader through `connect_options` for asynchronously fetched
 
 ## Load More
 
-Use `on_load_more` to request another page after the highlight reaches the last enabled result. Reaching the end again with the same data and query does not issue another request.
+Request the next page when the highlight reaches the last enabled result or the user scrolls near the bottom. A connected loader uses `has_more` to decide whether to continue. For application-owned paging, set `on_load_more` and update `status` as the request progresses.
+
+The control skips requests while loading and suppresses repeats for the same query and row count. A failed page can be retried. Append new items to the existing results to keep the current keyboard position.
 
 <Demo
   name="combobox/infinite"
@@ -260,7 +268,11 @@ The example uses 32 px rows and a maximum height of 288 px. Grouped or separated
 
 ## Controlled
 
-Supply `value`, `query`, or `open` to control that state. Change handlers can veto requests. Apply owner updates with `sync`. The native text editor owns IME and the combobox leaves navigation keys to composition while it is active.
+Control `value`, `query` and `open` independently. A change handler can call `details.cancel()` to reject a proposal, including a close request when focus leaves. Apply accepted values with `sync`. The <Source file="examples/demos/combobox/controlled.rs" item="fn example">controlled example</Source> collects proposals before updating the owner.
+
+Use <Source file="src/combobox/options.rs" item="fn set_options">`set_options`</Source> to replace the full configuration, including the callbacks and controller, on the existing entity. This preserves the mounted editor. See [State and Events](/gpui/state-and-events/).
+
+During IME composition, `on_query_change` reports `details.composing`. Let the editor handle navigation until composition ends. The connected loader waits for committed text.
 
 <Demo
   name="combobox/controlled"
@@ -269,7 +281,9 @@ Supply `value`, `query`, or `open` to control that state. Change handlers can ve
 
 ## Controller
 
-Create a controller with `create_combobox_controller()` and put it in the options. It can read and change the value and query, focus the input, or open and close the popup. The future from `open` resolves when the popup closes.
+Create a [controller](/gpui/controllers/) with `create_combobox_controller()` and pass a clone in the options. Use it to focus the input, inspect the highlight, set the selection or change the query.
+
+The <Source file="examples/demos/combobox/controller.rs" item="fn example">Open and Wait button</Source> awaits `open` and reads the selection after close. The returned `PopupResult` reports the close reason and source. Unmounting resolves pending waits with `Unmount`. Pass a cancellation signal in `ListOpenOptions` to request a close.
 
 <Demo
   name="combobox/controller"
@@ -278,7 +292,7 @@ Create a controller with `create_combobox_controller()` and put it in the option
 
 ## Positioning
 
-Set `content_props` on the app’s `ComboboxParts` to specify a side and alignment, offsets, collision padding or an explicit native `Anchor`. GPUI renders the popup in its native overlay layer.
+Set `content_props` on `ComboboxParts` to specify a side and alignment, offsets, collision padding or an explicit native `Anchor`. GPUI renders the popup in the overlay layer. See [Place the Content](/gpui/popups/#place-the-content).
 
 <Demo
   name="combobox/positioning"
@@ -287,7 +301,9 @@ Set `content_props` on the app’s `ComboboxParts` to specify a side and alignme
 
 ## Animation
 
-Use the popup state in your render functions and `on_open_change_complete` to observe completion. The content’s `enter_duration` and `exit_duration` control the two transitions.
+Set `enter_duration` and `exit_duration` on `content_props`. Use `on_open_change_complete` to act after the transition finishes. This example keeps the selection indicator mounted so it can fade out, and sets the duration to zero when the user prefers reduced motion.
+
+<Snippet file="examples/demos/combobox/animation.rs" item="fn example" />
 
 <Demo
   name="combobox/animation"
@@ -296,7 +312,7 @@ Use the popup state in your render functions and `on_open_change_complete` to ob
 
 ## Presentation
 
-Use `ComboboxPresentation::Sheet` to show a native sheet, or `Auto` for a sheet on narrow touch viewports. The same native editor moves into the sheet header. A touch opening leaves focus at the anchor.
+Choose `ComboboxPresentation::Sheet` to open a sheet. With `Auto`, the popup chooses a presentation on each opening and can use a sheet on narrow touch viewports. The same editor moves into the header, outside the listbox. A touch opening leaves focus at the anchor. Handle a swipe dismissal through the open change callback.
 
 <Demo
   name="combobox/presentation"
@@ -305,7 +321,9 @@ Use `ComboboxPresentation::Sheet` to show a native sheet, or `Auto` for a sheet 
 
 ## Forms
 
-Use `Combobox::bind` to join the current native Field and Form. The form receives each selected key under `name`. With `required`, an empty selection is invalid. Native form reset restores the initial uncontrolled selection.
+Use `Combobox::bind` inside a [Field](/components/field/) and [Form](/gpui/forms/). The Field names and describes the inline input, or the trigger when the editor lives in the popup. Set `form` to associate the control with a form by ID.
+
+The form submits the selected key under `name`, with a separate entry for each choice in multiple mode. Typing a search alone does not satisfy `required`. Reset restores the uncontrolled default. A disabled control contributes no entries.
 
 <Demo
   name="combobox/form"
@@ -314,7 +332,7 @@ Use `Combobox::bind` to join the current native Field and Form. The form receive
 
 ## Custom Rendering
 
-The app supplies callbacks in `ComboboxParts`. Construct the returned elements with GPUI styles and children. The SDK keeps keyboard events, hit targets, popup placement, and selected state.
+Build the elements in `ComboboxParts` with GPUI styles and children. Read each part’s [state](#state) to draw the current selection, match ranges or loading indicator. The SDK handles keyboard events, hit targets and popup placement.
 
 <Demo
   name="combobox/custom-rendering"
@@ -323,7 +341,7 @@ The app supplies callbacks in `ComboboxParts`. Construct the returned elements w
 
 ## Styling
 
-Style the native slot elements with GPUI builders. Use the item state for highlight and selection. Positioning dimensions use GPUI pixels.
+Use GPUI builders to style the slot elements. The [state flags](#data-attributes) let you distinguish keyboard highlight, selection and disabled choices. Use GPUI pixels for positioning dimensions.
 
 ### ComboboxContent [#styling-comboboxcontent]
 
@@ -407,7 +425,7 @@ The create renderer receives query, highlight, pending status, and error.
 
 ## API Reference
 
-Rust options and controllers correspond to the upstream root and slot interfaces.
+Set the fields below directly on `ComboboxOptions`. For example, `options.items` holds the list data. The second table lists the fields shared with suggestions in Autocomplete.
 
 ### Combobox
 
@@ -517,7 +535,7 @@ The separator part supplies a native separator between groups.
 
 ### Async Options
 
-The shared `lists::AsyncOptions` loader holds query, loading, error and pagination state.
+The [shared loader](/behaviors/async-options/) tracks the query, loading status, error and pagination state. Bind a status or empty renderer to show progress and allow a failed request to be retried.
 
 ### State
 
@@ -525,7 +543,13 @@ The shared `lists::AsyncOptions` loader holds query, loading, error and paginati
 
 ### Reasons
 
-Native change details provide the initiating event, reason and input source. The value, query and open reason vocabularies are declared in `combobox`.
+Match `details.reason` against the enum for that callback. Use `details.reason.as_ref()` for the corresponding string, such as `item-press`. The <Source file="src/combobox/reasons.rs">reason definitions</Source> list every supported variant.
+
+| Callback          | Reason type                 | Examples                                 |
+| ----------------- | --------------------------- | ---------------------------------------- |
+| `on_value_change` | `ComboboxValueChangeReason` | `ItemPress`, `RemovePress`, `Reset`      |
+| `on_query_change` | `ComboboxQueryChangeReason` | `InputChange`, `ClearPress`, `EscapeKey` |
+| `on_open_change`  | `ComboboxOpenChangeReason`  | `TriggerPress`, `FocusOut`, `Swipe`      |
 
 ### Controller
 
@@ -533,16 +557,40 @@ Native change details provide the initiating event, reason and input source. The
 
 ### Events
 
-Register options callbacks for proposed value, query or open changes. Use `cancel` to refuse a proposal.
+Value, query and open callbacks receive the proposed state and mutable change details. Inspect `source` and the optional initiating `event`. Call `cancel()` to refuse the proposal. `on_highlight` reports the active value and its result index. Actions such as Create have no application value.
 
 ## Accessibility
 
-Name the editable input. Mark disabled rows in data so navigation skips them. The popup exposes a listbox role and native selection state.
+Give the editor an accessible name. Mark disabled choices in the data so keyboard navigation skips them. GPUI exposes the listbox and its selected options through AccessKit. Focus normally stays in the editor. GPUI cannot point from that editor to the active row in a sibling listbox, so announcement of the highlighted option depends on the host.
 
 ### Keyboard
 
-Type to filter. Use Down and Up to open and move through the results, and Page Down or Page Up to move further. Enter chooses the highlight. Escape closes the popup. In multiple mode, Backspace in an empty field removes the last selection.
+- Type to filter. Down and Up open the popup and move through results. Navigation wraps unless `r#loop` is false.
+- Page Down and Page Up move through longer lists. Enter chooses the highlighted option.
+- Escape closes the popup. By default, a single-select field restores the selected label. See [Custom Value](#custom-value) for the exception.
+- In multiple mode, Backspace in an empty editor removes the last chip. Move between chips with Left and Right, then press Backspace or Delete to remove the focused chip. The directions reverse with `ComboboxParts::rtl`.
 
 ### Tested Behavior
 
-Mounted tests exercise filtering and choosing typed application values with native keyboard input. The tests also cover popup dismissal and the shared list engine’s behavior.
+These mounted GPUI tests cover editing, popup navigation and form submission.
+
+<Specs
+  file="src/combobox/cases.rs"
+  only={[
+    "opening_arrows_respect_the_configured_highlight_policy",
+    "combobox_retries_automatic_highlight_but_retains_keyboard_highlight",
+    "selection_limit_blocks_only_unchosen_rows_and_survives_replacement",
+    "escape_restores_the_selection_deleted_in_the_current_edit",
+    "closing_with_unmatched_text_only_retains_it_when_custom_values_are_allowed",
+    "composition_commits_and_reports_one_later_input",
+    "native_form_submits_selected_keys_instead_of_search_text",
+  ]}
+/>
+
+<Specs
+  file="src/combobox/cases/live_options.rs"
+  only={[
+    "swapping_combobox_controllers_retains_the_uncontrolled_edit_and_editor",
+    "refreshing_a_label_keeps_select_all_as_the_keyboard_target",
+  ]}
+/>
