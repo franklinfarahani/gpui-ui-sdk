@@ -54,7 +54,10 @@ const _: WriterChecks = |event, window, cx| {
         accordion::{
             AccordionChangeOptions, AccordionValueChangeReason, create_accordion_controller,
         },
-        autocomplete::{AutocompleteChangeOptions, create_autocomplete_controller},
+        autocomplete::{
+            AutocompleteChangeOptions, AutocompleteOpenChangeReason, AutocompleteValueChangeReason,
+            create_autocomplete_controller,
+        },
         carousel::{CarouselPageChangeReason, CarouselPageOptions, create_carousel_controller},
         checkbox::{
             CheckboxGroupChangeOptions, CheckboxGroupValueChangeReason, create_checkbox_controller,
@@ -63,7 +66,10 @@ const _: WriterChecks = |event, window, cx| {
         collapsible::{
             CollapsibleChangeOptions, CollapsibleOpenChangeReason, create_collapsible_controller,
         },
-        combobox::{ComboboxChangeOptions, create_combobox_controller},
+        combobox::{
+            ComboboxChangeOptions, ComboboxOpenChangeReason, ComboboxQueryChangeReason,
+            ComboboxValueChangeReason, create_combobox_controller,
+        },
         command::{CommandChangeOptions, CommandPagesChangeReason, create_command_controller},
         forms::{CheckboxChangeOptions, CheckboxCheckedChangeReason},
         select::{
@@ -102,7 +108,7 @@ const _: WriterChecks = |event, window, cx| {
     let _: bool = create_autocomplete_controller().set_value(
         "a",
         AutocompleteChangeOptions {
-            reason: Some(ChangeReason::Imperative),
+            reason: Some(AutocompleteValueChangeReason::Imperative),
             event: Some(event.clone()),
         },
         window,
@@ -145,7 +151,31 @@ const _: WriterChecks = |event, window, cx| {
     let _: bool = create_combobox_controller().set_query(
         "a",
         ComboboxChangeOptions {
-            reason: Some(ChangeReason::Imperative),
+            reason: Some(ComboboxQueryChangeReason::Imperative),
+            event: Some(event.clone()),
+        },
+        window,
+        cx,
+    );
+    let _: bool = create_combobox_controller().clear(
+        ComboboxChangeOptions {
+            reason: Some(ComboboxValueChangeReason::ClearPress),
+            event: Some(event.clone()),
+        },
+        window,
+        cx,
+    );
+    let _: bool = create_combobox_controller().close(
+        ComboboxChangeOptions {
+            reason: Some(ComboboxOpenChangeReason::EscapeKey),
+            event: Some(event.clone()),
+        },
+        window,
+        cx,
+    );
+    let _: bool = create_autocomplete_controller().toggle(
+        AutocompleteChangeOptions {
+            reason: Some(AutocompleteOpenChangeReason::TriggerFocus),
             event: Some(event.clone()),
         },
         window,

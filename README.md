@@ -124,6 +124,10 @@ takes precedence over the form.
 - Use `combobox::Combobox` to filter choices while typing. Use
   `autocomplete::Autocomplete` for free text with optional suggestions.
   Set `inline_complete` to preview the suffix of a matching suggestion.
+  For controller writes, pass the reason type for that operation. For example,
+  `set_query` takes `ComboboxQueryChangeReason` in its options, while
+  `clear` takes `ComboboxValueChangeReason`. Use `Default::default()` for
+  an imperative write without an input event.
 - For commands that lead to another page, set `command::CommandDataItem::items`.
   The Command controller can push and pop pages and restore the previous query.
 - In a segmented date or time editor, cancel a proposed edit in `on_value_change`.

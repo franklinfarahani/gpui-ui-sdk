@@ -65,7 +65,7 @@ impl ComboboxSelection {
 }
 
 /// Options supplied to an imperative change.
-pub type ComboboxChangeOptions<Reason = ChangeReason> = ChangeOptions<Reason>;
+pub type ComboboxChangeOptions<Reason> = ChangeOptions<Reason>;
 
 type OnChange<T> = Rc<dyn Fn(&T, &mut ChangeDetails<ChangeReason, InputEvent>)>;
 type OnQueryChange = Rc<dyn Fn(&SharedString, &mut crate::kernel::TextChangeDetails)>;
@@ -737,7 +737,7 @@ pub struct ComboboxApi {
     dirty: Rc<Cell<bool>>,
     composition: Rc<RefCell<Option<(SharedString, bool)>>>,
     composition_watch: Option<Subscription>,
-    pending_close: Rc<RefCell<Option<ComboboxChangeOptions>>>,
+    pending_close: Rc<RefCell<Option<ChangeOptions>>>,
     agent_inspecting: Rc<Cell<bool>>,
     cleared_value: Option<Value>,
     data: Rc<RefCell<ComboboxData>>,
@@ -965,7 +965,12 @@ impl ComboboxApi {
     }
 
     /// Requests dismissal of the popup.
-    pub fn close(&self, options: ComboboxChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+    pub fn close(
+        &self,
+        options: ComboboxChangeOptions<ComboboxOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         self.set_open(false, options, window, cx)
     }
 
@@ -988,7 +993,7 @@ impl ComboboxApi {
     /// Requests the opposite popup state.
     pub fn toggle(
         &self,
-        options: ComboboxChangeOptions,
+        options: ComboboxChangeOptions<ComboboxOpenChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -998,7 +1003,7 @@ impl ComboboxApi {
     /// Clears the selected values and the editable query.
     pub fn clear(
         &mut self,
-        options: ComboboxChangeOptions,
+        options: ComboboxChangeOptions<ComboboxValueChangeReason>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1014,7 +1019,7 @@ impl ComboboxApi {
             return false;
         }
         self.cleared_value = None;
-        let query_reason = if options.reason == Some(ChangeReason::ClearPress) {
+        let query_reason = if options.reason == Some(ComboboxValueChangeReason::ClearPress) {
             ChangeReason::ClearPress
         } else {
             ChangeReason::Imperative
@@ -1129,7 +1134,17 @@ impl ComboboxApi {
     pub fn set_open(
         &self,
         open: bool,
-        details: ComboboxChangeOptions,
+        details: ComboboxChangeOptions<ComboboxOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.change_open(open, reasons::native(details), window, cx)
+    }
+
+    pub(crate) fn change_open(
+        &self,
+        open: bool,
+        details: ChangeOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -1475,7 +1490,16 @@ impl ComboboxApi {
     pub fn set_value(
         &mut self,
         value: ComboboxSelection,
-        how: ComboboxChangeOptions,
+        how: ComboboxChangeOptions<ComboboxValueChangeReason>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.write_value(value, reasons::native(how), cx)
+    }
+
+    fn write_value(
+        &mut self,
+        value: ComboboxSelection,
+        how: ChangeOptions,
         cx: &mut Context<Self>,
     ) -> bool {
         if how.reason != Some(ChangeReason::Reset) && !self.editable() {
@@ -1488,7 +1512,7 @@ impl ComboboxApi {
     fn request_value(
         &mut self,
         value: ComboboxSelection,
-        how: ComboboxChangeOptions,
+        how: ChangeOptions,
         cx: &mut Context<Self>,
     ) -> bool {
         let equal = self.selected.values().len() == value.values().len()
@@ -1559,7 +1583,17 @@ impl ComboboxApi {
     pub fn set_query(
         &mut self,
         value: impl Into<SharedString>,
-        how: ComboboxChangeOptions,
+        how: ComboboxChangeOptions<ComboboxQueryChangeReason>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.search(value, reasons::native(how), window, cx)
+    }
+
+    pub(crate) fn search(
+        &mut self,
+        value: impl Into<SharedString>,
+        how: ChangeOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1584,7 +1618,7 @@ impl ComboboxApi {
         value: &SharedString,
         item: Option<crate::autocomplete::AutocompleteSuggestion>,
         composing: bool,
-        how: ComboboxChangeOptions,
+        how: ChangeOptions,
     ) -> bool {
         let interaction = how.resolve(ChangeReason::Imperative);
         let text_canceled = self
@@ -1618,7 +1652,7 @@ impl ComboboxApi {
         &mut self,
         value: SharedString,
         write: QueryWrite,
-        how: ComboboxChangeOptions,
+        how: ChangeOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1674,7 +1708,7 @@ impl ComboboxApi {
             && let ComboboxSelection::Single(Some(previous)) = &self.selected
         {
             let previous = previous.clone();
-            if self.set_value(
+            if self.write_value(
                 ComboboxSelection::Single(None),
                 ComboboxChangeOptions { reason, event },
                 cx,
@@ -1810,7 +1844,7 @@ impl ComboboxApi {
             self.focus_watch = Some(cx.on_focus_in(&focus, window, |combo, window, cx| {
                 if !combo.is_disabled()
                     && !combo.options.read_only
-                    && combo.set_open(
+                    && combo.change_open(
                         true,
                         ComboboxChangeOptions {
                             reason: Some(ChangeReason::FocusIn),
@@ -1889,7 +1923,7 @@ impl ComboboxApi {
                                         .as_ref()
                                         .is_some_and(|e| e.read(cx).is_composing())
                                 {
-                                    combo.set_open(
+                                    combo.change_open(
                                         true,
                                         ComboboxChangeOptions {
                                             reason: Some(ChangeReason::TriggerPress),
@@ -1914,7 +1948,7 @@ impl ComboboxApi {
                     .on_value_change(move |query, proposed, window, cx| {
                         let accepted = observed
                             .update(cx, |combo, cx| {
-                                let accepted = combo.set_query(
+                                let accepted = combo.search(
                                     query.clone(),
                                     ComboboxChangeOptions {
                                         reason: Some(ChangeReason::InputChange),
@@ -1924,7 +1958,7 @@ impl ComboboxApi {
                                     cx,
                                 );
                                 if accepted {
-                                    combo.set_open(
+                                    combo.change_open(
                                         true,
                                         ComboboxChangeOptions {
                                             reason: Some(ChangeReason::InputChange),
@@ -2026,7 +2060,7 @@ impl ComboboxApi {
                     }
                     combo.toggle(
                         ComboboxChangeOptions {
-                            reason: Some(ChangeReason::TriggerPress),
+                            reason: Some(ComboboxOpenChangeReason::TriggerPress),
                             event: None,
                         },
                         window,
@@ -2070,7 +2104,7 @@ impl ComboboxApi {
         }
         self.popup.hold_content_blur(false);
         self.touch_press = None;
-        self.set_open(
+        self.change_open(
             false,
             ComboboxChangeOptions {
                 reason: Some(ChangeReason::FocusOut),
@@ -2111,7 +2145,7 @@ impl ComboboxApi {
             && self.selected.values().is_empty()
             && let Some(previous) = previous
         {
-            self.set_value(
+            self.write_value(
                 ComboboxSelection::Single(Some(previous)),
                 details.clone(),
                 cx,
@@ -2122,7 +2156,7 @@ impl ComboboxApi {
         {
             let query = self.get_query();
             if !query.trim().is_empty() {
-                self.set_value(
+                self.write_value(
                     ComboboxSelection::Single(Some(query.into())),
                     details.clone(),
                     cx,
@@ -2185,7 +2219,7 @@ impl ComboboxApi {
                 window,
                 cx,
             ) {
-                self.set_open(false, how.clone(), window, cx);
+                self.change_open(false, how.clone(), window, cx);
                 if self.options.submit_on_select {
                     if let Some(submit) = &self.options.submit {
                         submit(&query, how.event);
@@ -2219,7 +2253,7 @@ impl ComboboxApi {
             reason: Some(ChangeReason::ItemPress),
             event,
         };
-        let accepted = already_selected || self.set_value(next, how.clone(), cx);
+        let accepted = already_selected || self.write_value(next, how.clone(), cx);
         if self.options.multiple {
             if accepted && !self.options.keep_query {
                 self.change_query(
@@ -2241,7 +2275,7 @@ impl ComboboxApi {
                     .unwrap_or_default()
             };
             self.change_query(label, QueryWrite::Display, how.clone(), window, cx);
-            self.set_open(false, how, window, cx);
+            self.change_open(false, how, window, cx);
         }
         if accepted {
             self.cleared_value = None;
@@ -2275,7 +2309,7 @@ impl ComboboxApi {
                 }
             }
         }
-        self.set_value(
+        self.write_value(
             ComboboxSelection::Multiple(values),
             ComboboxChangeOptions {
                 reason: Some(ChangeReason::ItemPress),
@@ -2375,7 +2409,7 @@ impl ComboboxApi {
                                 );
                             }
                         } else if combo.popup.session() == started {
-                            combo.set_open(false, options, window, cx);
+                            combo.change_open(false, options, window, cx);
                         }
                     }
                     Ok(Some(value))
@@ -2394,7 +2428,7 @@ impl ComboboxApi {
                         } else {
                             ComboboxSelection::Single(Some(value))
                         };
-                        combo.set_value(
+                        combo.write_value(
                             next,
                             ComboboxChangeOptions {
                                 reason: Some(ChangeReason::ItemPress),
@@ -2415,7 +2449,7 @@ impl ComboboxApi {
             return;
         };
         values.retain(|item| !self.options.control.equal(item, value));
-        if self.set_value(
+        if self.write_value(
             ComboboxSelection::Multiple(values),
             ComboboxChangeOptions {
                 reason: Some(ChangeReason::RemovePress),
@@ -2772,7 +2806,7 @@ impl ComboboxApi {
                         || (key == "enter" && self.trigger_target().is_focused(window)))
                     && !event.is_held =>
             {
-                self.set_open(
+                self.change_open(
                     true,
                     ComboboxChangeOptions {
                         reason: Some(ChangeReason::TriggerPress),
@@ -2787,7 +2821,7 @@ impl ComboboxApi {
                     && !event.is_held
                     && self.get_highlighted(cx).is_none() =>
             {
-                self.set_open(
+                self.change_open(
                     false,
                     ComboboxChangeOptions {
                         reason: Some(ChangeReason::InputCommit),
@@ -2847,7 +2881,7 @@ impl ComboboxApi {
             }
             _ if !self.is_open() && closed_list_step(event, cx).is_some() => {
                 let step = closed_list_step(event, cx).expect("closed navigation step");
-                if !self.set_open(
+                if !self.change_open(
                     true,
                     ComboboxChangeOptions {
                         reason: Some(ChangeReason::TriggerPress),
@@ -2949,11 +2983,27 @@ impl ComboboxController {
     }
 
     /// Proposes a selected value.
+    ///
+    /// An outside press can close the list. It cannot explain a value edit.
+    ///
+    /// ```compile_fail,E0308
+    /// use gpui_ui_sdk::combobox::*;
+    /// # fn change(cx: &mut gpui::App) {
+    /// create_combobox_controller().set_value(
+    ///     ComboboxSelection::Single(None),
+    ///     ComboboxChangeOptions {
+    ///         reason: Some(ComboboxOpenChangeReason::OutsidePress),
+    ///         event: None,
+    ///     },
+    ///     cx,
+    /// );
+    /// # }
+    /// ```
     #[doc(alias = "setValue")]
     pub fn set_value(
         &self,
         value: ComboboxSelection,
-        options: ComboboxChangeOptions,
+        options: ComboboxChangeOptions<ComboboxValueChangeReason>,
         cx: &mut App,
     ) -> bool {
         self.entity()
@@ -2961,16 +3011,38 @@ impl ComboboxController {
     }
 
     /// Proposes a query.
+    ///
+    /// Restoring saved keys is a value operation.
+    ///
+    /// ```compile_fail,E0308
+    /// use gpui_ui_sdk::combobox::*;
+    /// # fn change(window: &mut gpui::Window, cx: &mut gpui::App) {
+    /// create_combobox_controller().set_query("ap", ComboboxChangeOptions {
+    ///     reason: Some(ComboboxValueChangeReason::Restore),
+    ///     event: None,
+    /// }, window, cx);
+    /// # }
+    /// ```
     #[doc(alias = "setQuery")]
     pub fn set_query(
         &self,
         value: impl Into<SharedString>,
-        options: ComboboxChangeOptions,
+        options: ComboboxChangeOptions<ComboboxQueryChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.search(value, reasons::native(options), window, cx)
+    }
+
+    pub(crate) fn search(
+        &self,
+        value: impl Into<SharedString>,
+        options: ChangeOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
         self.entity().is_some_and(|combo| {
-            combo.update(cx, |combo, cx| combo.set_query(value, options, window, cx))
+            combo.update(cx, |combo, cx| combo.search(value, options, window, cx))
         })
     }
 
@@ -2981,7 +3053,12 @@ impl ComboboxController {
     }
 
     /// Clears the value and input.
-    pub fn clear(&self, options: ComboboxChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+    pub fn clear(
+        &self,
+        options: ComboboxChangeOptions<ComboboxValueChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         self.entity()
             .is_some_and(|combo| combo.update(cx, |combo, cx| combo.clear(options, window, cx)))
     }
@@ -2991,12 +3068,22 @@ impl ComboboxController {
     pub fn set_open(
         &self,
         open: bool,
-        options: ComboboxChangeOptions,
+        options: ComboboxChangeOptions<ComboboxOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.change_open(open, reasons::native(options), window, cx)
+    }
+
+    pub(crate) fn change_open(
+        &self,
+        open: bool,
+        options: ChangeOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
         self.entity().is_some_and(|combo| {
-            combo.update(cx, |combo, cx| combo.set_open(open, options, window, cx))
+            combo.update(cx, |combo, cx| combo.change_open(open, options, window, cx))
         })
     }
 
@@ -3024,14 +3111,19 @@ impl ComboboxController {
     }
 
     /// Requests popup dismissal.
-    pub fn close(&self, options: ComboboxChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+    pub fn close(
+        &self,
+        options: ComboboxChangeOptions<ComboboxOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         self.set_open(false, options, window, cx)
     }
 
     /// Requests the opposite popup state.
     pub fn toggle(
         &self,
-        options: ComboboxChangeOptions,
+        options: ComboboxChangeOptions<ComboboxOpenChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {

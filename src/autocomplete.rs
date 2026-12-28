@@ -18,8 +18,19 @@ pub use parts::*;
 use std::{fmt, rc::Rc};
 
 /// Native write details for text and open state.
+/// A text reset cannot open the popup.
+///
+/// ```compile_fail,E0308
+/// use gpui_ui_sdk::autocomplete::*;
+/// # fn change(window: &mut gpui::Window, cx: &mut gpui::App) {
+/// create_autocomplete_controller().set_open(true, AutocompleteChangeOptions {
+///     reason: Some(AutocompleteValueChangeReason::Reset),
+///     event: None,
+/// }, window, cx);
+/// # }
+/// ```
 #[derive(Debug, Clone)]
-pub struct AutocompleteChangeOptions<R = ChangeReason> {
+pub struct AutocompleteChangeOptions<R> {
     /// Override the reason for this request.
     pub reason: Option<R>,
     /// Input associated with this request.
@@ -368,12 +379,12 @@ impl Autocomplete {
     pub fn set_value(
         &mut self,
         value: impl Into<SharedString>,
-        options: AutocompleteChangeOptions,
+        options: AutocompleteChangeOptions<AutocompleteValueChangeReason>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.suggestions.update(cx, |combo, cx| {
-            combo.set_query(value, options.into(), window, cx)
+            combo.search(value, options.into(), window, cx)
         })
     }
 
@@ -388,7 +399,7 @@ impl Autocomplete {
     /// Clears the text.
     pub fn clear(
         &mut self,
-        options: AutocompleteChangeOptions,
+        options: AutocompleteChangeOptions<AutocompleteValueChangeReason>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -411,12 +422,12 @@ impl Autocomplete {
     pub fn set_open(
         &self,
         open: bool,
-        options: AutocompleteChangeOptions,
+        options: AutocompleteChangeOptions<AutocompleteOpenChangeReason>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         self.suggestions.update(cx, |combo, cx| {
-            combo.set_open(open, options.into(), window, cx)
+            combo.change_open(open, options.into(), window, cx)
         })
     }
 
@@ -495,17 +506,17 @@ macro_rules! autocomplete_methods {
             pub fn set_value(
                 &self,
                 value: impl Into<SharedString>,
-                options: AutocompleteChangeOptions,
+                options: AutocompleteChangeOptions<AutocompleteValueChangeReason>,
                 window: &mut Window,
                 cx: &mut App,
             ) -> bool {
-                self.0.set_query(value, options.into(), window, cx)
+                self.0.search(value, options.into(), window, cx)
             }
 
             /// Clears the text.
             pub fn clear(
                 &self,
-                options: AutocompleteChangeOptions,
+                options: AutocompleteChangeOptions<AutocompleteValueChangeReason>,
                 window: &mut Window,
                 cx: &mut App,
             ) -> bool {
@@ -517,11 +528,11 @@ macro_rules! autocomplete_methods {
             pub fn set_open(
                 &self,
                 open: bool,
-                options: AutocompleteChangeOptions,
+                options: AutocompleteChangeOptions<AutocompleteOpenChangeReason>,
                 window: &mut Window,
                 cx: &mut App,
             ) -> bool {
-                self.0.set_open(open, options.into(), window, cx)
+                self.0.change_open(open, options.into(), window, cx)
             }
 
             /// Opens the popup and resolves on its next dismissal.
@@ -537,21 +548,21 @@ macro_rules! autocomplete_methods {
             /// Dismisses suggestions.
             pub fn close(
                 &self,
-                options: AutocompleteChangeOptions,
+                options: AutocompleteChangeOptions<AutocompleteOpenChangeReason>,
                 window: &mut Window,
                 cx: &mut App,
             ) -> bool {
-                self.0.close(options.into(), window, cx)
+                self.set_open(false, options, window, cx)
             }
 
             /// Requests the opposite open state.
             pub fn toggle(
                 &self,
-                options: AutocompleteChangeOptions,
+                options: AutocompleteChangeOptions<AutocompleteOpenChangeReason>,
                 window: &mut Window,
                 cx: &mut App,
             ) -> bool {
-                self.0.toggle(options.into(), window, cx)
+                self.set_open(!self.is_open(cx), options, window, cx)
             }
 
             /// Highlights the suggestion matching a value.
@@ -610,7 +621,7 @@ mod tests {
         });
         crate::testing::settle(cx);
         let options = AutocompleteChangeOptions {
-            reason: Some(ChangeReason::Imperative),
+            reason: Some(AutocompleteValueChangeReason::Imperative),
             event: Some(InputEvent::Key(gpui::KeyDownEvent {
                 keystroke: gpui::Keystroke::parse("enter").unwrap(),
                 is_held: false,

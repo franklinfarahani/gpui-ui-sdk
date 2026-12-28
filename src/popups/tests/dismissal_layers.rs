@@ -2,19 +2,22 @@
 use super::*;
 use crate::lists::ListItem;
 
-fn check_layer_dismissal<R: PartialEq + std::fmt::Debug>(
+const POPUP_REASONS: [ChangeReason; 3] = [
+    ChangeReason::EscapeKey,
+    ChangeReason::OutsidePress,
+    ChangeReason::FocusOut,
+];
+
+fn check_layer_dismissal<R: PartialEq + std::fmt::Debug, Reason: Copy + std::fmt::Debug>(
     blocked: bool,
     expected: R,
     attempts: &RefCell<Vec<DismissAttemptReason>>,
     changes: &RefCell<Vec<(bool, R)>>,
-    mut close: impl FnMut(Option<ChangeReason>) -> (bool, bool),
+    reasons: [Reason; 3],
+    mut close: impl FnMut(Option<Reason>) -> (bool, bool),
 ) {
     if blocked {
-        for reason in [
-            ChangeReason::EscapeKey,
-            ChangeReason::OutsidePress,
-            ChangeReason::FocusOut,
-        ] {
+        for reason in reasons {
             assert_eq!(close(Some(reason)), (false, true), "{reason:?}");
         }
         assert_eq!(
@@ -28,7 +31,7 @@ fn check_layer_dismissal<R: PartialEq + std::fmt::Debug>(
         assert_eq!(close(None), (true, false));
         assert_eq!(attempts.borrow().len(), 2);
     } else {
-        assert_eq!(close(Some(ChangeReason::EscapeKey)), (true, false));
+        assert_eq!(close(Some(reasons[0])), (true, false));
         assert!(attempts.borrow().is_empty());
     }
     assert_eq!(*changes.borrow(), [(false, expected)]);
@@ -61,18 +64,25 @@ fn popover_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAp
             );
             let api = popover.api();
             assert!(api.is_open());
-            check_layer_dismissal(blocked, expected, &attempts, &changes, |reason| {
-                let accepted = api.set_open(
-                    false,
-                    PopupChangeOptions {
-                        reason,
-                        event: None,
-                    },
-                    window,
-                    cx,
-                );
-                (accepted, api.is_open())
-            });
+            check_layer_dismissal(
+                blocked,
+                expected,
+                &attempts,
+                &changes,
+                POPUP_REASONS,
+                |reason| {
+                    let accepted = api.set_open(
+                        false,
+                        PopupChangeOptions {
+                            reason,
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    (accepted, api.is_open())
+                },
+            );
         });
     }
 }
@@ -109,24 +119,32 @@ fn menu_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppCo
         });
         view.update(|window, cx| {
             assert!(api.is_open(cx));
-            check_layer_dismissal(blocked, expected, &attempts, &changes, |reason| {
-                let accepted = api.set_open(
-                    false,
-                    MenuChangeOptions {
-                        reason: reason.map(Into::into),
-                        event: None,
-                    },
-                    window,
-                    cx,
-                );
-                (accepted, api.is_open(cx))
-            });
+            check_layer_dismissal(
+                blocked,
+                expected,
+                &attempts,
+                &changes,
+                POPUP_REASONS,
+                |reason| {
+                    let accepted = api.set_open(
+                        false,
+                        MenuChangeOptions {
+                            reason: reason.map(Into::into),
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    (accepted, api.is_open(cx))
+                },
+            );
         });
     }
 }
 
 #[gpui::test]
 fn combobox_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppContext) {
+    use crate::combobox::ComboboxOpenChangeReason as Open;
     use crate::combobox::{Combobox, ComboboxChangeOptions, ComboboxOptions};
     use ChangeReason::{EscapeKey, Imperative};
     for (blocked, expected) in [(true, Imperative), (false, EscapeKey)] {
@@ -149,24 +167,32 @@ fn combobox_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestA
         });
         view.update_in(cx, |combo, window, cx| {
             assert!(combo.is_open());
-            check_layer_dismissal(blocked, expected, &attempts, &changes, |reason| {
-                let accepted = combo.set_open(
-                    false,
-                    ComboboxChangeOptions {
-                        reason,
-                        event: None,
-                    },
-                    window,
-                    cx,
-                );
-                (accepted, combo.is_open())
-            });
+            check_layer_dismissal(
+                blocked,
+                expected,
+                &attempts,
+                &changes,
+                [Open::EscapeKey, Open::OutsidePress, Open::FocusOut],
+                |reason| {
+                    let accepted = combo.set_open(
+                        false,
+                        ComboboxChangeOptions {
+                            reason,
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    (accepted, combo.is_open())
+                },
+            );
         });
     }
 }
 
 #[gpui::test]
 fn autocomplete_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAppContext) {
+    use crate::autocomplete::AutocompleteOpenChangeReason as Open;
     use crate::autocomplete::{Autocomplete, AutocompleteChangeOptions, AutocompleteOptions};
     use ChangeReason::{EscapeKey, Imperative};
     for (blocked, expected) in [(true, Imperative), (false, EscapeKey)] {
@@ -193,18 +219,25 @@ fn autocomplete_dismissal_preserves_explicit_close_and_default_escape(cx: &mut T
         });
         view.update_in(cx, |autocomplete, window, cx| {
             assert!(autocomplete.is_open(cx));
-            check_layer_dismissal(blocked, expected, &attempts, &changes, |reason| {
-                let accepted = autocomplete.set_open(
-                    false,
-                    AutocompleteChangeOptions {
-                        reason,
-                        event: None,
-                    },
-                    window,
-                    cx,
-                );
-                (accepted, autocomplete.is_open(cx))
-            });
+            check_layer_dismissal(
+                blocked,
+                expected,
+                &attempts,
+                &changes,
+                [Open::EscapeKey, Open::OutsidePress, Open::FocusOut],
+                |reason| {
+                    let accepted = autocomplete.set_open(
+                        false,
+                        AutocompleteChangeOptions {
+                            reason,
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    );
+                    (accepted, autocomplete.is_open(cx))
+                },
+            );
         });
     }
 }

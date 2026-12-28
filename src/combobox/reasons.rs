@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) fn native<R: Into<ChangeReason>>(options: ComboboxChangeOptions<R>) -> ChangeOptions {
+    ChangeOptions {
+        reason: options.reason.map(Into::into),
+        event: options.event,
+    }
+}
+
 macro_rules! reasons {
     ($ty:ident, $doc:literal, $($variant:ident => $alias:literal),+ $(,)?) => {
         #[doc = $doc]
@@ -16,17 +23,6 @@ macro_rules! reasons {
             fn from(reason: $ty) -> Self {
                 match reason {
                     $($ty::$variant => Self::$variant),+
-                }
-            }
-        }
-
-        impl $ty {
-            /// Interprets an interaction reason if it belongs to this vocabulary.
-            #[must_use]
-            pub fn from_native(reason: ChangeReason) -> Option<Self> {
-                match reason {
-                    $(ChangeReason::$variant => Some(Self::$variant),)+
-                    _ => None,
                 }
             }
         }

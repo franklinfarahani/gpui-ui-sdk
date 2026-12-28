@@ -412,7 +412,7 @@ impl AutocompleteTrigger {
                 api.toggle(
                     AutocompleteChangeOptions {
                         event: Some(InputEvent::Click(event.clone())),
-                        reason: Some(ChangeReason::TriggerPress),
+                        reason: Some(AutocompleteOpenChangeReason::TriggerPress),
                     },
                     w,
                     cx,
@@ -433,7 +433,7 @@ impl AutocompleteClear {
                     api.clear(
                         AutocompleteChangeOptions {
                             event: Some(InputEvent::Click(event.clone())),
-                            reason: Some(ChangeReason::ClearPress),
+                            reason: Some(AutocompleteValueChangeReason::ClearPress),
                         },
                         w,
                         cx,

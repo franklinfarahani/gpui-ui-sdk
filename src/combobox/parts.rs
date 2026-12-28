@@ -196,7 +196,7 @@ impl ComboboxTrigger {
                 controller.focus(window, cx);
                 controller.toggle(
                     ComboboxChangeOptions {
-                        reason: Some(ChangeReason::TriggerPress),
+                        reason: Some(ComboboxOpenChangeReason::TriggerPress),
                         event: None,
                     },
                     window,
@@ -568,7 +568,7 @@ impl ComboboxClear {
                 .on_click(move |_, window, cx| {
                     controller.clear(
                         ComboboxChangeOptions {
-                            reason: Some(ChangeReason::ClearPress),
+                            reason: Some(ComboboxValueChangeReason::ClearPress),
                             event: None,
                         },
                         window,

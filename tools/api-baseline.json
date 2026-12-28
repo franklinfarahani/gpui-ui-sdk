@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2385
+  "extra": 2381
  },
  "present": [
   "accordion",
@@ -7866,7 +7866,6 @@
   "combobox::ComboboxCreate::bind [method]",
   "combobox::ComboboxCreate::present [method]",
   "combobox::ComboboxCreateAction [type]",
-  "combobox::ComboboxDismissReason::from_native [method]",
   "combobox::ComboboxEmpty::bind [method]",
   "combobox::ComboboxGroup::bind [method]",
   "combobox::ComboboxGroupLabel::bind [method]",
@@ -7887,7 +7886,6 @@
   "combobox::ComboboxModal::Full [variant]",
   "combobox::ComboboxModal::None [variant]",
   "combobox::ComboboxModal::Pointer [variant]",
-  "combobox::ComboboxOpenChangeReason::from_native [method]",
   "combobox::ComboboxOptions::shared [field]",
   "combobox::ComboboxParts [struct]",
   "combobox::ComboboxParts::agent_choices_ready [field]",
@@ -7918,7 +7916,6 @@
   "combobox::ComboboxPresentation::Auto [variant]",
   "combobox::ComboboxPresentation::Popover [variant]",
   "combobox::ComboboxPresentation::Sheet [variant]",
-  "combobox::ComboboxQueryChangeReason::from_native [method]",
   "combobox::ComboboxSelectAll::bind [method]",
   "combobox::ComboboxSelectAll::state [method]",
   "combobox::ComboboxSelection [enum]",
@@ -7930,7 +7927,6 @@
   "combobox::ComboboxStatus::bind [method]",
   "combobox::ComboboxTrigger::bind [method]",
   "combobox::ComboboxValue::bind [method]",
-  "combobox::ComboboxValueChangeReason::from_native [method]",
   "combobox::ComboboxValueIcon::bind [method]",
   "combobox::ComboboxValueState::read [method]",
   "combobox::ComboboxViewport::bind [method]",

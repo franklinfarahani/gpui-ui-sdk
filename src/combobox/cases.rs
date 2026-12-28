@@ -439,7 +439,7 @@ fn combobox_owner_close_uses_the_requested_reason_only_once(cx: &mut TestAppCont
         assert!(combo.set_query("ap", Default::default(), window, cx));
         assert!(combo.close(
             ComboboxChangeOptions {
-                reason: Some(ChangeReason::EscapeKey),
+                reason: Some(ComboboxOpenChangeReason::EscapeKey),
                 event: None,
             },
             window,
@@ -1888,7 +1888,7 @@ fn adaptive_popup_avoids_the_keyboard_on_touch(cx: &mut TestAppContext) {
                                 controller.set_open(
                                     true,
                                     ComboboxChangeOptions {
-                                        reason: Some(ChangeReason::TriggerPress),
+                                        reason: Some(ComboboxOpenChangeReason::TriggerPress),
                                         event: Some(InputEvent::Click(event.clone())),
                                     },
                                     window,
@@ -2798,7 +2798,7 @@ fn writing_the_displayed_label_starts_a_search_without_a_query_event(cx: &mut Te
     for (reason, mode) in [
         (None, ComboboxAutoHighlight::OnQuery),
         (
-            Some(ChangeReason::ItemPress),
+            Some(ComboboxQueryChangeReason::ItemPress),
             ComboboxAutoHighlight::Selected,
         ),
     ] {
@@ -2917,10 +2917,18 @@ fn public_combobox_writes_distinguish_restore_reset_clear_and_query(cx: &mut Tes
                     reason: Some(reason),
                     event: None,
                 };
-                assert!(!controller.set_value(value.clone(), options(ChangeReason::Restore), cx));
+                assert!(!controller.set_value(
+                    value.clone(),
+                    options(ComboboxValueChangeReason::Restore),
+                    cx
+                ));
                 assert_eq!(controller.get_value(cx).as_ref(), Some(&empty), "{guard}");
-                assert!(controller.set_value(value.clone(), options(ChangeReason::Reset), cx));
-                assert!(!controller.clear(options(ChangeReason::Reset), window, cx));
+                assert!(controller.set_value(
+                    value.clone(),
+                    options(ComboboxValueChangeReason::Reset),
+                    cx
+                ));
+                assert!(!controller.clear(options(ComboboxValueChangeReason::Reset), window, cx));
                 assert_eq!(controller.get_value(cx).as_ref(), Some(&value), "{guard}");
                 assert!(controller.set_query("abc", Default::default(), window, cx));
                 assert!(!controller.set_query("abc", Default::default(), window, cx));
@@ -3145,7 +3153,7 @@ fn a_native_form_reset_can_restore_a_disabled_combobox(cx: &mut TestAppContext) 
         assert!(!controller.set_value(
             single("astro"),
             ComboboxChangeOptions {
-                reason: Some(ChangeReason::Restore),
+                reason: Some(ComboboxValueChangeReason::Restore),
                 event: None
             },
             cx,

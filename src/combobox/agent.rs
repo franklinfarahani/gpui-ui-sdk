@@ -237,7 +237,7 @@ impl Control for ComboboxApi {
             ComboboxSelection::Single(values.pop())
         };
         let how = ComboboxChangeOptions {
-            reason: Some(ChangeReason::Restore),
+            reason: Some(ComboboxValueChangeReason::Restore),
             event: None,
         };
         if self.inspect().value == *value || self.set_value(next, how, cx) {
