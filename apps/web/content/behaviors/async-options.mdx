@@ -4,6 +4,7 @@ description: Load search results, cancel stale requests, and fetch the next page
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -18,15 +19,23 @@ The search starts with `the`. Change the query to cancel the previous request. A
 
 ## Load Results
 
-Use `lists::create_async_options` with an application loader. The native loader receives the query, page and cancellation signal. Render its items inside the existing Combobox control.
+Create a source with `lists::create_async_options` and connect it with `Combobox::connect_options`. The loader receives a query, a zero-based page number and a cancellation signal. The movie picker checks the signal after the delay and uses `ListFilter::Off` to preserve the results the loader returns.
+
+<Snippet
+  file="examples/demos/combobox/async.rs"
+  item="fn movies"
+  line="let source = create_async_options"
+/>
+
+See also [Autocomplete suggestions](/components/autocomplete/#async-suggestions), [Command results](/components/command/#async-results) and [Select search](/components/select/#async-search).
 
 ## Choose When to Load
 
-Set `debounce`, `min_length`, and `immediate` according to the UI. Deliver text edits to `set_query` with the composition flag, so unfinished marked text does not issue a new request.
+Set `immediate` to start the initial search when you create the source. Use `min_length` to skip short queries and `debounce` to wait for a pause between edits. A new search cancels the previous request. If you forward edits yourself, pass the composition flag to `set_query` so the source waits for committed text.
 
 ## Load More
 
-Return an `OptionsPage` with `has_more` set while more results remain. `Combobox::connect_options` requests another page when keyboard navigation reaches the last option or you scroll within 40 pixels of the bottom. This example appends five movies at a time and keeps earlier pages visible while loading.
+Return an `OptionsPage` with `has_more` set while more results remain. The connected combobox requests another page when keyboard navigation reaches the last option or you scroll within 40 pixels of the bottom. This example appends five movies at a time and keeps earlier pages visible while loading.
 
 <Demo
   name="combobox/infinite"
@@ -35,4 +44,4 @@ Return an `OptionsPage` with `has_more` set while more results remain. `Combobox
 
 ## Retry a Search
 
-Use the exposed status and error to present app feedback. Call `reload` for the current query, or `load_more` again if the failed request was a subsequent page.
+Read `status` and `error` from `get_state()` to show a retry action. Call `reload` to fetch the first page of the current query immediately. If a later page fails, call `load_more` again to retry that page without losing the earlier results.

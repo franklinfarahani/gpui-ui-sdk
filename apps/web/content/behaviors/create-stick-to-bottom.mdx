@@ -4,13 +4,14 @@ description: Follow new content at the end of a log, and let go when the reader 
 ---
 
 import Demo from "@/components/Demo";
-import { Fields, Methods, Variants } from "@/components/Api";
+import { Fields, Methods } from "@/components/Api";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-stick-to-bottom.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
 
-Follow the end of a growing view while a reader stays at the bottom, and preserve its position after the reader scrolls away.
+Keep the latest message or build line in view while the reader follows the log. Give the reader a way to pause and catch up.
 
 <Demo
   name="behaviors/stick-assistant"
@@ -20,25 +21,27 @@ Follow the end of a growing view while a reader stays at the bottom, and preserv
 
 ## What It Does
 
-Follow the end of a growing view while a reader stays at the bottom, and preserve its position after the reader scrolls away.
+While following, the tracker moves to the new end as rows arrive or an existing row grows. Scrolling up and away from the end pauses following. Scrolling back within the bottom threshold resumes it. While paused, the tracker can compensate for movement above the viewport and signal that content arrived below.
 
 ## Use It
 
-Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+Import `create_stick_to_bottom`, `StickToBottomOptions` and `ScrollBehavior` from `gpui_ui_sdk::lists`. Keep the tracker alongside the scroll handle in the owning view or [primitive's API](/core/kernel/define-a-primitive/).
 
 ### Keep Its State in Your Store
 
-Read the tracker with `get` or subscribe to its state changes to update your controls.
+Read `tracker.get()` when rendering controls. Use `following` for the state of a follow toggle, `at_bottom` to decide whether a return control is useful, and `unseen` to mark new content below. Set `on_change` in the options or retain the listener returned by `subscribe` to observe state changes.
 
 ### Add the Behavior
 
-Create the tracker with `create_stick_to_bottom` and supply the distance from the bottom at which it should stick.
+The default options start following and treat the last 24 pixels as near the bottom. The demo creates the tracker and binds its handle once when the view state is initialized. The timer updates the line count and requests a redraw.
+
+<Snippet file="examples/demos/behaviors/stick_to_bottom.rs" item="fn example" />
 
 ### Connect the Scroller
 
-Pass the app’s `ScrollHandle` to `connect(Some(handle))`. Report reader input with `scrolled` and changes in content or viewport size with `resize`. Call `connect(None)` when the view unmounts.
+Track the same `ScrollHandle` on your overflow viewport. Report changes in reader position with `scrolled(-f64::from(handle.offset().y))`. After layout, call `resize(extent, viewport, anchor_movement)` with the content height and viewport height. Use `0.0` for anchor movement when content above the visible rows has stayed in place. The tracker applies its offset to the connected handle. Call `connect(None)` to detach a handle when its viewport unmounts. See [Scroll Area](/components/scroll-area/) for composing a native scrolling viewport.
 
-For a virtual list, `list.follow_bottom(tracker, cx)` lets the viewport report these changes and track the visible row as its neighbors resize. Use `list.update_stick_to_bottom(StickToBottom::prepend, cx)` before loading older messages and `list.update_stick_to_bottom(|log| log.scroll_to_bottom(ScrollBehavior::Auto), cx)` to resume following. Pass `None` to `follow_bottom` to detach the tracker.
+A [virtual list](/behaviors/create-virtualizer/) can measure the active axis and retain a visible row as its neighbors resize. Attach it with `list.follow_bottom(Some(tracker), cx)` and pass `None` to detach it. Use `list.update_stick_to_bottom` to operate on the attached tracker.
 
 <Demo
   name="behaviors/stick-to-bottom"
@@ -47,13 +50,13 @@ For a virtual list, `list.follow_bottom(tracker, cx)` lets the viewport report t
 
 ## Jump Back to the End
 
-Call `tracker.scroll_to_bottom(ScrollBehavior::Auto)` to jump to the end and resume following. For an animated return, pass `ScrollBehavior::Smooth` and request a redraw with `cx.notify()`.
+Call `tracker.scroll_to_bottom(ScrollBehavior::Auto)` to jump to the end and resume following. Pass `ScrollBehavior::Smooth` and request a redraw with `cx.notify()` to animate the return. The standalone build output demo moves focus to its log when Jump to latest is activated.
 
-For a standalone tracker, call `tracker.animate(window, cx)` at the start of `render`. It moves the connected handle, requests frames until the jump ends, and respects reduced motion. If you manage the scroll position yourself, apply the returned offset. A virtual list drives these frames for you.
+Call `tracker.animate(window, cx)` at the start of `render` to advance a standalone smooth jump. It moves the connected handle, requests subsequent frames and respects reduced motion. Apply the returned offset yourself if you manage the scroll position. A virtual list drives the animation through its own render path.
 
 ## Start Where the Reader Is
 
-Set `StickToBottomOptions::initial` to `false` to keep the reader’s current position when connecting the scroll handle.
+Set `StickToBottomOptions::initial` to `false` before construction to preserve the current offset on connection and start paused.
 
 <Demo
   name="behaviors/stick-chat"
@@ -62,23 +65,21 @@ Set `StickToBottomOptions::initial` to `false` to keep the reader’s current po
 
 ## Load Older Messages
 
-Call `prepend` before inserting rows above the current view. When computing a resize, pass the anchor's movement to preserve the reader's position.
+Call `prepend()` just before inserting older content at the top. On the next extent change, the tracker preserves the recorded distance from the end. For other layout changes while paused, pass the change in content coordinates of the same visible row as `anchor_movement`. If you drop old rows from the top, pass their combined height as a negative movement.
 
 ## Let Go from Code
 
-Call `release` to stop tracking the end without moving the viewport.
+Call `release()` to cancel a smooth jump and stop following at the current offset. This also powers the build demo's Follow Output toggle. To resume, scroll back to the bottom or call `scroll_to_bottom`.
 
 ## What's Read Out
 
-Use state to show and name a return-to-bottom control when the reader is away from the end.
+Give the log a descriptive accessible name. The native demos use `Role::Log` for scrollable content and `Role::Status` for the build summary. Name return actions by what they do, such as Jump to latest or 2 New Comments, and return focus to the log when the action disappears.
 
 ## Examples
 
-Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
-
 ### Build Log
 
-Keep tailing a growing build log until the reader scrolls up; offer a return-to-end action.
+Follow Output reflects `following` and shows a dot when `unseen` is set. Run Again starts a new build, and the summary changes from Building to Ready in 10.8s when the last line arrives.
 
 <Demo
   name="behaviors/stick-build"
@@ -88,7 +89,7 @@ Keep tailing a growing build log until the reader scrolls up; offer a return-to-
 
 ### Live Comments
 
-Use the same tracking for comments and clear the jump indicator when the reader rejoins the end.
+Live Comments keeps the latest 40 entries. It accounts for the measured height of rows removed from the top and counts arrivals while the reader is away. Catching up clears the count. Sending a comment resumes following so the new entry comes into view.
 
 <Demo
   name="behaviors/stick-comments"
@@ -98,11 +99,18 @@ Use the same tracking for comments and clear the jump indicator when the reader 
 
 ## Keyboard
 
-Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+Make the log a tab stop and handle scrolling keys while it has focus.
+
+| Key                        | Action                                                       |
+| -------------------------- | ------------------------------------------------------------ |
+| Arrow Up, Page Up, Home    | Move up. Going beyond the bottom threshold pauses following. |
+| Arrow Down, Page Down, End | Move down. End jumps to the bottom and resumes following.    |
+
+Leave handled events and modified shortcuts to the focused widget. The standalone log clamps the target to its viewport bounds and reports the resulting offset to the tracker.
+
+<Snippet file="examples/demos/behaviors/stick_to_bottom.rs" item="fn keyboard" />
 
 ## API Reference
-
-The native types expose the configuration and operations used by the app.
 
 ### Options
 

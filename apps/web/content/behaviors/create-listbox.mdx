@@ -3,8 +3,9 @@ title: createListbox
 description: Move a highlight through options with the arrow keys, and filter them as someone types.
 ---
 
-import { Fields, Methods, Variants } from "@/components/Api";
+import { Fields, Methods } from "@/components/Api";
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -20,33 +21,39 @@ Build keyboard navigation and filtering for an app-owned collection and text edi
 
 ## What It Does
 
-Build keyboard navigation and filtering for an app-owned collection and text editor.
+In the command menu, Down moves the highlight without running a command. The listbox finds the next enabled option, filters the list and keeps the highlighted row in view when you connect a scroll handle. Your view decides what a click or Enter does. For a list that remembers one or more choices, pair it with [selection](/behaviors/create-selection/).
 
 ## Use It
 
-Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+Keep the entity returned by `gpui_ui_sdk::lists::create_listbox` in your view or [primitive](/core/kernel/define-a-primitive/). Give each listbox its own ID.
 
 ### Keep the Highlight in State
 
-Use the current option key to represent highlight independently of the app's selected value.
+Share an `Rc<RefCell<Option<SharedString>>>` between your view and `ListboxBehaviorOptions::key`. It holds the highlighted key, or `None` when no row is active. Keep the selected value separately so moving the highlight leaves the choice intact.
 
 ### Add the Behavior
 
-Create the ListboxBehavior from its data, filter and callback options. Connect the focus and scroll handles it should use.
+The search examples use `ListFocus::Virtual` to keep the caret in the editor. The `items` and `query` callbacks read [live state](/core/kernel/handle-changes/#live-state). Observe the entity to redraw the highlight as it moves.
+
+<Snippet
+  file="examples/demos/behaviors/listbox.rs"
+  item="fn picker"
+  line="let behavior = create_listbox"
+/>
 
 ### Connect the Options
 
-Bind stable option keys with their native focus handles. Use `attrs` and `shows` to build the accessible and visible list.
+For a list built from [mounted parts](/core/kernel/define-a-primitive/#parts-that-come-and-go), call `bind` with each `ListboxOption` and its focus handle. Keep the key stable when the label changes. Use `shows` to decide which rows to draw and `attrs` for their IDs and state. Call `unbind` when a part leaves the collection. For a data source, draw the filtered `items()` instead.
 
 ### Connect the Input
 
-Route input changes into the query and send keyboard events to `keydown`. The editable control can keep focus while the highlight moves.
+Update the query on an edit and call `refresh` so the behavior can reconcile the highlight. Pass navigation keys to `keydown`. Handle Enter in the view using the current key. A pointer can call `highlight` with the row key and the event. For a picker without a text field, [move real focus](#move-real-focus).
 
 In the search examples, GPUI exposes the expanded combobox and the selected options. Its native text editor can only reference an active descendant inside the editor, so it cannot announce a highlighted option in a sibling list through that relationship.
 
 ## Filter as You Type
 
-Use ListFilter and SearchFilter to control matching and ranking. A query is independent from a selected option.
+By default, `ListFilter::Contains` matches the query anywhere in the label or keywords, ignoring case and accents. Try “alarm” in the command menu. Use `StartsWith` for prefixes, `Custom` for a predicate or `Off` for results already filtered by a server.
 
 <Demo
   name="behaviors/listbox"
@@ -56,23 +63,25 @@ Use ListFilter and SearchFilter to control matching and ranking. A query is inde
 
 ## Options as Data
 
-Provide option keys and labels, so filtering can inspect entries even when their views do not mount.
+Supply the full `ListData` through `items` so even unmounted rows participate in navigation and filtering. Give each item a stable value and a readable label. The emoji search adds keywords, then uses `ListFilter::Rank` to sort positive scores from highest to lowest.
+
+<Snippet file="examples/demos/behaviors/listbox.rs" item="fn item" />
 
 ## Move Real Focus
 
-Choose the appropriate ListFocus mode for a standalone collection. Preserve focus on a combobox editor when it owns text entry.
+With the default `ListFocus::Real`, highlighting a bound row focuses its handle. Focusing a row also updates the highlight. The [assignee picker](#assignee-picker) uses this mode so typing a name can jump straight to a teammate.
 
 ## Stop at the Ends
 
-Disable looping when navigation should stop at the first or last enabled option.
+Up and Down wrap by default. Set `r#loop` to `Some(Rc::new(|| false))` to stop at the first or last enabled option.
 
 ## Follow the Highlight
 
-Connect the scroll handle and use the highlighted option index to reveal it in your app-owned view.
+Call `connect` with the fallback focus handle and the list’s `ScrollHandle` to reveal rows during keyboard navigation. For a [virtual list](/behaviors/create-virtualizer/), use the filtered index in the `on_highlight` [change details](/core/kernel/handle-changes/#changes) to scroll to the row. Clearing the highlight gives you no index. Use `on_end` to request another page when the highlight reaches the last enabled option.
 
 ## Examples
 
-Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+The assignee picker commits one choice and closes. The emoji search stays open so you can toggle several reactions.
 
 ### Assignee Picker
 
@@ -96,11 +105,20 @@ Keep the emoji or stable token as the value and provide words users can search f
 
 ## Keyboard
 
-Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+| Key                                           | Action                                           |
+| --------------------------------------------- | ------------------------------------------------ |
+| Down or Up                                    | Move to the next or previous enabled option.     |
+| Page Down or Page Up                          | Move up to ten enabled options without wrapping. |
+| Command + Down or Command + Up                | Jump to the last or first enabled option.        |
+| Control + N or Control + P on Apple platforms | Move forward or back one option.                 |
+| Home or End with real focus                   | Jump to the first or last enabled option.        |
+| Typing with real focus                        | Find a matching option by name.                  |
+
+With virtual focus, the editor keeps Home, End and text entry. Your view handles selection and focus restoration.
 
 ## API Reference
 
-The native types expose the configuration and operations used by the app.
+Pass `ListboxBehaviorOptions` to `create_listbox`. Read the returned entity to get its filtered rows and update it to change the highlight.
 
 ### Options
 

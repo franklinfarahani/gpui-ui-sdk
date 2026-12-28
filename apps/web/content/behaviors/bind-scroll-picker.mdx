@@ -28,7 +28,7 @@ Keep one picker entity per wheel in the owning view. Mount the entity in a viewp
 
 ### Start with a Listbox
 
-Build an ordered list of `ScrollPickerOption` values with a label and disabled flag. The picker renders its own focusable ListBox and ListBoxOption rows. Use `set_label` to name each wheel for assistive technology. Its selection callback uses zero-based indices, so keep the option order aligned with your data.
+Build an ordered list of `ScrollPickerOption` values with a label and disabled flag. The picker renders its own focusable [listbox](/components/listbox/) and option rows. Use `set_label` to name each wheel for assistive technology. Its selection callback uses zero-based indices, so keep the option order aligned with your data.
 
 ### Bind the Picker
 
@@ -68,7 +68,7 @@ Update the picker entity and call `set_selected` with an enabled index. A new va
 
 ## Decide What Gets Selected
 
-Use `on_select` to receive an index when user interaction changes the selection. `ScrollPickerSelectDetails` carries the option’s `FocusHandle` and an optional `InputEvent`. The picker supplies a key or click event where available. Scroll and drag selections may have no event.
+Use the `on_select` [change handler](/core/kernel/handle-changes/#changes) to receive an index when user interaction changes the selection. `ScrollPickerSelectDetails` carries the option’s `FocusHandle` and an optional `InputEvent`. The picker supplies a key or click event where available. Scroll and drag selections may have no event.
 
 ## Bring Your Own List
 
@@ -76,7 +76,7 @@ The native binding creates its own list from option data. It does not attach to 
 
 ## Examples
 
-Compose multiple picker entities and keep their application values in the owning view. Each picker handles its own native input.
+The [date of birth picker](#date-of-birth) synchronizes three wheels. The [kitchen timer](#kitchen-timer) pairs one wheel with preset buttons.
 
 ### Date of Birth
 

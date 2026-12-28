@@ -3,14 +3,15 @@ title: createInlineEdit
 description: Edit a value where it shows, then save it or put it back.
 ---
 
-import { Fields, Methods, Variants } from "@/components/Api";
+import { Fields, Methods } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-inline-edit.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
 
-Open a temporary native editor within a view while the app retains the committed value.
+Use `InlineEdit` to rename a file or edit a field in place. The view swaps the displayed value for a focused native editor while the draft is active.
 
 <Demo
   name="behaviors/inline-edit-files"
@@ -20,29 +21,31 @@ Open a temporary native editor within a view while the app retains the committed
 
 ## What It Does
 
-Open a temporary native editor within a view while the app retains the committed value.
+The controller tracks which value is being edited and holds its draft. Your app keeps the saved value, validates changes, and decides where focus goes after saving.
 
 ## Use It
 
-Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+Import `create_inline_edit` and `InlineEditOptions` from `gpui_ui_sdk::lists`. Keep the controller in the view that renders both the display value and its editor.
 
 ### Keep the Edit in State
 
-Keep the currently edited key in your primitive state and the text draft in the InlineEdit behavior.
+Store the active item ID in an `Option<SharedString>`. In `InlineEditOptions::key`, pass the store field key and a function that returns a mutable reference to that option. Read `editing()` to decide which item mounts its editor. See [defining a primitive](/core/kernel/define-a-primitive/) for the store pattern.
 
 ### Add the Behavior
 
-Create InlineEdit against the app's store. Supply read and write access for the active key and decide how to accept the final value.
+Pass the owner’s store to `create_inline_edit`. Supply a `value` callback that reads the committed text for an item and a `commit` callback that writes accepted changes. Return `false` from `commit` to retain the draft.
 
 ### Connect the Item
 
-Call `keydown` or `dblclick` from the item to enter the editor when its start condition matches.
+Forward the item’s key-down and mouse-down events to `keydown` and `dblclick` with its ID. When either returns `true`, mount the editor. Consume a handled key so it does not also reach the new input or trigger row navigation.
 
 ### Connect the Input
 
-Create the input with the text from `draft()`. Pass its focus handle, the initiating control and a fallback row to `bind_input`. It focuses the input and returns the initial selection in UTF-8 bytes. Enter and F2 select the value. Typing places the caret after the replacement.
+Initialize a native [Input](/components/input/) from `draft()`. Pass its focus handle and the optional initiating and fallback handles to `bind_input`. Apply the UTF-8 byte range it returns to the input. Enter, F2, and double-click select the existing text. A typed replacement places the caret at the end.
 
-Copy the input value into `set_text` before calling `input_keydown` or saving on blur. Pass the input’s composition and multiline state in `EditorMode` so Enter can confirm an IME candidate and Shift+Enter can insert a line break.
+Copy the current input value into `set_text` before forwarding editor keys or saving on blur. Read the editor’s composition state for `EditorMode` so keys used by an input method stay with the input.
+
+<Snippet file="examples/demos/behaviors/inline_edit_list.rs" item="fn input_keydown" />
 
 <Demo
   name="behaviors/inline-edit"
@@ -51,15 +54,15 @@ Copy the input value into `set_text` before calling `input_keydown` or saving on
 
 ## Check the Text
 
-Validate the draft before committing it. A rejected edit can keep the editor open for correction.
+Validate the draft inside `commit` before updating the saved value. Returning `false` keeps the editor open for correction. The file demo rejects empty names and names already used by another file.
 
 ## Choose the Keys That Start an Edit
 
-Choose the keys that enter editing and allow the app's other keys to handle navigation.
+Forward only the keys you want to use for editing. `keydown` recognizes Enter, F2, and printable characters other than Space. The file demo forwards only Enter and F2 to reserve letters for typeahead. For a custom shortcut, call `start` directly.
 
 ## Move On with Tab
 
-Route the input event through `input_keydown` and let focus move on when the commit succeeds.
+Handle `InlineEditKey::Saved(InlineEditReason::TabKey)` after calling `input_keydown`. The controller consumes Tab and Shift+Tab. The view then chooses where to focus, using Shift for reverse movement. On `Rejected`, keep the input mounted.
 
 <Demo
   name="behaviors/inline-edit-fields"
@@ -68,31 +71,33 @@ Route the input event through `input_keydown` and let focus move on when the com
 
 ## Start from a Button
 
-Call `start` with the item key and focus the editor after it mounts.
+Use `start(id, None, InlineEditReason::Imperative)` from the button’s click handler. If it returns `true`, bind the editor so focus moves into it. The product and profile demos use this handler.
+
+<Snippet file="examples/demos/behaviors/inline_edit_examples.rs" item="fn control" />
 
 ## Keep a Value Read-Only
 
-Do not start an edit for a read-only item; keep the read view available to the user.
+Set `InlineEditOptions::disabled` to a predicate over item IDs. A disabled item stays in its display view when the user presses an edit key, double-clicks, or invokes `start`. The product demo disables SKU.
 
 ## Edit Several Lines
 
-Use a native multiline editor for an item whose draft can contain line breaks.
+Use a native [Textarea](/components/textarea/) and pass `multiline: true` in `EditorMode`. Enter saves and Shift+Enter stays with the editor to insert a line break.
 
 ## Save or Cancel from Code
 
-Use `end` with an explicit reason, or `cancel` to discard the draft.
+Call `end(InlineEditReason::Imperative, None)` to save from a command, or use `FocusOut` to save from a blur handler. Check the boolean before removing the editor. Call `cancel()` to discard the draft. When calling `end` or `cancel` directly, the view manages any focus move.
 
 ## Respond to an Edit
 
-Read the change reason and event when accepting the proposal, and restore focus to the associated item.
+The `commit` callback receives the item ID, draft text, save reason, and optional input event. Enter and Tab supply the key event. An unchanged draft closes without calling `commit`.
 
 ## Examples
 
-Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+The profile card and price table use the same controller with different focus and validation rules.
 
 ### Profile Card
 
-Use separate stable edit keys for profile fields and save each draft through the app's validation.
+Each pencil starts an edit for its own field. Name requires nonempty text, and About uses a multiline editor.
 
 <Demo
   name="behaviors/inline-edit-profile"
@@ -108,17 +113,17 @@ Use separate stable edit keys for profile fields and save each draft through the
   caption="Click a price and type a new one, then press Enter to save and move down, or Tab to move right. Double-click a price, or press Enter, to edit the one it has. Text that isn't a price turns red and won't save."
 />
 
-Format the held price independently of the edit text and refuse invalid numeric drafts.
+The table formats saved prices for display and parses the draft before accepting it. It uses [grid focus](/behaviors/create-grid-focus/) to move down after Enter or right after Tab.
+
+<Snippet file="examples/demos/behaviors/inline_edit_prices.rs" item="fn parse_price" />
 
 ## Keyboard
 
-On the display value, forward unhandled keys to `keydown`. When it starts editing, prevent the default action so the first character appears only once.
-
-In the editor, Enter and Tab save, and Escape cancels. `input_keydown` restores focus to the initiating control or its fallback when the editor still owns focus. A grid can then move to the next cell. If the result is `Rejected`, keep the input mounted for correction.
+Escape discards the draft. After a handled save or cancellation, `input_keydown` restores focus if the editor still owns it. It prefers the initiating control when that control is still rendered and otherwise tries the fallback handle supplied to `bind_input`.
 
 ## API Reference
 
-The native types expose the configuration and operations used by the app.
+`create_inline_edit` returns the `InlineEdit` controller using the options below.
 
 ### Options
 

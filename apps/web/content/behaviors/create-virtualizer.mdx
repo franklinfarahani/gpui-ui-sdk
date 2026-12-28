@@ -4,13 +4,14 @@ description: Render only the rows in view, so a list of any length stays fast.
 ---
 
 import Demo from "@/components/Demo";
-import { Fields, Methods, Variants } from "@/components/Api";
+import { Fields, Methods } from "@/components/Api";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-virtualizer.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
 
-Render only the list items near the native viewport and update their positions from measurements.
+Mount the rows near the viewport and let the virtualizer update their positions as GPUI measures them.
 
 <Demo
   name="behaviors/virtualizer-contacts"
@@ -20,23 +21,25 @@ Render only the list items near the native viewport and update their positions f
 
 ## What It Does
 
-Render only the list items near the native viewport and update their positions from measurements.
+The viewport reserves the full scroll extent. Each render mounts the visible rows, extra rows on both sides for overscan, and any rows you explicitly keep mounted.
 
 ## Use It
 
-Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+Import `create_virtualizer` and `VirtualizerOptions` from `gpui_ui_sdk::lists`. Keep the returned `Entity<Virtualizer>` in the owning view or [primitive](/core/kernel/define-a-primitive/). Render it inside a container that gives the viewport a bounded height or width.
 
 ### Create the Virtualizer
 
-Call `create_virtualizer` with `VirtualizerOptions` and a row renderer. Supply the current item count and a size estimate for each row. Use `key` to preserve measurements when rows move.
+Pass a `count` callback and an `estimate` callback that returns the initial extent in pixels. The row renderer receives a `VirtualItem` with its index and stable key. Supply a `key` callback for data that can reorder, then call `refresh(cx)` when the data changes.
+
+<Snippet file="examples/demos/behaviors/virtualizer.rs" item="fn example" />
 
 ### Connect the Scroller
 
-Connect a GPUI ScrollHandle so the behavior knows the viewport and current offset.
+The entity renders its own GPUI scroll viewport. If the owner needs its scroll bounds or offset, keep a `gpui::ScrollHandle` and pass a clone to `list.update(cx, |list, cx| list.connect(handle.clone(), cx))`. The virtualizer tracks that handle inside its viewport.
 
 ### Render the Rows
 
-Use `items()` for the visible sequence and `size()` for the scrollable extent. Place each child at its offset.
+Return the content of one row from the renderer. The entity positions it at the measured or estimated start and allocates the full scroll extent. Read `items()` for the mounted rows, including overscan and kept items, and `size()` for the total row extent without the margin. Use `Virtualizer::subscribe` to update sibling UI such as the ledger's mounted-row count.
 
 <Demo
   name="behaviors/virtualizer"
@@ -45,7 +48,7 @@ Use `items()` for the visible sequence and `size()` for the scrollable extent. P
 
 ## Rows of Any Height
 
-Call `measure(index, key, size, cx)` after laying out a row. Stable keys keep measurement associated with the right item.
+Let each row lay out at its natural height. The viewport measures its mounted rows after prepaint. Call `refresh(cx)` after reordering to retain measurements by key, or `reset(cx)` when a change such as text size invalidates them. The public `measure(index, &key, size, cx)` method can also accept a measurement you already have.
 
 <Demo
   name="behaviors/virtualizer-measure"
@@ -54,7 +57,7 @@ Call `measure(index, key, size, cx)` after laying out a row. Stable keys keep me
 
 ## Jump to a Row
 
-Pass a `VirtualAlign` to `scroll_to_index` to position a row. For example, `list.scroll_to_index(49, VirtualAlign::Center, cx)` centers the 50th row.
+Call `scroll_to_index` inside an entity update. It takes a zero-based index and a `VirtualAlign`. Use `Start`, `Center` or `End` for an explicit position, or `Auto` to reveal a row at the nearest edge. For example, `list.scroll_to_index(49, VirtualAlign::Center, cx)` centers the 50th row.
 
 For a single animated jump, pass `VirtualScrollOptions { align: VirtualAlign::Center, behavior: ScrollBehavior::Smooth }` in place of the alignment. Use `Instant` to skip animation. The default `Auto` uses `VirtualizerOptions::scroll_behavior`, which supplies the viewport preference in GPUI. Reduced motion makes every jump immediate.
 
@@ -66,19 +69,19 @@ For a single animated jump, pass `VirtualScrollOptions { align: VirtualAlign::Ce
 
 ## Leave Room for a Sticky Header
 
-Reserve space for the header in your layout. Set `VirtualizerOptions::scroll_margin` to the size of the reserved space along the scroll axis.
+Place a header over the viewport and set `scroll_margin` to its extent along the scroll axis. Row positions account for that space, and a start-aligned jump puts the row just below the header. The contact count in [Jump to a Row](#jump-to-a-row) uses this pattern.
 
 ## Keep a Row Rendered
 
-Use `VirtualizerOptions::keep` to return indices that should stay rendered outside the viewport, such as a focused or edited row.
+Set `keep` to a callback that returns the current indices of rows that should remain mounted, such as the row containing keyboard focus. Call `refresh(cx)` after the kept indices change. The jump demo records the focused contact's index this way.
 
 ## Load More at the End
 
-Test the visible end against the loaded row count. Ask the app's loader for more data when the last visible row crosses your threshold.
+Set `on_end` and `end_threshold` to request a new page as the viewport approaches the last loaded row. The default threshold is ten rows, and the callback runs once for a given row count. After appending data, update the value read by `count` and call `refresh(cx)`.
 
 ## Scroll Sideways
 
-Use the viewport's horizontal axis for the measured item sizes and offsets.
+Set `horizontal: true`, estimate widths instead of heights, and give each rendered item its desired width. The same viewport measures and positions rows along the horizontal axis.
 
 <Demo
   name="behaviors/virtualizer-horizontal"
@@ -87,7 +90,7 @@ Use the viewport's horizontal axis for the measured item sizes and offsets.
 
 ## Find in Page
 
-Provide a `VirtualizerOptions::findable` callback that returns each row’s searchable text fragments by index. The native find bar can then search rows outside the render window and scroll to a match.
+Provide a `VirtualizerOptions::findable` callback that returns searchable text fragments by index. Press Command-F on macOS or Ctrl-F with focus in the virtualizer to open its native find bar. GPUI searches the supplied text because unmounted rows have no browser elements to search. Enter steps through the matching rows, Shift-Enter steps backward, and Escape closes the bar.
 
 <Demo
   name="behaviors/virtualizer-find"
@@ -100,15 +103,13 @@ Read `VirtualItem::found` in the row renderer to highlight the active search mat
 
 ### How It Works
 
-Measurements refine estimated positions. The visible slice follows the current scroll offset and adds overscan.
+The find bar searches the fragments supplied for every row, including rows outside the mounted range. Choosing a match scrolls its row into view so the renderer can paint it. For revealing content inside a separate disclosure panel, see [Bind Panel](/behaviors/bind-panel/#find-in-page-on-its-own).
 
 ## Examples
 
-Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
-
 ### Server Log
 
-Use stable message IDs and measure each rendered line's height; new entries remain independent of the mounted slice.
+The server log uses stable line IDs and variable-height rows for stack traces. Before a filter or wrap change, it saves the first visible line ID, resets the measurements, and realigns to that line or the next remaining one.
 
 <Demo
   name="behaviors/virtualizer-logs"
@@ -118,7 +119,7 @@ Use stable message IDs and measure each rendered line's height; new entries rema
 
 ### Filmstrip
 
-Use horizontal item widths as the measured sizes and reveal the active frame at the nearest edge.
+The filmstrip uses frame widths as horizontal extents. Its controls choose a frame by index and reveal it with `VirtualAlign::Auto`.
 
 <Demo
   name="behaviors/virtualizer-frames"
@@ -128,11 +129,9 @@ Use horizontal item widths as the measured sizes and reveal the active frame at 
 
 ## Keyboard
 
-Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+Tab into the viewport to scroll with arrows along its axis. Page Up and Page Down move by one viewport, and Home and End move to its boundaries. For app-owned selection, handle navigation in the owning view and call `scroll_to_index` when the active row changes.
 
 ## API Reference
-
-The native types expose the configuration and operations used by the app.
 
 ### Options
 
