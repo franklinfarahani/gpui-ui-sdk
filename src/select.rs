@@ -562,8 +562,8 @@ impl<T: 'static, M: 'static> Select<T, M> {
     }
 
     /// What screen readers hear after typing pauses in the search field, when
-    /// no [`SelectStatus`] is rendered. Return `None` for nothing. By default
-    /// "3 results", "No results" or "Loading", from [`crate::lists::describe_list`].
+    /// no [`SelectStatus`] is rendered. Return `None` for silence. The default
+    /// announces the result count, "No results" or "Loading".
     #[must_use]
     pub fn announcement(
         self,
