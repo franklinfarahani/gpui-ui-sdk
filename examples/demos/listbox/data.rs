@@ -2,8 +2,7 @@ use crate::shared::{log, styles};
 use gpui::{App, SharedString, Window, prelude::*};
 use gpui_ui_sdk::{
     kernel::ItemKey,
-    listbox::{Listbox, ListboxItem, ListboxItemIndicator, ListboxOptions, ListboxValue},
-    lists::ListItem,
+    listbox::{ListItem, Listbox, ListboxItem, ListboxItemIndicator, ListboxOptions, ListboxValue},
 };
 
 #[derive(Clone, Debug)]

@@ -3,15 +3,14 @@ use gpui::TestAppContext;
 use std::{cell::RefCell, rc::Rc};
 
 fn async_options<T: 'static, F>(
-    mut options: AsyncOptionsOptions<T>,
+    options: AsyncOptionsOptions,
     load: impl Fn(String, usize) -> F + 'static,
     cx: &mut Context<AsyncOptions<T>>,
 ) -> AsyncOptions<T>
 where
     F: Future<Output = Result<OptionsPage<T>, SharedString>> + 'static,
 {
-    options.load = Box::new(move |query, context| Box::pin(load(query, context.page)));
-    AsyncOptions::new(options, cx)
+    AsyncOptions::new(move |query, context| load(query, context.page), options, cx)
 }
 
 #[gpui::test]
@@ -87,7 +86,6 @@ fn async_options_short_queries_skip_immediate_reload_and_clear_loaded_items(
                 query: "a".into(),
                 immediate: true,
                 debounce: Duration::ZERO,
-                ..Default::default()
             },
             move |query: String, _| {
                 loads.borrow_mut().push(query.clone());
@@ -176,17 +174,17 @@ fn async_options_short_query_cancels_the_current_request(cx: &mut TestAppContext
     let source = cx.new(|cx| {
         let signals = signals.clone();
         AsyncOptions::new(
+            move |query, context| {
+                signals.borrow_mut().push(context.signal);
+                let timer = executor.timer(Duration::from_millis(20));
+                async move {
+                    timer.await;
+                    Ok(vec![query].into())
+                }
+            },
             AsyncOptionsOptions {
                 debounce: Duration::ZERO,
                 min_length: 2,
-                load: Box::new(move |query, context| {
-                    signals.borrow_mut().push(context.signal);
-                    let timer = executor.timer(Duration::from_millis(20));
-                    Box::pin(async move {
-                        timer.await;
-                        Ok(vec![query].into())
-                    })
-                }),
                 ..Default::default()
             },
             cx,
@@ -254,17 +252,17 @@ fn async_options_debounces_edits_and_aborts_the_inflight_answer(cx: &mut TestApp
     let source = cx.new(|cx| {
         let calls = calls.clone();
         AsyncOptions::new(
+            move |query, context| {
+                let timer =
+                    executor.timer(Duration::from_millis(if query == "a" { 500 } else { 100 }));
+                calls.borrow_mut().push((query.clone(), context.signal));
+                async move {
+                    timer.await;
+                    Ok(vec![format!("{query}-result")].into())
+                }
+            },
             AsyncOptionsOptions {
                 debounce: Duration::from_millis(200),
-                load: Box::new(move |query, context| {
-                    let timer =
-                        executor.timer(Duration::from_millis(if query == "a" { 500 } else { 100 }));
-                    calls.borrow_mut().push((query.clone(), context.signal));
-                    Box::pin(async move {
-                        timer.await;
-                        Ok(vec![format!("{query}-result")].into())
-                    })
-                }),
                 ..Default::default()
             },
             cx,
@@ -379,5 +377,65 @@ fn async_options_retains_completed_pages_during_a_new_query_and_failure(cx: &mut
         assert_eq!(s.get_state().error.map(|e| e.as_ref()), Some("offline"));
         assert_eq!(s.items(), ["x-0", "x-1"]);
         assert!(!s.get_state().has_more);
+    });
+}
+
+#[gpui::test]
+fn immediate_loads_start_before_return_and_trim_ecmascript_space(cx: &mut TestAppContext) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let source = cx.new(|cx| {
+        let calls = calls.clone();
+        async_options(
+            AsyncOptionsOptions {
+                immediate: true,
+                query: "🌱".into(),
+                min_length: 2,
+                ..Default::default()
+            },
+            move |query, page| {
+                calls.borrow_mut().push((query.clone(), page));
+                async { Ok(vec![query].into()) }
+            },
+            cx,
+        )
+    });
+    assert_eq!(*calls.borrow(), [("🌱".to_string(), 0)]);
+    source.update(cx, |s, cx| {
+        s.set_query("\u{feff}a", false, cx);
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Idle);
+        s.set_query("\u{85}a", false, cx);
+        assert_eq!(s.get_state().status, AsyncOptionsStatus::Loading);
+        assert_eq!(calls.borrow().len(), 1);
+        s.reload(cx);
+        assert_eq!(calls.borrow()[1], ("\u{85}a".to_string(), 0));
+    });
+}
+
+#[gpui::test]
+fn cancelling_a_debounce_preserves_the_last_page_cursor(cx: &mut TestAppContext) {
+    let source = cx.new(|cx| {
+        async_options(
+            AsyncOptionsOptions {
+                immediate: true,
+                ..Default::default()
+            },
+            |query, page| async move {
+                Ok(OptionsPage {
+                    items: vec![(query, page)],
+                    has_more: true,
+                })
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    source.update(cx, |s, cx| {
+        s.set_query("next", false, cx);
+        s.cancel(cx);
+        s.load_more(cx);
+    });
+    cx.run_until_parked();
+    source.read_with(cx, |s, _| {
+        assert_eq!(s.items(), [(String::new(), 0), ("next".to_string(), 1)])
     });
 }

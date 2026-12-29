@@ -2,12 +2,10 @@ use super::variant::search_parts_with_header;
 use crate::shared::styles;
 use gpui::{App, Role, Window, div, prelude::*};
 use gpui_ui_sdk::{
+    async_options::{AsyncOptionsOptions, AsyncOptionsStatus, create_async_options},
     autocomplete::{Autocomplete, AutocompleteOptions},
     combobox::ComboboxParts,
-    lists::{
-        AsyncOptionsOptions, AsyncOptionsStatus, ListEntry, ListFilter, ListItem, SearchFilter,
-        create_async_options,
-    },
+    lists::{ListEntry, ListFilter, ListItem, SearchFilter},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -38,24 +36,24 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, |window, cx| {
         let executor = cx.background_executor().clone();
         let results = create_async_options(
-            AsyncOptionsOptions::<ListEntry> {
+            move |query, context| {
+                let timer = executor.timer(Duration::from_millis(300));
+                async move {
+                    timer.await;
+                    if context.signal.aborted() {
+                        return Err("Cancelled".into());
+                    }
+                    let needle = query.trim().to_lowercase();
+                    let matches = CITIES
+                        .into_iter()
+                        .filter(|city| city.to_lowercase().starts_with(&needle))
+                        .map(|city| ListItem::new(city, city).into())
+                        .collect::<Vec<ListEntry>>();
+                    Ok(matches.into())
+                }
+            },
+            AsyncOptionsOptions {
                 debounce: Duration::from_millis(200),
-                load: Box::new(move |query, context| {
-                    let timer = executor.timer(Duration::from_millis(300));
-                    Box::pin(async move {
-                        timer.await;
-                        if context.signal.aborted() {
-                            return Err("Cancelled".into());
-                        }
-                        let needle = query.trim().to_lowercase();
-                        let matches = CITIES
-                            .into_iter()
-                            .filter(|city| city.to_lowercase().starts_with(&needle))
-                            .map(|city| ListItem::new(city, city).into())
-                            .collect::<Vec<_>>();
-                        Ok(matches.into())
-                    })
-                }),
                 ..Default::default()
             },
             cx,

@@ -9,8 +9,19 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 
 ### Public routes
 
-Use the component modules for controls and editors. Use `lists::TreeCollectionNode`
-for tree data. For virtual scrolling, call `lists::create_virtualizer` with
+Use the component modules for controls and editors. Tree and Listbox re-export their
+shared data types, including `tree::TreeCollectionNode` and `listbox::ListItem`.
+Use the item’s `label` for Listbox typeahead. The former `item_to_label`
+callback belongs to Select and Combobox. To customize list announcements,
+supply a formatter on the control. The default formatter is internal.
+
+Pass the loader first to `async_options::create_async_options`, followed by
+`AsyncOptionsOptions` and the GPUI app context. Move the former `load` field
+out of the options and return a future directly. A successful load returns
+`lists::OptionsPage` or a vector converted with `.into()`. GPUI owns the task
+and batches observer notifications. Dropping the subscription disconnects it.
+
+For virtual scrolling, call `lists::create_virtualizer` with
 `lists::VirtualizerOptions` and use `lists::VirtualAlign` to position a row.
 The public geometry type for gestures is
 `direct_manipulation::Point`. Keyboard navigation uses `focus::Orientation` and
@@ -265,7 +276,7 @@ state when the field exposes an error.
 | Upstream | Rust API |
 | --- | --- |
 | `agent` | [`page::create_agent`] |
-| `async-options` | [`lists::AsyncOptions`] |
+| `async-options` | [`async_options::AsyncOptions`] |
 | `color` | [`color::Color`] |
 | `date` | [`date`] |
 | `gesture` | [`motion::gesture`] |

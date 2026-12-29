@@ -630,10 +630,24 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         interaction: EventDetails<R, E>,
         callback: impl FnOnce(&T, &mut ChangeDetails<R, E>),
     ) -> bool {
-        let source = interaction.source;
-        self.request_with(value, source, |value| {
-            dispatch(value, interaction, callback)
-        })
+        self.request_with_effect(value, interaction, callback, || {})
+    }
+
+    // The public return value reports cancellation. Only the winning proposal
+    // can supply metadata for the pending owner reply or the store write.
+    pub(crate) fn request_with_effect<R, E>(
+        &self,
+        value: T,
+        interaction: EventDetails<R, E>,
+        callback: impl FnOnce(&T, &mut ChangeDetails<R, E>),
+        effect: impl FnOnce(),
+    ) -> bool {
+        self.request_with(
+            value,
+            interaction.source,
+            |value| dispatch(value, interaction, callback),
+            effect,
+        )
     }
 
     // Component writers have a native executor and a named option. Bare store
@@ -704,9 +718,16 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         composing: bool,
         callback: impl FnOnce(&T, &mut TextChangeDetails<R, E>),
     ) -> bool {
-        self.request_with(value, interaction.source, |value| {
-            TextChangeDetails::dispatch(interaction, composing, |details| callback(value, details))
-        })
+        self.request_with(
+            value,
+            interaction.source,
+            |value| {
+                TextChangeDetails::dispatch(interaction, composing, |details| {
+                    callback(value, details)
+                })
+            },
+            || {},
+        )
     }
 
     fn request_with(
@@ -714,6 +735,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         value: T,
         source: ChangeSource,
         canceled: impl FnOnce(&T) -> bool,
+        effect: impl FnOnce(),
     ) -> bool {
         let value = Rc::new(value);
         let (sequence, revision, controlled) = {
@@ -742,8 +764,10 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         }
         if controlled {
             channel.pending = Some(((*value).clone(), source));
-        } else {
-            drop(channel);
+        }
+        drop(channel);
+        effect();
+        if !controlled {
             with_source(source, || {
                 self.store.update(vec![self.key.clone()], false, |state| {
                     (self.write)(state, (*value).clone())

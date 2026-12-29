@@ -155,7 +155,7 @@ Set `name` and compose the list under a native `Form`. Set `form` to refer to a 
 
 ## Object Values
 
-Supply `item_to_value` for keys, `item_to_label` for typeahead labels, and `is_item_equal_to_value` to compare an item to a selected value. These callbacks use the same list implementation as Select and Combobox.
+Supply `item_to_value` for keys and `is_item_equal_to_value` to compare an item to a selected value. For typeahead, set `ListboxItemProps::label` on a composed option or `listbox::ListItem::label` on a data item.
 
 <Demo
   name="listbox/data"

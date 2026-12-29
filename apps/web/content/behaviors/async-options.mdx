@@ -19,7 +19,7 @@ The search starts with `the`. Change the query to cancel the previous request. A
 
 ## Load Results
 
-Create a source with `lists::create_async_options` and connect it with `Combobox::connect_options`. The loader receives a query, a zero-based page number and a cancellation signal. The movie picker checks the signal after the delay and uses `ListFilter::Off` to preserve the results the loader returns.
+Pass a loader, `AsyncOptionsOptions` and the app context to `async_options::create_async_options` and connect the source with `Combobox::connect_options`. The loader receives a query, a zero-based page number and a cancellation signal. The movie picker checks the signal after the delay and uses `ListFilter::Off` to preserve the results the loader returns.
 
 <Snippet
   file="examples/demos/combobox/async.rs"

@@ -206,6 +206,25 @@ test("Shortcuts exposes the same three Platform functions", () => {
   expect(entryExports("shortcuts", [route], [source], new Set()).keys).toEqual(new Set([surfaceKey(route)]))
 })
 
+test("Listbox, Tree and Async Options expose the shared Lists definitions", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  const lists = (...names: string[]) => names.map(name => `lists::${name}`)
+  expect(api.listbox).toEqual(lists("ListData", "ListGroup", "ListHighlightDetails", "ListItem", "ListSeparator"))
+  expect(api.tree).toEqual(lists(
+    "ListHighlightDetails", "TreeCheckStrategy", "TreeCheckedState", "TreeCollection", "TreeCollectionNode",
+    "TreeItemData", "TreeRow", "createTreeCollection", "toggleTreeChecked", "treeCheckedStates",
+    "treeDataNodes", "treeFromPaths", "visibleTreeRows",
+  ))
+  expect(api.async_options).toEqual(lists(
+    "AsyncOptions", "AsyncOptionsContext", "AsyncOptionsOptions", "AsyncOptionsState", "AsyncOptionsStatus", "createAsyncOptions",
+  ))
+  const source: RustItem = { id: 1, name: "ListHighlightDetails", kind: "struct", path: "lists::ListHighlightDetails", aliases: [] }
+  const listbox = { ...source, path: "listbox::ListHighlightDetails" }
+  const tree = { ...source, path: "tree::ListHighlightDetails" }
+  expect(entryExports("tree", [listbox, { ...tree, id: 2 }], [source], new Set()).missing).toEqual([source.path])
+  expect(entryExports("tree", [listbox, tree], [source], new Set()).keys).toEqual(new Set([surfaceKey(tree)]))
+})
+
 test("control entries re-export the shared Forms definitions and their variants", () => {
   const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
   expect(api.checkbox).toEqual(["forms::CheckboxChangeOptions", "forms::CheckboxCheckedChangeReason", "forms::CheckboxState", "forms::CheckedState"])

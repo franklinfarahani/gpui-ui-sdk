@@ -3,11 +3,9 @@ use super::variant::row;
 use crate::shared::styles;
 use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
+    async_options::{AsyncOptionsOptions, AsyncOptionsStatus, create_async_options},
     combobox::{Combobox, ComboboxOptions, ComboboxParts},
-    lists::{
-        AsyncOptionsOptions, AsyncOptionsStatus, ListFilter, ListItem, OptionsPage,
-        create_async_options,
-    },
+    lists::{ListFilter, ListItem, OptionsPage},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -56,34 +54,34 @@ pub(super) fn movies(window: &mut Window, cx: &mut App, paged: bool) -> gpui::En
         let has_next = more.clone();
         let initial = if paged { "" } else { "the" };
         let source = create_async_options(
+            move |query, context| {
+                let timer = executor.timer(Duration::from_millis(500));
+                let has_next = has_next.clone();
+                async move {
+                    timer.await;
+                    if context.signal.aborted() {
+                        return Err("Cancelled".into());
+                    }
+                    let needle = query.trim().to_lowercase();
+                    let limit = if paged { 5 } else { MOVIES.len() };
+                    let mut matches = MOVIES
+                        .into_iter()
+                        .filter(|name| name.to_lowercase().contains(&needle))
+                        .skip(context.page * limit);
+                    let items = matches
+                        .by_ref()
+                        .take(limit)
+                        .map(|label| ListItem::new(movie_value(label), label).into())
+                        .collect();
+                    let has_more = matches.next().is_some();
+                    has_next.set(has_more);
+                    Ok(OptionsPage { items, has_more })
+                }
+            },
             AsyncOptionsOptions {
                 immediate: true,
                 query: initial.to_owned(),
                 debounce: Duration::from_millis(if paged { 200 } else { 300 }),
-                load: Box::new(move |query, context| {
-                    let timer = executor.timer(Duration::from_millis(500));
-                    let has_next = has_next.clone();
-                    Box::pin(async move {
-                        timer.await;
-                        if context.signal.aborted() {
-                            return Err("Cancelled".into());
-                        }
-                        let needle = query.trim().to_lowercase();
-                        let limit = if paged { 5 } else { MOVIES.len() };
-                        let mut matches = MOVIES
-                            .into_iter()
-                            .filter(|name| name.to_lowercase().contains(&needle))
-                            .skip(context.page * limit);
-                        let items = matches
-                            .by_ref()
-                            .take(limit)
-                            .map(|label| ListItem::new(movie_value(label), label).into())
-                            .collect();
-                        let has_more = matches.next().is_some();
-                        has_next.set(has_more);
-                        Ok(OptionsPage { items, has_more })
-                    })
-                }),
                 ..Default::default()
             },
             cx,

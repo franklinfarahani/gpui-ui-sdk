@@ -564,14 +564,14 @@ pub enum ListAnnouncement {
 /// What a list says by default, in English: "3 results", "No results",
 /// "Loading" or "Pear removed".
 #[must_use]
-pub fn describe_list(change: &ListAnnouncement) -> Option<SharedString> {
-    Some(match change {
+pub(crate) fn describe_list(change: &ListAnnouncement) -> SharedString {
+    match change {
         ListAnnouncement::Removed { label } => format!("{label} removed").into(),
         ListAnnouncement::Results { loading: true, .. } => "Loading".into(),
         ListAnnouncement::Results { count: 0, .. } => "No results".into(),
         ListAnnouncement::Results { count: 1, .. } => "1 result".into(),
         ListAnnouncement::Results { count, .. } => format!("{count} results").into(),
-    })
+    }
 }
 
 /// A request to open a Select, Combobox or Autocomplete list.

@@ -57,11 +57,11 @@ fn files() -> impl IntoElement {
 
 ## Items as Data
 
-Pass nested `lists::TreeItemData` to the root. The shared collection provides level, branch state and visible rows.
+Pass nested `tree::TreeItemData` to the root. The shared collection provides level, branch state and visible rows.
 
 ## File Paths
 
-Pass slash-separated `paths`, or call `lists::tree_from_paths` to prepare tree data for a custom renderer.
+Pass slash-separated `paths`, or call `tree::tree_from_paths` to prepare tree data for a custom renderer.
 
 <Demo
   name="tree/paths"
@@ -119,7 +119,7 @@ Supply `load_children` for an empty branch that loads on demand. Publish the upd
 
 ## Virtualized
 
-Use `lists::visible_tree_rows` to calculate the rows in order. `on_highlight` provides the visible index so a virtualized renderer can scroll to the intended row.
+Use `tree::visible_tree_rows` to calculate the rows in order. `on_highlight` provides the visible index so a virtualized renderer can scroll to the intended row.
 
 <Demo
   name="tree/virtualized"
@@ -128,7 +128,9 @@ Use `lists::visible_tree_rows` to calculate the rows in order. `on_highlight` pr
 
 ## Find in Page
 
-Use the demo’s native Find command with Ctrl+F or Command+F. The search includes labels in collapsed branches and calls `TreeController::reveal` to expand the match’s ancestors and focus its row. GPUI leaves the browser’s hidden-until-found index to the host.
+Use the demo’s native Find command with Ctrl+F or Command+F. Type a label such as Phobos and press Enter. The demo searches the tree data, including collapsed branches. It calls `set_expanded` with `TreeExpandedChangeReason::FindInPage` to open the ancestors without animation, then `reveal` to focus the match.
+
+Set `hidden_until_found` on the tree or override it on a group to retain collapsed children. Both this option and `keep_mounted` default to false. GPUI has no browser search index or `beforematch` event, so the application supplies the search command.
 
 <Demo
   name="tree/find-in-page"

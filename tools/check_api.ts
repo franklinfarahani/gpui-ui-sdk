@@ -27,7 +27,7 @@ const option = (name: string) => {
   return at >= 0 ? args[at + 1] : undefined
 }
 
-const entries = ["renderer", "drawer", "checkbox", "file_input", "input", "password_input", "shortcuts"] as const
+const entries = ["renderer", "drawer", "checkbox", "file_input", "input", "password_input", "shortcuts", "listbox", "tree", "async_options"] as const
 const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as Record<typeof entries[number], string[]> & { rows: Row[]; layers: { layer: number; modules: string[] }[] }
 const overrides = JSON.parse(readFileSync(resolve(import.meta.dir, "api-overrides.json"), "utf8")) as Overrides
 const baselinePath = resolve(import.meta.dir, "api-baseline.json")
@@ -205,6 +205,9 @@ for (const { path, kind, spec } of overrides.additions) {
 }
 for (const entry of entries) {
   const ids = new Set(map[entry])
+  // An entry made entirely of re-exports has no module row of its own.
+  const module = topByPath.get(entry)
+  if (ids.size && module?.kind === "module") accounted.add(surfaceKey(module))
   const sources = results.filter(result => result.status === "present" && ids.has(result.row.id))
   const routes = entryExports(entry, rust, sources.flatMap(result => result.hits), sourceMembers)
   for (const key of routes.keys) accounted.add(key)

@@ -5,8 +5,10 @@ use gpui::{App, Context, Entity, Render, SharedString, Window, div, prelude::*};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
     input::{Input, InputController, create_input_controller},
-    lists::{TreeItemData, tree_data_nodes},
-    tree::{Tree, TreeController, TreeOptions, create_tree_controller},
+    tree::{
+        Tree, TreeChangeOptions, TreeController, TreeExpandedChangeReason, TreeItemData,
+        TreeOptions, create_tree_collection, create_tree_controller, tree_data_nodes,
+    },
 };
 
 fn leaf(key: &str, label: &str) -> TreeItemData {
@@ -102,7 +104,23 @@ impl Render for SearchTree {
                         if !matches.is_empty() {
                             let next = this.at.map_or(0, |at| (at + 1) % matches.len());
                             this.at = Some(next);
-                            this.tree.reveal(&matches[next], window, cx);
+                            let key = &matches[next];
+                            let nodes = tree_data_nodes(&this.items);
+                            let collection =
+                                create_tree_collection(nodes.into_iter().map(|(node, _)| node))
+                                    .expect("the solar system has no cycles");
+                            let mut expanded = this.tree.get_expanded();
+                            expanded.extend(collection.ancestors(key));
+                            this.tree.set_expanded(
+                                expanded,
+                                TreeChangeOptions {
+                                    reason: Some(TreeExpandedChangeReason::FindInPage),
+                                    event: None,
+                                },
+                                window,
+                                cx,
+                            );
+                            this.tree.reveal(key, window, cx);
                         }
                     }
                     _ => return,
@@ -140,6 +158,7 @@ impl Render for SearchTree {
             .child(
                 Tree::with_options(TreeOptions {
                     items: self.items.clone(),
+                    hidden_until_found: true,
                     controller: Some(self.tree.clone()),
                     ..Default::default()
                 })

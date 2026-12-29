@@ -918,19 +918,17 @@ fn async_inline_completion_uses_only_results_for_the_current_edit(cx: &mut TestA
     root.update_in(cx, |combo, window, cx| {
         let source = cx.new(|cx| {
             AsyncOptions::new(
+                |query, _| async move {
+                    let label = match query.as_str() {
+                        "" | "ap" => "Apple",
+                        "a" => "Apricot",
+                        _ => return Ok(Vec::new().into()),
+                    };
+                    Ok(vec![ListItem::new(label, label).into()].into())
+                },
                 AsyncOptionsOptions {
                     immediate: true,
                     debounce: Duration::from_millis(200),
-                    load: Box::new(|query, _| {
-                        Box::pin(async move {
-                            let label = match query.as_str() {
-                                "" | "ap" => "Apple",
-                                "a" => "Apricot",
-                                _ => return Ok(Vec::new().into()),
-                            };
-                            Ok(vec![ListItem::new(label, label).into()].into())
-                        })
-                    }),
                     ..Default::default()
                 },
                 cx,

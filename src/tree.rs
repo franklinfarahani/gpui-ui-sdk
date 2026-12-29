@@ -4,6 +4,11 @@
 mod binding;
 mod deferred_focus;
 mod reorder;
+pub use crate::lists::{
+    ListHighlightDetails, TreeCheckStrategy, TreeCheckedState, TreeCollection, TreeCollectionNode,
+    TreeItemData, TreeRow, create_tree_collection, toggle_tree_checked, tree_checked_states,
+    tree_data_nodes, tree_from_paths, visible_tree_rows,
+};
 pub use binding::TreeAgentBinding;
 
 use crate::{
@@ -11,10 +16,6 @@ use crate::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
         Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
         SlotDefinition, create_change, create_controller,
-    },
-    lists::{
-        TreeCheckStrategy, TreeCheckedState, TreeCollection, TreeCollectionNode, TreeItemData,
-        create_tree_collection, toggle_tree_checked, tree_checked_states, tree_data_nodes,
     },
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
@@ -48,8 +49,7 @@ pub struct TreeActionDetails {
 
 type Action =
     Rc<dyn Fn(&SharedString, TreeActionDetails, &mut Window, &mut App) -> Option<Task<()>>>;
-type Highlight =
-    Rc<dyn Fn(&SharedString, crate::lists::ListHighlightDetails, &mut Window, &mut App)>;
+type Highlight = Rc<dyn Fn(&SharedString, ListHighlightDetails, &mut Window, &mut App)>;
 
 /// A change that can be announced to assistive technology.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +181,8 @@ pub struct TreeOptions {
     /// Supplies a branch's children before expansion. The owner publishes its updated data.
     #[doc(alias = "loadChildren")]
     pub load_children: Option<LoadChildren>,
-    /// Supplies accessible text for branch changes.
+    /// Supplies accessible text for loading outcomes and focused expansion
+    /// changes on Apple platforms. Return `None` to suppress the announcement.
     pub announcement: Option<Announce>,
     /// Message announced when an action takes more than one second.
     #[doc(alias = "pendingAnnouncement")]
@@ -1152,11 +1153,29 @@ impl TreeApi {
 
     fn announce(&self, key: &SharedString, kind: TreeAnnouncementType, cx: &mut App) {
         let options = self.context.options();
-        let data = Self::data(&options);
-        let label = tree_data_nodes(&data)
-            .into_iter()
-            .find(|(node, _)| &node.key == key)
-            .map_or_else(|| key.clone(), |(_, data)| data.label.clone());
+        let label = if let Some(part) = self.context.element("label", Some(key)) {
+            let text = self
+                .labels
+                .borrow()
+                .get(key)
+                .map_or_else(String::new, |text| crate::text::visible_label(text));
+            if text.is_empty() {
+                part.explicit_label.borrow().clone().unwrap_or_default()
+            } else {
+                text.into()
+            }
+        } else {
+            self.context
+                .props::<TreeItemProps>("item", key)
+                .and_then(|props| props.label.clone())
+                .or_else(|| {
+                    tree_data_nodes(&Self::data(&options))
+                        .into_iter()
+                        .find(|(node, _)| &node.key == key)
+                        .map(|(_, data)| data.label.clone())
+                })
+                .unwrap_or_else(|| key.clone())
+        };
         let message = if let Some(announce) = &options.announcement {
             announce(&TreeAnnouncement {
                 r#type: kind,
@@ -1167,13 +1186,8 @@ impl TreeApi {
             match kind {
                 TreeAnnouncementType::Loading => Some("Loading".into()),
                 TreeAnnouncementType::LoadFailed => Some(format!("Couldn't load {label}.").into()),
-                TreeAnnouncementType::Expanded if cfg!(target_os = "macos") => {
-                    Some("Expanded".into())
-                }
-                TreeAnnouncementType::Collapsed if cfg!(target_os = "macos") => {
-                    Some("Collapsed".into())
-                }
-                _ => None,
+                TreeAnnouncementType::Expanded => Some("Expanded".into()),
+                TreeAnnouncementType::Collapsed => Some("Collapsed".into()),
             }
         };
         if let Some(message) = message {
@@ -1333,7 +1347,9 @@ impl TreeApi {
                 );
                 drop(loads);
                 if result.is_ok() {
-                    tree.set_branch(branch, true, how, window, cx);
+                    let mut expanded = tree.get_expanded();
+                    expanded.push(branch);
+                    tree.set_expanded(expanded, how, window, cx);
                 } else {
                     tree.cancel_child_step(&branch);
                     tree.announce(&branch, TreeAnnouncementType::LoadFailed, cx);
@@ -1435,7 +1451,13 @@ impl TreeApi {
             value.retain(|entry| *entry != key);
         }
         let accepted = self.set_expanded(value, how, window, cx);
-        if accepted {
+        if accepted
+            && crate::platform::is_apple(cx)
+            && self
+                .context
+                .element("item", Some(&key))
+                .is_some_and(|item| item.focus().is_focused(window))
+        {
             self.announce(
                 &key,
                 if expanded {
@@ -1596,7 +1618,7 @@ impl TreeApi {
     #[doc(alias = "setExpanded")]
     pub fn set_expanded(
         &self,
-        value: Vec<SharedString>,
+        mut value: Vec<SharedString>,
         how: How<TreeExpandedChangeReason>,
         window: &mut Window,
         cx: &mut App,
@@ -1605,6 +1627,8 @@ impl TreeApi {
         if options.disabled {
             return false;
         }
+        let mut seen = HashSet::new();
+        value.retain(|key| seen.insert(key.clone()));
         let opening = if how.reason == TreeExpandedChangeReason::FindInPage {
             let previous = self.expanded.get();
             value
@@ -1615,13 +1639,19 @@ impl TreeApi {
         } else {
             HashSet::new()
         };
-        let accepted = self.expanded.request(value, how, |value, details| {
-            if let Some(callback) = &options.on_expanded_change {
-                callback(value, details, window, cx);
-            }
-        });
+        let accepted = self.expanded.request_with_effect(
+            value,
+            how,
+            |value, details| {
+                if let Some(callback) = &options.on_expanded_change {
+                    callback(value, details, window, cx);
+                }
+            },
+            || {
+                self.find_opening.replace(opening);
+            },
+        );
         if accepted {
-            self.find_opening.replace(opening);
             self.repair_collapsed_focus(window, cx);
             self.context.notify(cx);
         }
@@ -1995,15 +2025,28 @@ impl PartSpec for TreeLabelPart {
     type Props = ();
     type State = TreeLabelState;
 
+    fn key(_: &Self::Props, around: &Scope) -> SharedString {
+        around
+            .find::<TreeItemProps>()
+            .map_or_else(SharedString::default, |row| row.value.clone())
+    }
+
     fn bind(part: &Part<()>, text: SharedString, _: &mut Window, cx: &mut App) {
-        let key = parent(part).value.clone();
-        if text.is_empty() || key.is_empty() {
+        let key = part.handle.key();
+        if key.is_empty() {
             return;
         }
         let mut labels = part.instance.labels.borrow_mut();
-        if labels.get(&key) != Some(&text) {
-            labels.insert(key, text);
-            drop(labels);
+        let changed = if text.is_empty() {
+            labels.remove(key).is_some()
+        } else if labels.get(key) != Some(&text) {
+            labels.insert(key.clone(), text);
+            true
+        } else {
+            false
+        };
+        drop(labels);
+        if changed {
             part.instance.context.notify(cx);
         }
     }
@@ -2012,6 +2055,7 @@ impl PartSpec for TreeLabelPart {
         SlotDefinition::new("label", |_, part: &Part<()>| {
             part.instance.row_state(&parent(part))
         })
+        .bind_rendered_text()
     }
 }
 
@@ -2475,6 +2519,8 @@ mod tests {
         use std::cell::Cell;
         let controller = create_tree_controller();
         let attempts = Rc::new(Cell::new(0));
+        let announcements = Rc::new(RefCell::new(Vec::new()));
+        let observed = announcements.clone();
         let timeout = Duration::from_millis(10);
         let loader = {
             let attempts = attempts.clone();
@@ -2501,11 +2547,17 @@ mod tests {
                     ..Default::default()
                 }],
                 load_children: Some(loader),
+                announcement: Some(Rc::new(move |change| {
+                    observed.borrow_mut().push(change.clone());
+                    None
+                })),
                 ..Default::default()
             })
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
+            crate::platform::set_platform(cx, crate::platform::ShortcutPlatform::Apple);
+            controller.focus(Some("root"), window, cx);
             assert!(controller.expand("root".into(), TreeChangeOptions::default(), window, cx));
         });
         cx.run_until_parked();
@@ -2528,6 +2580,20 @@ mod tests {
         cx.run_until_parked();
         assert!(controller.is_expanded(&"root".into()));
         assert_eq!(attempts.get(), 3);
+        assert_eq!(
+            *announcements.borrow(),
+            [
+                TreeAnnouncementType::Loading,
+                TreeAnnouncementType::LoadFailed,
+                TreeAnnouncementType::Loading,
+                TreeAnnouncementType::Loading,
+            ]
+            .map(|r#type| TreeAnnouncement {
+                r#type,
+                value: "root".into(),
+                label: "Root".into(),
+            })
+        );
     }
 
     struct DataTree(TreeOptions);
@@ -3229,6 +3295,51 @@ mod tests {
             cx.notify();
         });
         crate::testing::settle(cx);
+        let opened = cx.debug_bounds("tree-item-sibling").unwrap().top();
+        assert!(opened > closed);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        crate::testing::settle(cx);
+        assert_eq!(cx.debug_bounds("tree-item-sibling").unwrap().top(), opened);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn nested_search_expansion_keeps_the_winning_opening_motion(cx: &mut TestAppContext) {
+        let controller = create_tree_controller();
+        let search = controller.clone();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            AnimatedTree(TreeOptions {
+                controller: Some(controller.clone()),
+                items: lazy_items(true),
+                hidden_until_found: true,
+                on_expanded_change: Some(Rc::new(move |_, details, window, cx| {
+                    if details.reason == TreeExpandedChangeReason::Imperative {
+                        assert!(search.expand(
+                            "remote".into(),
+                            TreeChangeOptions {
+                                reason: Some(TreeExpandedChangeReason::FindInPage),
+                                event: None,
+                            },
+                            window,
+                            cx,
+                        ));
+                    }
+                })),
+                ..Default::default()
+            })
+        });
+        crate::testing::settle(cx);
+        let closed = cx.debug_bounds("tree-item-sibling").unwrap().top();
+        cx.update(|window, cx| {
+            assert!(controller.set_expanded(
+                vec!["sibling".into()],
+                Default::default(),
+                window,
+                cx
+            ));
+        });
+        crate::testing::settle(cx);
+        assert_eq!(controller.get_expanded(), ["remote"]);
         let opened = cx.debug_bounds("tree-item-sibling").unwrap().top();
         assert!(opened > closed);
         cx.executor().advance_clock(Duration::from_millis(200));

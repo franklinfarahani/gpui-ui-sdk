@@ -1552,6 +1552,38 @@ fn deferred_tree_step_requests_controlled_selection_when_child_renders(cx: &mut 
 }
 
 #[gpui::test]
+fn tree_expanded_proposals_deduplicate_in_first_occurrence_order(cx: &mut TestAppContext) {
+    let controller = create_tree_controller();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let observed = changes.clone();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        DataTree(TreeOptions {
+            items: files(),
+            controller: Some(controller.clone()),
+            on_expanded_change: Some(Rc::new(move |value, details, _, _| {
+                observed.borrow_mut().push((value.to_vec(), details.reason));
+            })),
+            ..Default::default()
+        })
+    });
+    settle(cx);
+    cx.update(|window, cx| {
+        let repeated = keys(&["src/lib", "src", "src/lib", "src"]);
+        let options = TreeChangeOptions::default();
+        assert!(controller.set_expanded(repeated.clone(), options.clone(), window, cx));
+        assert_eq!(controller.get_expanded(), keys(&["src/lib", "src"]));
+        assert!(!controller.set_expanded(repeated, options, window, cx));
+    });
+    assert_eq!(
+        *changes.borrow(),
+        [(
+            keys(&["src/lib", "src"]),
+            TreeExpandedChangeReason::Imperative
+        )]
+    );
+}
+
+#[gpui::test]
 fn hidden_tree_group_retains_children_for_a_search_expansion(cx: &mut TestAppContext) {
     let controller = create_tree_controller();
     let attempts = Rc::new(std::cell::Cell::new(0));
@@ -1593,4 +1625,164 @@ fn hidden_tree_group_retains_children_for_a_search_expansion(cx: &mut TestAppCon
         assert_eq!(api.is_expanded(&"src".into()), accept);
     }
     assert_eq!(attempts.get(), 2);
+}
+
+#[gpui::test]
+fn tree_group_retention_overrides_follow_live_options(cx: &mut TestAppContext) {
+    struct RetainedTree {
+        options: TreeOptions,
+        group: TreeGroupProps,
+    }
+
+    impl gpui::Render for RetainedTree {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            Tree::with_options(self.options.clone())
+                .id("retained-tree")
+                .child(
+                    TreeItem::with_props(TreeItemProps {
+                        value: "src".into(),
+                        branch: true,
+                        ..Default::default()
+                    })
+                    .child(
+                        TreeGroup::with_props(self.group.clone()).child(
+                            TreeItem::with_props(TreeItemProps {
+                                value: "src/a".into(),
+                                ..Default::default()
+                            })
+                            .child(gpui::div().child("a")),
+                        ),
+                    ),
+                )
+        }
+    }
+
+    let controller = create_tree_controller();
+    let (view, cx) = cx.add_window_view(|_, _| RetainedTree {
+        options: TreeOptions {
+            controller: Some(controller.clone()),
+            items: files(),
+            ..Default::default()
+        },
+        group: TreeGroupProps::default(),
+    });
+    cx.simulate_accessibility_activation();
+    settle(cx);
+    let api = controller.0.instance().unwrap();
+    for (findable, own_findable, own_keep, present) in [
+        (false, None, None, false),
+        (true, None, None, true),
+        (true, Some(false), None, false),
+        (true, Some(false), Some(true), true),
+        (false, Some(true), Some(false), true),
+        (false, None, None, false),
+    ] {
+        view.update(cx, |view, cx| {
+            view.options.hidden_until_found = findable;
+            view.group.hidden_until_found = own_findable;
+            view.group.keep_mounted = own_keep;
+            cx.notify();
+        });
+        settle(cx);
+        assert!(!controller.is_expanded(&"src".into()));
+        assert_eq!(
+            api.context.parts().get("item", "src/a").is_some(),
+            present,
+            "root {findable:?}, group {own_findable:?}, kept {own_keep:?}",
+        );
+    }
+    cx.update(|window, cx| {
+        assert!(controller.expand("src".into(), Default::default(), window, cx));
+    });
+    settle(cx);
+    assert!(api.context.parts().get("item", "src/a").is_some());
+    let tree: serde_json::Value = cx
+        .update(|window, _| serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap());
+    assert!(tree["nodes"].as_object().unwrap().values()
+        .any(|node| node["aria"]["role"] == "Group"));
+}
+
+#[gpui::test]
+fn tree_branch_announcement_requires_focused_apple_row_and_uses_bound_label(
+    cx: &mut TestAppContext,
+) {
+    use crate::platform::{ShortcutPlatform, set_platform};
+
+    struct AnnouncingTree {
+        options: TreeOptions,
+        icon_label: bool,
+    }
+
+    impl gpui::Render for AnnouncingTree {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let label = TreeLabel::with_props(()).aria_label("Source folder");
+            let label = if self.icon_label {
+                label
+            } else {
+                label.child(" Visible  label ")
+            };
+            Tree::with_options(self.options.clone())
+                .id("announcing-tree")
+                .child(
+                    TreeItem::with_props(TreeItemProps {
+                        value: "src".into(),
+                        label: Some("Item fallback".into()),
+                        branch: true,
+                        ..Default::default()
+                    })
+                    .child(label),
+                )
+        }
+    }
+
+    let controller = create_tree_controller();
+    let announcements = Rc::new(RefCell::new(Vec::new()));
+    let observed = announcements.clone();
+    let (view, cx) = cx.add_window_view(|_, _| AnnouncingTree {
+        options: TreeOptions {
+            controller: Some(controller.clone()),
+            items: files(),
+            announcement: Some(Rc::new(move |change| {
+                observed.borrow_mut().push(change.clone());
+                None
+            })),
+            ..Default::default()
+        },
+        icon_label: false,
+    });
+    settle(cx);
+    cx.update(|window, cx| {
+        set_platform(cx, ShortcutPlatform::Apple);
+        assert!(controller.expand("src".into(), Default::default(), window, cx));
+        assert!(announcements.borrow().is_empty());
+        controller.focus(Some("src"), window, cx);
+        set_platform(cx, ShortcutPlatform::Other);
+        assert!(controller.collapse("src".into(), Default::default(), window, cx));
+        assert!(announcements.borrow().is_empty());
+        set_platform(cx, ShortcutPlatform::Apple);
+        assert!(controller.expand("src".into(), Default::default(), window, cx));
+    });
+    view.update(cx, |view, cx| {
+        view.icon_label = true;
+        cx.notify();
+    });
+    settle(cx);
+    cx.update(|window, cx| {
+        assert!(controller.collapse("src".into(), Default::default(), window, cx));
+    });
+    assert_eq!(
+        *announcements.borrow(),
+        [
+            TreeAnnouncement {
+                r#type: TreeAnnouncementType::Expanded,
+                value: "src".into(),
+                label: "Visible label".into(),
+            },
+            TreeAnnouncement {
+                r#type: TreeAnnouncementType::Collapsed,
+                value: "src".into(),
+                label: "Source folder".into(),
+            },
+        ]
+    );
 }

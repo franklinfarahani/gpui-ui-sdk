@@ -60,6 +60,9 @@ const map = {
   input: reexports("input"),
   password_input: reexports("password-input"),
   shortcuts: reexports("shortcuts"),
+  listbox: reexports("listbox"),
+  tree: reexports("tree"),
+  async_options: reexports("async-options"),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

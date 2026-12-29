@@ -51,7 +51,8 @@ impl<T> From<Option<OptionsPage<T>>> for OptionsPage<T> {
 }
 
 /// Configuration for the first load and subsequent query changes.
-pub struct AsyncOptionsOptions<T> {
+#[derive(Debug)]
+pub struct AsyncOptionsOptions {
     /// Delay between typing and a request.
     pub debounce: Duration,
     /// Initial query.
@@ -61,30 +62,16 @@ pub struct AsyncOptionsOptions<T> {
     /// Minimum number of UTF-16 units after trimming.
     #[doc(alias = "minLength")]
     pub min_length: usize,
-    /// Loads a page for a query.
-    pub load: AsyncOptionsLoader<T>,
 }
 
-impl<T: 'static> Default for AsyncOptionsOptions<T> {
+impl Default for AsyncOptionsOptions {
     fn default() -> Self {
         Self {
             debounce: Duration::from_millis(200),
             query: String::new(),
             immediate: false,
             min_length: 0,
-            load: Box::new(|_, _| Box::pin(async { Ok(Vec::new().into()) })),
         }
-    }
-}
-
-impl<T> std::fmt::Debug for AsyncOptionsOptions<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AsyncOptionsOptions")
-            .field("debounce", &self.debounce)
-            .field("query", &self.query)
-            .field("immediate", &self.immediate)
-            .field("min_length", &self.min_length)
-            .finish_non_exhaustive()
     }
 }
 
@@ -126,14 +113,15 @@ pub struct AsyncOptionsState<'a, T> {
 }
 
 /// Callback that loads a single page of options.
-pub type AsyncOptionsLoader<T> = Box<dyn Fn(String, AsyncOptionsContext) -> Load<T>>;
+type AsyncOptionsLoader<T> = Box<dyn Fn(String, AsyncOptionsContext) -> Load<T>>;
 
 /// Future returned by a native page loader.
-pub type Load<T> = Pin<Box<dyn Future<Output = Result<OptionsPage<T>, SharedString>>>>;
+type Load<T> = Pin<Box<dyn Future<Output = Result<OptionsPage<T>, SharedString>>>>;
 
 /// Observable GPUI entity that debounces queries and loads zero-indexed pages.
 pub struct AsyncOptions<T> {
-    config: AsyncOptionsOptions<T>,
+    config: AsyncOptionsOptions,
+    load: AsyncOptionsLoader<T>,
     signal: Option<AsyncOptionsSignal>,
     error: Option<SharedString>,
     items: Vec<T>,
@@ -160,10 +148,18 @@ impl<T> std::fmt::Debug for AsyncOptions<T> {
 impl<T: 'static> AsyncOptions<T> {
     /// Creates an entity using an asynchronous loader. Dropping the request
     /// future cancels obsolete work before it can update the results.
-    pub(crate) fn new(config: AsyncOptionsOptions<T>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new<F>(
+        load: impl Fn(String, AsyncOptionsContext) -> F + 'static,
+        config: AsyncOptionsOptions,
+        cx: &mut Context<Self>,
+    ) -> Self
+    where
+        F: Future<Output = Result<OptionsPage<T>, SharedString>> + 'static,
+    {
         let immediate = config.immediate;
         let mut state = Self {
             config,
+            load: Box::new(move |query, context| Box::pin(load(query, context))),
             signal: None,
             error: None,
             items: Vec::new(),
@@ -223,19 +219,19 @@ impl<T: 'static> AsyncOptions<T> {
             self.items_current = false;
         }
         self.config.query = query;
-        self.start(0, self.config.debounce, cx);
+        self.start(0, true, cx);
     }
 
     /// Immediately replaces the items with the first page of the current query.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.start(0, Duration::ZERO, cx);
+        self.start(0, false, cx);
     }
 
     /// Appends the next page if one is available. A failed page can be retried.
     #[doc(alias = "loadMore")]
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
         if self.has_more && self.task.is_none() {
-            self.start(self.next_page, Duration::ZERO, cx);
+            self.start(self.next_page, false, cx);
         }
     }
 
@@ -254,10 +250,17 @@ impl<T: 'static> AsyncOptions<T> {
         self.task.take().is_some()
     }
 
-    fn start(&mut self, page: usize, delay: Duration, cx: &mut Context<Self>) {
+    fn start(&mut self, page: usize, debounce: bool, cx: &mut Context<Self>) {
         self.stop();
         self.error = None;
-        if self.config.query.trim().encode_utf16().count() < self.config.min_length {
+        if self
+            .config
+            .query
+            .trim_matches(crate::text::js_space)
+            .encode_utf16()
+            .count()
+            < self.config.min_length
+        {
             self.items.clear();
             self.items_current = false;
             self.has_more = false;
@@ -266,23 +269,30 @@ impl<T: 'static> AsyncOptions<T> {
             cx.notify();
             return;
         }
+        if debounce {
+            // A canceled timer has not started page zero or changed the retry cursor.
+            self.status = AsyncOptionsStatus::Loading;
+            let timer = cx.background_executor().timer(self.config.debounce);
+            self.task = Some(cx.spawn(async move |entity, cx| {
+                timer.await;
+                let _ = entity.update(cx, |state, cx| state.run(page, cx));
+            }));
+            cx.notify();
+        } else {
+            self.run(page, cx);
+        }
+    }
+
+    fn run(&mut self, page: usize, cx: &mut Context<Self>) {
         self.next_page = page;
         self.status = AsyncOptionsStatus::Loading;
         let signal = AsyncOptionsSignal::default();
         self.signal = Some(signal.clone());
-        let timer = cx.background_executor().timer(delay);
+        let request = (self.load)(
+            self.config.query.clone(),
+            AsyncOptionsContext { signal, page },
+        );
         self.task = Some(cx.spawn(async move |entity, cx| {
-            if !delay.is_zero() {
-                timer.await;
-            }
-            let Ok(request) = entity.read_with(cx, |state, _| {
-                (state.config.load)(
-                    state.config.query.clone(),
-                    AsyncOptionsContext { signal, page },
-                )
-            }) else {
-                return;
-            };
             let result = request.await;
             let _ = entity.update(cx, |state, cx| {
                 state.task.take();
@@ -320,13 +330,32 @@ impl<T> Drop for AsyncOptions<T> {
 }
 
 /// Creates a native async options source. GPUI owns its observation and task lifetime.
+/// Pass the loader first. It starts immediately on reload and after the debounce
+/// interval on edits. The signal is aborted when another request replaces it.
+///
+/// ```
+/// use gpui_ui_sdk::async_options::{AsyncOptionsOptions, create_async_options};
+/// # fn example(cx: &mut gpui::App) {
+/// let source = create_async_options(
+///     |query, context| async move {
+///         Ok(vec![format!("{query} page {}", context.page)].into())
+///     },
+///     AsyncOptionsOptions::default(),
+///     cx,
+/// );
+/// # }
+/// ```
 #[must_use]
 #[doc(alias = "createAsyncOptions")]
-pub fn create_async_options<T: 'static>(
-    options: AsyncOptionsOptions<T>,
+pub fn create_async_options<T: 'static, F>(
+    load: impl Fn(String, AsyncOptionsContext) -> F + 'static,
+    options: AsyncOptionsOptions,
     cx: &mut App,
-) -> Entity<AsyncOptions<T>> {
-    cx.new(|cx| AsyncOptions::new(options, cx))
+) -> Entity<AsyncOptions<T>>
+where
+    F: Future<Output = Result<OptionsPage<T>, SharedString>> + 'static,
+{
+    cx.new(|cx| AsyncOptions::new(load, options, cx))
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists", sdk_focus = "search")))]

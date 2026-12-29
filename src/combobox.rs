@@ -1953,7 +1953,7 @@ impl ComboboxApi {
     fn announce(&self, message: ListAnnouncement, cx: &mut App) {
         let text = match &self.options.announcement {
             Some(announce) => announce(&message),
-            None => crate::lists::describe_list(&message),
+            None => Some(crate::lists::describe_list(&message)),
         };
         if let Some(text) = text {
             crate::platform::announce(

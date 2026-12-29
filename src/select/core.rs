@@ -1732,7 +1732,7 @@ impl SelectApi {
         }
         let message = match &options.announcement {
             Some(announcement) => announcement(&change),
-            None => describe_list(&change),
+            None => Some(describe_list(&change)),
         };
         self.announced
             .replace(message.filter(|message| !message.is_empty()));

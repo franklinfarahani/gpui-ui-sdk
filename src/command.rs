@@ -1719,7 +1719,7 @@ impl Render for Command {
             self.options
                 .announcement
                 .as_ref()
-                .map_or_else(|| describe_list(&change), |say| say(&change))
+                .map_or_else(|| Some(describe_list(&change)), |say| say(&change))
                 .map(|message| {
                     crate::foundation::forms::announcement("command-status", message)
                         .into_any_element()

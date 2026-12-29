@@ -17,6 +17,14 @@ const _: &str = env!("GPUI_SDK_TEST_MODULES");
 
 pub mod accordion;
 pub mod agent;
+/// Load query results and subsequent pages through a cancellable GPUI task.
+#[doc(alias = "async-options")]
+pub mod async_options {
+    pub use crate::lists::{
+        AsyncOptions, AsyncOptionsContext, AsyncOptionsOptions, AsyncOptionsState,
+        AsyncOptionsStatus, create_async_options,
+    };
+}
 pub mod autocomplete;
 pub mod avatar;
 #[cfg(test)]

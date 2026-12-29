@@ -175,7 +175,7 @@ pub fn is_typeahead_key(event: &KeyDownEvent) -> bool {
 }
 
 // ECMAScript trim and \s include the byte order mark and exclude NEXT LINE.
-fn space(ch: char) -> bool {
+pub(crate) fn space(ch: char) -> bool {
     ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
 }
 

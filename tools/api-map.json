@@ -409,6 +409,36 @@
   "platform::formatShortcut",
   "platform::matchesShortcut"
  ],
+ "listbox": [
+  "lists::ListData",
+  "lists::ListGroup",
+  "lists::ListHighlightDetails",
+  "lists::ListItem",
+  "lists::ListSeparator"
+ ],
+ "tree": [
+  "lists::ListHighlightDetails",
+  "lists::TreeCheckStrategy",
+  "lists::TreeCheckedState",
+  "lists::TreeCollection",
+  "lists::TreeCollectionNode",
+  "lists::TreeItemData",
+  "lists::TreeRow",
+  "lists::createTreeCollection",
+  "lists::toggleTreeChecked",
+  "lists::treeCheckedStates",
+  "lists::treeDataNodes",
+  "lists::treeFromPaths",
+  "lists::visibleTreeRows"
+ ],
+ "async_options": [
+  "lists::AsyncOptions",
+  "lists::AsyncOptionsContext",
+  "lists::AsyncOptionsOptions",
+  "lists::AsyncOptionsState",
+  "lists::AsyncOptionsStatus",
+  "lists::createAsyncOptions"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",

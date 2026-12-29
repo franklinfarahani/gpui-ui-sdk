@@ -2,8 +2,9 @@ use super::variant;
 use crate::shared::styles;
 use gpui::{App, Entity, Role, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
+    async_options::{AsyncOptions, AsyncOptionsOptions, create_async_options},
     command::*,
-    lists::{AsyncOptions, AsyncOptionsOptions, ListFilter, create_async_options},
+    lists::ListFilter,
 };
 use std::{rc::Rc, time::Duration};
 
@@ -23,31 +24,31 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let command = window.use_state(cx, |window, cx| {
         let executor = cx.background_executor().clone();
         let issues = create_async_options(
-            AsyncOptionsOptions::<CommandEntry> {
+            move |query, context| {
+                let timer = executor.timer(Duration::from_millis(400));
+                async move {
+                    timer.await;
+                    if context.signal.aborted() {
+                        return Err("Aborted".into());
+                    }
+                    let needle = query.trim().to_lowercase();
+                    let items: CommandData = ISSUES
+                        .into_iter()
+                        .filter(|label| label.to_lowercase().contains(&needle))
+                        .map(|label| {
+                            CommandDataItem {
+                                label: label.into(),
+                                ..CommandDataItem::new(label.to_lowercase().replace(' ', "-"))
+                            }
+                            .into()
+                        })
+                        .collect();
+                    Ok(items.into())
+                }
+            },
+            AsyncOptionsOptions {
                 debounce: Duration::from_millis(250),
                 immediate: true,
-                load: Box::new(move |query, context| {
-                    let timer = executor.timer(Duration::from_millis(400));
-                    Box::pin(async move {
-                        timer.await;
-                        if context.signal.aborted() {
-                            return Err("Aborted".into());
-                        }
-                        let needle = query.trim().to_lowercase();
-                        let items: CommandData = ISSUES
-                            .into_iter()
-                            .filter(|label| label.to_lowercase().contains(&needle))
-                            .map(|label| {
-                                CommandDataItem {
-                                    label: label.into(),
-                                    ..CommandDataItem::new(label.to_lowercase().replace(' ', "-"))
-                                }
-                                .into()
-                            })
-                            .collect();
-                        Ok(items.into())
-                    })
-                }),
                 ..Default::default()
             },
             cx,

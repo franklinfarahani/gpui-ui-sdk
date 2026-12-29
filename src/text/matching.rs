@@ -374,11 +374,11 @@ mod tests {
                 query: "a".into(),
                 loading,
             };
-            assert_eq!(describe_list(&update).as_deref(), Some(expected));
+            assert_eq!(&*describe_list(&update), expected);
         }
         let removed = ListAnnouncement::Removed {
             label: "Pear".into(),
         };
-        assert_eq!(describe_list(&removed).as_deref(), Some("Pear removed"));
+        assert_eq!(&*describe_list(&removed), "Pear removed");
     }
 }

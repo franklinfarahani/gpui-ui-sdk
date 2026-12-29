@@ -3654,24 +3654,9 @@
       "reason": "GPUI has no document keydown listener after descendant handlers with the original event, so the root binds it"
     },
     {
-      "path": "lists::AsyncOptionsOptions::load",
-      "kind": "field",
-      "reason": "The native loader returns a boxed future. TypeScript puts the loader on an intersection argument whose field is absent from the generated map"
-    },
-    {
       "path": "lists::AsyncOptionsSignal",
       "kind": "struct",
       "reason": "Native abort signal shared between the task and the loader"
-    },
-    {
-      "path": "lists::AsyncOptionsLoader",
-      "kind": "type",
-      "reason": "Native loader callback type carrying the cancellation signal"
-    },
-    {
-      "path": "lists::Load",
-      "kind": "type",
-      "reason": "The Rust type of a cancellable page-loading future"
     },
     {
       "path": "lists::OptionsPage",
@@ -3849,6 +3834,11 @@
       "reason": "Rust names heterogeneous option payloads, the data union and its discriminants, and the flattened record returned by flattenData."
     },
     {
+      "path": "lists::ListItem::disabled",
+      "kind": "method",
+      "reason": "Builder for the ListItem.disabled field on the same typed item returned by ListItem::new."
+    },
+    {
       "path": "lists::ListItem::new",
       "kind": "method",
       "reason": "Construct an enabled option from any value convertible to the erased payload and GPUI text."
@@ -3896,11 +3886,6 @@
     {
       "path": "lists::ListAnnouncement::Removed",
       "kind": "variant",
-      "reason": "Typed cases of the announcement union and the core text formatter used by native status parts."
-    },
-    {
-      "path": "lists::describe_list",
-      "kind": "function",
       "reason": "Typed cases of the announcement union and the core text formatter used by native status parts."
     },
     {
