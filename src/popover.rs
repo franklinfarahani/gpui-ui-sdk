@@ -347,20 +347,23 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
             .controller
             .clone()
             .unwrap_or_else(|| PopoverController {
-                popup: create_popup(POPOVER_PRESET, options.open, Some(options.default_open))
-                    .with_root_owner(),
+                popup: create_popup(
+                    POPOVER_PRESET,
+                    options.open,
+                    options.default_open.then_some(true),
+                )
+                .with_root_owner(),
             });
         let lease = api.popup.mount_root();
-        if options.open.is_none() && options.default_open && !api.is_open() {
-            api.popup.configure(
-                PopupOptions {
-                    open: Some(true),
-                    ..PopupOptions::default()
-                },
-                window,
-                cx,
-            );
-        }
+        api.popup.initialize_open(
+            PopupOptions {
+                open: options.open,
+                ..Default::default()
+            },
+            options.default_open,
+            window,
+            cx,
+        );
         let card = Self { api, _lease: lease };
         card.configure(options, window, cx);
         card

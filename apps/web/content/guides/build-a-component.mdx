@@ -22,17 +22,27 @@ Follow [Get started](/getting-started/), then run `cargo run --locked --example 
 
 ## Define the Primitive
 
-The reactions have stable keys and a pressed state each. GPUI can reuse the [Toggle](/components/toggle/) primitive for each part. A [Toolbar](/components/toolbar/) supplies horizontal navigation for the group.
+Implement `Primitive` with two slots. The `root` holds the bar and `reaction` describes one button. Both use the same store. `ReactionsState` starts with no picks and no remembered focus.
+
+<Snippet file="examples/demos/guides/mod.rs" item="struct ReactionsState" />
+
+In the Code tab, select `mod.rs` to see the complete primitive. The three examples share these slots. Only the keyboard and toolbar examples create a roving focus group.
+
+<Snippet file="examples/demos/guides/mod.rs" item="impl Primitive for Reactions" />
 
 ## Render the Parts
 
-Render each item with its own value, label and icon.
+Render a root `PartElement` containing a `PartElement<Reaction>` for each child. A child's value, such as `heart`, is its slot key. Give each child its own accessible label and icon.
 
 <Snippet file="examples/demos/guides/mod.rs" item="fn reactions" />
 
 ## Add State
 
-Each toggle owns one boolean. Click the heart and then the thumbs up. Both should stay pressed until you toggle them again.
+The primitive's `toggle` method adds a key to `picked` or removes it. The slot calls it with the pressed part's own key. Its `Attrs::toggled` exposes whether that key is picked to the accessibility tree.
+
+<Snippet file="examples/demos/guides/mod.rs" item="impl Reactions" />
+
+Click the heart and then the thumbs up. Both stay pressed until you toggle them again.
 
 <Demo
   name="guides/reactions-state"
@@ -41,7 +51,9 @@ Each toggle owns one boolean. Click the heart and then the thumbs up. Both shoul
 
 ## Move with the Arrow Keys
 
-Put the same parts inside a toolbar. It gives the group one tab stop and moves focus without changing the pressed state.
+Create a horizontal `RovingFocus` group for the `reaction` slot. The group's key reads and writes `focused` in the store. Each mounted reaction retains a binding in GPUI keyed state, forwards keydown to the group and uses its tab index to choose between Tab and programmatic focus. Moving focus leaves `picked` alone.
+
+<Snippet file="examples/demos/guides/mod.rs" item="impl PartSpec for Reaction" />
 
 <Demo
   name="guides/reactions-keyboard"
@@ -50,15 +62,15 @@ Put the same parts inside a toolbar. It gives the group one tab stop and moves f
 
 ## Make It Accessible
 
-Give the toolbar the name Reactions. Label the individual buttons Thumbs up, Heart, Laugh and Celebrate, so their names do not depend on an emoji font.
+Give the final root the Toolbar role and the name Reactions. Declare that keyboard navigation is delegated to the reaction slots with `keys(&[])`. Label the individual buttons Thumbs up, Heart, Laugh and Celebrate, so their names do not depend on an emoji font.
 
 ## Style It
 
-Use the pressed value to draw the selected border. Keep the keyboard focus indicator visually distinct.
+Use the slot's pressed value to draw the selected border. Keep the keyboard focus indicator visually distinct.
 
 ## Check It
 
-Focus the first button, press Enter, move right, then left. Focus returns to Thumbs up and the reaction stays selected.
+Focus the first button, press Enter, move right, then left. Focus returns to Thumbs up and the reaction stays selected. In a native test, `testing::check_pattern` can check the toolbar role, Tab stop and navigation from a mounted snapshot. See [Testing](/testing/) for the snapshot API.
 
 ## Next
 

@@ -250,18 +250,21 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
     #[must_use]
     pub fn new(options: TooltipOptions<P>, window: &mut Window, cx: &mut App) -> Self {
         let api = options.controller.clone().unwrap_or_else(|| {
-            create_popup(TOOLTIP_PRESET, options.open, Some(options.default_open))
+            create_popup(
+                TOOLTIP_PRESET,
+                options.open,
+                options.default_open.then_some(true),
+            )
         });
-        if options.open.is_none() && options.default_open && !api.is_open() {
-            api.configure(
-                PopupOptions {
-                    open: Some(true),
-                    ..PopupOptions::default()
-                },
-                window,
-                cx,
-            );
-        }
+        api.initialize_open(
+            PopupOptions {
+                open: options.open,
+                ..Default::default()
+            },
+            options.default_open,
+            window,
+            cx,
+        );
         let card = Self {
             api,
             shortcut: Default::default(),
@@ -324,6 +327,8 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
             changed: Rc::new(|_, _, _| {}),
             child_active: Rc::new(|| false),
         }));
+        #[cfg(debug_assertions)]
+        self.api.set_owner_debug(options.debug);
         self.api.configure(
             PopupOptions {
                 open: options.open,

@@ -15,11 +15,11 @@ Use a Rust options struct for defaults, controlled inputs and callbacks.
 
 ### When an Option Changes
 
-Read current options from the primitive context when reacting to changes.
+Read current options from `PrimitiveContext::options`. Use `Primitive::project` to describe which store fields follow options, and subscribe to changes when you need an effect.
 
 ### Option Kinds
 
-Choose explicit option types for values and callbacks rather than mapping dynamic properties.
+Declare each reflected option in `Primitive::options` with its `PropKind`. For example, use `PropKind::Boolean` for `disabled`. Rust checks the types of the options passed to the primitive. It cannot enumerate the fields of a custom options struct, so test that `schema_of` lists each one. The kernel supplies the `debug` entry.
 
 ## What a Part Shows
 
@@ -53,7 +53,7 @@ Use the part handle for focus and measured bounds once the part is mounted.
 
 ### Cleaning up the Instance
 
-Retain its subscriptions and release them when the instance or part stops rendering.
+Return a `Subscription` from a slot's bind callback to tie cleanup to that binding. Use `PrimitiveContext::when_kept` for work that should run while the whole instance is kept. Its cleanup runs when the instance releases the last keep.
 
 ## Reading Parts in the Api
 
@@ -83,7 +83,7 @@ Implement `Primitive` with typed options, state, API setup and registered slots.
 
 ### Roles
 
-Set AccessKit role and attributes in the slot. Retain native GPUI focus semantics.
+Declare a fixed AccessKit role with `role`, or list the possible roles with `roles` and choose one in `attrs`. Interactive roles need a focus policy, and button-like roles need a press handler. If child parts handle navigation for a composite role, use `keys(&[])` on the parent to declare delegation.
 
 ## Next
 

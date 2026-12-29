@@ -1109,6 +1109,24 @@ fn item_key_passes_strings_through_and_reads_an_objects_own_key() {
 fn item_to_value_overrides_the_default_key() {
     let by_double = |fruit: &Fruit| SharedString::from(format!("f{}", fruit.id * 2));
     assert_eq!(item_key(&Fruit { id: 4 }, Some(&by_double)), "f8");
+    let absent = Rc::new(None::<Fruit>);
+    assert_eq!(item_key(&absent, Some(&|_| panic!("no item"))), "");
+    assert_eq!(item_key(&Some(false), Some(&|_| "custom".into())), "custom");
+}
+
+#[test]
+fn numeric_item_keys_follow_the_core_string_conversion() {
+    for (value, expected) in [
+        (-0.0, "0"),
+        (1e-6, "0.000001"),
+        (1e-7, "1e-7"),
+        (1e21, "1e+21"),
+        (f64::INFINITY, "Infinity"),
+        (f64::NEG_INFINITY, "-Infinity"),
+    ] {
+        assert_eq!(item_key(&value, None), expected);
+    }
+    assert_eq!(item_key(&1.2_f32, None), "1.2");
 }
 
 #[test]

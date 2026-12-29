@@ -259,6 +259,22 @@ pub fn in_document_order(parts: &mut [Rc<PartHandle>]) {
 }
 
 /// The connected handles for a slot in traversal order. Each exposes its key and props.
+/// Name the props type before accessing a field, just as with [`super::PrimitiveContext::props`].
+///
+/// ```compile_fail,E0282
+/// # use gpui_ui_sdk::kernel::{Primitive, PrimitiveContext, elements};
+/// fn disabled<P: Primitive>(context: &PrimitiveContext<P>) -> bool {
+///     elements(context, "item")[0].props().unwrap().disabled
+/// }
+/// ```
+///
+/// ```compile_fail,E0609
+/// # use gpui_ui_sdk::kernel::{Primitive, PrimitiveContext, elements};
+/// struct Item { disabled: bool }
+/// fn disabled<P: Primitive>(context: &PrimitiveContext<P>) -> bool {
+///     elements(context, "item")[0].props::<Item>().unwrap().disabeld
+/// }
+/// ```
 #[must_use]
 pub fn elements<P: Primitive>(
     context: &super::PrimitiveContext<P>,
@@ -294,14 +310,31 @@ impl Parts {
     /// Starts a frame. Parts that left the tree are forgotten.
     pub fn begin_frame(&self) {
         let last = self.frame.get();
-        self.elements.borrow_mut().retain(|_, part| {
-            part.layout.set(None);
-            part.frame.get() == Some(last)
-                || part.made.get() == last
-                || part.is_leased()
-                || part.registrations.get() > 0
-        });
+        let departed = self
+            .elements
+            .borrow_mut()
+            .extract_if(|_, part| {
+                part.layout.set(None);
+                !(part.frame.get() == Some(last)
+                    || part.made.get() == last
+                    || part.is_leased()
+                    || part.registrations.get() > 0)
+            })
+            .collect::<Vec<_>>();
         self.frame.set(last + 1);
+        if !departed.is_empty() {
+            let mut retired = self.retired.borrow_mut();
+            retired.retain(|_, handle| handle.strong_count() > 0);
+            for (key, part) in &departed {
+                if Rc::strong_count(part) > 1 {
+                    // A saved ref can reconnect after a frame sweep.
+                    part.frame.set(None);
+                    part.view.set(None);
+                    part.bounds.set(None);
+                    retired.insert(key.clone(), Rc::downgrade(part));
+                }
+            }
+        }
     }
 
     /// The views that parts rendered in.
@@ -626,6 +659,7 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     pub(crate) key: fn(&Props) -> SharedString,
     requires_scope: fn(&PrimitiveInstance<P>, &Scope) -> bool,
     bind: Option<Bind<P, Props>>,
+    track_connections: Option<fn(&P)>,
     pub(crate) native_bind: Option<NativeBind<P, Props>>,
     pub(crate) bind_rendered_text: bool,
     pub(super) asleep: Option<Bind<P, Props>>,
@@ -698,6 +732,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             key: |_| SharedString::default(),
             requires_scope: |_, _| true,
             bind: None,
+            track_connections: None,
             native_bind: None,
             bind_rendered_text: false,
             asleep: None,
@@ -873,6 +908,12 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     #[must_use]
     pub fn bind(mut self, run: Bind<P, Props>) -> Self {
         self.bind = Some(run);
+        self
+    }
+
+    // Standalone bindings have no root render to collect the connected set.
+    pub(crate) fn track_connections(mut self, sync: fn(&P)) -> Self {
+        self.track_connections = Some(sync);
         self
     }
 

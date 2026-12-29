@@ -4,6 +4,65 @@ use gpui::{Context, Render, TestAppContext, div};
 
 struct Empty;
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn popup_control_warnings_distinguish_defaults_late_owners_and_release(cx: &mut TestAppContext) {
+    use crate::kernel::dev::{enabled, events};
+    if !enabled() {
+        return;
+    }
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    events::take("popover");
+    let warnings = || {
+        events::take("popover")
+            .into_iter()
+            .filter(|e| e["type"] == "warn")
+            .map(|e| e["message"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    cx.update(|window, cx| {
+        let popup = create_popup::<(), ()>(POPOVER_PRESET, Some(false), Some(false));
+        assert_eq!(warnings(), ["got `open` and `defaultOpen`. Pass one."]);
+        for open in [None, Some(true), None] {
+            popup.configure(
+                PopupOptions {
+                    open,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        }
+        assert!(popup.is_open());
+        let released = warnings();
+        assert_eq!(released.len(), 1);
+        assert!(released[0].contains("stopped controlling `open`"));
+
+        let root = crate::popover::Popover::<(), ()>::new(
+            crate::popover::PopoverOptions {
+                controller: Some(crate::popover::create_popover_controller()),
+                default_open: true,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(root.api().is_open());
+        root.configure(
+            crate::popover::PopoverOptions {
+                open: Some(false),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(!root.api().is_open());
+        assert!(warnings().is_empty());
+        root.configure(Default::default(), window, cx);
+        assert_eq!(warnings().len(), 1);
+    });
+}
+
 #[gpui::test]
 fn a_mounted_panel_updates_its_return_route_when_the_trigger_changes(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Empty);

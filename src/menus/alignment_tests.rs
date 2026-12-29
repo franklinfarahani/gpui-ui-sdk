@@ -7,6 +7,79 @@ use crate::menu::{
 };
 use gpui::{Keystroke, TestAppContext, VisualContext};
 
+// GPUI rebuilds the owning view. Compare the states delivered to the actual
+// row and indicator renderers separately from kernel subscription counts.
+#[gpui::test]
+fn menu_checkbox_and_highlight_change_only_the_affected_render_states(cx: &mut TestAppContext) {
+    use crate::menu::{MenuItemIndicator, MenuItemIndicatorProps};
+
+    for count in [10, 500, 2000] {
+        let states = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let checkbox = |key: &'static str| {
+                MenuCheckboxItem::entry(MenuCheckboxItemProps {
+                    value: key.into(),
+                    label: key.into(),
+                    checked: None,
+                    default_checked: false,
+                    disabled: false,
+                    close_on_select: false,
+                    on_checked_change: None,
+                })
+            };
+            let mut items = vec![checkbox("wrap"), checkbox("minimap"), MenuEntry::Separator];
+            items
+                .extend((0..count).map(|i| MenuItem::action(format!("item-{i}"), "Action").into()));
+            let rows = states.clone();
+            Menu::new("View", items, window, cx).parts(MenuParts {
+                item: Rc::new(move |item| {
+                    let key = &item.item.value;
+                    rows.borrow_mut()
+                        .insert(key.to_string(), (item.highlighted, item.checked));
+                    let indicator = MenuItemIndicator::bind(
+                        &item,
+                        MenuItemIndicatorProps { keep_mounted: true },
+                        |mark| {
+                            rows.borrow_mut()
+                                .insert(format!("{key}-check"), (false, Some(mark.checked)));
+                            div()
+                        },
+                    );
+                    div().h(px(20.)).child(item.item.label).children(indicator)
+                }),
+                ..Default::default()
+            })
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down");
+        crate::testing::settle(cx);
+        let mut expected = states.take();
+        assert_eq!(expected.len(), count + 4);
+        assert_eq!(
+            expected.insert("wrap".into(), (true, Some(true))),
+            Some((true, Some(false)))
+        );
+        assert_eq!(
+            expected.insert("wrap-check".into(), (false, Some(true))),
+            Some((false, Some(false)))
+        );
+        cx.simulate_keystrokes("enter");
+        crate::testing::settle(cx);
+        menu.read_with(cx, |menu, _| assert!(menu.is_open()));
+        assert_eq!(states.take(), expected);
+        cx.simulate_keystrokes("down down down");
+        crate::testing::settle(cx);
+        expected.get_mut("wrap").unwrap().0 = false;
+        expected.get_mut("item-1").unwrap().0 = true;
+        assert_eq!(states.take(), expected);
+        cx.simulate_keystrokes("down");
+        crate::testing::settle(cx);
+        expected.get_mut("item-1").unwrap().0 = false;
+        expected.get_mut("item-2").unwrap().0 = true;
+        assert_eq!(states.take(), expected);
+    }
+}
+
 #[gpui::test]
 fn menu_radio_activation_reports_its_group_and_leaves_empty_groups_unset(cx: &mut TestAppContext) {
     let changes = Rc::new(RefCell::new(Vec::new()));

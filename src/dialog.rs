@@ -784,6 +784,8 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
         local.message.replace(shared.pending_announcement);
         local.persistent.replace(shared.persistent_elements);
         local.debug.set(shared.debug);
+        #[cfg(debug_assertions)]
+        self.api.set_owner_debug(shared.debug);
         let drawer = self.api.drawer();
         let pending = local.clone();
         let local = local.clone();
@@ -817,7 +819,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
                     local.errors.borrow_mut().clear();
                 }
             }),
-            accept: Some(Rc::new(move |open, options, value| {
+            accept: Some(Rc::new(move |open, options| {
                 let reason = options.reason.unwrap_or(ChangeReason::Imperative);
                 if !open {
                     let modal = drawer.as_ref().map_or(modal, |sheet| sheet.modal());
@@ -855,24 +857,26 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
                         return false;
                     }
                 }
-                if let Some(callback) = &change {
-                    let source = reason.source(
-                        options.event.as_ref().map(InputEvent::source),
-                        Cause::default(),
-                    );
-                    let mut details = DialogOpenChangeDetails {
-                        reason: reason.into(),
-                        event: options.event.clone(),
-                        source,
-                        return_value: value.cloned(),
-                        canceled: false,
-                    };
-                    crate::kernel::with_source(source, || callback(open, &mut details));
-                    return !details.canceled();
-                }
                 true
             })),
         }));
+        let on_open_change = change.map(|callback| {
+            Rc::new(
+                move |open, change: &mut popups::PopupOpenChangeDetails<'_, R>| {
+                    let mut details = DialogOpenChangeDetails {
+                        reason: change.reason.into(),
+                        event: change.event.clone(),
+                        source: change.source,
+                        return_value: change.return_value.cloned(),
+                        canceled: false,
+                    };
+                    callback(open, &mut details);
+                    if details.canceled() {
+                        change.cancel();
+                    }
+                },
+            ) as Rc<popups::OnOpenChange<R>>
+        });
         let on_payload_change = payload.map(|callback| {
             Rc::new(
                 move |value: Option<&P>, details: &mut ChangeDetails<ChangeReason, InputEvent>| {
@@ -890,8 +894,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
                 },
             ) as Rc<popups::OnPayloadChange<P>>
         });
-        let mut options = PopupOptions {
+        let options = PopupOptions {
             open: shared.open,
+            on_open_change,
             modal: Some(modal),
             presentation: Some(if presentation == Presentation::Popover {
                 Presentation::Dialog
@@ -904,10 +909,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
             on_open_change_complete: shared.on_open_change_complete,
             ..Default::default()
         };
-        if initial && shared.default_open && options.open.is_none() && !self.api.is_open() {
-            options.open = Some(true);
-            self.api.configure(options.clone(), window, cx);
-            options.open = None;
+        if initial {
+            self.api
+                .initialize_open(options.clone(), shared.default_open, window, cx);
         }
         self.api.configure(options, window, cx);
     }

@@ -203,6 +203,7 @@ impl<P: Primitive> PrimitiveContext<P> {
         self.0.lifecycle.destroyed()
     }
 
+    #[cfg(debug_assertions)]
     pub(super) fn alive(&self) -> impl Fn() -> bool + use<P> {
         let weak = Rc::downgrade(&self.0);
         move || {
@@ -239,6 +240,22 @@ impl<P: Primitive> PrimitiveContext<P> {
     }
 
     /// Reads preview props first, then the last render of this key.
+    /// A different concrete props type returns `None`. Name the type before reading a field.
+    ///
+    /// ```compile_fail,E0282
+    /// # use gpui_ui_sdk::kernel::{Primitive, PrimitiveContext};
+    /// fn disabled<P: Primitive>(context: &PrimitiveContext<P>) -> bool {
+    ///     context.props("item", "a").unwrap().disabled
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0609
+    /// # use gpui_ui_sdk::kernel::{Primitive, PrimitiveContext};
+    /// struct Item { disabled: bool }
+    /// fn disabled<P: Primitive>(context: &PrimitiveContext<P>) -> bool {
+    ///     context.props::<Item>("item", "a").unwrap().disabeld
+    /// }
+    /// ```
     #[must_use]
     pub fn props<Props: 'static>(&self, slot: SlotName, key: &str) -> Option<Rc<Props>> {
         if let Some((_, _, props)) = self

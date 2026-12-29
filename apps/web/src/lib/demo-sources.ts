@@ -9,6 +9,8 @@ function examples(names: string[], ...files: string[]) {
     );
 }
 
+examples(["guides/reactions", "guides/reactions-keyboard", "guides/reactions-state"], "guides/mod");
+
 function behaviors(names: string[], ...files: string[]) {
   examples(
     names.map((name) => `behaviors/${name}`),

@@ -451,13 +451,13 @@ impl<P, R> std::fmt::Debug for PopupOptions<P, R> {
 
 type Waiter<R> = oneshot::Sender<PopupResult<R>>;
 
-type AcceptChange<R> = dyn Fn(bool, &PopupChangeOptions, Option<&R>) -> bool;
+type AcceptChange = dyn Fn(bool, &PopupChangeOptions) -> bool;
 type AppliedChange = dyn Fn(bool, &mut Window, &mut gpui::App);
 
 // Component rules run outside the popup borrow so a callback can inspect its controller.
-pub(crate) struct PopupRules<R> {
+pub(crate) struct PopupRules {
     pub enter_duration: std::time::Duration,
-    pub accept: Option<Rc<AcceptChange<R>>>,
+    pub accept: Option<Rc<AcceptChange>>,
     pub changed: Rc<AppliedChange>,
     pub child_active: Rc<dyn Fn() -> bool>,
 }
@@ -583,9 +583,13 @@ struct PopupDiagnostic {
 struct Popup<P, R> {
     #[cfg(debug_assertions)]
     diagnostic: PopupDiagnostic,
+    #[cfg(debug_assertions)]
+    open_warning: Option<gpui::Task<()>>,
+    #[cfg(debug_assertions)]
+    control: crate::kernel::dev::Control,
     open_observer: Option<gpui::EntityId>,
     drawer: Option<Rc<crate::drawer::Model>>,
-    rules: Option<Rc<PopupRules<R>>>,
+    rules: Option<Rc<PopupRules>>,
     state: PopupState<P>,
     options: PopupOptions<P, R>,
     enter_duration: std::time::Duration,
@@ -704,6 +708,10 @@ impl<P, R> Drop for PopupLease<P, R> {
                 }
                 if popup.drawer.is_some() || popup.root_owned {
                     popup.options = PopupOptions::default();
+                    #[cfg(debug_assertions)]
+                    {
+                        popup.control = Default::default();
+                    }
                     popup.rules = None;
                     popup.state = popup_state(None, None);
                     popup.geometry = None;
@@ -719,6 +727,8 @@ impl<P, R> Drop for PopupLease<P, R> {
                 popup.unbind_labels();
                 popup.exit.take();
                 popup.pending_change.take();
+                #[cfg(debug_assertions)]
+                popup.open_warning.take();
                 popup.outside_press.take();
                 popup.pending_enter = None;
                 popup.initial_focus_pending = None;
@@ -854,9 +864,22 @@ pub(crate) fn create_popup_for<P, R>(
             standalone: true,
         }
     };
+    #[cfg(debug_assertions)]
+    let mut control = crate::kernel::dev::Control::default();
+    #[cfg(debug_assertions)]
+    if diagnostic.standalone
+        && (open.is_some() || default_open.is_some())
+        && let Some(message) = control.update("open", open.is_some(), default_open.is_some())
+    {
+        crate::kernel::warn(message, Some((diagnostic.component, Some(&diagnostic.id))));
+    }
     PopupController(Rc::new(RefCell::new(Popup {
         #[cfg(debug_assertions)]
+        control,
+        #[cfg(debug_assertions)]
         diagnostic,
+        #[cfg(debug_assertions)]
+        open_warning: None,
         open_observer: None,
         drawer: None,
         rules: None,
@@ -984,7 +1007,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         self.0.borrow_mut().enter_duration = duration;
     }
 
-    pub(crate) fn rules(&self, rules: Rc<PopupRules<R>>) {
+    pub(crate) fn rules(&self, rules: Rc<PopupRules>) {
         self.0.borrow_mut().rules = Some(rules);
     }
 
@@ -1096,8 +1119,54 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         }
     }
 
+    // An external controller may still be closed when its root first mounts.
+    // Applying a default is not a controlled option update.
+    pub(crate) fn initialize_open(
+        &self,
+        options: PopupOptions<P, R>,
+        default_open: bool,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        #[cfg(debug_assertions)]
+        self.check_control(options.open, default_open);
+        if options.open.is_none() && default_open && !self.is_open() {
+            self.reconcile_options(
+                PopupOptions {
+                    open: Some(true),
+                    ..options
+                },
+                window,
+                cx,
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_control(&self, open: Option<bool>, default_open: bool) {
+        let mut popup = self.0.borrow_mut();
+        if popup.diagnostic.standalone
+            && let Some(message) = popup.control.update("open", open.is_some(), default_open)
+        {
+            let diagnostic = popup.diagnostic.clone();
+            drop(popup);
+            crate::kernel::warn(message, Some((diagnostic.component, Some(&diagnostic.id))));
+        }
+    }
+
     /// Refreshes live options and reconciles the owner's controlled value.
     pub fn configure(&self, options: PopupOptions<P, R>, window: &mut Window, cx: &mut gpui::App) {
+        #[cfg(debug_assertions)]
+        self.check_control(options.open, false);
+        self.reconcile_options(options, window, cx);
+    }
+
+    fn reconcile_options(
+        &self,
+        options: PopupOptions<P, R>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
         self.reconcile_trigger_policy(options.disabled, options.open_on_hover, window);
         let mut popup = self.0.borrow_mut();
         let previous = (popup.state.presentation, popup.state.modal);
@@ -1110,6 +1179,10 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         }
         let presentation_changed = previous != (popup.state.presentation, popup.state.modal);
         let open = options.open;
+        #[cfg(debug_assertions)]
+        if open != popup.options.open {
+            popup.open_warning.take();
+        }
         let changed = open.is_some_and(|open| open != popup.state.open);
         let pending = if changed || open.is_none() {
             popup.pending_change.take()
@@ -1420,7 +1493,21 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         cx: &mut gpui::App,
     ) {
         let mut popup = self.0.borrow_mut();
+        if popup.state.open == open {
+            return;
+        }
         if popup.options.open.is_some() {
+            #[cfg(debug_assertions)]
+            if crate::kernel::dev::enabled() {
+                use crate::kernel::dev::events::{CONTROLLED_WAIT, warn_open_unchanged};
+                let diagnostic = popup.diagnostic.clone();
+                let timer = cx.background_executor().timer(CONTROLLED_WAIT);
+                let (reason, source) = (outcome.reason, outcome.source);
+                popup.open_warning = Some(cx.spawn(async move |_| {
+                    timer.await;
+                    warn_open_unchanged(diagnostic.component, &diagnostic.id, open, reason, source);
+                }));
+            }
             popup.pending_change = Some(outcome);
             window.refresh();
         } else {
@@ -1534,9 +1621,10 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             return false;
         }
         if let Some(accept) = rules.as_ref().and_then(|rules| rules.accept.as_ref()) {
-            return accept(open, options, value);
-        }
-        if !open
+            if !accept(open, options) {
+                return false;
+            }
+        } else if !open
             && !dismissal::allows(reason, dismissible, None, |reason| {
                 if let Some(callback) = &callbacks.on_dismiss_attempt {
                     callback(DismissAttemptDetails {

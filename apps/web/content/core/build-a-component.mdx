@@ -5,6 +5,7 @@ description: Build a toggle button, then render its primitive in GPUI.
 
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/build-a-component.mdx">UI SDK's Build a Component guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
@@ -30,11 +31,15 @@ gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
 
 The `Primitive` implementation in the example's Code tab starts with mute off. `setup` stores a `PrimitiveContext` so the button's `toggle` method can update its store and refresh its view. `slots` registers the `root` slot.
 
+<Snippet file="examples/demos/core/mute_button.rs" item="impl Primitive for MuteButton" />
+
 The slot declares a button role and a tab stop. Its `attrs` maps the muted state to GPUI's accessible toggle state. The kernel calls the same `press` handler for a click, the first Enter keydown, or a Space release.
 
 ## Render It
 
 `MuteRoot` implements `PartSpec`. Its `standalone` method supplies unit options, so the adapter can create and retain a primitive instance for the part. `PartElement::<MuteRoot>::with_props(())` creates the element. The example gives it the accessible label **Mute** and applies the resolved part props to its GPUI element. Those props carry the slot's input handlers, accessibility and focus behavior.
+
+<Snippet file="examples/demos/core/mute_button.rs" item="fn example" />
 
 ## Style the Component
 

@@ -5,6 +5,29 @@
 use super::super::{ChangeReason, ChangeSource};
 use serde_json::{Value, json};
 
+pub(crate) use super::super::history::LATE_VALUE_WAIT as CONTROLLED_WAIT;
+
+pub(crate) fn warn_open_unchanged(
+    component: &str,
+    id: &str,
+    open: bool,
+    reason: ChangeReason,
+    source: ChangeSource,
+) {
+    let action = if open { "open" } else { "close" };
+    let source = format!("{source:?}").to_lowercase();
+    super::warn(
+        format_args!(
+            "asked to {action} (`{}`, `{source}`), and `open` stayed {}. \
+             Update it in `on_open_change`, right away even when a save or navigation follows, \
+             or call `details.cancel()` there to refuse.",
+            reason.as_str(),
+            !open
+        ),
+        Some((component, Some(id))),
+    );
+}
+
 pub(crate) fn emit(event: Value) {
     if !super::enabled() {
         return;

@@ -225,6 +225,8 @@ async fn controlled_dialog_proposals_preserve_return_values_and_restore_vetoed_p
             ..Default::default()
         }
     };
+    #[cfg(debug_assertions)]
+    crate::kernel::dev::events::take("dialog");
     let dialog = cx.update(|window, cx| Dialog::new(options(false), window, cx));
     let result = cx.update(|window, cx| {
         let api = dialog.api();
@@ -252,6 +254,25 @@ async fn controlled_dialog_proposals_preserve_return_values_and_restore_vetoed_p
         result
     });
     assert_eq!(result.await.return_value, Some(7));
+    #[cfg(debug_assertions)]
+    if crate::kernel::dev::enabled() {
+        let events = crate::kernel::dev::events::take("dialog");
+        let proposals: Vec<_> = events
+            .iter()
+            .filter(|e| e["type"] == "change" && e["key"] == "open")
+            .map(|e| {
+                assert_eq!(e["controlled"], true);
+                (
+                    e["value"].as_bool().unwrap(),
+                    e["canceled"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            proposals,
+            [(true, true), (true, false), (false, true), (false, false)]
+        );
+    }
     assert_eq!(log.borrow().len(), 4);
     assert_eq!(
         log.borrow()[2],

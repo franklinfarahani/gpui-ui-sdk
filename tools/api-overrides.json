@@ -1884,6 +1884,11 @@
       "reason": "design.md forced adaptations: Rust does not support a callable factory object with optional generic type metadata"
     },
     {
+      "path": "kernel::ItemKey::is_null_item",
+      "kind": "method",
+      "reason": "foundation/kernel/item-key.ts returns before itemToValue for null or undefined. A generic Rust caller needs the item type to distinguish None from a present empty key."
+    },
+    {
       "path": "kernel::ItemKey",
       "kind": "trait",
       "reason": "design.md forced adaptations: upstream `itemKey` reads an object's `value` or `id` at runtime; Rust can't read a field a type doesn't declare, so a key-only trait gives the default"

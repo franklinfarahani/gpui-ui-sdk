@@ -11,7 +11,9 @@ Adapted from <Upstream path="apps/docs/content/docs/core/kernel/handle-changes.m
 
 ## Control the State
 
-Keep a controlled value in the app. The primitive proposes an update and observes the new value when the owner publishes it.
+Keep a controlled value in the app. The primitive proposes an update and observes the new value when the owner publishes it. An uncontrolled field seeds its value from the default and stores accepted changes in the primitive. Keep the ownership mode stable for the lifetime of the field.
+
+For example, when a controlled Popover asks to open, pass the new `open` value back through `configure`, or call `details.cancel()` in `on_open_change`. In a development build, the SDK warns if the value stays unchanged for a second. Releasing control keeps the last value and warns once.
 
 ### Connect the State
 
@@ -105,7 +107,7 @@ Typed details carry state-change information, while the history helper stores ap
 
 ### What a Change Reports
 
-`ChangeDetails` reports reason, source and input event. Call `cancel` while the callback owns the request.
+`ChangeDetails` reports reason, source and input event. Call `cancel` on the details received by the change callback to veto the requested write.
 
 ### What a Commit Reports
 

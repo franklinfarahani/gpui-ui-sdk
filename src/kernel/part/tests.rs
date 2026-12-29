@@ -2,7 +2,10 @@ use super::*;
 use crate::kernel::{SlotFactory, define_primitive};
 use gpui::{Context, IntoElement, Render, TestAppContext};
 
-struct Fixture;
+#[derive(Default)]
+struct Fixture {
+    on_unbind: RefCell<Option<Box<dyn FnOnce()>>>,
+}
 
 impl Primitive for Fixture {
     const NAME: &'static str = "part-key-fixture";
@@ -12,14 +15,15 @@ impl Primitive for Fixture {
 
     fn state(_: &()) {}
     fn setup(_: &crate::kernel::PrimitiveContext<Self>) -> Self {
-        Self
+        Self::default()
     }
     fn slots() -> SlotFactory<Self> {
         SlotFactory::default().slot(
             SlotDefinition::new("item", |_: &(), part: &PartContext<Self, SharedString>| {
                 part.props.as_ref().clone()
             })
-            .key(Clone::clone),
+            .key(Clone::clone)
+            .bind(|part| part.instance.on_unbind.take().map(Subscription::new)),
         )
     }
 }
@@ -128,6 +132,50 @@ fn rebinding_before_previous_cleanup_preserves_both_keys(cx: &mut TestAppContext
         last_ref(false);
         assert!(new_last.el().is_none());
         assert!(new_earlier.el().is_some());
+    });
+}
+
+#[gpui::test]
+fn binding_cleanup_can_read_and_rebind_the_connected_part(cx: &mut TestAppContext) {
+    let fixture = define_primitive::<Fixture>().create("parts", ());
+    cx.update(|cx| {
+        let part = Rc::new(item(&fixture, "a", "original", cx));
+        let replacement = Rc::new(RefCell::new(None));
+        fixture.on_unbind.replace(Some(Box::new({
+            let part = part.clone();
+            let replacement = replacement.clone();
+            move || {
+                assert!(part.el().is_some());
+                replacement.replace(Some(bind(&part)));
+            }
+        })));
+        let original = bind(&part);
+        let handle = part.el().unwrap();
+        drop(original);
+        assert!(Rc::ptr_eq(&part.el().unwrap(), &handle));
+        assert_eq!(elements(fixture.context(), "item").len(), 1);
+        drop(replacement.take().unwrap());
+        assert!(part.el().is_none());
+    });
+}
+
+#[gpui::test]
+fn saved_ref_and_fresh_part_share_the_handle_after_frame_sweep(cx: &mut TestAppContext) {
+    let fixture = define_primitive::<Fixture>().create("parts", ());
+    cx.update(|cx| {
+        let initial = item(&fixture, "a", "old", cx);
+        let mut saved = r#ref(&initial);
+        let parts = fixture.context().parts();
+        parts.begin_frame();
+        parts.begin_frame();
+        assert!(parts.lookup("item", "a").is_none());
+
+        let fresh = item(&fixture, "a", "new", cx);
+        saved(true);
+        assert!(Rc::ptr_eq(&initial.el().unwrap(), &fresh.el().unwrap()));
+        assert_eq!(part_state(&initial), "new");
+        saved(false);
+        assert!(fresh.el().is_none());
     });
 }
 

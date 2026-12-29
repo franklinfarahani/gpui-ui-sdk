@@ -9,8 +9,8 @@ use crate::{
     kernel::{
         Attrs, Change, ChangeDetails, ChangeReason, Controller, EventDetails, Focusable,
         InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, PropSpec, Scope, Selects,
-        SlotDefinition, SlotFactory, StatePatch, Subscription, create_change, create_controller,
-        dispatch, elements, selects,
+        SlotDefinition, SlotFactory, StatePatch, create_change, create_controller, dispatch,
+        elements, selects,
     },
     motion::{PanelOpening, PanelOptions},
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
@@ -836,20 +836,6 @@ fn item_key(scope: &Scope) -> SharedString {
         .map_or_else(SharedString::default, |scope| scope.key.clone())
 }
 
-// Standalone kernel bindings have no root render to collect them.
-fn bind_part<P>(part: &crate::kernel::PartContext<AccordionApi, P>) -> Option<Subscription> {
-    if part.instance.context().parts().rendered(&part.handle) {
-        return None;
-    }
-    part.instance.sync_parts();
-    let instance = Rc::downgrade(&part.instance);
-    Some(Subscription::new(move || {
-        if let Some(instance) = instance.upgrade() {
-            instance.sync_parts();
-        }
-    }))
-}
-
 fn item_value<P>() -> Selects<AccordionApi, P> {
     selects(
         "value",
@@ -940,7 +926,9 @@ impl PartSpec for ItemPart {
                 .with("onOpenChange", PropKind::Callback)
                 .with("onOpenChangeComplete", PropKind::Callback),
         )
-        .bind(bind_part)
+        .track_connections(|api| {
+            api.sync_parts();
+        })
         .selects(item_value())
         .selects(ignore("exiting"))
         .selects(ignore("panels"))
@@ -1233,7 +1221,9 @@ impl PartSpec for PanelPart {
                 .with("keepMounted", PropKind::Boolean)
                 .with("hiddenUntilFound", PropKind::Boolean),
         )
-        .bind(bind_part)
+        .track_connections(|api| {
+            api.sync_parts();
+        })
         .selects(item_value())
         .selects(ignore("panels"))
         .selects(selects(

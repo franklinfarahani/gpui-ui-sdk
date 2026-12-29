@@ -525,6 +525,7 @@ pub fn create_change<S, K, T>(
             control_revision: 0,
             controlled: false,
             pending: None,
+            #[cfg(debug_assertions)]
             warning: None,
             active: Vec::new(),
         }),
@@ -547,6 +548,7 @@ struct Channel<T> {
     control_revision: u64,
     controlled: bool,
     pending: Option<(T, ChangeSource)>,
+    #[cfg(debug_assertions)]
     warning: Option<super::Subscription>,
     active: Vec<Rc<T>>,
 }
@@ -589,7 +591,10 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         }
         channel.control_revision += 1;
         channel.controlled = controlled.is_some();
-        channel.warning = None;
+        #[cfg(debug_assertions)]
+        {
+            channel.warning = None;
+        }
         let pending = channel.pending.take();
         drop(channel);
         let value = controlled?;
@@ -629,38 +634,44 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
     where
         T: 'static,
     {
-        let reason = interaction.reason;
-        let sequence = self.channel.borrow().sequence;
+        #[cfg(debug_assertions)]
+        let (reason, sequence) = (interaction.reason, self.channel.borrow().sequence);
+        #[cfg(not(debug_assertions))]
+        let _ = (context, name);
         let changed = self.request(value, interaction, |value, details| {
             callback(value, details, cx)
         });
+        #[cfg(debug_assertions)]
         if changed && super::dev::enabled() {
+            use super::dev::events::{CONTROLLED_WAIT, warn_open_unchanged};
             let mut channel = self.channel.borrow_mut();
             if channel.sequence == sequence + 1
                 && let Some((asked, source)) = &channel.pending
             {
-                let request = match (name, (asked as &dyn std::any::Any).downcast_ref::<bool>()) {
-                    ("open", Some(true)) => "to open".to_owned(),
-                    ("open", Some(false)) => "to close".to_owned(),
-                    _ => format!("for a change to `{name}`"),
+                let open = match (name, (asked as &dyn std::any::Any).downcast_ref::<bool>()) {
+                    ("open", Some(open)) => Some(*open),
+                    _ => None,
                 };
-                let source = format!("{source:?}").to_lowercase();
+                let source = *source;
                 let id = context.id().clone();
                 let alive = context.alive();
-                let timer = cx
-                    .background_executor()
-                    .timer(super::history::LATE_VALUE_WAIT);
+                let timer = cx.background_executor().timer(CONTROLLED_WAIT);
                 let task = cx.spawn(async move |_| {
                     timer.await;
                     if alive() {
-                        super::warn(
-                            format_args!(
-                                "asked {request} (`{}`, `{source}`), and `{name}` stayed unchanged. \
-                                 Update it in the change callback or call `details.cancel()` there to refuse.",
-                                reason.as_str()
-                            ),
-                            Some((P::LABEL, Some(&id))),
-                        );
+                        if let Some(open) = open {
+                            warn_open_unchanged(P::LABEL, &id, open, reason, source);
+                        } else {
+                            let source = format!("{source:?}").to_lowercase();
+                            super::warn(
+                                format_args!(
+                                    "asked for a change to `{name}` (`{}`, `{source}`), and `{name}` stayed unchanged. \
+                                     Update it in the change callback or call `details.cancel()` there to refuse.",
+                                    reason.as_str()
+                                ),
+                                Some((P::LABEL, Some(&id))),
+                            );
+                        }
                     }
                 });
                 channel.warning = Some(super::Subscription::new(move || drop(task)));

@@ -521,6 +521,148 @@ fn shortcut_rebinds_and_releases_with_the_trigger(cx: &mut TestAppContext) {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn mounted_popover_warns_only_for_accepted_unanswered_owner_requests(cx: &mut TestAppContext) {
+    use crate::kernel::dev::{enabled, events};
+
+    if !enabled() {
+        return;
+    }
+    events::take("popover");
+    let options = |open, cancel| PopoverOptions {
+        open: Some(open),
+        on_open_change: Some(Rc::new(move |_, details| {
+            if cancel {
+                details.cancel();
+            }
+        })),
+        ..Default::default()
+    };
+    let (view, cx) = cx.add_window_view(|window, cx| Fixture {
+        root: Popover::new(options(false, false), window, cx),
+        shortcut: None,
+        shortcuts: SHORTCUTS(window, cx),
+        focus: cx.focus_handle().tab_stop(true),
+        content_focus: cx.focus_handle(),
+        description: Rc::default(),
+        show_trigger: true,
+    });
+    crate::testing::settle(cx);
+
+    let created = events::take("popover");
+    let id = created
+        .iter()
+        .find(|event| event["action"] == "create")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let request = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            let api = view.read(cx).root.api().clone();
+            drop(api.open(Default::default(), window, cx));
+        })
+    };
+    let configure = |cx: &mut gpui::VisualTestContext, open, cancel| {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.root.configure(options(open, cancel), window, cx);
+                cx.notify();
+            });
+        });
+    };
+    let advance = |cx: &mut gpui::VisualTestContext, millis| {
+        cx.executor().advance_clock(Duration::from_millis(millis));
+        cx.run_until_parked();
+    };
+    let warnings = || {
+        events::take("popover")
+            .into_iter()
+            .filter(|event| event["id"] == id && event["type"] == "warn")
+            .collect::<Vec<_>>()
+    };
+
+    request(cx);
+    advance(cx, 600);
+    configure(cx, false, false);
+    assert!(warnings().is_empty());
+    advance(cx, 500);
+    let missed = warnings();
+    assert_eq!(missed.len(), 1, "{missed:?}");
+    let message = missed[0]["message"].as_str().unwrap();
+    assert!(message.contains("asked to open (`imperative`, `programmatic`)"));
+    assert!(message.contains("`open` stayed false"));
+    assert!(message.contains("`on_open_change`"));
+
+    for delay in [0, 600] {
+        request(cx);
+        advance(cx, delay);
+        configure(cx, true, false);
+        view.read_with(cx, |view, _| assert!(view.root.api().is_open()));
+        configure(cx, false, false);
+        advance(cx, 1500);
+        assert!(warnings().is_empty());
+    }
+
+    configure(cx, false, true);
+    request(cx);
+    advance(cx, 1500);
+    let events = events::take("popover");
+    assert!(
+        events.iter().all(|event| event["type"] != "warn"),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|event| {
+        event["id"] == id
+            && event["type"] == "change"
+            && event["canceled"] == true
+            && event["controlled"] == true
+    }));
+    view.read_with(cx, |view, _| assert!(!view.root.api().is_open()));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn popover_root_drop_clears_warning_with_the_controller_retained(cx: &mut TestAppContext) {
+    use crate::kernel::dev::{enabled, events};
+
+    if !enabled() {
+        return;
+    }
+    struct Empty;
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    events::take("popover");
+    let controller = cx.update(|window, cx| {
+        let root = Popover::<(), String>::new(
+            PopoverOptions {
+                open: Some(false),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let controller = root.api().clone();
+        drop(controller.open(Default::default(), window, cx));
+        assert!(!controller.is_open());
+        drop(root);
+        controller
+    });
+    cx.executor().advance_clock(Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert!(controller.popup.detached());
+    let events = events::take("popover");
+    assert!(events.iter().any(|event| event["type"] == "change"));
+    assert!(
+        events.iter().all(|event| event["type"] != "warn"),
+        "{events:?}"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn popover_owner_close_unmounts_content_and_completes_once(cx: &mut TestAppContext) {
     let completed = Rc::new(RefCell::new(Vec::new()));
     let on_complete: Rc<dyn Fn(bool)> = {

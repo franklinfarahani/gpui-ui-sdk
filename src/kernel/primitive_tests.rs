@@ -147,6 +147,10 @@ fn keyed_parts_read_latest_or_explicit_props_and_activate_their_own_value(cx: &m
         let last = item(&instance, 1, "Newest", cx);
         assert!(Rc::ptr_eq(&first.props(), &last.props()));
         assert_eq!(part_attrs(&first).label.unwrap(), "Newest");
+        first.with_props(Rc::new(Item(1, "Committed")), |preview| {
+            assert_eq!(attrs(preview).label.unwrap(), "Committed");
+        });
+        assert_eq!(part_attrs(&first).label.unwrap(), "Newest");
         assert!(conditional(&first) && part_present(&first));
         first.with_props(Rc::new(Item(1, "")), |view| assert!(!present(view)));
         assert!(present(&first));
@@ -170,6 +174,43 @@ fn keyed_parts_read_latest_or_explicit_props_and_activate_their_own_value(cx: &m
 }
 
 #[gpui::test]
+fn slot_keys_use_the_text_of_each_value_unless_an_id_is_supplied(cx: &mut TestAppContext) {
+    fn check<T: ItemKey + 'static>(cx: &mut App, value: T, expected: &str) {
+        let instance = define_primitive::<List>().create("l", Options::default());
+        instance.r#use(Rc::new(Feature {
+            slots: SlotFactory::default().slot(
+                SlotDefinition::new("entry", |_, _: &PartContext<List, T>| ())
+                    .key(ItemKey::item_key),
+            ),
+            extend: None,
+        }));
+        let value = Rc::new(value);
+        let part = instance
+            .part::<T, ()>("entry", BaseSlotProps::default(), value.clone(), cx)
+            .unwrap();
+        assert_eq!(part.key(), expected);
+        let explicit = instance
+            .part::<T, ()>(
+                "entry",
+                BaseSlotProps {
+                    id: Some("".into()),
+                },
+                value,
+                cx,
+            )
+            .unwrap();
+        assert_eq!(explicit.key(), "");
+    }
+    cx.update(|cx| {
+        check(cx, 1, "1");
+        check(cx, ["2026-01-01", "2026-01-07"], "2026-01-01,2026-01-07");
+        check(cx, false, "false");
+        check(cx, None::<bool>, "");
+        check(cx, vec![Some(1), None, Some(3)], "1,,3");
+    });
+}
+
+#[gpui::test]
 fn bindings_drop_old_keys_retain_listeners_and_restore_props_on_remount(cx: &mut TestAppContext) {
     let instance = define_primitive::<List>().create("l", Options::default());
     let context = instance.context();
@@ -184,6 +225,10 @@ fn bindings_drop_old_keys_retain_listeners_and_restore_props_on_remount(cx: &mut
             assert!(context.props::<Item>("item", part.key()).is_none());
         }
         let part = item(&instance, 1, "Kept", cx);
+        assert!(present(&part));
+        assert_eq!(attrs(&part).label.unwrap(), "Kept");
+        assert!(context.element("item", Some("1")).is_none());
+        assert!(context.element("item", None).is_none());
         assert!(context.props::<Item>("item", "1").is_some());
         let old = bind(&part);
         let mut mount = r#ref(&part);
@@ -1042,6 +1087,39 @@ fn late_bindings_follow_kept_items_until_layout_supplies_their_order(cx: &mut Te
             .collect::<Vec<_>>();
         assert_eq!(keys, [1, 2, 3, 4]);
         assert_eq!(parts.first("item").unwrap().key().as_ref(), "1");
+    });
+}
+
+#[gpui::test]
+fn sparse_and_bulk_joins_use_the_new_layout_order(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| TestView);
+    cx.update(|_, cx| {
+        for (before, added, after) in [(500, 2, 500), (20, 400, 0)] {
+            let instance = define_primitive::<List>().create("joins", Options::default());
+            let parts = instance.context().parts();
+            let total = before + added + after;
+            let mut bindings = Vec::new();
+            for complete in [false, true] {
+                parts.begin_frame();
+                let mut expected = Vec::new();
+                for key in 0..total {
+                    let late = (before..before + added).contains(&key);
+                    if late && !complete {
+                        continue;
+                    }
+                    if late == complete {
+                        bindings.push(bind(&item(&instance, key, "Row", cx)));
+                    }
+                    parts.join("item", &key.to_string().into(), view.entity_id(), cx);
+                    expected.push(key);
+                }
+                let actual = elements(instance.context(), "item")
+                    .iter()
+                    .map(|handle| handle.props::<Item>().unwrap().0)
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected);
+            }
+        }
     });
 }
 

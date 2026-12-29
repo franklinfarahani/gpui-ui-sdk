@@ -11,7 +11,7 @@ Adapted from <Upstream path="apps/docs/content/docs/core/kernel/render-a-primiti
 
 ## Install the Adapter
 
-Use the GPUI adapter provided by this crate. Native part types implement GPUI element traits.
+Use the GPUI adapter provided by this crate. `PartElement` implements GPUI element traits and resolves the slot against the nearest matching primitive instance.
 
 ## Create the Parts
 
@@ -27,11 +27,11 @@ Use `with_state` or `render` to derive the application’s layout and styling fr
 
 ## Write Your Own Part
 
-Use a custom render callback and apply the SDK part props to the native host element.
+Use `PartElement::render` for a custom host and call `PartProps::apply` on the `div` that represents the part. The returned element carries the part's listeners, focus handle and accessibility state. See [Build a Component](/core/build-a-component/#render-it) for the complete Mute example.
 
 ## Render on the Server
 
-GPUI builds a native frame and mounts part handles during layout. For browser hosting, use the WASM adapter and normal GPUI part lifecycle.
+Server rendering is a framework feature in the upstream guide. GPUI builds a native frame and mounts part handles during layout. The WASM preview runs that same lifecycle in the browser.
 
 ## Next
 

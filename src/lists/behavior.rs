@@ -1256,6 +1256,8 @@ mod tests {
         };
         assert_eq!(defaults.to_key(&value), "name");
         assert_eq!(custom.to_key(&value), "key");
+        assert_eq!(custom.to_key(&Value::from(None::<String>)), "");
+        assert_eq!(custom.to_key(&Value::from("")), "key");
         assert_eq!(custom.fallback(&value), "name");
         assert_eq!(
             custom

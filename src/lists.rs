@@ -51,6 +51,7 @@ pub struct Value {
     text: Option<SharedString>,
     default_key: fn(&dyn Any) -> SharedString,
     restored_key: bool,
+    null_item: bool,
 }
 
 impl Value {
@@ -104,6 +105,7 @@ impl<T: ItemKey + 'static> From<T> for Value {
             .or_else(|| any.downcast_ref::<String>().map(SharedString::new));
         Self {
             text,
+            null_item: value.is_null_item(),
             value: Rc::new(value),
             restored_key: false,
             default_key: |item| {
@@ -129,7 +131,7 @@ pub(crate) struct ListControlOptions {
 
 impl ListControlOptions {
     pub(crate) fn to_key(&self, value: &Value) -> SharedString {
-        if value.is_restored_key() {
+        if value.null_item || value.is_restored_key() {
             return value.default_key();
         }
         self.item_to_value

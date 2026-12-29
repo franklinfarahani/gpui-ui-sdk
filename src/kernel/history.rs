@@ -165,7 +165,7 @@ impl<S> UndoStack<S> {
 }
 
 /// How long a settled draft may wait for controlled state.
-pub(super) const LATE_VALUE_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const LATE_VALUE_WAIT: Duration = Duration::from_secs(1);
 
 struct DraftWait {
     _subscription: Subscription,

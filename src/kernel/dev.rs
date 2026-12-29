@@ -106,55 +106,66 @@ impl KeyCheck {
 
 #[cfg(debug_assertions)]
 #[derive(Default)]
-pub(super) struct Controls {
-    controlled: std::collections::HashMap<&'static str, bool>,
-    released: std::collections::HashSet<&'static str>,
+pub(crate) struct Control {
+    previous: Option<bool>,
+    released: bool,
 }
+
+#[cfg(debug_assertions)]
+impl Control {
+    pub(crate) fn update(&mut self, key: &str, controlled: bool, default: bool) -> Option<String> {
+        if !enabled() {
+            return None;
+        }
+        match self.previous.replace(controlled) {
+            None if controlled && default => {
+                let mut chars = key.chars();
+                let first = chars.next()?.to_uppercase();
+                let suffix = chars.as_str();
+                Some(format!(
+                    "got `{key}` and `default{first}{suffix}`. Pass one."
+                ))
+            }
+            Some(true) if !controlled && !self.released => {
+                self.released = true;
+                Some(format!(
+                    "stopped controlling `{key}`: it was passed and is now undefined, so the component keeps its last value."
+                ))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+pub(super) struct Controls(std::collections::BTreeMap<&'static str, Control>);
 
 #[cfg(debug_assertions)]
 impl Controls {
     pub(super) fn report<P: Primitive>(&self, id: &str, action: &str) {
-        let mut controlled: Vec<_> = self
-            .controlled
+        let controlled: Vec<_> = self
+            .0
             .iter()
-            .filter_map(|(&k, &v)| v.then_some(k))
+            .filter_map(|(&k, v)| (v.previous == Some(true)).then_some(k))
             .collect();
-        controlled.sort_unstable();
         events::instance(P::NAME, id, action, &controlled);
     }
+
     pub(super) fn check<P: Primitive>(&mut self, id: &str, options: &P::Options) {
         if !enabled() {
             return;
         }
-        let from = Some((P::LABEL, Some(id)));
         P::controlled(options, |key, controlled, default| {
-            match self.controlled.insert(key, controlled) {
-                None if controlled && default => {
-                    // Form controls use a separate value for reset.
-                    if matches!(key, "value" | "checked")
-                        && P::options().fields.contains_key("form")
-                    {
-                        return;
-                    }
-                    let mut chars = key.chars();
-                    if let Some(first) = chars.next() {
-                        let suffix = chars.as_str();
-                        let first = first.to_uppercase();
-                        warn(
-                            format_args!("got `{key}` and `default{first}{suffix}`. Pass one."),
-                            from,
-                        );
-                    }
-                }
-                Some(true) if !controlled && self.released.insert(key) => {
-                    warn(
-                        format_args!(
-                            "stopped controlling `{key}`: it was passed and is now undefined, so the component keeps its last value."
-                        ),
-                        from,
-                    );
-                }
-                _ => {}
+            // Form controls use a separate value for reset.
+            let control = self.0.entry(key).or_default();
+            let paired = control.previous.is_none()
+                && controlled
+                && default
+                && matches!(key, "value" | "checked")
+                && P::options().fields.contains_key("form");
+            if let Some(message) = control.update(key, controlled, default && !paired) {
+                warn(message, Some((P::LABEL, Some(id))));
             }
         });
     }

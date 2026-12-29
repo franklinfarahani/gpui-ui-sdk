@@ -273,9 +273,27 @@ pub fn bind<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) 
     let lease = part.register();
     let binding = Rc::new(());
     part.context.handle.binding.replace(Rc::downgrade(&binding));
-    let hooks = part.definition().start_binding(&part.current());
-    // Cleanup reads the remaining connected handles, including any newer binding.
-    Subscription::new(move || drop((binding, hooks, lease)))
+    let definition = part.definition();
+    let hooks = definition.start_binding(&part.current());
+    let tracking = definition.track_connections.map(|sync| {
+        let owner = Rc::downgrade(&part.context.instance);
+        let update = move || {
+            if let Some(instance) = owner.upgrade()
+                && let Some(api) = instance.awake()
+            {
+                sync(api);
+            }
+        };
+        let pending = part.context.instance.when_awake(update.clone());
+        Subscription::new(move || {
+            drop(pending);
+            update();
+        })
+    });
+    // Keep the connection visible while hooks run. If they rebind, the handle
+    // already points to the new token when this token is dropped.
+    // Connection observers must see the resulting set after detachment.
+    Subscription::new(move || drop((hooks, binding, lease, tracking)))
 }
 
 impl<P: Primitive, Props: 'static, V: 'static> SlotDefinition<P, Props, V> {

@@ -219,18 +219,21 @@ impl<P: Clone + PartialEq + 'static> HoverCard<P> {
     #[must_use]
     pub fn new(options: HoverCardOptions<P>, window: &mut Window, cx: &mut App) -> Self {
         let api = options.controller.clone().unwrap_or_else(|| {
-            create_popup(HOVER_CARD_PRESET, options.open, Some(options.default_open))
+            create_popup(
+                HOVER_CARD_PRESET,
+                options.open,
+                options.default_open.then_some(true),
+            )
         });
-        if options.open.is_none() && options.default_open && !api.is_open() {
-            api.configure(
-                PopupOptions {
-                    open: Some(true),
-                    ..PopupOptions::default()
-                },
-                window,
-                cx,
-            );
-        }
+        api.initialize_open(
+            PopupOptions {
+                open: options.open,
+                ..Default::default()
+            },
+            options.default_open,
+            window,
+            cx,
+        );
         let card = Self { api };
         card.configure(options, window, cx);
         card
@@ -273,6 +276,8 @@ impl<P: Clone + PartialEq + 'static> HoverCard<P> {
                 },
             ) as Rc<crate::popups::OnPayloadChange<P>>
         });
+        #[cfg(debug_assertions)]
+        self.api.set_owner_debug(options.debug);
         self.api.configure(
             PopupOptions {
                 open: options.open,
