@@ -956,6 +956,56 @@ mod nested {
     const K: Option<&str> = Some("keyboard");
 
     #[gpui::test]
+    fn a_full_menu_shields_the_page_through_child_opens_but_releases_it_on_root_exit(
+        cx: &mut TestAppContext,
+    ) {
+        for presentation in [Presentation::Popover, Presentation::Sheet] {
+            let mut t =
+                Tree::with_presentation(cx, MenubarModal::Full, [true; 2], true, presentation);
+            let other = t.mount_other();
+            t.write("root", true);
+            t.view
+                .context()
+                .update(|w, cx| drop(other.open(Default::default(), w, cx)));
+            t.view.settle();
+            t.write("child", true);
+            t.write("grand", true);
+            let (grand, blocked) = t.view.read(|_, _, cx| {
+                (
+                    t.root
+                        .submenu(&["Detached menu", "child", "grand"], cx)
+                        .unwrap(),
+                    other.popup_element(cx).unwrap().focus,
+                )
+            });
+            t.view
+                .context()
+                .update(|w, cx| grand.focus_trigger_item(w, cx));
+            t.view.settle();
+            t.expect_focus("grand");
+            t.view.context().update(|w, cx| blocked.focus(w, cx));
+            t.view.settle();
+            t.expect_focus("grand");
+            t.write("root", false);
+            assert!(grand.is_open());
+            t.view.context().update(|w, cx| blocked.focus(w, cx));
+            t.view.settle();
+            t.view
+                .context()
+                .update(|w, cx| grand.focus_trigger_item(w, cx));
+            t.view.settle();
+            t.view.read(|_, w, _| assert!(blocked.is_focused(w)));
+            t.write("root", true);
+            t.view.read(|_, w, cx| assert!(w.focused(cx).is_none()));
+            t.view
+                .context()
+                .update(|w, cx| grand.focus_trigger_item(w, cx));
+            t.view.settle();
+            t.expect_focus("grand");
+        }
+    }
+
+    #[gpui::test]
     fn inert_descendants_keep_their_input_until_the_ancestor_shows_again(cx: &mut TestAppContext) {
         for presentation in [Presentation::Popover, Presentation::Sheet] {
             let mut t =
@@ -1616,6 +1666,141 @@ mod nested {
             assert_eq!(result.reason, PopupResultReason::Closed(expected));
             assert_eq!(result.source, ChangeSource::Mouse);
             up(&mut t.view, outside);
+        }
+    }
+}
+
+#[gpui::test]
+fn only_a_new_full_menu_can_take_focus_from_a_shielded_tree(cx: &mut TestAppContext) {
+    for modal in [MenubarModal::None, MenubarModal::Full] {
+        let (mut view, root) = fixture(
+            cx,
+            false,
+            MenuOptions {
+                modal: Some(MenubarModal::Full),
+                ..options()
+            },
+        );
+        let other = mount_other_with_options(
+            &mut view,
+            MenuOptions {
+                modal: Some(modal),
+                ..options()
+            },
+        );
+        let trigger = open(&mut view, &root);
+        let first = view.read(|_, _, cx| root.popup_element(cx).unwrap().focus);
+        view.context()
+            .update(|w, cx| drop(other.open(Default::default(), w, cx)));
+        view.settle();
+        let (second, other_trigger) = view.read(|_, _, cx| {
+            (
+                other.popup_element(cx).unwrap().focus,
+                other.trigger_element(cx).unwrap().focus,
+            )
+        });
+        let active = if modal == MenubarModal::Full {
+            &second
+        } else {
+            &first
+        };
+        for blocked in [
+            &other_trigger,
+            if modal == MenubarModal::Full {
+                &trigger
+            } else {
+                &second
+            },
+        ] {
+            view.read(|_, w, _| assert!(active.is_focused(w), "{modal:?}"));
+            view.context().update(|w, cx| blocked.focus(w, cx));
+            view.settle();
+            view.read(|_, w, _| assert!(active.is_focused(w), "{modal:?}"));
+        }
+        view.keys("escape");
+        view.settle();
+        assert!(!other.is_open());
+        assert!(root.is_open());
+        view.read(|_, w, _| assert!(first.is_focused(w)));
+        view.keys("escape");
+        view.settle();
+        view.read(|_, w, _| assert!(trigger.is_focused(w)));
+    }
+}
+
+#[gpui::test]
+fn controller_return_follows_the_opening_input_even_after_owner_delay(cx: &mut TestAppContext) {
+    for controlled in [false, true] {
+        for pointer in [false, true] {
+            for press in [false, true] {
+                let (mut view, root) = fixture(
+                    cx,
+                    false,
+                    MenuOptions {
+                        modal: Some(MenubarModal::Full),
+                        open: controlled.then_some(false),
+                        ..options()
+                    },
+                );
+                let (owner, before, after, trigger) = view.read(|host, _, cx| {
+                    (
+                        host.menu.clone(),
+                        host.before.clone(),
+                        host.after.clone(),
+                        root.trigger_element(cx).unwrap().focus,
+                    )
+                });
+                view.context().update(|w, cx| {
+                    before.focus(w, cx);
+                    drop(root.open(
+                        crate::menu::MenuOpenOptions {
+                            reason: Some(MenuPayloadChangeReason::TriggerPress),
+                            event: pointer.then(|| InputEvent::MouseDown(Default::default())),
+                            ..Default::default()
+                        },
+                        w,
+                        cx,
+                    ));
+                });
+                if controlled {
+                    assert!(!root.is_open());
+                    view.context().update(|w, cx| after.focus(w, cx));
+                    owner.update(view.context(), |menu, cx| {
+                        menu.set_controlled_open(true, cx)
+                    });
+                }
+                view.settle();
+                view.read(|_, w, cx| assert!(root.popup_element(cx).unwrap().focus.is_focused(w)));
+                if press {
+                    down(&mut view, plain());
+                } else {
+                    view.keys("escape");
+                }
+                if controlled {
+                    owner.update(view.context(), |menu, cx| {
+                        menu.set_controlled_open(false, cx)
+                    });
+                }
+                view.settle();
+                assert!(!root.is_open());
+                if press {
+                    view.read(|_, w, cx| assert!(w.focused(cx).is_none()));
+                    up(&mut view, plain());
+                }
+                let expected = if pointer {
+                    &trigger
+                } else if controlled {
+                    &after
+                } else {
+                    &before
+                };
+                view.read(|_, w, _| {
+                    assert!(
+                        expected.is_focused(w),
+                        "pointer={pointer} controlled={controlled} press={press}"
+                    )
+                });
+            }
         }
     }
 }

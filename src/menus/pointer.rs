@@ -157,6 +157,7 @@ impl Menu {
             inputs.push(crate::platform::bind_popup_input(
                 None,
                 None,
+                None,
                 |_, _| false,
                 move |_, event, window, cx| {
                     if let Some(InputEvent::MouseDown(event)) = event {
@@ -183,6 +184,7 @@ impl Menu {
         });
         let sheet = self.resolved_sheet;
         let layer = crate::platform::bind_popup_input(
+            None,
             None,
             contains,
             move |window, cx| {

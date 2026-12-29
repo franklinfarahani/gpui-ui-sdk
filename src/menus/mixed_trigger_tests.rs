@@ -542,6 +542,35 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
 }
 
 #[gpui::test]
+fn full_sheet_shields_the_inactive_context_trigger_during_a_held_press(cx: &mut TestAppContext) {
+    for context_first in [false, true] {
+        let controller = create_menu_controller();
+        let mut view = mixed_triggers(cx, &controller, sheet(), context_first);
+        let button = view.part("mixed-button").unwrap();
+        let area = view.part("mixed-context").unwrap();
+        press(&mut view, area, MouseButton::Right);
+        let context = view.read(|_, _, cx| controller.trigger_element(cx).unwrap().focus);
+        view.keys("escape");
+        view.settle();
+        view.context()
+            .simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
+        view.settle();
+        view.context().update(|w, cx| context.focus(w, cx));
+        view.settle();
+        view.read(|_, w, cx| assert!(controller.popup_element(cx).unwrap().focus.is_focused(w)));
+        view.keys("shift-f10");
+        view.settle();
+        assert_eq!(view.part("mixed-button-open"), Some(button));
+        assert_eq!(view.part("mixed-context-open"), None);
+        assert_eq!(controller.anchor().unwrap().center(), button);
+        view.context()
+            .simulate_mouse_up(button, MouseButton::Left, Modifiers::none());
+        view.settle();
+        assert!(controller.is_open());
+    }
+}
+
+#[gpui::test]
 fn held_button_release_survives_keyboard_context_takeover(cx: &mut TestAppContext) {
     for context_first in [false, true] {
         for (target, moved) in [
@@ -552,7 +581,16 @@ fn held_button_release_survives_keyboard_context_takeover(cx: &mut TestAppContex
             ("mixed-button", true),
         ] {
             let controller = create_menu_controller();
-            let mut view = mixed_triggers(cx, &controller, sheet(), context_first);
+            // Keep the outside press policy while allowing the context area to take focus.
+            let mut view = mixed_triggers(
+                cx,
+                &controller,
+                MenuOptions {
+                    modal: Some(MenubarModal::Pointer),
+                    ..sheet()
+                },
+                context_first,
+            );
             let button = view.part("mixed-button").unwrap();
             let area = view.part("mixed-context").unwrap();
             press(&mut view, area, MouseButton::Right);

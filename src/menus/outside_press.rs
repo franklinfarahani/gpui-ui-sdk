@@ -5,6 +5,7 @@ use crate::popups::PopupFocusTarget;
 pub(super) struct OutsideReturn {
     panel: FocusHandle,
     target: Option<FocusHandle>,
+    before: Option<gpui::WeakFocusHandle>,
     trigger: Option<FocusHandle>,
     disabled: bool,
     _fallback: Task<()>,
@@ -26,6 +27,7 @@ impl Menu {
         cx: &mut Context<Self>,
     ) {
         let panel = self.focus.clone();
+        let before = self.focus_before.clone();
         let state = Rc::downgrade(&self.state);
         let window = self.window;
         // The owner setter has no Window. Start observing release only
@@ -68,6 +70,7 @@ impl Menu {
                 owner.outside_return.replace(Some(OutsideReturn {
                     panel,
                     target,
+                    before,
                     trigger,
                     disabled,
                     _fallback: fallback,
@@ -92,6 +95,7 @@ impl MenuState {
             return_from_panel(
                 &panel,
                 request.target,
+                request.before,
                 request.trigger,
                 request.disabled,
                 window,

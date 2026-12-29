@@ -358,6 +358,7 @@ fn an_outside_press_listener_leaves_escape_with_the_native_layer(cx: &mut TestAp
             bind_popup_input(
                 None,
                 None,
+                None,
                 |_, _| false,
                 |_, _, _, _| panic!("unexpected outside press"),
             )

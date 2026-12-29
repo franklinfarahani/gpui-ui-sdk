@@ -100,6 +100,7 @@ fn point_hit(contains: Contains) -> PopupContains {
 type TakesEscape = Box<dyn Fn(&Window, &App) -> bool>;
 
 struct LayerOptions {
+    full_menu: Option<gpui::FocusHandle>,
     takes_escape: Option<TakesEscape>,
     shield_content: bool,
     scope: Option<DialogLayer>,
@@ -265,6 +266,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         el,
         top_layer,
         LayerOptions {
+            full_menu: None,
             takes_escape: None,
             shield_content: false,
             scope: None,
@@ -282,6 +284,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
 #[track_caller]
 pub(crate) fn bind_popup_input(
     panel: Option<AnyElement>,
+    full_menu: Option<gpui::FocusHandle>,
     contains: Option<PopupContains>,
     takes_escape: impl Fn(&Window, &App) -> bool + 'static,
     on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
@@ -292,6 +295,7 @@ pub(crate) fn bind_popup_input(
         panel.unwrap_or_else(|| gpui::div().absolute().size_0().into_any_element()),
         false,
         LayerOptions {
+            full_menu,
             takes_escape: Some(Box::new(takes_escape)),
             shield_content,
             scope: None,
@@ -317,6 +321,7 @@ pub(crate) fn bind_popup_layer(
         el,
         false,
         LayerOptions {
+            full_menu: None,
             takes_escape: None,
             shield_content: true,
             scope: None,
@@ -428,6 +433,54 @@ fn dismiss_on_press(entry: &Rc<Entry>, event: &MouseDownEvent, window: &mut Wind
     }
 }
 
+// Only a newer page-freezing layer supersedes a full Menu. An unrelated
+// nonmodal popup stays inert even when it was opened more recently.
+pub(crate) enum MenuFocusScope {
+    Covered,
+    PanelOnly,
+    PanelAndTriggers,
+}
+
+pub(crate) fn menu_focus_scope(
+    panel: &gpui::FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> MenuFocusScope {
+    let Some(stack) = cx.try_global::<Stack>() else {
+        return MenuFocusScope::Covered;
+    };
+    let mut found = false;
+    for entry in stack
+        .0
+        .iter()
+        .rev()
+        .filter_map(Weak::upgrade)
+        .filter(|entry| entry.window == window.window_handle().window_id())
+    {
+        let options = entry.options.borrow();
+        let Some(options) = options.as_ref() else {
+            continue;
+        };
+        if let Some(menu) = &options.full_menu {
+            if found {
+                // The lower Menu only exempts the newer panel, not its trigger.
+                return MenuFocusScope::PanelOnly;
+            }
+            if menu != panel {
+                return MenuFocusScope::Covered;
+            }
+            found = true;
+        } else if !found && options.modal && options.scope.is_some() {
+            return MenuFocusScope::Covered;
+        }
+    }
+    if found {
+        MenuFocusScope::PanelAndTriggers
+    } else {
+        MenuFocusScope::Covered
+    }
+}
+
 pub(crate) fn covered_focus(focus: &gpui::FocusHandle, window: &Window, cx: &App) -> bool {
     let Some(stack) = cx.try_global::<Stack>() else {
         return false;
@@ -506,6 +559,7 @@ pub(crate) fn bind_dialog_layer(
         el,
         false,
         LayerOptions {
+            full_menu: None,
             takes_escape: None,
             shield_content: true,
             scope: Some(scope),

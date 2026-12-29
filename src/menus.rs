@@ -1050,6 +1050,9 @@ pub struct Menu {
     options: MenuOptions,
     button_focus: FocusHandle,
     focus: FocusHandle,
+    focus_before: Option<gpui::WeakFocusHandle>,
+    last_allowed: Option<gpui::WeakFocusHandle>,
+    pending_from_trigger: bool,
     root: usize,
     state: Rc<MenuState>,
     // Mounted submenu triggers in opening order. Only sheets are a single path.
@@ -1158,12 +1161,16 @@ impl EventEmitter<MenuOpenChanged> for Menu {}
 fn return_from_panel(
     panel: &FocusHandle,
     target: Option<FocusHandle>,
+    before: Option<gpui::WeakFocusHandle>,
     trigger: Option<FocusHandle>,
     disabled: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some(target) = crate::popups::first_return_target(target, Some(panel), window) {
+    let candidates = target
+        .into_iter()
+        .chain(before.and_then(|handle| handle.upgrade()));
+    if let Some(target) = crate::popups::first_return_target(candidates, Some(panel), window) {
         target.focus(window, cx);
     } else if let Some(trigger) = trigger.filter(|handle| handle.is_rendered(window)) {
         trigger.focus(window, cx);
@@ -1667,9 +1674,8 @@ impl Menu {
         if open {
             let focus = std::mem::replace(&mut self.pending_focus, MenuInitialFocus::None);
             self.show_root(0, focus, cx);
-            if focus == MenuInitialFocus::Popup || self.active.is_some() {
-                self.defer_panel_focus(None, cx);
-            }
+            let take_focus = focus == MenuInitialFocus::Popup || self.active.is_some();
+            self.defer_panel_focus(None, take_focus, cx);
         } else {
             self.close_root(cx);
         }
@@ -1677,24 +1683,37 @@ impl Menu {
 
     // Owner setters have no Window. Only focus the session that requested
     // this transfer, even if the owner closes and reopens in one update.
-    fn defer_panel_focus(&self, child: Option<usize>, cx: &mut Context<Self>) {
+    fn defer_panel_focus(
+        &mut self,
+        child: Option<usize>,
+        take_focus: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Only a root opened without trigger input prefers the control
+        // focused when the owner applies the change.
+        let remember = child.is_none() && !std::mem::take(&mut self.pending_from_trigger);
         let window = self.window;
         let session = self.open_session;
         let menu = cx.weak_entity();
         let opening = child.map(|id| self.node(id).session());
         cx.defer(move |cx| {
             _ = window.update(cx, |_, window, cx| {
-                if let Some(menu) = menu.upgrade() {
-                    let menu = menu.read(cx);
-                    if menu.is_open()
-                        && menu.open_session == session
-                        && child.is_none_or(|id| {
-                            menu.trail.contains(&id) && Some(menu.node(id).session()) == opening
+                _ = menu.update(cx, |menu, cx| {
+                    if !menu.is_open()
+                        || menu.open_session != session
+                        || child.is_some_and(|id| {
+                            !menu.trail.contains(&id) || Some(menu.node(id).session()) != opening
                         })
                     {
-                        menu.focus.clone().focus(window, cx);
+                        return;
                     }
-                }
+                    if remember {
+                        menu.remember_origin(window, cx);
+                    }
+                    if take_focus {
+                        menu.focus.focus(window, cx);
+                    }
+                });
             });
         });
     }
@@ -1799,7 +1818,7 @@ impl Menu {
                 if !self.is_open() || !self.panel_visible(Child(id)) {
                     self.highlight_retained_child(id, focus, cx);
                 } else if self.focus_panel(Child(id), focus, cx) {
-                    self.defer_panel_focus(Some(id), cx);
+                    self.defer_panel_focus(Some(id), true, cx);
                 }
             } else {
                 let leaving = self.in_branch(self.keyboard_panel(), Child(id));
@@ -1979,6 +1998,7 @@ impl Menu {
             return false;
         }
         let focus = initial_focus(&options);
+        let imperative = options.event.is_none();
         let request = RootOpen {
             placement: options.anchor.map_or(Placement::Trigger, Placement::Anchor),
             opener: None,
@@ -1993,8 +2013,13 @@ impl Menu {
         if !self.request_root_open(0, focus, request, cx) {
             return false;
         }
-        if !self.controlled_open && (focus == MenuInitialFocus::Popup || self.active.is_some()) {
-            self.focus.focus(window, cx);
+        if !self.controlled_open {
+            if imperative {
+                self.remember_origin(window, cx);
+            }
+            if focus == MenuInitialFocus::Popup || self.active.is_some() {
+                self.focus.focus(window, cx);
+            }
         }
         true
     }
@@ -2049,16 +2074,6 @@ impl Menu {
         cx.on_blur(&button_focus, window, |this, _, cx| {
             if let Some(bar) = this.menubar_scope() {
                 bar.release(cx.entity_id());
-            }
-        })
-        .detach();
-        cx.on_blur(&focus, window, |this, window, cx| {
-            if this.menubar_scope().is_some()
-                && this.is_open()
-                && this.effective_modal() == Some(MenubarModal::Full)
-            {
-                let focus = this.focus.clone();
-                window.defer(cx, move |window, cx| focus.focus(window, cx));
             }
         })
         .detach();
@@ -2126,6 +2141,9 @@ impl Menu {
             },
             button_focus,
             focus,
+            focus_before: None,
+            last_allowed: None,
+            pending_from_trigger: false,
             root,
 
             trail: Vec::new(),
@@ -2705,6 +2723,16 @@ impl Menu {
         }
     }
 
+    fn remember_origin(&mut self, window: &Window, cx: &App) {
+        self.focus_before = window
+            .focused(cx)
+            .filter(|target| {
+                !self.focus.contains(target, window)
+                    && self.controller_focus(&[], cx).as_ref() != Some(target)
+            })
+            .map(|target| target.downgrade());
+    }
+
     fn restore_focus(&self, mode: FocusReturn, cx: &mut Context<Self>) {
         let trigger = if self.external_triggers {
             self.state.external.focus()
@@ -2718,6 +2746,7 @@ impl Menu {
             return;
         }
         let panel = self.focus.clone();
+        let before = self.focus_before.clone();
         let window = self.window;
         let state = Rc::downgrade(&self.state);
         cx.defer(move |cx| {
@@ -2725,7 +2754,9 @@ impl Menu {
                 return;
             }
             _ = window.update(cx, |_, window, cx| {
-                if !panel.contains_focused(window, cx) {
+                // Like an active document body, an unfocused window can
+                // still return to the opener after the page becomes usable.
+                if window.focused(cx).is_some() && !panel.contains_focused(window, cx) {
                     return;
                 }
                 let target = match setting {
@@ -2736,7 +2767,7 @@ impl Menu {
                     Some(crate::popups::PopupFocusTarget::Handle(handle)) => Some(handle),
                     _ => None,
                 };
-                return_from_panel(&panel, target, trigger, disabled, window, cx);
+                return_from_panel(&panel, target, before, trigger, disabled, window, cx);
             });
         });
     }
@@ -2750,9 +2781,14 @@ impl Menu {
                 self.content_props.final_focus.as_ref(),
                 None | Some(crate::popups::PopupFocusTarget::Trigger)
             )
-            && let Some(trigger) = self.controller_focus(&[], cx)
+            && let Some(target) = self
+                .focus_before
+                .as_ref()
+                .and_then(gpui::WeakFocusHandle::upgrade)
+                .filter(|target| target.is_rendered(window))
+                .or_else(|| self.controller_focus(&[], cx))
         {
-            trigger.focus(window, cx);
+            target.focus(window, cx);
         }
     }
 
@@ -2947,6 +2983,7 @@ impl Menu {
             if self.controlled_open {
                 self.pending_pointer = pointer;
                 self.pending_focus = focus;
+                self.pending_from_trigger = event.is_some();
             }
             self.state.placement.replace(placement);
             let previous_opener =
@@ -3075,6 +3112,8 @@ impl Menu {
         let was_open = self.is_open();
         let changed = !was_open || self.root != index;
         if !was_open {
+            self.focus_before = None;
+            self.last_allowed.take();
             self.prepare_presentation();
             self.end_exit(None);
             self.state.arrows.borrow_mut().clear();
@@ -3227,6 +3266,44 @@ impl Menu {
                 crate::popups::Presentation::Popover
             },
             payload: self.get_payload(),
+        }
+    }
+
+    // GPUI has no inert subtree or cancelable focus event. Focus changes
+    // refresh the window. Once the frame's layer order and focus tree are
+    // known, undo a move to the inert page without forcing focus into a
+    // menu that opened with no focus request.
+    fn shield_page_focus(&mut self, window: &mut Window, cx: &mut App) {
+        use crate::platform::{MenuFocusScope, menu_focus_scope};
+        let scope = menu_focus_scope(&self.focus, window, cx);
+        if matches!(scope, MenuFocusScope::Covered) {
+            return;
+        }
+        let allowed = |target: &FocusHandle| {
+            self.focus.contains(target, window)
+                || (matches!(scope, MenuFocusScope::PanelAndTriggers)
+                    && (self
+                        .controller_focus(&[], cx)
+                        .is_some_and(|trigger| trigger.contains(target, window))
+                        || self
+                            .menubar_scope()
+                            .is_some_and(|bar| bar.contains_trigger(target, window))))
+        };
+        let Some(target) = window.focused(cx) else {
+            self.last_allowed.take();
+            return;
+        };
+        if allowed(&target) {
+            self.last_allowed = Some(target.downgrade());
+        } else if let Some(previous) = self
+            .last_allowed
+            .as_ref()
+            .and_then(gpui::WeakFocusHandle::upgrade)
+            .filter(allowed)
+        {
+            previous.focus(window, cx);
+        } else {
+            window.blur(cx);
         }
     }
 
@@ -4940,8 +5017,10 @@ impl Menu {
         // hitboxes. The dismissal callback consumes outside presses for a
         // modal menu without blocking movement among those triggers.
         let root = menu.clone();
+        let full = self.is_open() && self.effective_modal() == Some(MenubarModal::Full);
         crate::platform::bind_popup_input(
             panel,
+            full.then(|| self.focus.clone()),
             Some(contains),
             move |_, cx| root.upgrade().is_some_and(|menu| menu.read(cx).is_open()),
             move |reason, event, window, cx| {
@@ -5279,6 +5358,20 @@ impl Render for Menu {
         }
         if self.is_open() || self.exit.is_some() {
             self.track_keys(window, cx);
+        }
+        if self.is_open() && self.effective_modal() == Some(MenubarModal::Full) {
+            let menu = cx.weak_entity();
+            let session = self.open_session;
+            window.defer(cx, move |window, cx| {
+                _ = menu.update(cx, |menu, cx| {
+                    if menu.is_open()
+                        && menu.open_session == session
+                        && menu.focus.is_rendered(window)
+                    {
+                        menu.shield_page_focus(window, cx);
+                    }
+                });
+            });
         }
         let exiting = self.render_exit(window, cx);
         let shield = !self.resolved_sheet
@@ -8218,6 +8311,36 @@ mod tests {
                 (false, MenuOpenChangeReason::TriggerPress)
             ]
         );
+    }
+
+    #[gpui::test]
+    fn full_modal_menubar_keeps_peer_triggers_eligible(cx: &mut TestAppContext) {
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = bar_fixture(
+            crate::menubar::MenubarOptions {
+                controller: Some(controller.clone()),
+                modal: MenubarModal::Full,
+                ..Default::default()
+            },
+            &[("File", "Save"), ("Edit", "Copy")],
+            cx,
+        );
+        crate::testing::settle(cx);
+        cx.update(|w, cx| controller.focus(w, cx));
+        cx.simulate_keystrokes("down");
+        crate::testing::settle(cx);
+        let (peer, outside) = view.read_with(cx, |view, cx| {
+            (
+                view.menus[1].read(cx).button_focus.clone(),
+                view.after.clone(),
+            )
+        });
+        for target in [&peer, &outside] {
+            cx.update(|w, cx| target.focus(w, cx));
+            crate::testing::settle(cx);
+            cx.update(|w, _| assert!(peer.is_focused(w)));
+            assert!(controller.is_open());
+        }
     }
 
     #[gpui::test]

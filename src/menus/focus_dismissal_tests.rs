@@ -693,3 +693,107 @@ fn window_blur_respects_submenu_and_root_veto_and_silently_refuses_locked_menus(
         });
     }
 }
+
+#[gpui::test]
+fn only_full_menus_shield_the_page_and_keep_their_trigger_eligible(cx: &mut TestAppContext) {
+    use crate::popups::Presentation::{Popover, Sheet};
+    for presentation in [Popover, Sheet] {
+        for modal in [
+            None,
+            Some(MenubarModal::None),
+            Some(MenubarModal::Pointer),
+            Some(MenubarModal::Full),
+        ] {
+            let full = modal.map_or(presentation == Sheet, |mode| mode == MenubarModal::Full);
+            let (mut view, menu) = fixture(
+                cx,
+                false,
+                MenuOptions {
+                    presentation,
+                    modal,
+                    ..options()
+                },
+            );
+            let (before, after, trigger) = view.read(|host, _, cx| {
+                (
+                    host.before.clone(),
+                    host.after.clone(),
+                    menu.trigger_element(cx).unwrap().focus,
+                )
+            });
+            view.context().update(|w, cx| {
+                before.focus(w, cx);
+                drop(menu.open(
+                    crate::menu::MenuOpenOptions {
+                        focus: MenuInitialFocus::None,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ));
+            });
+            view.settle();
+            let panel = view.read(|_, w, cx| {
+                assert_eq!(w.focused(cx).is_none(), full, "{presentation:?} {modal:?}");
+                assert_eq!(before.is_focused(w), !full);
+                menu.popup_element(cx).unwrap().focus
+            });
+            for allowed in [&panel, &trigger, &panel] {
+                view.context().update(|w, cx| allowed.focus(w, cx));
+                view.settle();
+                view.read(|_, w, _| assert!(allowed.is_focused(w)));
+                view.context().update(|w, cx| after.focus(w, cx));
+                view.settle();
+                view.read(|_, w, _| {
+                    assert_eq!(allowed.is_focused(w), full, "{presentation:?} {modal:?}");
+                    assert_eq!(after.is_focused(w), !full);
+                });
+                assert!(menu.is_open());
+            }
+            view.context().update(|w, cx| panel.focus(w, cx));
+            view.keys("escape");
+            view.settle();
+            assert!(!menu.is_open());
+            view.read(|_, w, _| assert!(before.is_focused(w), "{presentation:?} {modal:?}"));
+        }
+    }
+}
+
+#[gpui::test]
+fn full_owner_open_releases_page_focus_during_exit_and_captures_a_new_return_on_reversal(
+    cx: &mut TestAppContext,
+) {
+    let (mut view, menu) = fixture_with_content(
+        cx,
+        false,
+        MenuOptions {
+            modal: Some(MenubarModal::Full),
+            open: Some(false),
+            exit_duration: Duration::from_millis(500),
+            ..options()
+        },
+        None,
+        true,
+    );
+    let (owner, before, after) =
+        view.read(|host, _, _| (host.menu.clone(), host.before.clone(), host.after.clone()));
+    for destination in [before, after] {
+        view.context().update(|w, cx| destination.focus(w, cx));
+        view.settle();
+        view.read(|_, w, _| assert!(destination.is_focused(w)));
+        owner.update(view.context(), |root, cx| {
+            root.set_controlled_open(true, cx)
+        });
+        view.settle();
+        assert!(menu.is_open());
+        view.read(|_, w, cx| assert!(w.focused(cx).is_none()));
+        owner.update(view.context(), |root, cx| {
+            root.set_controlled_open(false, cx)
+        });
+        view.settle();
+        view.read(|host, w, cx| {
+            assert!(host.menu.read(cx).exit.is_some());
+            assert!(destination.is_focused(w));
+        });
+    }
+}

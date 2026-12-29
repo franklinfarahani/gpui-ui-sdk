@@ -5,7 +5,12 @@ use gpui::{KeyUpEvent, Keystroke, PlatformInput, TestAppContext};
 
 #[gpui::test]
 fn focused_menu_buttons_open_with_enter_inside_a_dialog(cx: &mut TestAppContext) {
-    for detached in [false, true] {
+    for (detached, modal) in [
+        (false, MenubarModal::Pointer),
+        (true, MenubarModal::Pointer),
+        (false, MenubarModal::Full),
+        (true, MenubarModal::Full),
+    ] {
         let (host, cx) = cx.add_window_view(OverlayHost::empty);
         let controller = create_menu_controller();
         let (dialog, other) = cx.update(|window, cx| {
@@ -17,6 +22,7 @@ fn focused_menu_buttons_open_with_enter_inside_a_dialog(cx: &mut TestAppContext)
                     window,
                     cx,
                 )
+                .modal(modal)
                 .controller(controller.clone(), cx);
                 if detached {
                     menu.external_triggers()
@@ -70,6 +76,14 @@ fn focused_menu_buttons_open_with_enter_inside_a_dialog(cx: &mut TestAppContext)
             );
             cx.update(|window, cx| window.draw(cx).clear(cx));
             cx.run_until_parked();
+            if modal == MenubarModal::Full {
+                crate::testing::settle(cx);
+                cx.update(|w, cx| other.focus(w, cx));
+                crate::testing::settle(cx);
+                cx.update(|w, cx| {
+                    assert!(controller.popup_element(cx).unwrap().focus.is_focused(w))
+                });
+            }
             cx.simulate_keystrokes("escape");
             assert!(!controller.is_open());
             assert_eq!(host.read_with(cx, |host, _| host.top()), Some(dialog));

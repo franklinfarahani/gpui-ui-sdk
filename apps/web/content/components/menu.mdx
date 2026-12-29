@@ -155,7 +155,11 @@ GPUI draws the arrow outside the scrolling list. Keep the artwork non-focusable.
 
 ## Modal
 
-`MenubarModal::Pointer` consumes an outside press. `MenubarModal::None` leaves it available to its target. `MenubarModal::Full` also holds focus, blocks wheel scroll outside the menu, and marks its content modal for accessibility.
+Popovers default to `MenubarModal::Pointer`, which consumes outside presses. Use `MenubarModal::None` to let the press reach its target. Both settings leave page controls focusable.
+
+Sheets default to `MenubarModal::Full`. This setting also blocks wheel scrolling on the page and marks the menu as modal for accessibility. The menu, its active trigger and other triggers in the same Menubar can still take focus. A second full menu can take focus above the first.
+
+GPUI reports focus changes after drawing the frame. If focus moves to the blocked page, the menu restores the last eligible focus. Opening with `MenuInitialFocus::None` can leave the window without a focused control. Page controls become eligible again as soon as the menu closes, including during its exit animation.
 
 ## Submenu Delay
 
@@ -172,6 +176,8 @@ A submenu can receive Escape only while its immediate parent is open. If you kee
 ## Focus After Closing
 
 From the popup or a menu item, Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.
+
+If you open a menu from code while another control has focus, Escape returns focus to that control when it’s still available. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
 
 Pressing empty space closes the menu on mouse-down. Focus returns to the trigger or `final_focus` after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
 

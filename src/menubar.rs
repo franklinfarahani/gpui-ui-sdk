@@ -390,6 +390,13 @@ impl MenubarApi {
         self.owners.borrow().contains(&id)
     }
 
+    pub(crate) fn contains_trigger(&self, target: &FocusHandle, window: &Window) -> bool {
+        self.members
+            .borrow()
+            .iter()
+            .any(|member| member.focus.contains(target, window))
+    }
+
     pub(crate) fn is_stop(&self, id: EntityId, focus: &FocusHandle) -> bool {
         self.stop.get() == Some(id)
             && self
