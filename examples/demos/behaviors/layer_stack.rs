@@ -241,7 +241,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                 .when(state.highlighted, |row| row.bg(colors.surface_2))
                                 .child(label)
                         }),
-                        group_label: Rc::new(|label| div().child(label)),
+                        group_label: Rc::new(|label| (label.clone(), div().child(label))),
                         separator: Rc::new(move || div().h_1().bg(colors.line)),
                     })
                 })

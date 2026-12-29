@@ -115,6 +115,11 @@ impl Menu {
     // Check the top painted surface before its opener, which can be covered
     // by another popover. The platform stops at the first containing layer.
     fn popover_contains(&self, id: usize, at: Point<Pixels>, cx: &App) -> bool {
+        // A fading modal keeps its place in the stack and shields
+        // older layers. Its inert content does not consume the press.
+        if !self.child_open(id) {
+            return self.exiting_panel(Child(id)) && self.effective_modal() != MenubarModal::None;
+        }
         use crate::platform::MenuScope;
         match self.input_scope(cx) {
             MenuScope::Covered => return false,

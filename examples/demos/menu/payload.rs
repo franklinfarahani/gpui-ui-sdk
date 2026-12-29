@@ -4,8 +4,8 @@ use gpui_ui_sdk::{
     button::Button,
     kernel::ItemKey,
     menu::{
-        Menu, MenuContent, MenuContentProps, MenuEntry, MenuItem, MenuOpenOptions, MenuOptions,
-        MenuParts, MenuTrigger, MenuTriggerProps, create_menu_controller,
+        Menu, MenuContent, MenuContentProps, MenuEntry, MenuGroup, MenuItem, MenuOpenOptions,
+        MenuOptions, MenuParts, MenuTrigger, MenuTriggerProps, create_menu_controller,
     },
     platform::{Align, VirtualAnchor},
 };
@@ -44,14 +44,20 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let controller = create_menu_controller();
         let menu = cx.new(|cx| {
             let action_menu = controller.clone();
+            let group_menu = controller.clone();
             Menu::from_options(
                 "File actions",
                 MenuOptions {
                     controller: Some(controller.clone()),
                     items: vec![
-                        MenuItem::action("open", "Open").into(),
-                        MenuItem::action("rename", "Rename").into(),
-                        MenuItem::action("duplicate", "Duplicate").into(),
+                        MenuGroup::entry(
+                            Some("File actions".into()),
+                            [
+                                MenuItem::action("open", "Open").into(),
+                                MenuItem::action("rename", "Rename").into(),
+                                MenuItem::action("duplicate", "Duplicate").into(),
+                            ],
+                        ),
                         MenuEntry::Separator,
                         MenuItem::action("delete", "Delete").into(),
                     ],
@@ -78,6 +84,20 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .map(|row| styles::search_option(row, state.highlighted))
                         .child(state.item.label)
                 }),
+                group_label: Rc::new(move |fallback| {
+                    let payload = group_menu.get_payload();
+                    let name = payload
+                        .as_ref()
+                        .and_then(|value| value.get::<File>())
+                        .map_or(fallback, |file| file.name.into());
+                    let heading = div()
+                        .text_xs()
+                        .text_color(colors.muted)
+                        .px_2()
+                        .py_1()
+                        .child(name.clone());
+                    (name, heading)
+                }),
                 separator: Rc::new(move || div().h(px(1.)).my_1().bg(colors.line)),
                 ..MenuParts::default()
             })
@@ -86,7 +106,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     align: Some(Align::End),
                     ..Default::default()
                 },
-                move |state| {
+                move |_| {
                     div()
                         .p_1()
                         .rounded_md()
@@ -94,20 +114,6 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .border_color(colors.line)
                         .bg(colors.paper)
                         .shadow_lg()
-                        .children(
-                            state
-                                .payload
-                                .as_ref()
-                                .and_then(|file| file.get::<File>())
-                                .map(|file| {
-                                    div()
-                                        .text_xs()
-                                        .text_color(colors.muted)
-                                        .px_2()
-                                        .py_1()
-                                        .child(file.name)
-                                }),
-                        )
                 },
             ))
         });
@@ -170,6 +176,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         },
                         move |state| {
                             div()
+                                .debug_selector(move || file.name.into())
                                 .px_2()
                                 .py_1()
                                 .rounded_sm()
@@ -192,4 +199,31 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 )
         }))
         .child(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::{click, mount, nodes, press};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn payload_changes_the_accessible_group_name(cx: &mut TestAppContext) {
+        let view = mount("menu/payload", cx);
+        for file in ["Roadmap.pdf", "Budget.xlsx"] {
+            click(file, view);
+            let groups = nodes("Group", view);
+            let names: Vec<_> = groups
+                .iter()
+                .filter_map(|group| group["label"].as_str())
+                .filter(|name| super::FILES.iter().any(|file| file.name == *name))
+                .collect();
+            assert_eq!(names, [file]);
+            press("escape", view);
+            assert!(
+                nodes("Group", view)
+                    .iter()
+                    .all(|group| group["label"] != file)
+            );
+        }
+    }
 }

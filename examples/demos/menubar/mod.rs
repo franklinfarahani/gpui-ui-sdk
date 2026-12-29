@@ -95,7 +95,7 @@ fn menu_parts() -> MenuParts {
                 })
                 .when(state.checked == Some(true), |d| d.child("✓"))
         }),
-        group_label: Rc::new(|label| div().px_2().py_1().text_xs().child(label)),
+        group_label: Rc::new(|label| (label.clone(), div().px_2().py_1().text_xs().child(label))),
         separator: Rc::new(|| div().h(gpui::px(1.)).my_1().bg(styles::colors().line)),
     }
 }

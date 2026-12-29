@@ -111,6 +111,7 @@ fn suggestion_popup(trigger: Bounds<Pixels>, content: impl IntoElement) -> impl 
 }
 
 mod external_trigger;
+mod neighbours;
 mod outside_press;
 mod pointer;
 mod submenu;
@@ -154,6 +155,7 @@ pub enum MenuItemKind {
 pub(crate) struct MenuItemHandlers {
     pub(crate) controlled: bool,
     submenu_keep_mounted: bool,
+    submenu_exit_duration: Duration,
     pub(crate) select: Option<Rc<crate::menu::OnMenuItemSelect>>,
     pub(crate) checked: Option<Rc<OnMenuCheckedChange>>,
     pub(crate) radio: Option<Rc<OnMenuValueChange>>,
@@ -166,6 +168,7 @@ impl std::fmt::Debug for MenuItemHandlers {
         f.debug_struct("MenuItemHandlers")
             .field("controlled", &self.controlled)
             .field("submenu_keep_mounted", &self.submenu_keep_mounted)
+            .field("submenu_exit_duration", &self.submenu_exit_duration)
             .finish_non_exhaustive()
     }
 }
@@ -181,6 +184,7 @@ impl PartialEq for MenuItemHandlers {
         }
         self.controlled == other.controlled
             && self.submenu_keep_mounted == other.submenu_keep_mounted
+            && self.submenu_exit_duration == other.submenu_exit_duration
             && same(&self.select, &other.select)
             && same(&self.checked, &other.checked)
             && same(&self.radio, &other.radio)
@@ -313,6 +317,14 @@ impl MenuItem {
     #[doc(alias = "keepMounted")]
     pub fn submenu_keep_mounted(mut self, keep_mounted: bool) -> Self {
         self.handlers.submenu_keep_mounted = keep_mounted;
+        self
+    }
+
+    /// Keeps this popover visible and inert during its own close animation.
+    /// Defaults to zero. Sheet submenus share the root sheet's exit.
+    #[must_use]
+    pub fn submenu_exit_duration(mut self, duration: Duration) -> Self {
+        self.handlers.submenu_exit_duration = duration;
         self
     }
 
@@ -507,10 +519,25 @@ enum PanelId {
 use PanelId::{Child, Root};
 
 #[derive(Debug)]
+struct ChildExit {
+    duration: Duration,
+    _finish: Task<()>,
+}
+
+#[derive(Debug)]
 struct MenuExit {
-    // Paint order includes both closing snapshots and still-open popovers.
+    // A sheet owns its inline snapshots. A popover owns its root panel.
     panels: Vec<PanelId>,
     _finish: Task<()>,
+}
+
+fn menu_trigger_accessibility(node: &mut gpui::accesskit::Node, disabled: bool, has_popup: bool) {
+    if disabled {
+        node.set_disabled();
+    }
+    if has_popup {
+        node.set_has_popup(gpui::accesskit::HasPopup::Menu);
+    }
 }
 
 fn visual_only(mut element: gpui::Div) -> gpui::Div {
@@ -702,7 +729,7 @@ impl PanelInput {
 // entity for update. Keep these values on the menu and lend controllers a Weak.
 pub(crate) struct MenuState {
     origin: RefCell<ReturnOrigin>,
-    released_path: Rc<OnceCell<Vec<gpui::WeakFocusHandle>>>,
+    released_path: Rc<OnceCell<ReturnPath>>,
     pub(crate) entity: gpui::WeakEntity<Menu>,
     pub(crate) open: Cell<bool>,
     submenus: submenu::Nodes,
@@ -1118,6 +1145,7 @@ pub struct Menu {
     on_open_change_complete: Option<Rc<dyn Fn(bool)>>,
     exit_duration: Duration,
     exit: Option<MenuExit>,
+    child_exits: HashMap<usize, ChildExit>,
     on_dismiss_attempt: Option<Rc<dyn Fn(crate::kernel::DismissAttemptDetails)>>,
     dismissible: bool,
     controlled_open: bool,
@@ -1181,6 +1209,7 @@ struct ReturnOrigin {
     before: Option<gpui::WeakFocusHandle>,
     prefer_before: bool,
     inherited: Option<Inherited>,
+    neighbours: Option<neighbours::Neighbours>,
 }
 
 #[derive(Clone)]
@@ -1194,9 +1223,10 @@ pub(crate) struct MenuReturn {
     panel: FocusHandle,
     owner: Weak<MenuState>,
     inline: Option<(FocusHandle, bool)>,
-    released_path: Rc<OnceCell<Vec<gpui::WeakFocusHandle>>>,
+    released_path: Rc<OnceCell<ReturnPath>>,
 }
 
+#[derive(Clone)]
 struct ReturnTrigger {
     handle: FocusHandle,
     focusable: bool,
@@ -1213,9 +1243,9 @@ pub(crate) struct ClosedMenu {
 }
 
 impl ClosedMenu {
-    fn target(&self, window: &Window) -> Option<SavedTarget> {
+    fn target(&self, window: &mut Window, cx: &mut App) -> Option<SavedTarget> {
         self.target
-            .get_or_init(|| self.path.first(window, false))
+            .get_or_init(|| self.path.first(window, cx, ReturnMode::Capture))
             .clone()
     }
 }
@@ -1228,17 +1258,39 @@ struct SavedTarget {
 
 #[derive(Default)]
 struct ReturnPath {
-    candidates: Vec<gpui::WeakFocusHandle>,
+    candidates: Vec<Destination>,
     buttons: Vec<ReturnTrigger>,
     excluded: Vec<FocusHandle>,
     visited: Vec<FocusHandle>,
 }
 
+#[derive(Clone)]
+enum Destination {
+    Handle(gpui::WeakFocusHandle),
+    Nearby(neighbours::Neighbours),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReturnMode {
+    Capture,
+    Restore,
+    Unmount,
+}
+
 impl ReturnPath {
-    fn first(&self, window: &Window, restoring: bool) -> Option<SavedTarget> {
+    fn first(&self, window: &mut Window, cx: &mut App, mode: ReturnMode) -> Option<SavedTarget> {
         self.candidates.iter().find_map(|candidate| {
-            let focus = candidate.upgrade()?;
+            let focus = match candidate {
+                Destination::Handle(handle) => handle.upgrade()?,
+                Destination::Nearby(path) => {
+                    path.resolve(mode == ReturnMode::Unmount, window, cx)?
+                }
+            };
             if !focus.is_rendered(window)
+                || crate::platform::blocking_dialog(window, cx).is_some_and(|dialog| {
+                    crate::platform::dialog_order_for(&focus, window, cx)
+                        .is_none_or(|order| order < dialog)
+                })
                 || self
                     .excluded
                     .iter()
@@ -1247,23 +1299,28 @@ impl ReturnPath {
                 return None;
             }
             let button = self.buttons.iter().find(|button| button.handle == focus);
-            if restoring && button.is_some_and(|button| !button.visible || !button.focusable) {
+            if mode != ReturnMode::Capture
+                && button.is_some_and(|button| !button.visible || !button.focusable)
+            {
                 return None;
             }
             Some(SavedTarget {
-                handle: candidate.clone(),
+                handle: focus.downgrade(),
                 button: button.and_then(|button| button.binding.clone()),
             })
         })
     }
 
     fn push(&mut self, origin: &ReturnOrigin, trigger: Option<ReturnTrigger>) {
-        let button = trigger.as_ref().map(|button| button.handle.downgrade());
+        let button = trigger
+            .as_ref()
+            .map(|button| Destination::Handle(button.handle.downgrade()));
         self.buttons.extend(trigger);
         if !origin.prefer_before {
             self.candidates.extend(button.clone());
         }
-        self.candidates.extend(origin.before.clone());
+        self.candidates
+            .extend(origin.before.clone().map(Destination::Handle));
         match &origin.inherited {
             Some(Inherited::Live(layer)) if !self.visited.contains(&layer.panel) => {
                 self.visited.push(layer.panel.clone());
@@ -1286,19 +1343,25 @@ impl ReturnPath {
                 } else {
                     self.excluded.push(layer.panel.clone());
                     if let Some(path) = layer.released_path.get() {
-                        self.candidates.extend(path.iter().cloned());
+                        self.candidates.extend(path.candidates.iter().cloned());
+                        self.buttons.extend(path.buttons.iter().cloned());
+                        self.excluded.extend(path.excluded.iter().cloned());
                     }
                 }
             }
-            Some(Inherited::Popup(targets)) => self.candidates.extend(targets.iter().cloned()),
+            Some(Inherited::Popup(targets)) => self
+                .candidates
+                .extend(targets.iter().cloned().map(Destination::Handle)),
             Some(Inherited::Closed(saved)) => {
                 if let Some(binding) = &saved.button {
                     if let Some(button) = binding.upgrade() {
                         self.buttons.push(button.return_trigger());
-                        self.candidates.push(saved.handle.clone());
+                        self.candidates
+                            .push(Destination::Handle(saved.handle.clone()));
                     }
                 } else {
-                    self.candidates.push(saved.handle.clone());
+                    self.candidates
+                        .push(Destination::Handle(saved.handle.clone()));
                 }
             }
             _ => {}
@@ -1306,6 +1369,8 @@ impl ReturnPath {
         if origin.prefer_before {
             self.candidates.extend(button);
         }
+        self.candidates
+            .extend(origin.neighbours.clone().map(Destination::Nearby));
     }
 }
 
@@ -1317,10 +1382,11 @@ impl ReturnOrigin {
         trigger: Option<ReturnTrigger>,
     ) -> ReturnPath {
         let mut path = ReturnPath::default();
-        path.visited.push(panel.clone());
+        // Only recursive returnTarget calls participate in cycle detection.
+        // A reopened parent can encounter our own neighbour before its trigger.
         path.excluded.push(panel.clone());
         path.candidates
-            .extend(target.map(|handle| handle.downgrade()));
+            .extend(target.map(|handle| Destination::Handle(handle.downgrade())));
         path.push(self, trigger);
         path
     }
@@ -1333,18 +1399,12 @@ impl ReturnOrigin {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let fallback = trigger.as_ref().map(|button| button.handle.clone());
         let path = self.path(panel, target, trigger);
         if let Some(target) = path
-            .first(window, true)
+            .first(window, cx, ReturnMode::Restore)
             .and_then(|target| target.handle.upgrade())
         {
             target.focus(window, cx);
-        } else if let Some(button) = fallback
-            && button.is_rendered(window)
-        {
-            button.focus(window, cx);
-            crate::focus::focus_past_closing_surface(&button, window, cx);
         } else if panel.contains_focused(window, cx) {
             window.blur(cx);
         }
@@ -1616,17 +1676,17 @@ impl Menu {
         task: Task<Result<(), SharedString>>,
         done: impl FnOnce(&mut App) + 'static,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let path = matches!(key, crate::menu::MenuWaitKey::Path(_));
         let Some(key) = self.wait_key(scope, key) else {
-            return false;
+            return;
         };
         let done = Some(ActionDone::Callback(Box::new(done)));
         if path {
-            return self.wait_for_action(key, task, done, cx);
+            self.wait_for_action(key, task, done, cx);
+        } else {
+            self.start_wait(key, task, done, cx);
         }
-        self.start_wait(key, task, done, cx);
-        true
     }
 
     fn wait_for_action(
@@ -1635,12 +1695,11 @@ impl Menu {
         task: Task<Result<(), SharedString>>,
         done: Option<ActionDone>,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         if self.pending_actions.contains_key(&key) {
-            return false;
+            return;
         }
         self.start_wait(key, task, done, cx);
-        true
     }
 
     fn start_wait(
@@ -1727,15 +1786,12 @@ impl Menu {
         scope: &[SharedString],
         key: crate::menu::MenuWaitKey<'_>,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(key) = self.wait_key(scope, key) else {
-            return false;
-        };
-        let cleared = self.action_errors.remove(&key).is_some();
-        if cleared {
+    ) {
+        if let Some(key) = self.wait_key(scope, key)
+            && self.action_errors.remove(&key).is_some()
+        {
             cx.notify();
         }
-        cleared
     }
 
     pub(crate) fn presentation(&self) -> crate::popups::Presentation {
@@ -2005,7 +2061,7 @@ impl Menu {
         let covered = self.covered_in_sheet(id);
         let parent = self.parent_panel(id);
         if !open {
-            self.commit_child_close(id);
+            self.commit_child_close(id, cx);
         } else {
             // An owner can open and close a child before the hover delay
             // expires. The original move must not reopen it afterwards.
@@ -2116,6 +2172,7 @@ impl Menu {
         &mut self,
         path: &[SharedString],
         mut options: crate::menu::MenuOpenOptions,
+        open_reason: Option<MenuOpenChangeReason>,
         send: futures_channel::oneshot::Sender<MenuResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2125,7 +2182,8 @@ impl Menu {
         } else {
             MenuPayloadChangeReason::Imperative
         };
-        let reason = ChangeReason::from(*options.reason.get_or_insert(default_reason));
+        let payload_reason = ChangeReason::from(*options.reason.get_or_insert(default_reason));
+        let reason = open_reason.map_or(payload_reason, ChangeReason::from);
         let source = reason.source(
             options.event.as_ref().map(InputEvent::source),
             Default::default(),
@@ -2152,7 +2210,7 @@ impl Menu {
             // An open menu keeps its trigger. Only an approved replacement
             // payload can move it, and the proposal has no input event.
             if let Some(payload) = options.payload
-                && self.write_payload(payload, reason, None, cx)
+                && self.write_payload(payload, payload_reason, None, cx)
                 && let Some(anchor) = options.anchor
             {
                 self.state.placement.replace(Placement::Anchor(anchor));
@@ -2321,12 +2379,34 @@ impl Menu {
             .iter()
             .position(|section| !section.disabled)
             .unwrap_or(0);
-        cx.on_release(|menu, _| {
-            // A child can outlive its opener. Preserve the remaining weak
-            // destinations without retaining the released chain or a cycle.
-            let state = &menu.state;
-            let path = state.origin.take().path(&menu.focus, None, None);
-            _ = state.released_path.set(path.candidates);
+        cx.on_release_in(window, |menu, window, cx| {
+            // Flatten the released route so a surviving child can still walk
+            // past this menu without retaining a cycle of layer callbacks.
+            let origin = menu.state.origin.take();
+            _ = menu
+                .state
+                .released_path
+                .set(origin.path(&menu.focus, None, None));
+            if !menu.is_open()
+                || (!menu.focus.contains_focused(window, cx)
+                    && !crate::focus::focus_lost(window, cx))
+            {
+                return;
+            }
+            let target = match &menu.content_props.final_focus {
+                Some(crate::popups::PopupFocusTarget::None) => return,
+                Some(crate::popups::PopupFocusTarget::Handle(handle)) => Some(handle.clone()),
+                _ => None,
+            };
+            let path = origin.path(&menu.focus, target, menu.return_trigger(cx));
+            window.on_next_frame(move |window, cx| {
+                if crate::focus::focus_lost(window, cx)
+                    && let Some(target) = path.first(window, cx, ReturnMode::Unmount)
+                    && let Some(focus) = target.handle.upgrade()
+                {
+                    focus.focus(window, cx);
+                }
+            });
         })
         .detach();
         Self {
@@ -2402,6 +2482,7 @@ impl Menu {
             on_open_change_complete: None,
             exit_duration: Duration::ZERO,
             exit: None,
+            child_exits: HashMap::new(),
             on_dismiss_attempt: None,
             dismissible: true,
             controlled_open: false,
@@ -2717,7 +2798,7 @@ impl Menu {
             return false;
         }
         let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        if !self.ask_child(None, source) {
+        if !self.ask_child(None, source, cx) {
             self.prune_closed_panels(cx);
             return false;
         }
@@ -2939,7 +3020,7 @@ impl Menu {
                 };
                 crate::platform::mark_layer_closed(
                     self.window.window_id(),
-                    crate::platform::ClosedLayer::Menu(closed),
+                    crate::platform::ClosedLayer::Menu(Rc::new(closed)),
                     cx,
                 );
             }
@@ -2947,10 +3028,11 @@ impl Menu {
                 self.restore_focus(mode, cx);
             }
             self.state.open.set(false);
-            self.parent_closed(None);
             self.begin_exit(cx);
+            self.parent_closed(None, cx);
             self.positions.remove(&Root);
             if self.exit.is_none() {
+                self.end_child_exits();
                 self.state.measured.borrow_mut().clear();
             }
             self.root_highlight = None;
@@ -2962,6 +3044,10 @@ impl Menu {
                 self.prune_closed_panels(cx);
             } else {
                 self.release_children();
+                self.state
+                    .measured
+                    .borrow_mut()
+                    .retain(|&key, _| self.exiting_panel(key));
             }
             self.opened_by_hover = false;
             self.pointer.reset();
@@ -2982,7 +3068,7 @@ impl Menu {
         }
     }
 
-    fn remember_origin(&mut self, origin: OpenOrigin, window: &Window, cx: &App) {
+    fn remember_origin(&mut self, origin: OpenOrigin, window: &mut Window, cx: &mut App) {
         use crate::platform::{ClosedLayer, OpenerLayer};
         let before = window
             .focused(cx)
@@ -3001,7 +3087,7 @@ impl Menu {
             None if let Some(targets) = popup() => (Some(Inherited::Popup(targets)), true),
             None => match crate::platform::recently_closed(window, cx) {
                 Some(ClosedLayer::Menu(closed)) => {
-                    let target = closed.target(window);
+                    let target = closed.target(window, cx);
                     let has_target = target.is_some();
                     (target.map(Inherited::Closed), has_target)
                 }
@@ -3029,7 +3115,14 @@ impl Menu {
                     })
             }
         };
+        let trigger = self.return_trigger(cx);
+        let neighbours = trigger
+            .as_ref()
+            .map(|button| &button.handle)
+            .or(before.as_ref())
+            .and_then(|opener| neighbours::Neighbours::capture(opener, window, cx));
         self.state.origin.replace(ReturnOrigin {
+            neighbours,
             before: before.map(|focus| focus.downgrade()),
             prefer_before,
             inherited,
@@ -3142,31 +3235,75 @@ impl Menu {
     }
 
     fn exiting_panel(&self, key: PanelId) -> bool {
-        self.exit
-            .as_ref()
-            .is_some_and(|exit| exit.panels.contains(&key))
+        if self.resolved_sheet || key == Root {
+            return self
+                .exit
+                .as_ref()
+                .is_some_and(|exit| exit.panels.contains(&key));
+        }
+        let Child(id) = key else { unreachable!() };
+        if self.is_open() && self.on_trail(key) && self.child_open(id) {
+            return false;
+        }
+        if !self.child_open(id) && !self.child_exits.contains_key(&id) {
+            return false;
+        }
+        let parent = self.parent_panel(id);
+        self.exiting_panel(parent)
+            || (self.child_exits.contains_key(&id) && self.is_open() && self.on_trail(parent))
     }
 
-    // Only panels closing together with the root share its exit. A held
-    // popover that closes later leaves just as it would under an open root.
-    fn remove_exit_branch(&mut self, id: usize) {
-        let Some(mut exit) = self.exit.take() else {
-            return;
-        };
-        for key in exit
-            .panels
-            .extract_if(.., |key| self.in_branch(*key, Child(id)))
-            .collect::<Vec<_>>()
+    fn begin_child_exit(&mut self, id: usize, cx: &mut Context<Self>) {
+        let duration = self.rows[id].item.handlers.submenu_exit_duration;
+        if self.resolved_sheet
+            || duration.is_zero()
+            || !self
+                .state
+                .measured
+                .borrow()
+                .get(&Child(id))
+                .is_some_and(|p| p.bounds.is_some())
         {
-            self.state.measured.borrow_mut().remove(&key);
-            self.state.arrows.borrow_mut().remove(&key);
-            if let Child(row) = key
-                && row != id
-            {
-                self.release_child_content(row);
-            }
+            return;
         }
-        self.exit = Some(exit);
+        let timer = cx.background_executor().timer(duration);
+        let finish = cx.spawn(async move |menu, cx| {
+            timer.await;
+            _ = menu.update(cx, |menu, cx| {
+                menu.child_exits.remove(&id);
+                menu.child_layers.retain(|&row| row != id);
+                menu.follow_held_popovers(cx);
+                menu.release_child_content(id);
+                menu.forget_exit_geometry(id);
+                cx.notify();
+            });
+        });
+        self.child_exits.insert(
+            id,
+            ChildExit {
+                duration,
+                _finish: finish,
+            },
+        );
+        cx.notify();
+    }
+
+    fn forget_exit_geometry(&self, id: usize) {
+        self.state
+            .measured
+            .borrow_mut()
+            .retain(|&key, _| !self.in_branch(key, Child(id)) || self.exiting_panel(key));
+        self.state
+            .arrows
+            .borrow_mut()
+            .retain(|&key, _| !self.in_branch(key, Child(id)) || self.exiting_panel(key));
+    }
+
+    fn end_child_exits(&mut self) {
+        for (id, _) in std::mem::take(&mut self.child_exits) {
+            self.child_layers.retain(|&row| row != id);
+            self.release_child_content(id);
+        }
     }
 
     fn end_exit(&mut self, completion: Option<&mut Context<Self>>) {
@@ -3175,6 +3312,7 @@ impl Menu {
             // boxes before its children unbind. Reversal keeps those boxes.
             if let Some(cx) = completion {
                 self.follow_held_popovers(cx);
+                self.end_child_exits();
             }
             for panel in exit.panels {
                 if let Child(id) = panel {
@@ -3191,6 +3329,7 @@ impl Menu {
         let panels = {
             let measured = self.state.measured.borrow();
             self.surfaces()
+                .filter(|&panel| self.resolved_sheet || panel == Root)
                 .filter(|panel| measured.get(panel).is_some_and(|p| p.bounds.is_some()))
                 .collect::<Vec<_>>()
         };
@@ -3245,7 +3384,7 @@ impl Menu {
         index: usize,
         focus: MenuInitialFocus,
         request: RootOpen,
-        window: Option<&Window>,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> bool {
         let RootOpen {
@@ -3419,19 +3558,28 @@ impl Menu {
         self.submenu_hover = None;
         let was_open = self.is_open();
         let changed = !was_open || self.root != index;
+        let mut reverse_popover = false;
         if !was_open {
+            reverse_popover = self.root == index && !self.resolved_sheet && self.exit.is_some();
             if !self.content_attached(Root) {
                 self.content_session = self.open_session;
             }
             self.state.origin.take();
             self.last_allowed.take();
             self.prepare_presentation();
+            reverse_popover &= !self.resolved_sheet;
             self.end_exit(None);
-            self.state.arrows.borrow_mut().clear();
         }
         if changed {
             self.positions.remove(&Root);
-            self.state.measured.borrow_mut().clear();
+            if reverse_popover {
+                self.state.measured.borrow_mut().remove(&Root);
+                self.state.arrows.borrow_mut().remove(&Root);
+            } else {
+                self.end_child_exits();
+                self.state.measured.borrow_mut().clear();
+                self.state.arrows.borrow_mut().clear();
+            }
             self.root_highlight = None;
         }
         self.root = index;
@@ -3445,7 +3593,9 @@ impl Menu {
             self.attach_children(None);
             self.reset_child_escape(None);
             for &id in &self.child_layers {
-                self.node(id).restart_input();
+                if self.child_open(id) {
+                    self.node(id).restart_input();
+                }
             }
         }
         if let Some(bar) = self.menubar_scope() {
@@ -3479,7 +3629,7 @@ impl Menu {
         self.state
             .measured
             .borrow_mut()
-            .retain(|&key, _| key == Root);
+            .retain(|&key, _| key == Root || self.exiting_panel(key));
     }
 
     fn parent_panel(&self, row: usize) -> PanelId {
@@ -3507,15 +3657,17 @@ impl Menu {
             .copied()
             .filter(|&row| self.in_branch(Child(row), Child(id)))
             .collect();
+        self.trail.retain(|row| !removed.contains(row));
         for &row in &removed {
             self.pointer.remove(Child(row));
-            self.state.measured.borrow_mut().remove(&Child(row));
-            self.release_child_content(row);
+            if !self.exiting_panel(Child(row)) {
+                self.state.measured.borrow_mut().remove(&Child(row));
+                self.release_child_content(row);
+            }
             if self.focused_popup == Some(Child(row)) {
                 self.focused_popup = Some(self.parent_panel(id));
             }
         }
-        self.trail.retain(|row| !removed.contains(row));
     }
 
     fn enter_panel(&mut self, key: PanelId) {
@@ -3913,7 +4065,7 @@ impl Menu {
             if !(self.resolved_sheet && source == MenuSource::Pointer) {
                 self.enter_panel(Child(id));
             }
-            if self.resolved_sheet {
+            if self.resolved_sheet || source != MenuSource::Pointer {
                 self.reveal_row = self.active;
             }
             self.search.reset();
@@ -4361,6 +4513,7 @@ impl Menu {
             }
             return;
         }
+        let mut reveal = false;
         if button && !(key == "escape" && self.is_open()) {
             if key != "enter"
                 || !self.has_panel(self.root)
@@ -4434,7 +4587,7 @@ impl Menu {
                         _ => step(&indices, current, key == "down", self.options.wrap),
                     };
                     if let Some(next) = next {
-                        self.focus_item(panel, next, cx);
+                        reveal = self.focus_item(panel, next, cx);
                     }
                     self.search.reset();
                 }
@@ -4472,7 +4625,7 @@ impl Menu {
                         self.search
                             .search(&labels, current, ch, self.epoch.elapsed())
                     {
-                        self.focus_item(panel, ids[index], cx);
+                        reveal = self.focus_item(panel, ids[index], cx);
                     }
                 }
             }
@@ -4480,7 +4633,7 @@ impl Menu {
         if !button && !self.is_open() {
             self.return_after_key(window, cx);
         }
-        if let Some(active) = self.active {
+        if reveal && let Some(active) = self.active {
             if self.resolved_sheet {
                 self.reveal_row = Some(active);
             } else if let Some(scroll) = self.active_scroll()
@@ -4524,14 +4677,20 @@ impl Menu {
                     if visible.isolated() && children.is_empty() {
                         continue;
                     }
+                    let (name, heading) = match label {
+                        Some(label) if !visible.isolated() => {
+                            let (name, heading) = self.parts.as_ref().map_or_else(
+                                || (label.clone(), div().child(label.clone())),
+                                |parts| (parts.group_label)(label.clone()),
+                            );
+                            (Some(name), Some(heading))
+                        }
+                        _ => (label.cloned(), None),
+                    };
                     let group = div()
                         .flex()
                         .flex_col()
-                        .when_some(label.filter(|_| !visible.isolated()), |group, label| {
-                            let heading = self.parts.as_ref().map_or_else(
-                                || div().child(label.clone()),
-                                |parts| (parts.group_label)(label.clone()),
-                            );
+                        .when_some(heading, |group, heading| {
                             group.child(if inert { visual_only(heading) } else { heading })
                         })
                         .children(children);
@@ -4541,7 +4700,7 @@ impl Menu {
                         group
                             .id(("menu-group", index))
                             .role(Role::Group)
-                            .when_some(label, |group, label| group.aria_label(label.clone()))
+                            .when_some(name, |group, name| group.aria_label(name))
                             .into_any_element()
                     };
                     groups.last_mut().expect("menu group parent").2.push(group);
@@ -4671,9 +4830,15 @@ impl Menu {
                             Toggled::False
                         })
                     })
-                    .when(!inert && (disabled || pending), |d| {
+                    .when(!inert && (disabled || pending || submenu), |d| {
                         d.a11y_synthetic_children(move |tree| {
-                            mark_disabled_item(tree.parent_node(), pending);
+                            let node = tree.parent_node();
+                            if disabled || pending {
+                                mark_disabled_item(node, pending);
+                            }
+                            if submenu {
+                                node.set_has_popup(gpui::accesskit::HasPopup::Menu);
+                            }
                         })
                     })
                     .when(!inert, |d| {
@@ -4867,9 +5032,9 @@ impl Menu {
         match self.input_scope(cx) {
             MenuScope::Unrestricted => self.contains_pointer(position, Some(button)),
             MenuScope::Covered => false,
-            MenuScope::PanelOnly => self.contains_panel(&[], position),
+            MenuScope::PanelOnly => self.contains_live_panels(position),
             MenuScope::PanelAndTriggers => {
-                self.contains_panel(&[], position)
+                self.contains_live_panels(position)
                     || self
                         .menubar_scope()
                         .is_some_and(|bar| bar.contains_point(position))
@@ -4879,8 +5044,24 @@ impl Menu {
         }
     }
 
+    fn contains_live_panels(&self, position: Point<Pixels>) -> bool {
+        if self.resolved_sheet {
+            return self.contains_panel(&[], position);
+        }
+        let arrows = self.state.arrows.borrow();
+        self.state.measured.borrow().iter().any(|(&key, panel)| {
+            self.on_trail(key)
+                && (panel
+                    .bounds
+                    .is_some_and(|bounds| bounds.contains(&position))
+                    || arrows
+                        .get(&key)
+                        .is_some_and(|(_, bounds)| bounds.contains(&position)))
+        })
+    }
+
     fn contains_pointer(&self, position: Point<Pixels>, button: Option<MouseButton>) -> bool {
-        (self.is_open() && self.contains_panel(&[], position))
+        (self.is_open() && self.contains_live_panels(position))
             || self.state.external.contains(position, button)
             || self
                 .menubar_scope()
@@ -4922,7 +5103,7 @@ impl Menu {
                     .map(Child),
             );
             let shown = if self.is_open() || self.exiting_sheet() {
-                self.on_trail(key) && self.panel_visible(key)
+                self.on_trail(key) && self.panel_visible(key) || self.exiting_panel(key)
             } else {
                 self.exiting_panel(key)
             };
@@ -5039,50 +5220,65 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let exit = self.exit.as_mut()?;
+        if self.exit.is_none() && self.child_exits.is_empty() {
+            return None;
+        }
+        let animate = |surface: gpui::Stateful<gpui::Div>, key, duration| {
+            surface.with_animation(key, Animation::new(duration), |panel, progress| {
+                panel.opacity(1. - progress)
+            })
+        };
+        let mut surface = div().id(("menu-exiting", cx.entity_id()));
+        let mut painted = false;
+        if let Some(exit) = &self.exit {
+            let root = div()
+                .id("menu-root-exit")
+                .when(self.resolved_sheet, |d| d.size_full())
+                .children(exit.panels.iter().map(|&key| self.exit_snapshot(key, cx)));
+            let key = SharedString::from(format!("menu-root-exit-{}", self.open_session));
+            surface = surface.child(animate(root, key, self.exit_duration));
+            painted = true;
+        }
+
         if !self.resolved_sheet {
-            // The layer list puts ancestors before descendants. A retained
-            // closed parent has no box unless it is itself still fading.
-            for &id in &self.child_layers {
-                let parent = self.rows[id].parent.map_or(Root, Child);
-                if exit.panels.contains(&parent) && !exit.panels.contains(&Child(id)) {
-                    exit.panels.push(Child(id));
+            for id in 0..self.rows.len() {
+                let key = Child(id);
+                if !self.exiting_panel(key) {
+                    continue;
+                }
+                if self.child_open(id) {
+                    self.positions.entry(key).or_default();
+                    self.scroll.entry(id).or_default();
+                    self.state
+                        .measured
+                        .borrow_mut()
+                        .entry(key)
+                        .or_insert(MeasuredPanel {
+                            owner: id,
+                            bounds: None,
+                            rows: SheetRows::All,
+                        });
+                    surface = surface.child(self.render_panel(key, None, window, cx));
+                    painted = true;
+                } else if let Some(exit) = self.child_exits.get(&id) {
+                    let duration = exit.duration;
+                    let snapshot = div()
+                        .id(("child-exit", id))
+                        .child(self.exit_snapshot(key, cx));
+                    let animation =
+                        SharedString::from(format!("menu-child-exit-{}", self.node(id).session()));
+                    surface = surface.child(animate(snapshot, animation, duration));
+                    painted = true;
                 }
             }
         }
-        let panels = exit.panels.clone();
-        let mut surface = div().id(("menu-exiting", cx.entity_id()));
-        for key in panels {
-            if let Child(id) = key
-                && self.child_open(id)
-            {
-                self.positions.entry(key).or_default();
-                self.scroll.entry(id).or_default();
-                self.state
-                    .measured
-                    .borrow_mut()
-                    .entry(key)
-                    .or_insert(MeasuredPanel {
-                        owner: id,
-                        bounds: None,
-                        rows: SheetRows::All,
-                    });
-                surface = surface.child(self.render_panel(key, None, window, cx));
-            } else {
-                surface = surface.child(self.exit_snapshot(key, cx));
-            }
+        if !painted {
+            return None;
         }
-        // The entire tree shares the root's remaining fade, even if a
-        // popover first opens partway through it. Mask authored children too.
         let surface = surface
             .when(self.resolved_sheet, |s| s.size_full())
             .role(Role::Group)
-            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
-            .with_animation(
-                SharedString::from(format!("menu-exiting-{}", self.open_session)),
-                Animation::new(self.exit_duration),
-                |panel, progress| panel.opacity(1. - progress),
-            );
+            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden());
         let exit = crate::popups::ExitingPanel(surface.into_any_element());
         Some(if self.resolved_sheet {
             crate::popups::window_surface(exit)
@@ -5448,7 +5644,7 @@ impl Menu {
         let state = self.state.clone();
         let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
         let bar_panel = (key == Root).then(|| self.menubar_panel.clone());
-        let inert = !self.is_open();
+        let inert = !self.is_open() || self.exiting_panel(key);
         let mut content = if inert {
             let depth = self.ancestors(key).count();
             self.exit_content(key, cx)
@@ -5706,6 +5902,7 @@ impl Render for Menu {
                 self.positions.clear();
             }
             if self.resolved_sheet != sheet {
+                self.end_child_exits();
                 self.resolved_sheet = sheet;
                 if self.is_open() && !self.trail.is_empty() {
                     self.clear_children();
@@ -5717,7 +5914,9 @@ impl Render for Menu {
             // Keep the last measurement readable by app renderers until
             // prepaint supplies a replacement for the same panel.
             let mut measured = self.state.measured.borrow_mut();
-            measured.retain(|&key, _| self.on_trail(key) && self.panel_visible(key));
+            measured.retain(|&key, _| {
+                (self.on_trail(key) && self.panel_visible(key)) || self.exiting_panel(key)
+            });
             for key in std::iter::once(Root).chain(self.trail.iter().copied().map(Child)) {
                 if !self.panel_visible(key) {
                     continue;
@@ -5766,7 +5965,10 @@ impl Render for Menu {
             .then(|| DialogPanels::current(window, cx))
             .flatten();
         let panels = if self.is_open() {
-            self.state.arrows.borrow_mut().clear();
+            self.state
+                .arrows
+                .borrow_mut()
+                .retain(|&key, _| self.exiting_panel(key));
             let surfaces = self.surfaces().collect::<Vec<_>>();
             for &key in &surfaces {
                 self.positions.entry(key).or_default();
@@ -5905,10 +6107,9 @@ impl Render for Menu {
                                         Role::Button
                                     })
                                     .aria_label(section.label.clone())
-                                    .when(disabled, |trigger| {
-                                        trigger.a11y_synthetic_children(|tree| {
-                                            tree.parent_node().set_disabled()
-                                        })
+                                    .a11y_synthetic_children({
+                                        let has_popup = self.context_area.is_none();
+                                        move |tree| menu_trigger_accessibility(tree.parent_node(), disabled, has_popup)
                                     })
                                     .aria_expanded(expanded)
                                     .when(self.root == index, |trigger| {
@@ -6330,7 +6531,7 @@ mod tests {
             )
         });
         cx.update(|window, cx| {
-            drop(controller.show(Default::default(), window, cx));
+            drop(controller.show(Default::default(), None, window, cx));
             assert!(controller.is_open());
             let menu = controller.target().unwrap().upgrade().unwrap();
             let root = menu.read(cx).sections[0].value.clone();
@@ -6404,7 +6605,7 @@ mod tests {
             )
         });
         cx.update(|window, cx| {
-            drop(controller.show(Default::default(), window, cx));
+            drop(controller.show(Default::default(), None, window, cx));
             assert!(controller.is_open());
             assert!(controller.close(Default::default(), cx));
             assert!(!controller.is_open());
@@ -6412,7 +6613,7 @@ mod tests {
             assert!(controller.is_open());
             assert!(controller.toggle(Default::default(), window, cx));
             assert!(!controller.is_open());
-            drop(controller.show(Default::default(), window, cx));
+            drop(controller.show(Default::default(), None, window, cx));
             controller.action(Some("copy".into()), None, cx);
             assert!(!controller.is_open());
             controller.action(Some("closed".into()), None, cx);
@@ -6493,6 +6694,55 @@ mod tests {
             assert!(controller.is_open());
             assert_eq!(calls.get(), 2);
         });
+    }
+
+    #[gpui::test]
+    fn a_missed_menu_typeahead_preserves_manual_scroll(cx: &mut TestAppContext) {
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::new(
+                "Files",
+                (0..32)
+                    .map(|index| {
+                        MenuItem::action(format!("file-{index}"), format!("File {index}")).into()
+                    })
+                    .collect(),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(480.), px(240.)));
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down end");
+        crate::testing::settle(cx);
+        menu.update(cx, |menu, cx| {
+            let scroll = menu.active_scroll().unwrap();
+            assert!(scroll.offset().y < px(0.));
+            scroll.set_offset(point(px(0.), px(0.)));
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        cx.simulate_keystrokes("z");
+        crate::testing::settle(cx);
+        cx.update(|_, cx| {
+            assert_eq!(menu.read(cx).active_scroll().unwrap().offset().y, px(0.));
+        });
+        cx.simulate_keystrokes("up");
+        crate::testing::settle(cx);
+        cx.update(|_, cx| {
+            assert!(menu.read(cx).active_scroll().unwrap().offset().y < px(0.));
+        });
+    }
+
+    #[test]
+    fn menu_trigger_accessibility_preserves_popup_kind_when_disabled() {
+        let mut node = gpui::accesskit::Node::new(Role::Button);
+        menu_trigger_accessibility(&mut node, true, true);
+        assert!(node.is_disabled());
+        assert_eq!(node.has_popup(), Some(gpui::accesskit::HasPopup::Menu));
+        let mut context = gpui::accesskit::Node::new(Role::Group);
+        menu_trigger_accessibility(&mut context, true, false);
+        assert!(context.is_disabled());
+        assert_eq!(context.has_popup(), None);
     }
 
     #[gpui::test]
@@ -7155,6 +7405,7 @@ mod tests {
                             "More tools",
                             vec![MenuItem::action("save", "Save page as…").into()],
                         )
+                        .submenu_exit_duration(Duration::from_millis(150))
                         .into(),
                     ],
                     exit_duration: Duration::from_millis(150),

@@ -275,6 +275,7 @@ fn menu_arrows_keep_independent_panel_edges_during_nested_exit(cx: &mut TestAppC
                         "More",
                         vec![MenuItem::action("copy", "Copy").into()],
                     )
+                    .submenu_exit_duration(Duration::from_millis(200))
                     .into(),
                 ],
                 controller: Some(controller.clone()),

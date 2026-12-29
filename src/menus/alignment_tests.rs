@@ -408,7 +408,7 @@ fn menu_zero_duration_open_and_close_report_completion_synchronously(cx: &mut Te
         )
     });
     cx.update(|window, cx| {
-        drop(controller.show(Default::default(), window, cx));
+        drop(controller.show(Default::default(), None, window, cx));
         assert!(controller.is_open());
         assert_eq!(completed.borrow().as_slice(), &[true]);
         assert!(controller.close(MenuCloseOptions::default(), cx));
@@ -543,12 +543,12 @@ fn menu_wait_is_invalidated_by_owner_close_only(cx: &mut TestAppContext) {
     for open in [true, false] {
         cx.update(|_, cx| {
             let completions = completed.clone();
-            assert!(controller.wait(
+            controller.wait(
                 path,
                 Task::ready(Ok(())),
                 move |_| completions.borrow_mut().push(open),
-                cx
-            ));
+                cx,
+            );
             assert!(controller.is_pending(path, cx));
             menu.update(cx, |menu, cx| menu.set_controlled_open(open, cx));
         });
@@ -658,7 +658,7 @@ fn menu_wait_rechecks_the_session_after_pending_observers_run(cx: &mut TestAppCo
                 menu.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
             }
         });
-        assert!(controller.wait(path, Task::ready(Ok(())), move |_| completed.set(true), cx));
+        controller.wait(path, Task::ready(Ok(())), move |_| completed.set(true), cx);
         watch
     });
     cx.run_until_parked();

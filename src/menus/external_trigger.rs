@@ -578,8 +578,8 @@ impl MenuTrigger {
         })
         .track_focus(&trigger.focus.clone().tab_stop(tab))
         .child(trigger.clone().measure(target, Some(button), cx))
-        .when(disabled, |element| {
-            element.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+        .a11y_synthetic_children(move |tree| {
+            super::menu_trigger_accessibility(tree.parent_node(), disabled, true);
         })
         .when(!focusable, |element| {
             element.on_any_mouse_down(|_, window, _| window.prevent_default())
@@ -1016,6 +1016,7 @@ mod tests {
                         focus,
                         ..Default::default()
                     },
+                    None,
                     window,
                     cx,
                 ));
@@ -1679,6 +1680,7 @@ mod tests {
                         focus: MenuInitialFocus::Popup,
                         ..Default::default()
                     },
+                    None,
                     window,
                     cx,
                 ));

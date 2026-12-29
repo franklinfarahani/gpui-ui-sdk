@@ -102,7 +102,7 @@ fn controller_open_and_show_follow_initial_focus_at_owner_application(cx: &mut T
                     ..Default::default()
                 };
                 if controlled {
-                    drop(controller.show(request, window, cx));
+                    drop(controller.show(request, Option::None, window, cx));
                 } else {
                     drop(controller.open(request, window, cx));
                 }
@@ -142,6 +142,7 @@ fn repeated_open_moves_focus_without_replacing_the_session(cx: &mut TestAppConte
                 focus: MenuInitialFocus::First,
                 ..Default::default()
             },
+            None,
             window,
             cx,
         )
@@ -168,6 +169,7 @@ fn repeated_open_moves_focus_without_replacing_the_session(cx: &mut TestAppConte
                 focus: MenuInitialFocus::Popup,
                 ..Default::default()
             },
+            None,
             window,
             cx,
         ));
@@ -309,6 +311,7 @@ fn touch_open_targets_the_panel_but_reopens_use_the_requested_focus(cx: &mut Tes
                     ))),
                     ..Default::default()
                 },
+                None,
                 window,
                 cx,
             ));

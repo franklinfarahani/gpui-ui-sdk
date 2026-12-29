@@ -45,7 +45,7 @@ fn wait(view: &mut Mounted<Page>, controller: &MenuController, path: &[&str]) ->
     let (send, receive) = futures_channel::oneshot::channel();
     view.context().update(|_, cx| {
         let task = cx.spawn(async move |_| receive.await.unwrap());
-        assert!(controller.wait(path, task, |_| {}, cx));
+        controller.wait(path, task, |_| {}, cx);
     });
     view.context().run_until_parked();
     send

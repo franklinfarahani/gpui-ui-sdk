@@ -325,9 +325,6 @@ struct Page {
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut content = div().child(div().track_focus(&self.outside).child("Outside"));
-        if let Some(final_target) = &self.final_target {
-            content = content.child(div().track_focus(final_target).child("Final target"));
-        }
         if self.show {
             content = if let Some(options) = &self.bar {
                 content.child(
@@ -354,6 +351,9 @@ impl Render for Page {
                 Rc::new(|_| true),
                 |_, _, _, _| {},
             ));
+        }
+        if let Some(final_target) = &self.final_target {
+            content = content.child(div().track_focus(final_target).child("Final target"));
         }
         bind_shortcuts(
             content.child(crate::platform::prepare_announcements(window, cx)),
@@ -709,6 +709,30 @@ fn menu_shortcut_conflicts_follow_registration_order(cx: &mut TestAppContext) {
                 assert_eq!(actions.get(), 1);
             }
         }
+    }
+}
+
+#[gpui::test]
+fn an_active_dialog_blocks_an_outside_final_target_until_its_layer_leaves(cx: &mut TestAppContext) {
+    let mut view = page_with_final_focus(cx, true, Some("ctrl+f"), save(Rc::default()), true);
+    for modal in [true, false] {
+        change(&mut view, |page, cx| {
+            page.panel = modal.then(|| cx.focus_handle())
+        });
+        view.keys("ctrl-f");
+        view.settle();
+        assert!(view.read(|page, _, _| page.controller.is_open()));
+        view.keys("escape");
+        view.settle();
+        view.read(|page, window, cx| {
+            assert!(!page.controller.is_open());
+            let expected = if modal {
+                page.controller.trigger_element(cx).unwrap().focus
+            } else {
+                page.final_target.clone().unwrap()
+            };
+            assert!(expected.is_focused(window));
+        });
     }
 }
 
@@ -1400,9 +1424,15 @@ fn rejected_data_shortcut_settles_without_failing_the_row(cx: &mut TestAppContex
     view.read(|page, _, cx| assert_eq!(page.menu.read(cx).action_error(SAVE_SHORTCUT), None));
     reject(&mut view, "last failure");
     view.context().update(|_, cx| {
-        assert!(!controller.clear_error(SAVE_ROW, cx));
-        assert!(controller.clear_error(SAVE_SHORTCUT, cx));
-        assert!(!controller.clear_error(SAVE_SHORTCUT, cx));
+        let owner = controller.target().unwrap().upgrade().unwrap();
+        controller.clear_error(SAVE_ROW, cx);
+        assert_eq!(
+            owner.read(cx).action_error(SAVE_SHORTCUT).unwrap(),
+            "last failure"
+        );
+        controller.clear_error(SAVE_SHORTCUT, cx);
+        controller.clear_error(SAVE_SHORTCUT, cx);
+        assert!(owner.read(cx).action_error(SAVE_SHORTCUT).is_none());
     });
     assert!(controller.is_open());
 }
@@ -1454,13 +1484,13 @@ fn data_shortcut_uses_the_root_error_slot_and_controller_key(cx: &mut TestAppCon
     let (mut view, controller, calls) = deferred_save(cx);
     let child = &["File", "folder", "save"];
     view.context().update(|_, cx| {
-        assert!(controller.wait(child, Task::ready(Err("child".into())), |_| panic!(), cx));
-        assert!(controller.wait(
+        controller.wait(child, Task::ready(Err("child".into())), |_| panic!(), cx);
+        controller.wait(
             SAVE_SHORTCUT,
             Task::ready(Err("root".into())),
             |_| panic!(),
-            cx
-        ));
+            cx,
+        );
         assert!(controller.is_pending(SAVE_SHORTCUT, cx));
         assert!(!controller.is_pending(SAVE_ROW, cx));
     });
@@ -1472,9 +1502,14 @@ fn data_shortcut_uses_the_root_error_slot_and_controller_key(cx: &mut TestAppCon
     });
     view.keys("ctrl-j");
     view.context().update(|_, cx| {
-        assert!(!controller.wait(SAVE_SHORTCUT, Task::ready(Ok(())), |_| panic!(), cx));
-        assert!(!controller.clear_error(SAVE_SHORTCUT, cx));
-        assert!(controller.clear_error(child, cx));
+        controller.wait(SAVE_SHORTCUT, Task::ready(Ok(())), |_| panic!(), cx);
+        let owner = controller.target().unwrap().upgrade().unwrap();
+        assert!(controller.is_pending(SAVE_SHORTCUT, cx));
+        assert!(owner.read(cx).action_error(SAVE_SHORTCUT).is_none());
+        controller.clear_error(SAVE_SHORTCUT, cx);
+        assert_eq!(owner.read(cx).action_error(child).unwrap(), "child");
+        controller.clear_error(child, cx);
+        assert!(owner.read(cx).action_error(child).is_none());
     });
     calls.borrow_mut().pop().unwrap().send(Ok(())).unwrap();
     view.settle();

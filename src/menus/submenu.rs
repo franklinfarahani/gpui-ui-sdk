@@ -112,7 +112,7 @@ impl MenuState {
     }
 
     pub(crate) fn scoped_mounted(&self, path: &[SharedString]) -> bool {
-        self.scoped_open(path) || (!self.open.get() && self.measured_panel(path).is_some())
+        self.scoped_open(path) || self.measured_panel(path).is_some()
     }
 
     pub(super) fn measured_panel(&self, path: &[SharedString]) -> Option<PanelId> {
@@ -351,6 +351,7 @@ impl Menu {
         &mut self,
         parent: Option<usize>,
         source: crate::kernel::ChangeSource,
+        cx: &mut Context<Self>,
     ) -> bool {
         let child = items(self.children_of(parent)).find(|&id| self.child_open(id));
         child.is_none_or(|id| {
@@ -361,6 +362,7 @@ impl Menu {
                     None,
                     None,
                     FocusReturn::Skip,
+                    cx,
                 )
             })
         })
@@ -377,17 +379,24 @@ impl Menu {
 
     // The actual change, including a direct owner write, asks any child
     // that is still open. It cannot veto the already committed parent.
-    pub(super) fn parent_closed(&mut self, parent: Option<usize>) {
+    pub(super) fn parent_closed(&mut self, parent: Option<usize>, cx: &mut Context<Self>) {
         self.reset_child_escape(parent);
         let children: Vec<_> = items(self.children_of(parent))
             .filter(|&id| self.child_open(id))
             .collect();
         for id in children {
-            self.propose_child_close(id, ChangeReason::ParentClose, None, None, FocusReturn::Skip);
+            self.propose_child_close(
+                id,
+                ChangeReason::ParentClose,
+                None,
+                None,
+                FocusReturn::Skip,
+                cx,
+            );
         }
     }
 
-    pub(super) fn commit_child_close(&mut self, id: usize) {
+    pub(super) fn commit_child_close(&mut self, id: usize, cx: &mut Context<Self>) {
         if !self.node(id).open.replace(false) {
             return;
         }
@@ -408,7 +417,10 @@ impl Menu {
                 }
             }
         }
-        self.child_layers.retain(|&row| row != id);
+        self.begin_child_exit(id, cx);
+        if !self.child_exits.contains_key(&id) {
+            self.child_layers.retain(|&row| row != id);
+        }
         self.positions.remove(&Child(id));
         self.node(id).pointer_opener.set(false);
         self.sheet_covers.retain(|cover| cover.owner != id);
@@ -433,9 +445,10 @@ impl Menu {
         }
         self.node(id).pending_focus.take();
         self.node(id).highlight.take();
-        self.parent_closed(Some(id));
-        if !self.resolved_sheet && self.exit.is_some() {
-            self.remove_exit_branch(id);
+        self.parent_closed(Some(id), cx);
+        if !self.resolved_sheet && !self.child_exits.contains_key(&id) && !self.trail.contains(&id)
+        {
+            self.forget_exit_geometry(id);
         }
         // A synchronous root close can still include a displayed popover
         // in its exit. Release its content when the surface leaves the tree.
@@ -459,9 +472,10 @@ impl Menu {
         event: Option<InputEvent>,
         return_value: Option<SharedString>,
         restore_focus: FocusReturn,
+        cx: &mut Context<Self>,
     ) -> bool {
         let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        if !self.child_open(id) || !self.ask_child(Some(id), source) {
+        if !self.child_open(id) || !self.ask_child(Some(id), source, cx) {
             return false;
         }
         let veto = Self::open_change_veto(
@@ -484,7 +498,7 @@ impl Menu {
             .skip_return
             .set(!veto && restore_focus == FocusReturn::Skip);
         if !veto && self.rows[id].controlled_open != Some(true) {
-            self.commit_child_close(id);
+            self.commit_child_close(id, cx);
         }
         !veto
     }
@@ -501,7 +515,7 @@ impl Menu {
         let held = !self.trail.contains(&id);
         let visible = !held && self.in_branch(self.keyboard_panel(), Child(id));
         let layers = self.child_layers.len();
-        let accepted = self.propose_child_close(id, reason, event, return_value, restore_focus);
+        let accepted = self.propose_child_close(id, reason, event, return_value, restore_focus, cx);
         self.prune_closed_panels(cx);
         // Pruning only notifies for painted branches. A held child can stay
         // open even when its parent-close request closed a descendant.
@@ -665,7 +679,10 @@ impl Menu {
                 &self.node(id).payload,
                 self.rows[id].item.handlers.submenu_payload.as_deref(),
                 payload,
-                reason,
+                options
+                    .reason
+                    .unwrap_or(MenuPayloadChangeReason::Imperative)
+                    .into(),
                 None,
                 cx,
             )
@@ -826,6 +843,9 @@ impl Menu {
     }
 
     pub(super) fn commit_child_open(&mut self, id: usize) {
+        if self.child_exits.remove(&id).is_some() {
+            self.child_layers.retain(|&row| row != id);
+        }
         if self.node(id).open.replace(true) {
             return;
         }
@@ -854,7 +874,7 @@ impl Menu {
     }
 
     pub(super) fn release_child_content(&mut self, id: usize) {
-        if !self.child_open(id) && !self.keeps_child(id) {
+        if !self.child_open(id) && !self.keeps_child(id) && !self.child_exits.contains_key(&id) {
             self.detach_children(Some(id));
         }
     }
@@ -869,6 +889,7 @@ impl Menu {
                 continue;
             }
             self.child_layers.retain(|&row| row != id);
+            self.child_exits.remove(&id);
             self.positions.remove(&Child(id));
             let node = self.node(id);
             node.open.set(false);

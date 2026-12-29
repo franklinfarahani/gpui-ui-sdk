@@ -11,6 +11,82 @@ fn request(payload: Option<&'static str>, x: f32) -> MenuOpenOptions {
 }
 
 #[gpui::test]
+async fn menu_show_separates_open_and_payload_reasons(cx: &mut TestAppContext) {
+    let controller = create_menu_controller();
+    let openings = Rc::new(RefCell::new(Vec::new()));
+    let payloads = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                controller: Some(controller.clone()),
+                on_open_change: Some(Rc::new({
+                    let openings = openings.clone();
+                    move |open, details| {
+                        if open {
+                            openings.borrow_mut().push(details.reason);
+                            if details.reason == MenuOpenChangeReason::Shortcut {
+                                details.cancel();
+                            }
+                        }
+                    }
+                })),
+                on_payload_change: Some(Rc::new({
+                    let payloads = payloads.clone();
+                    move |_, details| payloads.borrow_mut().push(details.reason)
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let show = |value, reason, window: &mut Window, cx: &mut App| {
+        controller.show(
+            MenuOpenOptions {
+                reason: Some(MenuPayloadChangeReason::TriggerPress),
+                ..request(Some(value), 1.)
+            },
+            Some(reason),
+            window,
+            cx,
+        )
+    };
+    let denied = cx.update(|window, cx| {
+        let result = show("denied", MenuOpenChangeReason::Shortcut, window, cx);
+        assert!(!controller.is_open());
+        assert_eq!(controller.get_payload(), None);
+        result
+    });
+    assert_eq!(
+        denied.await.reason,
+        PopupResultReason::Closed(MenuOpenChangeReason::Shortcut)
+    );
+    cx.update(|window, cx| {
+        drop(show(
+            "accepted",
+            MenuOpenChangeReason::Imperative,
+            window,
+            cx,
+        ));
+        assert!(controller.is_open());
+        drop(show("updated", MenuOpenChangeReason::Shortcut, window, cx));
+        assert_eq!(controller.get_payload(), Some("updated".into()));
+    });
+    assert_eq!(
+        *openings.borrow(),
+        [
+            MenuOpenChangeReason::Shortcut,
+            MenuOpenChangeReason::Imperative
+        ]
+    );
+    assert_eq!(
+        *payloads.borrow(),
+        [MenuPayloadChangeReason::TriggerPress; 4]
+    );
+}
+
+#[gpui::test]
 fn menu_veto_reports_and_restores_the_previous_payload(cx: &mut TestAppContext) {
     let controller = create_menu_controller();
     let calls = Rc::new(RefCell::new(Vec::new()));
@@ -193,6 +269,7 @@ async fn menu_proposals_read_the_transaction_and_show_shares_the_close(cx: &mut 
                 event: Some(key()),
                 ..request(Some("first"), 1.)
             },
+            None,
             window,
             cx,
         )

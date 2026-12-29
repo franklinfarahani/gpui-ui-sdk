@@ -82,6 +82,7 @@ enum Case {
     FieldRemoved,
     ReplaceButton,
     Reopen,
+    ReopenWithNeighbour,
     Eventless,
     Forwarded,
     EarlierFocusOnSecondButton,
@@ -124,6 +125,7 @@ fn escape_follows_the_earlier_menus_live_return_path(cx: &mut TestAppContext) {
         FieldRemoved,
         ReplaceButton,
         Reopen,
+        ReopenWithNeighbour,
         Eventless,
         Forwarded,
         EarlierFocusOnSecondButton,
@@ -204,7 +206,8 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
         field: cx.focus_handle().tab_stop(true),
         show_field: true,
         second_trigger: !matches!(case, Delayed | SameDispatch | SelfReopen),
-        neighbour: (case == RemovedAfterClose).then(|| cx.focus_handle().tab_stop(true)),
+        neighbour: matches!(case, RemovedAfterClose | ReopenWithNeighbour)
+            .then(|| cx.focus_handle().tab_stop(true)),
         hide_second_trigger: false,
         second_anchor: anchor,
     });
@@ -319,7 +322,7 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
     } else {
         assert!(retained.get(), "closed content remained mounted");
     }
-    if case == Reopen {
+    if matches!(case, Reopen | ReopenWithNeighbour) {
         // A now inherits from B. Its old field must no longer win.
         view.context().update(|w, cx| {
             drop(a.open(
@@ -413,7 +416,7 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
                 );
                 return;
             }
-            RemovedAfterClose => host.neighbour.clone().unwrap(),
+            RemovedAfterClose | ReopenWithNeighbour => host.neighbour.clone().unwrap(),
             Forwarded | SecondButton => b.trigger_element(cx).unwrap().focus,
             FieldRemoved | ReplaceButton | Reopen | EarlierFocusOnSecondButton | RemovedAtClose => {
                 let button = a.trigger_element(cx).unwrap().focus;
@@ -431,4 +434,174 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
             window.focused(cx)
         );
     });
+}
+
+#[gpui::test]
+fn a_triggerless_menu_uses_the_fields_gap_and_leaves_replacement_content_alone(
+    cx: &mut TestAppContext,
+) {
+    struct Page {
+        menu: Option<Entity<Menu>>,
+        field: Option<FocusHandle>,
+        previous: FocusHandle,
+        next: Option<FocusHandle>,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(div().track_focus(&self.previous))
+                .children(self.field.as_ref().map(|h| div().track_focus(h)))
+                .children(self.next.as_ref().map(|h| div().track_focus(h)))
+                .children(self.menu.clone())
+        }
+    }
+    for (unmount, replace, next) in [
+        (false, false, true),
+        (false, false, false),
+        (false, true, true),
+        (true, false, true),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let controller = create_menu_controller();
+        let mut view = mount(cx, |window, cx| Page {
+            menu: Some(cx.new(|cx| {
+                Menu::from_options(
+                    "Edit",
+                    MenuOptions {
+                        controller: Some(controller.clone()),
+                        items: vec![MenuItem::action("copy", "Copy").into()],
+                        modal: Some(MenubarModal::None),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+                .external_triggers()
+            })),
+            field: Some(cx.focus_handle().tab_stop(true)),
+            previous: cx.focus_handle().tab_stop(true),
+            next: next.then(|| cx.focus_handle().tab_stop(true)),
+        });
+        let page = view.root().clone();
+        let field = view.read(|page, _, _| page.field.clone().unwrap());
+        view.context().update(|window, cx| {
+            field.focus(window, cx);
+            drop(controller.open(
+                MenuOpenOptions {
+                    anchor: Some(point(px(140.), px(40.)).into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+        });
+        view.settle();
+        view.read(|_, w, cx| assert!(controller.popup_element(cx).unwrap().focus.is_focused(w)));
+        page.update(view.context(), |page, cx| {
+            page.field = replace.then(|| cx.focus_handle().tab_stop(true));
+            if unmount {
+                page.menu = None;
+            }
+            cx.notify();
+        });
+        view.settle();
+        if !unmount {
+            view.keys("escape");
+            view.settle();
+        }
+        view.read(|page, window, cx| {
+            assert!(!field.is_rendered(window));
+            let expected = (!(unmount && replace))
+                .then(|| page.next.as_ref().unwrap_or(&page.previous).clone());
+            assert_eq!(
+                window.focused(cx),
+                expected,
+                "unmount={unmount}, replace={replace}, next={next}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn a_released_middle_menu_keeps_the_path_to_the_original_field(cx: &mut TestAppContext) {
+    struct Stack {
+        field: FocusHandle,
+        menus: Vec<Entity<Menu>>,
+    }
+    impl Render for Stack {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(div().track_focus(&self.field))
+                .children(self.menus.clone())
+        }
+    }
+    let controllers = std::array::from_fn::<_, 3, _>(|_| create_menu_controller());
+    let mut view = mount(cx, |window, cx| Stack {
+        field: cx.focus_handle().tab_stop(true),
+        menus: controllers
+            .iter()
+            .map(|controller| {
+                cx.new(|cx| {
+                    Menu::from_options(
+                        "Actions",
+                        MenuOptions {
+                            controller: Some(controller.clone()),
+                            modal: Some(MenubarModal::None),
+                            items: vec![MenuItem::action("copy", "Copy").into()],
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                    .external_triggers()
+                })
+            })
+            .collect(),
+    });
+    let field = view.read(|host, _, _| host.field.clone());
+    view.context().update(|window, cx| field.focus(window, cx));
+    for controller in &controllers {
+        view.context().update(|window, cx| {
+            drop(controller.open(
+                MenuOpenOptions {
+                    anchor: Some(point(px(120.), px(80.)).into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+        });
+        view.settle();
+        view.read(|_, window, cx| {
+            assert!(
+                controller
+                    .popup_element(cx)
+                    .unwrap()
+                    .focus
+                    .is_focused(window)
+            )
+        });
+    }
+    view.root().clone().update(view.context(), |page, cx| {
+        page.menus.remove(1);
+        cx.notify();
+    });
+    view.settle();
+    assert!(!controllers[1].is_open());
+    view.context()
+        .update(|_, cx| assert!(controllers[0].close(Default::default(), cx)));
+    view.settle();
+    view.read(|_, window, cx| {
+        assert!(
+            controllers[2]
+                .popup_element(cx)
+                .unwrap()
+                .focus
+                .is_focused(window)
+        )
+    });
+    view.keys("escape");
+    view.settle();
+    view.read(|_, window, _| assert!(field.is_focused(window)));
 }

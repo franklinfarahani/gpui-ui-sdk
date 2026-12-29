@@ -73,12 +73,13 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .child(state.item.label)
             }),
             group_label: Rc::new(move |label| {
-                div()
+                let heading = div()
                     .px_2()
                     .py_1()
                     .text_xs()
                     .text_color(colors.muted)
-                    .child(label)
+                    .child(label.clone());
+                (label, heading)
             }),
             separator: Rc::new(move || div().h(px(1.)).my_1().bg(colors.line)),
         })

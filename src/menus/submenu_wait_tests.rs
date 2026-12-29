@@ -64,7 +64,7 @@ fn wait(
             Ok(())
         });
         let delivered = delivered.clone();
-        assert!(controller.wait(path, task, move |_| delivered.set(true), cx));
+        controller.wait(path, task, move |_| delivered.set(true), cx);
         assert!(controller.is_pending(path, cx));
     });
     (release, delivered)
@@ -83,21 +83,21 @@ fn named_waits_accept_duplicates_and_keep_menu_scopes_separate(cx: &mut TestAppC
     view.context().update(|_, cx| {
         for task in [first_task.take().unwrap(), second_task.take().unwrap()] {
             let completions = root_completions.clone();
-            assert!(root.wait(
+            root.wait(
                 key,
                 task,
                 move |_| completions.set(completions.get() + 1),
-                cx
-            ));
+                cx,
+            );
             assert!(root.is_pending(key, cx));
         }
         let completed = child_completed.clone();
-        assert!(child.wait(
+        child.wait(
             key,
             child_task.take().unwrap(),
             move |_| completed.set(true),
-            cx
-        ));
+            cx,
+        );
         assert!(child.is_pending(key, cx));
         assert!(!child.is_pending(SAVE, cx));
     });
@@ -108,10 +108,14 @@ fn named_waits_accept_duplicates_and_keep_menu_scopes_separate(cx: &mut TestAppC
     view.context().update(|_, cx| {
         assert!(!root.is_pending(key, cx));
         assert!(child.is_pending(key, cx));
-        assert!(!child.clear_error(key, cx));
-        assert!(!root.clear_error("unregistered:β", cx));
-        assert!(root.clear_error(key, cx));
-        assert!(!root.clear_error(key, cx));
+        child.clear_error(key, cx);
+        root.clear_error("unregistered:β", cx);
+        let owner = root.target().unwrap().upgrade().unwrap();
+        let error = super::ActionKey::Named(None, key.into());
+        assert_eq!(owner.read(cx).action_errors[&error], "named failure");
+        root.clear_error(key, cx);
+        root.clear_error(key, cx);
+        assert!(!owner.read(cx).action_errors.contains_key(&error));
     });
     second.send(Ok(())).unwrap();
     child_send.send(Ok(())).unwrap();
@@ -134,21 +138,21 @@ fn named_shortcut_waits_share_the_root_data_shortcut_key(cx: &mut TestAppContext
     view.context().update(|_, cx| {
         for task in [first_task.take().unwrap(), second_task.take().unwrap()] {
             let completions = completions.clone();
-            assert!(root.wait(
+            root.wait(
                 "shortcut:save",
                 task,
                 move |_| completions.set(completions.get() + 1),
                 cx,
-            ));
+            );
         }
         assert!(root.is_pending(SHORTCUT, cx));
         assert!(!child.is_pending("shortcut:save", cx));
-        assert!(!root.wait(
+        root.wait(
             SHORTCUT,
             Task::ready(Ok(())),
             |_| panic!("pending path"),
-            cx
-        ));
+            cx,
+        );
     });
     second.send(Ok(())).unwrap();
     view.settle();
@@ -166,12 +170,12 @@ fn a_named_wait_cannot_clear_the_replacement_submenu_store(cx: &mut TestAppConte
     let (old, old_task) = deferred(cx);
     let key = "sync";
     view.context().update(|_, cx| {
-        assert!(child.wait(
+        child.wait(
             key,
             old_task.take().unwrap(),
             |_| panic!("rejected wait"),
-            cx
-        ));
+            cx,
+        );
         assert!(child.is_pending(key, cx));
         assert!(root.hide(cx));
     });
@@ -185,13 +189,21 @@ fn a_named_wait_cannot_clear_the_replacement_submenu_store(cx: &mut TestAppConte
     let (current, current_task) = deferred(cx);
     view.context().update(|_, cx| {
         assert!(!child.is_pending(key, cx));
-        assert!(child.wait(key, current_task.take().unwrap(), |_| {}, cx));
+        child.wait(key, current_task.take().unwrap(), |_| {}, cx);
     });
     old.send(Err("stale".into())).unwrap();
     view.settle();
     view.context().update(|_, cx| {
         assert!(child.is_pending(key, cx));
-        assert!(!child.clear_error(key, cx));
+        assert!(
+            root.target()
+                .unwrap()
+                .upgrade()
+                .unwrap()
+                .read(cx)
+                .action_errors
+                .is_empty()
+        );
     });
     current.send(Ok(())).unwrap();
     view.settle();

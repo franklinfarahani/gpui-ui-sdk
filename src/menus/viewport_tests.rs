@@ -403,7 +403,12 @@ fn sheet_isolates_groups_and_keeps_focus_distinct_from_highlights(cx: &mut TestA
                     div().h(px(32.)).child(state.item.label)
                 }
             }),
-            group_label: Rc::new(|label| div().debug_selector(|| "heading".into()).child(label)),
+            group_label: Rc::new(|label| {
+                let heading = div()
+                    .debug_selector(|| "heading".into())
+                    .child(label.clone());
+                (label, heading)
+            }),
             separator: Rc::new(|| div().h(px(2.)).debug_selector(|| "divider".into())),
             ..Default::default()
         })

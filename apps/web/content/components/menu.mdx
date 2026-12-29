@@ -54,6 +54,8 @@ Calling `action` on an attached submenu runs the root command and requests closi
 
 Each panel keeps its own highlight. Use `MenuItemState::highlighted` to style a row and `expanded` to indicate an open submenu. If the owner delays closing a submenu after Escape, the trigger regains focus while the last child row stays highlighted.
 
+Use `MenuItem::submenu_exit_duration` to set a popover’s exit time independently of the root. By default a closed submenu disappears immediately. A sheet shares one transition across its panels.
+
 Two controlled sibling popovers can stay visible at once. Opening the second with `set_controlled_submenu_open` leaves keyboard focus in the first unless the second has a pending focus request. Each controller reports its own popup bounds.
 
 Moving the pointer over an item in either popover sends the next arrow key to that panel. Leaving a panel with no open submenu clears that panel’s highlight.
@@ -189,7 +191,9 @@ When you call `MenuController::open` without an event, Escape returns focus to t
 
 If you press the key on the trigger or inside another menu or dialog, Escape returns focus to the trigger. When you switch menus in a Menubar, Escape takes you to the new menu’s trigger.
 
-If the trigger disappears or can no longer take focus, the menu tries the control that had focus when it opened. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
+If the trigger disappears or can no longer take focus, the menu tries the control that had focus when it opened. If the entire return path is unavailable, it tries the next Tab stop and then the previous one. A menu without a trigger uses the position of the previously focused control. Removing the menu while it’s open skips this fallback if a new Tab stop has replaced the opener.
+
+Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
 
 For example, use a shortcut in a field to open a menu. From an item, open a second menu with a separate anchor. If you hide the second trigger, Escape returns to the item while the first menu stays open.
 
@@ -259,6 +263,8 @@ Attach a `MenuController` to open or close a menu from elsewhere in the window. 
 To render a button separately, configure the menu with `Menu::external_triggers()`. Pass the same controller to `MenuTrigger::bind` and give each button a stable ID. If the menu is inside a [Menubar](/components/menubar/), its buttons share the bar’s Tab stop. When several buttons open the same menu, the most recently bound button represents it during arrow navigation.
 
 A submenu's `get_payload()` reads the value supplied to its own controller. Use `MenuItem::on_submenu_payload_change` to observe or cancel changes to that value. Nested content shows the root payload. In an action callback, read it with `controller.root().get_payload()`.
+
+Use `controller.show(options, open_reason, window, cx)` to give the open request a reason independent of the payload change. Pass `None` to use the payload reason. The `group_label` renderer returns the group’s accessible name and its heading together, so both can follow the active payload.
 
 Call `open` or `show` again with `MenuInitialFocus::Popup` to focus the popup without selecting an item. Set the content’s virtual anchor to position the same menu at different controls, and supply the active item through `MenuOpenOptions.payload`.
 

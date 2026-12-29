@@ -118,7 +118,7 @@ The caret rectangle is in native window coordinates. A text editor adapter suppl
 
 ## Controlled
 
-Pass the open state in `TriggerMenuOptions`. Apply updates with `set_controlled_open`. A suggestion list still requires a matching trigger at the caret.
+Pass the open state in `TriggerMenuOptions`. Apply updates with `set_controlled_open`. A suggestion list still requires a matching trigger at the caret. After a dismissal request, the previous suggestions stay visible until the owner applies the close. Any exit animation starts then.
 
 <Demo
   name="trigger-menu/controlled"
@@ -154,6 +154,8 @@ Token Input replaces the trigger and query in one editor edit. A native text edi
 Supply GPUI elements with `TriggerMenuParts`. The native binding supplies option semantics and interaction.
 
 ## Styling
+
+A free-text argument keeps the hint beside the caret while the list is closed. Enter or Tab accepts the argument. Arrow keys stay with the editor.
 
 Style the list, items and argument hint in app renderers. Highlight the active suggestion while preserving focus in the editor.
 

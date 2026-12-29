@@ -392,7 +392,13 @@ type TriggerLoader = crate::trigger_menu::TriggerItemsLoader;
 #[derive(Debug)]
 struct TriggerExit {
     anchor: Bounds<Pixels>,
-    labels: Vec<SharedString>,
+    items: Rc<[TriggerSuggestion]>,
+    visible: Vec<usize>,
+    groups: Vec<(Range<usize>, SharedString)>,
+    separators: Vec<usize>,
+    highlighted: Option<usize>,
+    virtualized: bool,
+    empty: bool,
 }
 
 /// Caret-anchored suggestions for an external GPUI editor.
@@ -445,6 +451,7 @@ pub struct TriggerMenu {
     abort_tasks: Vec<Task<()>>,
     session: u64,
     exit_duration: Duration,
+    pending_exit: Option<TriggerExit>,
     exit: Option<TriggerExit>,
     exit_task: Option<Task<()>>,
     load_status: AsyncOptionsStatus,
@@ -580,6 +587,7 @@ impl TriggerMenu {
             abort_tasks: Vec::new(),
             session: 0,
             exit_duration: Duration::ZERO,
+            pending_exit: None,
             exit: None,
             exit_task: None,
             load_status: AsyncOptionsStatus::Idle,
@@ -789,23 +797,38 @@ impl TriggerMenu {
     }
 
     fn exit_snapshot(&self) -> Option<TriggerExit> {
-        (self.is_open() && !self.exit_duration.is_zero() && !self.visible.is_empty()).then(|| {
-            TriggerExit {
-                anchor: self.anchor,
-                labels: self
-                    .visible
-                    .iter()
-                    .map(|&index| self.suggestions()[index].label.clone())
-                    .collect(),
-            }
+        (self.is_open()
+            && (!self.exit_duration.is_zero() || self.controlled_open == Some(true))
+            && self.pending_exit.is_none())
+        .then(|| TriggerExit {
+            anchor: self.anchor,
+            items: self
+                .visible
+                .iter()
+                .map(|&index| self.suggestions()[index].clone())
+                .collect(),
+            visible: self.visible.clone(),
+            groups: self.suggestion_groups().unwrap_or_default().to_vec(),
+            separators: self.suggestion_separators().to_vec(),
+            highlighted: self
+                .active
+                .and_then(|active| self.visible.iter().position(|&item| item == active)),
+            virtualized: self.can_virtualize(),
+            empty: self.visible.is_empty() && *self.loading() == AsyncOptionsStatus::Idle,
         })
     }
 
     fn update_exit(&mut self, snapshot: Option<TriggerExit>, cx: &mut Context<Self>) {
-        if self.is_open() {
+        if self.pending_owner_close.is_some() {
+            if let Some(snapshot) = snapshot {
+                self.pending_exit.get_or_insert(snapshot);
+            }
+        } else if self.is_open() {
             self.exit.take();
             self.exit_task.take();
-        } else if let Some(snapshot) = snapshot {
+        } else if !self.exit_duration.is_zero()
+            && let Some(snapshot) = snapshot
+        {
             self.exit = Some(snapshot);
             let timer = cx.background_executor().timer(self.exit_duration);
             self.exit_task = Some(cx.spawn(async move |menu, cx| {
@@ -835,11 +858,20 @@ impl TriggerMenu {
     /// Applies the caller's open state after a controlled request.
     pub fn set_controlled_open(&mut self, open: bool, cx: &mut Context<Self>) {
         let previous = self.matched().cloned();
-        let exit = self.exit_snapshot();
+        let exit = if open {
+            None
+        } else {
+            self.pending_exit.take().or_else(|| self.exit_snapshot())
+        };
         self.controlled_open = Some(open);
         if !open {
             let close = self.pending_owner_close.take().unwrap_or_default();
             self.finish_session(&close);
+            self.active = None;
+            self.announce_highlight = false;
+        } else if self.auto_highlight && self.active.is_none() {
+            let first = self.enabled().next();
+            self.active = first;
         }
         self.rejected_open = false;
         self.update_exit(exit, cx);
@@ -871,6 +903,7 @@ impl TriggerMenu {
         if open != self.requested_open {
             if open {
                 self.pending_owner_close = None;
+                self.pending_exit = None;
                 self.panel_input = PanelInput {
                     pointer: options
                         .event
@@ -995,7 +1028,11 @@ impl TriggerMenu {
             event: None,
         };
         let open = self.is_open();
-        if open && self.refuses_open_change(false, options.clone()) {
+        let had_match = self.matched().is_some();
+        if open
+            && self.pending_owner_close.is_none()
+            && self.refuses_open_change(false, options.clone())
+        {
             return;
         }
         self.matched = None;
@@ -1004,7 +1041,7 @@ impl TriggerMenu {
         self.cancel_load();
         self.refresh_with_options(options, cx);
         self.update_exit(exit, cx);
-        if open {
+        if had_match {
             cx.emit(TriggerQueryChanged(None));
         }
         cx.notify();
@@ -1224,10 +1261,13 @@ impl TriggerMenu {
 
     /// Returns the active argument, including when there are no suggestions.
     pub fn argument(&self) -> Option<&TriggerArgument> {
-        self.command
-            .as_ref()
-            .filter(|_| self.is_open())
-            .map(Command::argument)
+        self.candidate()?;
+        self.command.as_ref().map(Command::argument)
+    }
+
+    fn accepts_free_text(&self) -> bool {
+        self.argument()
+            .is_some_and(|argument| argument.items.is_none())
     }
 
     /// Replaces the current argument's suggestions if the query snapshot still matches.
@@ -1289,9 +1329,10 @@ impl TriggerMenu {
     /// Returns the match currently offering suggestions.
     #[must_use]
     pub fn matched(&self) -> Option<&TriggerMatch> {
-        self.matched
-            .as_ref()
-            .filter(|_| self.is_open())
+        self.candidate()
+            .filter(|_| {
+                self.argument().is_some() || (self.is_open() && self.pending_owner_close.is_none())
+            })
             .map(|(_, matched)| matched)
     }
 
@@ -1307,20 +1348,23 @@ impl TriggerMenu {
             .is_some_and(|dismissed| dismissed.rule == id && dismissed.range.start == matched.start)
     }
 
-    /// Whether the current match is showing suggestions, argument input, or an empty or loading state.
+    /// Whether the suggestion popup is open. Free-text argument input remains active without it.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.controlled_open != Some(false) && !self.rejected_open && self.wants_open()
+        self.controlled_open != Some(false)
+            && !self.rejected_open
+            && (self.wants_open() || self.pending_owner_close.is_some())
     }
 
     fn wants_open(&self) -> bool {
         self.candidate().is_some_and(|(id, matched)| {
-            self.command.is_some()
-                || !self.visible.is_empty()
-                || *self.loading() != AsyncOptionsStatus::Idle
-                || self.empty_part.unwrap_or_else(|| {
-                    self.rules[*id].items.is_empty() && !self.loaders.contains_key(&matched.trigger)
-                })
+            !self.accepts_free_text()
+                && (!self.visible.is_empty()
+                    || *self.loading() != AsyncOptionsStatus::Idle
+                    || self.empty_part.unwrap_or_else(|| {
+                        self.rules[*id].items.is_empty()
+                            && !self.loaders.contains_key(&matched.trigger)
+                    }))
         })
     }
 
@@ -1588,7 +1632,13 @@ impl TriggerMenu {
             }
             _ => None,
         };
-        if !self.is_open() {
+        let open = self.is_open() && self.pending_owner_close.is_none();
+        let closed_escape = options.reason == Some(TriggerMenuOpenChangeReason::EscapeKey);
+        if self.candidate().is_none()
+            || (!open
+                && self.argument().is_none()
+                && (!closed_escape || self.pending_owner_close.is_some()))
+        {
             return false;
         }
         if !self.dismissible
@@ -1602,6 +1652,7 @@ impl TriggerMenu {
             return false;
         }
         if !self.dismissible
+            && (open || !closed_escape)
             && let Some(reason) = dismissal_reason
         {
             if let Some(callback) = &self.on_dismiss_attempt {
@@ -1612,13 +1663,11 @@ impl TriggerMenu {
             }
             return false;
         }
-        if self.refuses_open_change(false, options.clone()) {
+        if open && self.refuses_open_change(false, options.clone()) {
             return false;
         }
 
-        if self.is_open()
-            && let Some((id, matched)) = &self.matched
-        {
+        if let Some((id, matched)) = &self.matched {
             let exit = self.exit_snapshot();
             self.dismissed = Some(Dismissed {
                 rule: *id,
@@ -1782,7 +1831,7 @@ impl TriggerMenu {
         options: TriggerMenuChangeOptions,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.is_open() {
+        if self.is_open() && self.pending_owner_close.is_none() {
             return false;
         }
         let needs_query = self.candidate().is_none();
@@ -2411,87 +2460,122 @@ impl TriggerMenu {
     }
 
     /// Handles popup keys forwarded by the editor. Returns whether the editor
-    /// should consume the event. Modifier keys, typing, and caret motion stay in the editor.
+    /// should consume the event.
     pub fn handle_key(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
-        if self.is_open() && self.panel_input.key(stroke) {
-            cx.notify();
-        }
-        let mods = stroke.modifiers;
+        use crate::platform::ShortcutPlatform;
+
         let platform = if crate::platform::is_apple(cx) {
-            crate::platform::ShortcutPlatform::Apple
+            ShortcutPlatform::Apple
         } else {
-            crate::platform::ShortcutPlatform::Other
+            ShortcutPlatform::Other
         };
         if crate::platform::matches_shortcut(stroke, &self.shortcut, platform) {
             return self.reopen(cx);
         }
-        if self.is_open() && stroke.key == "enter" && (mods.control || mods.platform) {
-            return true;
-        }
-        if !self.is_open()
-            || mods.control
-            || mods.platform
-            || mods.alt
-            || mods.shift
-            || mods.function
-        {
+        // The owner can still hold the popup open after the editor's level ends.
+        if self.candidate().is_none() {
             return false;
         }
+        let open = self.is_open() && self.pending_owner_close.is_none();
+        if open && self.panel_input.key(stroke) {
+            cx.notify();
+        }
+        let mods = stroke.modifiers;
+        let emacs = platform == ShortcutPlatform::Apple
+            && mods.control
+            && !mods.platform
+            && !mods.alt
+            && !mods.shift;
+        let distance: i32 = match stroke.key.as_str() {
+            "up" if !mods.alt && !mods.platform => -1,
+            "down" if !mods.alt && !mods.platform => 1,
+            "pageup" => -10,
+            "pagedown" => 10,
+            "p" if emacs => -1,
+            "n" if emacs => 1,
+            _ => 0,
+        };
+        if distance != 0 {
+            if open {
+                self.move_highlight(distance, stroke, cx);
+            }
+            return open;
+        }
+        let event = || {
+            Some(crate::kernel::InputEvent::Key(KeyDownEvent {
+                keystroke: stroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }))
+        };
         match stroke.key.as_str() {
             "escape" => {
                 self.dismiss_with_options(
                     TriggerMenuChangeOptions {
                         reason: Some(TriggerMenuOpenChangeReason::EscapeKey),
-                        event: Some(crate::kernel::InputEvent::Key(KeyDownEvent {
-                            keystroke: stroke.clone(),
-                            is_held: false,
-                            prefer_character_input: false,
-                        })),
+                        event: event(),
                     },
                     cx,
                 );
-            }
-            "up" | "down" => {
-                let enabled = self.enabled().collect::<Vec<_>>();
-                self.active = step(&enabled, self.active, stroke.key == "down", self.wrap);
-                self.announce_highlight = true;
-                self.emit_highlight(Some(stroke.clone()), cx);
-                if let Some(index) = self
-                    .active
-                    .and_then(|id| self.visible.iter().position(|&item| item == id))
-                {
-                    if let Some((_, scroll)) =
-                        self.virtual_rows.as_ref().filter(|_| self.can_virtualize())
-                    {
-                        scroll.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
-                    } else if self.suggestion_groups().is_some() {
-                        if let Some(bounds) = self.row_geometry.borrow().get(&self.visible[index]) {
-                            crate::lists::reveal_scroll_row(&self.scroll, *bounds);
-                        }
-                    } else {
-                        self.scroll.scroll_to_item(index);
-                    }
-                }
-                cx.notify();
+                true
             }
             "enter" | "tab" => {
                 let tab = stroke.key == "tab";
-                let event = Some(crate::kernel::InputEvent::Key(KeyDownEvent {
-                    keystroke: stroke.clone(),
-                    is_held: false,
-                    prefer_character_input: false,
-                }));
-                let chosen = if self.command.is_some() {
-                    self.accept_argument(self.active, tab, event, cx)
-                } else {
-                    self.active
-                        .is_some_and(|item| self.choose(item, tab, event, cx))
-                };
-                return chosen || stroke.key == "enter";
+                if mods.shift || mods.alt || mods.function {
+                    return false;
+                }
+                if mods.control || mods.platform {
+                    return open && !tab;
+                }
+                if self.argument().is_some() {
+                    self.accept_argument(self.active, tab, event(), cx);
+                    return true;
+                }
+                if !open {
+                    return false;
+                }
+                if let Some(item) = self.active {
+                    self.choose(item, tab, event(), cx);
+                    return true;
+                }
+                !tab
             }
-            _ => return false,
+            _ => false,
         }
-        true
+    }
+
+    fn move_highlight(&mut self, distance: i32, stroke: &Keystroke, cx: &mut Context<Self>) {
+        let enabled = self.enabled().collect::<Vec<_>>();
+        self.active = if distance.unsigned_abs() == 1 {
+            step(&enabled, self.active, distance > 0, self.wrap)
+        } else if let Some(index) = enabled.iter().position(|item| Some(*item) == self.active) {
+            let index = index
+                .saturating_add_signed(distance as isize)
+                .min(enabled.len() - 1);
+            Some(enabled[index])
+        } else if distance > 0 {
+            enabled.first().copied()
+        } else {
+            enabled.last().copied()
+        };
+        self.announce_highlight = true;
+        self.emit_highlight(Some(stroke.clone()), cx);
+        if let Some(index) = self
+            .active
+            .and_then(|id| self.visible.iter().position(|&item| item == id))
+        {
+            if let Some((_, scroll)) = self.virtual_rows.as_ref().filter(|_| self.can_virtualize())
+            {
+                scroll.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            } else if self.suggestion_groups().is_some() {
+                if let Some(bounds) = self.row_geometry.borrow().get(&self.visible[index]) {
+                    crate::lists::reveal_scroll_row(&self.scroll, *bounds);
+                }
+            } else {
+                self.scroll.scroll_to_item(index);
+            }
+        }
+        cx.notify();
     }
 }
 
@@ -2501,7 +2585,9 @@ impl TriggerMenu {
         crate::trigger_menu::TriggerMenuContentState {
             modality: self.is_open().then(|| self.panel_input.name()),
             argument: self.argument(),
-            items: if self.is_open() {
+            items: if let Some(exit) = self.pending_exit.as_ref().or(self.exit.as_ref()) {
+                exit.items.iter().collect()
+            } else if self.is_open() {
                 self.visible
                     .iter()
                     .filter_map(|&index| self.suggestions().get(index))
@@ -2516,6 +2602,14 @@ impl TriggerMenu {
         }
     }
 
+    fn logical_list(&self, list: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+        list.role(Role::ListBox)
+            .aria_label(self.label.clone())
+            .when(*self.loading() == AsyncOptionsStatus::Loading, |list| {
+                list.a11y_synthetic_children(|tree| tree.parent_node().set_busy())
+            })
+    }
+
     fn content_shell(&self) -> gpui::Div {
         self.content.as_ref().map_or_else(
             || self.parts.as_ref().map_or_else(div, |parts| (parts.list)()),
@@ -2524,8 +2618,12 @@ impl TriggerMenu {
     }
 
     fn place_content(&self, cx: &Context<Self>, el: impl IntoElement) -> gpui::AnyElement {
+        let bounds = self
+            .pending_exit
+            .as_ref()
+            .or(self.exit.as_ref())
+            .map_or(self.anchor, |exit| exit.anchor);
         if let Some(content) = &self.content {
-            let bounds = self.anchor;
             let anchor = content.props.anchor.clone().unwrap_or_else(|| {
                 crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
             });
@@ -2555,7 +2653,7 @@ impl TriggerMenu {
             })
             .into_any_element()
         } else {
-            super::suggestion_popup(self.anchor, el).into_any_element()
+            super::suggestion_popup(bounds, el).into_any_element()
         }
     }
 
@@ -2601,20 +2699,35 @@ impl TriggerMenu {
                 .into_any_element(),
             ];
         }
-        let groups = self.suggestion_groups();
-        let separators = self
-            .matched()
+        self.layout_suggestions(
+            &self.visible,
+            self.suggestion_groups().unwrap_or_default(),
+            self.suggestion_separators(),
+            |position, index| self.render_suggestion(position, index, &view),
+        )
+    }
+
+    fn suggestion_separators(&self) -> &[usize] {
+        self.matched()
+            .filter(|_| self.command.is_none())
             .and_then(|matched| self.separators.get(&matched.trigger))
-            .filter(|_| groups.is_some());
-        let mut visible = self.visible.iter().copied().enumerate().peekable();
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn layout_suggestions(
+        &self,
+        indices: &[usize],
+        groups: &[(Range<usize>, SharedString)],
+        separators: &[usize],
+        render: impl Fn(usize, usize) -> gpui::Div,
+    ) -> Vec<gpui::AnyElement> {
+        let mut visible = indices.iter().copied().enumerate().peekable();
         let mut rows = Vec::new();
         while let Some((position, index)) = visible.next() {
             if position > 0
-                && separators.is_some_and(|separators| {
-                    separators
-                        .iter()
-                        .any(|&boundary| self.visible[position - 1] < boundary && boundary <= index)
-                })
+                && separators
+                    .iter()
+                    .any(|&boundary| indices[position - 1] < boundary && boundary <= index)
             {
                 rows.push(
                     self.parts
@@ -2626,10 +2739,8 @@ impl TriggerMenu {
                         .into_any_element(),
                 );
             }
-            let row = self.render_suggestion(position, index, &view);
-            if let Some((range, label)) =
-                groups.and_then(|groups| groups.iter().find(|(range, _)| range.contains(&index)))
-            {
+            let row = render(position, index);
+            if let Some((range, label)) = groups.iter().find(|(range, _)| range.contains(&index)) {
                 let mut group = div()
                     .id(("trigger-group", range.start))
                     .role(Role::Group)
@@ -2651,7 +2762,7 @@ impl TriggerMenu {
                 while let Some((next_position, next_index)) =
                     visible.next_if(|(_, index)| range.contains(index))
                 {
-                    group = group.child(self.render_suggestion(next_position, next_index, &view));
+                    group = group.child(render(next_position, next_index));
                 }
                 rows.push(group.into_any_element());
             } else {
@@ -2669,6 +2780,107 @@ impl TriggerMenu {
         self.groups.get(&matched.trigger).map(Vec::as_slice)
     }
 
+    fn suggestion_row(
+        parts: Option<&TriggerMenuParts>,
+        item: &TriggerSuggestion,
+        active: bool,
+    ) -> gpui::Div {
+        parts.map_or_else(
+            || {
+                div()
+                    .h(px(30.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .child(item.label.clone())
+            },
+            |parts| {
+                (parts.item)(
+                    item,
+                    TriggerMenuItemState {
+                        disabled: item.disabled,
+                        highlighted: active,
+                    },
+                )
+            },
+        )
+    }
+
+    // Rebuild the app's visuals from the last filtered items. Live handlers
+    // and selection must never resolve against a different editor query.
+    fn retained_list(&self, exit: &TriggerExit, window: &Window) -> gpui::AnyElement {
+        let parts = self.parts.clone();
+        let items = exit.items.clone();
+        let highlighted = exit.highlighted;
+        let render = move |index: usize| {
+            super::visual_only(Self::suggestion_row(
+                parts.as_ref(),
+                &items[index],
+                highlighted == Some(index),
+            ))
+        };
+        let count = exit.items.len();
+        let rows = if exit.empty {
+            let empty = self.parts.as_ref().map_or_else(
+                || div().p_2().child("No suggestions"),
+                |parts| {
+                    (parts.empty)(crate::trigger_menu::TriggerMenuEmptyState {
+                        empty: true,
+                        loading: false,
+                        query: "",
+                    })
+                },
+            );
+            vec![super::visual_only(empty).into_any_element()]
+        } else if count > 0
+            && exit.virtualized
+            && let Some((height, scroll)) = &self.virtual_rows
+        {
+            let height = *height;
+            vec![
+                gpui::uniform_list("trigger-menu-virtualizer", count, move |range, _, _| {
+                    range.map(|index| render(index).h(height)).collect()
+                })
+                .h((height * count as f32)
+                    .min(px(240.))
+                    .min(window.viewport_size().height))
+                .track_scroll(scroll)
+                .into_any_element(),
+            ]
+        } else {
+            self.layout_suggestions(
+                &exit.visible,
+                &exit.groups,
+                &exit.separators,
+                |position, _| render(position),
+            )
+        };
+        let panel = super::visual_only(self.content_shell())
+            .id("trigger-menu-exit")
+            .max_h(px(240.).min(window.viewport_size().height))
+            .when(!exit.virtualized, |panel| {
+                panel.overflow_y_scroll().track_scroll(&self.scroll)
+            })
+            .when(self.parts.is_none(), |panel| panel.min_w(px(160.)).p_1())
+            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden());
+        let panel = if let Some(list) = &self.list {
+            panel.child(super::visual_only((list.0)(self.content_state())).children(rows))
+        } else {
+            panel.children(rows)
+        };
+        if self.exit.is_some() {
+            panel
+                .with_animation(
+                    "trigger-menu-exit-fade",
+                    Animation::new(self.exit_duration),
+                    |panel, progress| panel.opacity(1. - progress),
+                )
+                .into_any_element()
+        } else {
+            panel.into_any_element()
+        }
+    }
+
     fn render_suggestion(
         &self,
         position: usize,
@@ -2684,28 +2896,7 @@ impl TriggerMenu {
         let hover_view = view.clone();
         let click_view = view.clone();
         let accessibility_view = view.clone();
-        let row = self
-            .parts
-            .as_ref()
-            .map_or_else(
-                || {
-                    div()
-                        .h(px(30.))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .child(item.label.clone())
-                },
-                |parts| {
-                    (parts.item)(
-                        item,
-                        TriggerMenuItemState {
-                            disabled: item.disabled,
-                            highlighted: active,
-                        },
-                    )
-                },
-            )
+        let row = Self::suggestion_row(self.parts.as_ref(), item, active)
             .id(("suggestion", index))
             .debug_selector(move || format!("trigger-suggestion-{index}"))
             .role(Role::ListBoxOption)
@@ -2776,7 +2967,8 @@ fn status_liveness(node: &mut gpui::accesskit::Node) {
 
 impl TriggerMenu {
     fn argument_hint(&self) -> Option<String> {
-        let command = self.command.as_ref().filter(|_| self.is_open())?;
+        self.argument()?;
+        let command = self.command.as_ref()?;
         let typing = self
             .matched()
             .is_some_and(|matched| !matched.query.is_empty());
@@ -2796,13 +2988,13 @@ impl TriggerMenu {
         let (_, matched) = self.candidate()?;
         let message = if *self.loading() == AsyncOptionsStatus::Loading {
             "Loading".into()
-        } else if !self.is_open() {
-            return None;
         } else if let Some(argument) = self.argument().filter(|arg| arg.items.is_none()) {
             match hint {
                 Some(hint) => format!("{}. {hint}", argument.name).into(),
                 None => format!("{}.", argument.name).into(),
             }
+        } else if !self.is_open() {
+            return None;
         } else if self.visible.is_empty() {
             "No matches".into()
         } else {
@@ -2917,7 +3109,7 @@ impl Render for TriggerMenu {
                 },
             )
             .when(
-                !self.is_open()
+                !self.is_open() && self.exit.is_none()
                     && self
                         .content
                         .as_ref()
@@ -2931,26 +3123,8 @@ impl Render for TriggerMenu {
                     )
                 },
             )
-            .when_some(self.exit.as_ref(), |view, exit| {
-                view.child(super::suggestion_popup(
-                    exit.anchor,
-                    self.parts
-                        .as_ref()
-                        .map_or_else(div, |parts| (parts.list)())
-                        .id("trigger-menu-exit")
-                        .when(self.parts.is_none(), |d| d.p_1())
-                        .children(
-                            exit.labels
-                                .iter()
-                                .cloned()
-                                .map(|label| div().h(px(30.)).px_2().child(label)),
-                        )
-                        .with_animation(
-                            "trigger-menu-exit-fade",
-                            Animation::new(self.exit_duration),
-                            |panel, progress| panel.opacity(1. - progress),
-                        ),
-                ))
+            .when_some(self.exit.as_ref().or(self.pending_exit.as_ref()), |view, exit| {
+                view.child(self.place_content(cx, crate::popups::ExitingPanel(self.retained_list(exit, window))))
             })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if !window.default_prevented() && this.handle_key(&event.keystroke, cx) {
@@ -2958,54 +3132,52 @@ impl Render for TriggerMenu {
                     window.prevent_default();
                 }
             }))
-            .when_some(
-                hint.clone()
-                    .filter(|_| argument.is_some_and(|arg| arg.items.is_none())),
-                |view, hint| {
-                    view.child(super::suggestion_popup(
-                        self.anchor,
-                        self.parts
-                            .as_ref()
-                            .map_or_else(
-                                || div().child(hint.clone()),
-                                |parts| (parts.hint)(crate::trigger_menu::TriggerMenuHintState { argument, hint: hint.clone().into() }),
-                            )
-                            .id("trigger-argument-hint")
-                            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden()),
-                    ))
-                },
-            )
+            .when_some(hint, |view, hint| {
+                let hint: SharedString = hint.into();
+                let render = self.parts.as_ref().map(|parts| parts.hint.clone());
+                let argument = argument.cloned();
+                let bounds = self.anchor;
+                view.child(crate::platform::position(
+                    crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)),
+                    move |_, _, _| {
+                        render.as_ref().map_or_else(
+                            || div().child(hint.clone()),
+                            |render| render(crate::trigger_menu::TriggerMenuHintState {
+                                argument: argument.as_ref(),
+                                hint: hint.clone(),
+                            }),
+                        )
+                        .id("trigger-argument-hint")
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+                        .into_any_element()
+                    },
+                    crate::platform::PositionOptions {
+                        side: crate::platform::Side::InlineEnd,
+                        align: crate::platform::Align::Center,
+                        side_offset: px(2.),
+                        collision_padding: px(0.),
+                        rtl: self.editor_text.rsplit('\n').next().is_some_and(|line| {
+                            unicode_bidi::get_base_direction(line) == unicode_bidi::Direction::Rtl
+                        }),
+                        ..Default::default()
+                    },
+                    None,
+                ))
+            })
             .when(
-                self.is_open() && self.argument().is_none_or(|arg| arg.items.is_some()),
+                self.is_open() && self.pending_owner_close.is_none() && self.argument().is_none_or(|arg| arg.items.is_some()),
                 |view| {
                     view.child(
                         self.place_content(cx,
                             self.content_shell()
                                 .id("trigger-menu-options")
                                 .map(|panel| PanelInput::bind(panel, cx, |menu| Some(&mut menu.panel_input)))
-                                .role(Role::ListBox)
-                                .aria_label(self.label.clone())
-                                .when(*self.loading() == AsyncOptionsStatus::Loading, |panel| {
-                                    panel.a11y_synthetic_children(|tree| tree.parent_node().set_busy())
-                                })
                                 .occlude()
                                 .max_h(px(240.).min(window.viewport_size().height))
                                 .when(!self.can_virtualize(), |panel| {
                                     panel.overflow_y_scroll().track_scroll(&self.scroll)
                                 })
                                 .when(self.parts.is_none(), |d| d.min_w(px(160.)).p_1())
-                                .when_some(hint, |view, hint| {
-                                    view.child(
-                                        self.parts
-                                            .as_ref()
-                                            .map_or_else(
-                                                || div().child(hint.clone()),
-                                                |parts| (parts.hint)(crate::trigger_menu::TriggerMenuHintState { argument, hint: hint.clone().into() }),
-                                            )
-                                            .id("trigger-argument-hint")
-                                            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden()),
-                                    )
-                                })
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
@@ -3047,9 +3219,9 @@ impl Render for TriggerMenu {
                                 .map(|panel| {
                                 let rows = self.render_suggestions(window, cx);
                                 if let Some(list) = &self.list {
-                                    panel.child((list.0)(self.content_state()).children(rows))
+                                    panel.child(self.logical_list((list.0)(self.content_state()).id("trigger-menu-list")).children(rows))
                                 } else {
-                                    panel.children(rows)
+                                    self.logical_list(panel).children(rows)
                                 }
                             }),
                         ),

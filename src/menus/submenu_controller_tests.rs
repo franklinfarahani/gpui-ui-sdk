@@ -266,7 +266,7 @@ fn child_results_and_previous_focus_follow_the_opening_session(cx: &mut TestAppC
             window,
             cx,
         );
-        (first, child.show(Default::default(), window, cx))
+        (first, child.show(Default::default(), None, window, cx))
     });
     view.settle();
     view.read(|menu, _, _| {
@@ -613,6 +613,7 @@ fn touch_child_open_focuses_the_panel_and_reopen_uses_the_requested_edge(cx: &mu
                         }))),
                         ..Default::default()
                     },
+                    None,
                     window,
                     cx,
                 ));

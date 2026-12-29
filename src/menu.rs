@@ -79,8 +79,8 @@ pub struct MenuParts {
     pub content: Rc<dyn Fn(MenuContentState) -> Div>,
     /// Renders a menu item, including checkboxes, radios and submenu triggers.
     pub item: Rc<dyn Fn(MenuItemState) -> Div>,
-    /// Renders group headings.
-    pub group_label: Rc<dyn Fn(SharedString) -> Div>,
+    /// Returns the accessible group name and its visual heading from the data label.
+    pub group_label: Rc<dyn Fn(SharedString) -> (SharedString, Div)>,
     /// Renders a separator.
     pub separator: Rc<dyn Fn() -> Div>,
 }
@@ -255,7 +255,7 @@ impl MenuController {
         options
             .reason
             .get_or_insert(MenuPayloadChangeReason::Imperative);
-        self.show(options, window, cx)
+        self.show(options, None, window, cx)
     }
 
     /// The last payload accepted by this menu, also readable during callbacks.
@@ -360,7 +360,7 @@ impl Default for MenuParts {
             trigger: Rc::new(|state| gpui::div().child(state.label)),
             content: Rc::new(|_| gpui::div()),
             item: Rc::new(|state| gpui::div().child(state.item.label)),
-            group_label: Rc::new(|label| gpui::div().child(label)),
+            group_label: Rc::new(|label| (label.clone(), gpui::div().child(label))),
             separator: Rc::new(gpui::div),
         }
     }
@@ -1463,13 +1463,12 @@ impl MenuController {
 
     /// Clears the latest failure if it belongs to the key or native item path.
     #[doc(alias = "clearError")]
-    pub fn clear_error<'a>(&self, key: impl Into<MenuWaitKey<'a>>, cx: &mut gpui::App) -> bool {
-        self.target().is_some_and(|menu| {
+    pub fn clear_error<'a>(&self, key: impl Into<MenuWaitKey<'a>>, cx: &mut gpui::App) {
+        if let Some(menu) = self.entity() {
             menu.update(cx, |menu, cx| {
                 menu.clear_wait_error(&self.1, key.into(), cx)
-            })
-            .unwrap_or(false)
-        })
+            });
+        }
     }
 
     /// Whether a window point falls in this panel or a descendant, including
@@ -1550,9 +1549,11 @@ impl MenuController {
 
     /// Opens the menu and returns the same close result as [`Self::open`].
     /// An event without a reason implies a trigger press here.
+    /// `open_reason` overrides the open proposal while leaving the payload reason intact.
     pub fn show(
         &self,
         options: MenuOpenOptions,
+        open_reason: Option<MenuOpenChangeReason>,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> impl Future<Output = PopupResult<SharedString, PopupResultReason<MenuOpenChangeReason>>>
@@ -1561,7 +1562,7 @@ impl MenuController {
         let (send, receive) = futures_channel::oneshot::channel();
         if let Some(menu) = self.target() {
             _ = menu.update(cx, |menu, cx| {
-                menu.open_for_result(&self.1, options, send, window, cx)
+                menu.open_for_result(&self.1, options, open_reason, send, window, cx)
             });
         }
         MenuClosed(receive)
@@ -1857,19 +1858,19 @@ impl MenuController {
     /// Success runs `done` after pending observers if the menu did not close.
     ///
     /// A native item path can also be passed to wait on a specific row.
-    /// Returns false for a detached controller, an unknown path or an
-    /// already pending path.
+    /// Detached controllers ignore waits. An unknown or already pending
+    /// native path does not start another action.
     pub fn wait<'a>(
         &self,
         key: impl Into<MenuWaitKey<'a>>,
         task: gpui::Task<Result<(), SharedString>>,
         done: impl FnOnce(&mut gpui::App) + 'static,
         cx: &mut gpui::App,
-    ) -> bool {
-        self.entity().is_some_and(|menu| {
+    ) {
+        if let Some(menu) = self.entity() {
             menu.update(cx, |menu, cx| {
                 menu.wait_for_item(&self.1, key.into(), task, done, cx)
-            })
-        })
+            });
+        }
     }
 }

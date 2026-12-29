@@ -553,8 +553,9 @@ pub(crate) fn covered_focus(focus: &gpui::FocusHandle, window: &Window, cx: &App
 #[derive(Default)]
 struct ClosedLayers(std::collections::HashMap<WindowId, ClosedLayer>);
 
+#[derive(Clone)]
 pub(crate) enum ClosedLayer {
-    Menu(crate::menus::ClosedMenu),
+    Menu(Rc<crate::menus::ClosedMenu>),
     Target(Option<gpui::WeakFocusHandle>),
 }
 impl Global for ClosedLayers {}
@@ -573,10 +574,11 @@ pub(crate) fn mark_layer_closed(window: WindowId, layer: ClosedLayer, cx: &mut A
     }
 }
 
-pub(crate) fn recently_closed<'a>(window: &Window, cx: &'a App) -> Option<&'a ClosedLayer> {
+pub(crate) fn recently_closed(window: &Window, cx: &App) -> Option<ClosedLayer> {
     cx.try_global::<ClosedLayers>()?
         .0
         .get(&window.window_handle().window_id())
+        .cloned()
 }
 
 pub(crate) enum OpenerLayer {

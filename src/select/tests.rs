@@ -1335,7 +1335,16 @@ fn virtual_focus_keeps_focus_on_the_trigger(cx: &mut TestAppContext) {
     page.press("down down");
     assert_eq!(page.highlighted().as_deref(), Some("editor"));
     assert!(page.trigger_is_focused());
+    let trigger_layer = |window: &mut Window, cx: &mut App| {
+        let trigger = window.focused(cx).unwrap();
+        matches!(
+            crate::platform::opener_layer(&trigger, window, cx),
+            Some(crate::platform::OpenerLayer::Other)
+        )
+    };
+    assert!(page.cx.update(trigger_layer));
     page.press("escape");
+    assert!(!page.cx.update(trigger_layer));
     assert_eq!(page.value(), None);
     page.press("down end enter");
     assert_eq!(page.value().as_deref(), Some("admin"));

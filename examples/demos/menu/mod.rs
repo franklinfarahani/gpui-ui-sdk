@@ -109,12 +109,13 @@ pub(crate) fn menu(
             styles::search_option(row, state.highlighted).when(state.disabled, |d| d.opacity(0.45))
         }),
         group_label: Rc::new(move |label| {
-            div()
+            let heading = div()
                 .px_2()
                 .py_1()
                 .text_xs()
                 .text_color(colors.muted)
-                .child(label)
+                .child(label.clone());
+            (label, heading)
         }),
         separator: Rc::new(move || div().h(px(1.)).my_1().bg(colors.line)),
     })

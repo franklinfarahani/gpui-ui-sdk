@@ -589,7 +589,13 @@ fn trigger_menu_exit_keeps_old_rows_until_it_finishes(cx: &mut TestAppContext) {
         assert!(!menu.is_open());
         assert!(menu.matched().is_none());
         assert_eq!(
-            menu.exit.as_ref().unwrap().labels,
+            menu.exit
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|item| item.label.clone())
+                .collect::<Vec<_>>(),
             [SharedString::from("Hollis Grant")]
         );
     });
@@ -601,6 +607,202 @@ fn trigger_menu_exit_keeps_old_rows_until_it_finishes(cx: &mut TestAppContext) {
         type_at_end(menu, " @", cx);
         assert_eq!(menu.visible, [0, 1]);
     });
+}
+
+#[gpui::test]
+fn trigger_menu_exit_keeps_only_separators_between_matching_groups(cx: &mut TestAppContext) {
+    for (text, divider) in [("@", true), ("@bo", false)] {
+        let (menu, cx) = cx.add_window_view(|_, cx| {
+            TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+                .parts(TriggerMenuParts {
+                    separator: Rc::new(|| {
+                        div().h(px(2.)).debug_selector(|| "retained-divider".into())
+                    }),
+                    ..Default::default()
+                })
+                .with_data("@", grouped_people("Team"))
+                .with_exit_duration(Duration::from_secs(1))
+        });
+        menu.update(cx, |menu, cx| type_at_end(menu, text, cx));
+        crate::testing::settle(cx);
+        assert_eq!(cx.debug_bounds("retained-divider").is_some(), divider);
+        menu.update(cx, |menu, cx| menu.dismiss(cx));
+        crate::testing::settle(cx);
+        assert!(menu.read_with(cx, |menu, _| menu.exit.is_some()));
+        assert_eq!(cx.debug_bounds("retained-divider").is_some(), divider);
+    }
+}
+
+#[gpui::test]
+fn trigger_menu_exit_waits_for_controlled_owner(cx: &mut TestAppContext) {
+    let duration = Duration::from_millis(150);
+    let clock = cx.executor();
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .parts(TriggerMenuParts {
+                item: Rc::new(|item, _| {
+                    div().child(
+                        div()
+                            .debug_selector(|| "retained-row".into())
+                            .child(item.label.clone()),
+                    )
+                }),
+                ..Default::default()
+            })
+            .with_controlled_open(false)
+            .with_exit_duration(duration)
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@bo", cx);
+        menu.set_controlled_open(true, cx);
+        menu.dismiss(cx);
+        assert!(menu.is_open());
+        assert!(menu.matched().is_none());
+        assert!(!menu.handle_key(&Keystroke::parse("pagedown").unwrap(), cx));
+        assert!(!menu.handle_key(&Keystroke::parse("ctrl-enter").unwrap(), cx));
+        assert!(menu.exit.is_none());
+        assert_eq!(
+            menu.pending_exit
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|item| item.label.clone())
+                .collect::<Vec<_>>(),
+            [SharedString::from("Bob")]
+        );
+    });
+    while clock.tick() {}
+    assert!(cx.debug_bounds("retained-row").is_some());
+    clock.advance_clock(duration);
+    while clock.tick() {}
+    menu.update(cx, |menu, cx| {
+        assert!(menu.is_open());
+        assert!(menu.pending_exit.is_some());
+        menu.set_controlled_open(false, cx);
+        assert!(!menu.is_open());
+        assert!(menu.pending_exit.is_none());
+        assert_eq!(
+            menu.exit
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .map(|item| item.label.clone())
+                .collect::<Vec<_>>(),
+            [SharedString::from("Bob")]
+        );
+    });
+    while clock.tick() {}
+    assert!(cx.debug_bounds("retained-row").is_some());
+    clock.advance_clock(duration);
+    while clock.tick() {}
+    menu.update(cx, |menu, _| assert!(menu.exit.is_none()));
+}
+
+#[gpui::test]
+fn trigger_menu_editor_keys_page_skip_and_consume_vetoed_tab(cx: &mut TestAppContext) {
+    let selected = Rc::new(RefCell::new(Vec::new()));
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        let items = (0..15)
+            .map(|index| {
+                let mut item = TriggerSuggestion::new(index.to_string(), format!("Item {index}"));
+                item.disabled = index == 1;
+                item
+            })
+            .collect();
+        let selected = selected.clone();
+        TriggerMenu::new(
+            "People",
+            vec![TriggerDefinition::new("@", items)],
+            cx.focus_handle(),
+        )
+        .on_select(move |details| {
+            selected.borrow_mut().push(details.selection.value.clone());
+            details.prevent_default();
+        })
+    });
+    cx.update(|_, cx| crate::platform::set_platform(cx, crate::platform::ShortcutPlatform::Apple));
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@", cx);
+        for (key, handled, active) in [
+            ("pagedown", true, 11),
+            ("pagedown", true, 14),
+            ("pagedown", true, 14),
+            ("shift-down", true, 0),
+            ("alt-down", false, 0),
+            ("ctrl-down", true, 2),
+            ("ctrl-n", true, 3),
+            ("ctrl-p", true, 2),
+            ("ctrl-shift-n", false, 2),
+            ("pageup", true, 0),
+            ("pageup", true, 0),
+            ("ctrl-enter", true, 0),
+            ("ctrl-shift-enter", false, 0),
+            ("ctrl-alt-enter", false, 0),
+            ("shift-tab", false, 0),
+        ] {
+            assert_eq!(
+                menu.handle_key(&Keystroke::parse(key).unwrap(), cx),
+                handled,
+                "{key}"
+            );
+            assert_eq!(menu.active, Some(active), "{key}");
+        }
+        assert!(selected.borrow().is_empty());
+        assert!(menu.handle_key(&Keystroke::parse("tab").unwrap(), cx));
+        assert_eq!(*selected.borrow(), [SharedString::from("0")]);
+
+        type_at_end(menu, "", cx);
+        type_at_end(menu, "@zz", cx);
+        assert!(!menu.is_open());
+        assert!(menu.candidate().is_some());
+        assert!(menu.handle_key(&Keystroke::parse("shift-escape").unwrap(), cx));
+        assert!(menu.candidate().is_none());
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_free_text_keeps_caret_hints_without_opening_a_list(cx: &mut TestAppContext) {
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        let mut name = TriggerArgument::new("name");
+        name.required = true;
+        name.hint = Some("full name".into());
+        let mut effort = TriggerArgument::new("effort");
+        effort.items = Some(vec![TriggerSuggestion::new("high", "High")]);
+        TriggerMenu::new(
+            "Commands",
+            vec![TriggerDefinition::new(
+                "/",
+                vec![TriggerSuggestion::new("run", "run")],
+            )],
+            cx.focus_handle(),
+        )
+        .with_command_arguments("/", "run", vec![name, effort])
+    });
+    cx.simulate_accessibility_activation();
+    let tab = Keystroke::parse("tab").unwrap();
+    let down = Keystroke::parse("down").unwrap();
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "/r", cx);
+        assert!(menu.choose_value("run", cx));
+        assert!(!menu.is_open());
+        assert_eq!(menu.argument_hint().as_deref(), Some("full name <effort>"));
+        assert!(!menu.handle_key(&down, cx));
+        assert!(menu.handle_key(&tab, cx));
+        assert_eq!(menu.argument().unwrap().name.as_ref(), "name");
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(!tree.contains("\"role\": \"ListBox\""), "{tree}");
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "/run Ada", cx);
+        assert_eq!(menu.argument_hint().as_deref(), Some("<effort>"));
+        assert!(menu.handle_key(&tab, cx));
+        assert!(menu.is_open());
+        assert_eq!(menu.argument().unwrap().name.as_ref(), "effort");
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("\"role\": \"ListBox\""), "{tree}");
 }
 
 #[gpui::test]
@@ -691,6 +893,48 @@ fn trigger_menu_controlled_open_requests_close_without_status(cx: &mut TestAppCo
     let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     assert!(!tree.contains("\"role\": \"Status\""), "{tree}");
     assert_eq!(*requests.borrow(), [true, false]);
+}
+
+#[gpui::test]
+fn trigger_menu_places_option_roles_in_its_custom_logical_list(cx: &mut TestAppContext) {
+    use crate::trigger_menu::{TriggerMenuContent, TriggerMenuList};
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .content(TriggerMenuContent::new(Default::default(), |_| {
+                div().child(
+                    div()
+                        .id("panel-marker")
+                        .role(Role::Group)
+                        .aria_label("Suggestion panel"),
+                )
+            }))
+            .list(TriggerMenuList::new(|state| {
+                assert_eq!(state.query, "bo");
+                div()
+            }))
+    });
+    cx.simulate_accessibility_activation();
+    menu.update(cx, |menu, cx| type_at_end(menu, "@bo", cx));
+    crate::testing::settle(cx);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap();
+    let list = nodes
+        .values()
+        .find(|node| node["aria"]["role"] == "ListBox")
+        .unwrap();
+    assert!(
+        list["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|id| { nodes[id.as_str().unwrap()]["aria"]["label"] != "Suggestion panel" })
+    );
+    assert_eq!(list["aria"]["label"], "People");
+    assert!(list["children"].as_array().unwrap().iter().any(|id| {
+        let row = &nodes[id.as_str().unwrap()]["aria"];
+        row["role"] == "ListBoxOption" && row["label"] == "Bob"
+    }));
 }
 
 #[gpui::test]
