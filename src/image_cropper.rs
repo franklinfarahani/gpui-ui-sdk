@@ -46,15 +46,16 @@ use ::image::{DynamicImage, Frame, ImageError};
 use geometry::Layout;
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    PinchEvent, Pixels, Point, Render, RenderImage, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TouchPhase, Window, accesskit::Role,
-    canvas, container_query, div, point, px,
+    IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels,
+    Point, Render, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, TouchDragEvent, TouchPhase, Window, accesskit::Role, canvas,
+    container_query, div, point, px,
 };
 
 use crate::kernel::{ChangeSource, EventDetails, InputEvent, dispatch, with_source};
 
-use crate::image::{self, CropImageShape, ImageCrop, ImageRotation, ImageSource};
+use crate::image::{self, CropImageShape, ImageSource};
+pub use crate::image::{ImageCrop, ImageRotation};
 
 pub use geometry::ImageCropperHandlePosition;
 
@@ -72,12 +73,14 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> ImageCrop {
     }
 }
 
-fn valid(crop: ImageCrop) -> bool {
+fn finite(crop: ImageCrop) -> bool {
     [crop.x, crop.y, crop.width, crop.height]
         .into_iter()
         .all(f64::is_finite)
-        && crop.width > 0.0
-        && crop.height > 0.0
+}
+
+fn valid(crop: ImageCrop) -> bool {
+    finite(crop) && crop.width > 0.0 && crop.height > 0.0
 }
 
 /// How the selection and image move.
@@ -206,7 +209,7 @@ pub enum ImageCropperCropChangeReason {
     /// A flip control was pressed.
     #[doc(alias = "flip-press")]
     FlipPress,
-    /// Crop limits or aspect ratio changed.
+    /// A new aspect ratio requires a fitted crop.
     #[doc(alias = "aspect-ratio-change")]
     AspectRatioChange,
     /// A caller set the crop.
@@ -236,25 +239,30 @@ struct CropCommitted {
     pub reason: ImageCropperCropChangeReason,
 }
 
-/// A crop change during a pointer drag, paired with its native mouse move.
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
-#[derive(Clone, Debug)]
-struct CropDragChanged {
-    /// The crop change, also emitted as a standalone event.
-    pub change: CropChanged,
-    /// The last move with the drag button held, including when the crop is restored.
-    pub event: MouseMoveEvent,
-}
-
 #[derive(Debug)]
 struct Drag {
     started: bool,
     start: Point<Pixels>,
     crop: ImageCrop,
     handle: Option<ImageCropperHandlePosition>,
-    latest: ImageCrop,
-    last_move: Option<MouseMoveEvent>,
+    last_move: Option<InputEvent>,
+    pan: bool,
+    touch: bool,
     scale: f64,
+}
+
+// A freshly supplied buffer has no stable source identity.
+enum CropFor {
+    Configured(Option<PathBuf>),
+    Pixels,
+}
+
+struct Pinch {
+    crop: ImageCrop,
+    anchor: (f64, f64),
+    selection: Bounds<Pixels>,
+    factor: f64,
+    last: PinchEvent,
 }
 
 type CropperRenderer = Rc<dyn Fn(&ImageCropperParts, &mut Window, &mut App) -> AnyElement>;
@@ -271,18 +279,49 @@ pub struct ImageCropper {
     loading: Option<Task<()>>,
     event: Option<InputEvent>,
     load_error: bool,
-    loaded_once: bool,
+    crop_for: CropFor,
     display: Option<Arc<RenderImage>>,
     crop: Option<ImageCrop>,
     drag: Option<Drag>,
-    zoom_input_change: Option<(ImageCrop, ImageCrop)>,
-    wheel_change: Option<(ImageCrop, ImageCrop, ScrollEvent)>,
-    pinch_change: Option<(ImageCrop, ImageCrop, PinchEvent)>,
+    // A controlled owner may not have echoed the last accepted proposal by release.
+    start: Option<ImageCrop>,
+    changed: Option<ImageCrop>,
+    pinch_change: Option<Pinch>,
     wheel_commit: Option<Task<()>>,
     activation: Option<Subscription>,
 }
 
 use ImageCropperCropChangeReason as Reason;
+
+fn agent_crop(value: &serde_json::Value) -> Result<ImageCrop, String> {
+    let edge = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .ok_or("A crop has a number for each of x, y, width and height.")
+    };
+    let flip = |key: &str| {
+        value
+            .get(key)
+            .map_or(Ok(false), |v| v.as_bool().ok_or("Expected a boolean flip."))
+    };
+    let rotation = match value.get("rotation").map(serde_json::Value::as_f64) {
+        None | Some(Some(0.)) => ImageRotation::Deg0,
+        Some(Some(90.)) => ImageRotation::Deg90,
+        Some(Some(180.)) => ImageRotation::Deg180,
+        Some(Some(270.)) => ImageRotation::Deg270,
+        _ => return Err("Expected a quarter turn in degrees.".into()),
+    };
+    Ok(ImageCrop {
+        x: edge("x")?,
+        y: edge("y")?,
+        width: edge("width")?,
+        height: edge("height")?,
+        rotation,
+        flip_x: flip("flipX")?,
+        flip_y: flip("flipY")?,
+    })
+}
 
 impl crate::agent::Control for ImageCropper {
     fn name(&self) -> (&str, &str) {
@@ -291,12 +330,26 @@ impl crate::agent::Control for ImageCropper {
 
     fn inspect(&self) -> crate::agent::State {
         let mut state = crate::agent::State::default();
-        state.properties.insert("zoom".into(), self.zoom().into());
+        let crop = self.crop.map(|crop| {
+            let rotation = match crop.rotation {
+                ImageRotation::Deg0 => 0,
+                ImageRotation::Deg90 => 90,
+                ImageRotation::Deg180 => 180,
+                ImageRotation::Deg270 => 270,
+            };
+            serde_json::json!({"x":crop.x,"y":crop.y,"width":crop.width,"height":crop.height,
+                "rotation":rotation,"flipX":crop.flip_x,"flipY":crop.flip_y})
+        });
         state
             .properties
-            .insert("disabled".into(), self.options.disabled.into());
-        if !self.options.disabled && self.current().is_some() {
-            state.actions.push("setZoom");
+            .insert("crop".into(), crop.unwrap_or_default());
+        state.properties.insert("zoom".into(), self.zoom().into());
+        if self.options.disabled {
+            state.properties.insert("disabled".into(), true.into());
+        } else if self.current().is_some() {
+            state
+                .actions
+                .extend(["setCrop", "rotate", "flip", "setZoom"]);
         }
         state
     }
@@ -307,19 +360,50 @@ impl crate::agent::Control for ImageCropper {
         args: &[serde_json::Value],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let ("setZoom", [zoom]) = (action, args) else {
-            return Err("Expected setZoom with one number".into());
-        };
-        let zoom = zoom.as_f64().ok_or("Expected a zoom level")?;
         let (crop, natural) = self
             .current()
             .filter(|_| !self.options.disabled)
             .ok_or("The cropper is unavailable")?;
-        let target = geometry::zoom(crop, natural, &self.options, zoom, None);
-        if crop == target || self.zoom_step(zoom, Reason::Imperative, cx) {
+        let done = match (action, args) {
+            ("setCrop", [value]) => {
+                let next = geometry::limit(agent_crop(value)?, natural, &self.options);
+                next == crop || self.step(next, Reason::Imperative, cx)
+            }
+            ("rotate", []) => self.rotate_step(true, Reason::Imperative, cx),
+            ("rotate", [direction]) => {
+                let clockwise = match direction.as_f64() {
+                    Some(1.) => true,
+                    Some(-1.) => false,
+                    _ => return Err("Expected 1 or -1 for rotation.".into()),
+                };
+                self.rotate_step(clockwise, Reason::Imperative, cx)
+            }
+            ("flip", []) => self.flip_with(
+                ImageCropperFlipDirection::Horizontal,
+                Reason::Imperative,
+                cx,
+            ),
+            ("flip", [direction]) => {
+                let axis = match direction.as_str() {
+                    Some("horizontal") => ImageCropperFlipDirection::Horizontal,
+                    Some("vertical") => ImageCropperFlipDirection::Vertical,
+                    _ => return Err("Expected horizontal or vertical.".into()),
+                };
+                self.flip_with(axis, Reason::Imperative, cx)
+            }
+            ("setZoom", [zoom]) => {
+                let zoom = zoom.as_f64().ok_or("Expected a zoom level")?;
+                let target = geometry::zoom(crop, natural, &self.options, zoom, None);
+                crop == target || self.step(target, Reason::Imperative, cx)
+            }
+            _ => {
+                return Err("Expected setCrop, rotate, flip or setZoom with its arguments.".into());
+            }
+        };
+        if done {
             Ok(())
         } else {
-            Err("Zoom change was refused".into())
+            Err("Crop change was refused".into())
         }
     }
 }
@@ -336,17 +420,21 @@ impl ImageCropper {
             label: label.into(),
             focus: cx.focus_handle().tab_stop(true),
             handles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            crop: options
+                .crop
+                .or(options.default_crop)
+                .filter(|crop| valid(*crop)),
+            crop_for: CropFor::Configured(options.src.clone()),
             options,
             source: None,
             loading: None,
             event: None,
             load_error: false,
-            loaded_once: false,
+
             display: None,
-            crop: None,
             drag: None,
-            zoom_input_change: None,
-            wheel_change: None,
+            start: None,
+            changed: None,
             pinch_change: None,
             wheel_commit: None,
             activation: None,
@@ -356,15 +444,7 @@ impl ImageCropper {
         cropper
     }
 
-    /// Replaces the current source with an HTTP or HTTPS URL loaded through
-    /// the application's HTTP client. A subsequent replacement cancels this load.
-    pub fn set_source_url(&mut self, url: impl Into<String>, cx: &mut Context<Self>) {
-        self.clear(cx);
-        let decode = image::load_image_url(url.into(), cx);
-        self.finish_source_load(decode, cx);
-    }
-
-    /// Loads a native image, clears the crop on failure, and returns the decode result.
+    /// Loads a native image. A failed load leaves the previous crop inert.
     ///
     /// # Errors
     ///
@@ -395,6 +475,15 @@ impl ImageCropper {
         image: DynamicImage,
         cx: &mut Context<Self>,
     ) -> Result<(), ImageError> {
+        self.loaded(image, CropFor::Pixels, cx)
+    }
+
+    fn loaded(
+        &mut self,
+        image: DynamicImage,
+        source: CropFor,
+        cx: &mut Context<Self>,
+    ) -> Result<(), ImageError> {
         self.clear(cx);
         let natural = (image.width(), image.height());
         if natural.0 == 0 || natural.1 == 0 {
@@ -402,58 +491,67 @@ impl ImageCropper {
             return Err(image::invalid("The source image is empty"));
         }
         self.source = Some(image);
-        let controlled = self.options.crop.filter(|crop| valid(*crop));
-        let default = self
+        let same_source = match (&self.crop_for, &source) {
+            (CropFor::Configured(old), CropFor::Configured(new)) => {
+                same_configured_source(old.as_deref(), new.as_deref())
+            }
+            (CropFor::Configured(None), CropFor::Pixels) => true,
+            _ => false,
+        };
+        self.crop_for = source;
+        if let Some(crop) = self
             .options
-            .default_crop
-            .filter(|crop| !self.loaded_once && valid(*crop));
-        self.loaded_once = true;
-        let crop = controlled.or(default).map_or_else(
-            || geometry::initial(natural, &self.options),
-            |crop| geometry::limit(crop, natural, &self.options),
-        );
-        let initial = controlled.is_none() && default.is_none();
-        if !initial || !self.proposed(crop, Reason::ImageLoad) {
+            .crop
+            .filter(|crop| valid(*crop))
+            .or(self.crop.filter(|_| same_source))
+            .or(self
+                .options
+                .default_crop
+                .filter(|crop| self.crop.is_none() && valid(*crop)))
+        {
             self.apply(crop, cx);
-        } else {
-            cx.notify();
             return Ok(());
         }
-        if initial {
-            self.committed(crop, Reason::ImageLoad);
-            #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
-            cx.emit(CropChanged {
-                crop,
-                reason: Reason::ImageLoad,
-            });
-            #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
-            cx.emit(CropCommitted {
-                previous: crop,
-                crop,
-                reason: Reason::ImageLoad,
-            });
+        let crop = geometry::initial(natural, &self.options);
+        if self.crop == Some(crop) || self.proposed(crop, Reason::ImageLoad) {
+            if let Some(previous) = self.crop {
+                self.apply(previous, cx);
+            }
+            return Ok(());
         }
+        self.apply(crop, cx);
+        self.committed(crop, Reason::ImageLoad);
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
+        cx.emit(CropChanged {
+            crop,
+            reason: Reason::ImageLoad,
+        });
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
+        cx.emit(CropCommitted {
+            previous: crop,
+            crop,
+            reason: Reason::ImageLoad,
+        });
         Ok(())
     }
 
-    /// Clears the image and abandons any active interaction.
+    /// A replacement keeps the last crop readable while its geometry is unavailable.
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.loading = None;
         self.source = None;
         self.display = None;
-        self.crop = None;
-        self.drag = None;
+        self.end_drag(cx);
+        self.finish_pinch(false, cx);
         self.load_error = false;
-        self.zoom_input_change = None;
-        self.wheel_change = None;
-        self.pinch_change = None;
+        self.start = None;
+        self.changed = None;
         self.wheel_commit = None;
         cx.notify();
     }
 
     /// Returns the crop as it appears after rotation and flips.
     #[must_use]
-    pub fn crop(&self) -> Option<ImageCrop> {
+    fn crop(&self) -> Option<ImageCrop> {
         self.crop
     }
 
@@ -463,7 +561,7 @@ impl ImageCropper {
         self.options.clone()
     }
 
-    /// Updates the settings and fits the crop when the aspect or bounds change.
+    /// Synchronizes owner state and schedules a fit for a new aspect ratio.
     pub fn set_options(&mut self, options: ImageCropperOptions, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.options, options);
         if previous.controller != self.options.controller {
@@ -475,43 +573,38 @@ impl ImageCropper {
         if !same_configured_source(previous.src.as_deref(), self.options.src.as_deref()) {
             self.load_configured_source(cx);
         }
-        let options = self.options.clone();
-        if options.disabled || previous.mode != options.mode {
-            self.zoom_commit(cx);
+        if self.options.disabled {
             self.end_drag(cx);
             self.finish_pinch(false, cx);
-            self.finish_wheel(cx);
         }
-        if let Some(controlled) = options.crop.filter(|crop| valid(*crop))
-            && let Some(source) = &self.source
-        {
-            let natural = (source.width(), source.height());
-            self.apply(geometry::limit(controlled, natural, &options), cx);
-            cx.notify();
-            return;
+        if let Some(crop) = self.options.crop.filter(|crop| valid(*crop)) {
+            self.apply(crop, cx);
         }
-        if let Some((mut crop, natural)) = self.current() {
-            if previous.aspect() == options.aspect()
-                && previous.min_width == options.min_width
-                && previous.min_height == options.min_height
-                && previous.max_zoom == options.max_zoom
-            {
-                cx.notify();
-                return;
-            }
-            if let Some(ratio) = options.aspect()
-                && options.aspect() != previous.aspect()
-                && (crop.width / ratio - crop.height).abs() > 1.0
-            {
-                crop = geometry::fit(crop, natural, &options, geometry::zoom_of(crop, natural));
-            }
-            self.step(
-                geometry::limit(crop, natural, &options),
-                Reason::AspectRatioChange,
-                cx,
-            );
+        if self.options.aspect().is_some() && previous.aspect() != self.options.aspect() {
+            let owner = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = owner.update(cx, Self::fit_aspect);
+            });
         }
         cx.notify();
+    }
+
+    fn fit_aspect(&mut self, cx: &mut Context<Self>) {
+        let Some((crop, natural)) = self.current() else {
+            return;
+        };
+        let Some(ratio) = self.options.aspect() else {
+            return;
+        };
+        if !self.options.disabled && (crop.width / ratio - crop.height).abs() > 1.0 {
+            let next = geometry::fit(
+                crop,
+                natural,
+                &self.options,
+                geometry::zoom_of(crop, natural),
+            );
+            self.step(next, Reason::AspectRatioChange, cx);
+        }
     }
 
     /// Sets a crop within the image and configured size limits.
@@ -521,7 +614,7 @@ impl ImageCropper {
     }
 
     fn set_crop_with(&mut self, crop: ImageCrop, reason: Reason, cx: &mut Context<Self>) -> bool {
-        if self.options.disabled || !valid(crop) {
+        if self.options.disabled || !finite(crop) {
             return false;
         }
         let Some((_, natural)) = self.current() else {
@@ -550,24 +643,13 @@ impl ImageCropper {
         let Some((crop, natural)) = self.current() else {
             return false;
         };
-        self.finish_wheel(cx);
-        self.finish_pinch(false, cx);
-        self.end_drag(cx);
-        let (first, latest) = self.zoom_input_change.unwrap_or((crop, crop));
+        self.start.get_or_insert(crop);
         let target = geometry::zoom(crop, natural, &self.options, zoom, None);
-        if self.change(latest, target, Reason::ZoomInput, cx) {
-            self.zoom_input_change = Some((first, target));
-            true
-        } else {
-            false
-        }
+        self.change(target, Reason::ZoomInput, cx)
     }
 
-    /// Commits the zoom changes made since the external control began adjusting.
     fn zoom_commit(&mut self, cx: &mut Context<Self>) {
-        if let Some((first, latest)) = self.zoom_input_change.take() {
-            self.commit(first, latest, Reason::ZoomInput, cx);
-        }
+        self.commit(Reason::ZoomInput, cx);
     }
 
     /// Turns the displayed image by a quarter turn and carries the selection with it.
@@ -608,7 +690,7 @@ impl ImageCropper {
 
     /// Focuses the selection when an image is available and enabled.
     fn focus(&self, window: &mut Window, cx: &mut App) {
-        if self.crop.is_some() && !self.options.disabled {
+        if self.current().is_some() && !self.options.disabled {
             self.focus.focus(window, cx);
         }
     }
@@ -624,13 +706,15 @@ impl ImageCropper {
     }
 
     fn apply(&mut self, crop: ImageCrop, cx: &mut Context<Self>) {
-        if self.crop == Some(crop) {
+        if self.crop == Some(crop) && self.display.is_some() {
             return;
         }
-        if self.crop.is_none_or(|previous| {
-            (previous.rotation, previous.flip_x, previous.flip_y)
-                != (crop.rotation, crop.flip_x, crop.flip_y)
-        }) && let Some(source) = &self.source
+        if (self.display.is_none()
+            || self.crop.is_none_or(|previous| {
+                (previous.rotation, previous.flip_x, previous.flip_y)
+                    != (crop.rotation, crop.flip_x, crop.flip_y)
+            }))
+            && let Some(source) = &self.source
         {
             let mut pixels = image::transform(source, crop);
             for pixel in pixels.pixels_mut() {
@@ -642,34 +726,29 @@ impl ImageCropper {
         cx.notify();
     }
 
-    fn change(
-        &mut self,
-        previous: ImageCrop,
-        crop: ImageCrop,
-        reason: Reason,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if previous == crop {
-            return false;
-        }
-        if self.proposed(crop, reason) {
+    fn start_from(&mut self, crop: ImageCrop) {
+        self.start = Some(crop);
+        self.changed = None;
+    }
+
+    fn change(&mut self, crop: ImageCrop, reason: Reason, cx: &mut Context<Self>) -> bool {
+        if self.crop == Some(crop) || self.proposed(crop, reason) {
             return false;
         }
         if self.options.crop.is_none_or(|crop| !valid(crop)) {
             self.apply(crop, cx);
         }
+        self.changed = Some(crop);
         #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
         cx.emit(CropChanged { crop, reason });
         true
     }
 
-    fn commit(
-        &self,
-        previous: ImageCrop,
-        crop: ImageCrop,
-        reason: Reason,
-        _cx: &mut Context<Self>,
-    ) {
+    fn commit(&mut self, reason: Reason, _cx: &mut Context<Self>) {
+        let (Some(previous), Some(crop)) = (self.start.take(), self.changed.take().or(self.crop))
+        else {
+            return;
+        };
         if crop != previous {
             self.committed(crop, reason);
             #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
@@ -682,39 +761,17 @@ impl ImageCropper {
     }
 
     fn step(&mut self, crop: ImageCrop, reason: Reason, cx: &mut Context<Self>) -> bool {
-        self.zoom_commit(cx);
-        self.finish_wheel(cx);
-        self.finish_pinch(false, cx);
-        self.end_drag(cx);
         let Some(previous) = self.crop else {
             return false;
         };
-        if self.change(previous, crop, reason, cx) {
-            self.commit(previous, crop, reason, cx);
-            true
-        } else {
-            false
-        }
-    }
-
-    fn finish_wheel(&mut self, cx: &mut Context<Self>) {
-        self.wheel_commit = None;
-        self.commit_wheel(cx);
-    }
-
-    fn commit_wheel(&mut self, cx: &mut Context<Self>) {
-        if let Some((previous, latest, event)) = self.wheel_change.take() {
-            self.with_event(Some(InputEvent::Scroll(event)), |owner| {
-                owner.commit(previous, latest, Reason::Wheel, cx)
-            });
-        }
+        self.start_from(previous);
+        let changed = self.change(crop, reason, cx);
+        self.commit(reason, cx);
+        changed
     }
 
     fn zoom_step(&mut self, zoom: f64, reason: Reason, cx: &mut Context<Self>) -> bool {
-        if self.options.disabled
-            || !zoom.is_finite()
-            || (self.zoom() - zoom).abs() <= self.zoom() * 1e-12
-        {
+        if self.options.disabled || !zoom.is_finite() {
             return false;
         }
         let Some((crop, natural)) = self.current() else {
@@ -756,19 +813,21 @@ impl ImageCropper {
                 &self.options,
                 geometry::zoom_of(crop, natural),
             );
+        } else {
+            next = geometry::rounded(next, geometry::shown(next.rotation, natural));
         }
         self.step(next, reason, cx)
     }
 
     fn begin_drag(
         &mut self,
-        event: &MouseDownEvent,
+        start: Point<Pixels>,
         bounds: Bounds<Pixels>,
         handle: Option<ImageCropperHandlePosition>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.options.disabled {
+        if self.options.disabled || self.drag.is_some() || self.pinch_change.is_some() {
             return;
         }
         let Some((crop, natural)) = self.current() else {
@@ -778,9 +837,10 @@ impl ImageCropper {
         if scale <= 0.0 {
             return;
         }
-        self.zoom_commit(cx);
-        self.finish_wheel(cx);
-        self.finish_pinch(false, cx);
+        let pan = self.options.mode == ImageCropperMode::Frame;
+        if pan {
+            self.start_from(crop);
+        }
         let focus = handle
             .and_then(|handle| {
                 ImageCropperHandlePosition::ALL
@@ -790,11 +850,12 @@ impl ImageCropper {
             .map_or(&self.focus, |index| &self.handles[index]);
         focus.focus(window, cx);
         self.drag = Some(Drag {
-            started: self.options.mode == ImageCropperMode::Frame,
-            start: event.position,
+            started: pan,
+            pan,
+            touch: matches!(self.event, Some(InputEvent::TouchDrag(_))),
+            start,
             crop,
             handle,
-            latest: crop,
             last_move: None,
             scale,
         });
@@ -802,83 +863,142 @@ impl ImageCropper {
         cx.notify();
     }
 
+    fn touch_drag(
+        &mut self,
+        event: &TouchDragEvent,
+        bounds: Bounds<Pixels>,
+        handles: &[Option<Bounds<Pixels>>; 8],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.phase == TouchPhase::Started {
+            let Some((crop, natural)) = self.current() else {
+                return;
+            };
+            if self.drag.is_some() || window.default_prevented() {
+                return;
+            }
+            let start = event.start_position;
+            let handle = if self.options.mode == ImageCropperMode::r#box {
+                let hit = handles
+                    .iter()
+                    .rposition(|b| b.is_some_and(|rect| rect.contains(&start)));
+                if hit.is_none()
+                    && !geometry::layout(crop, natural, &self.options, bounds)
+                        .selection
+                        .contains(&start)
+                {
+                    return;
+                }
+                hit.map(|i| ImageCropperHandlePosition::ALL[i])
+            } else {
+                None
+            };
+            self.with_event(Some(InputEvent::TouchDrag(event.clone())), |owner| {
+                owner.begin_drag(start, bounds, handle, window, cx)
+            });
+            if self.drag.is_some() {
+                window.prevent_default()
+            }
+        } else if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.touch && d.start == event.start_position)
+        {
+            match event.phase {
+                TouchPhase::Moved => self.drag_to(
+                    event.position,
+                    false,
+                    InputEvent::TouchDrag(event.clone()),
+                    cx,
+                ),
+                TouchPhase::Ended => self
+                    .with_event(Some(InputEvent::TouchDrag(event.clone())), |owner| {
+                        owner.end_drag(cx)
+                    }),
+                TouchPhase::Cancelled => {
+                    if let Some(drag) = &mut self.drag {
+                        drag.last_move = Some(InputEvent::TouchDrag(event.clone()));
+                    }
+                    self.cancel_drag(cx)
+                }
+                TouchPhase::Started => unreachable!(),
+            }
+            cx.stop_propagation();
+        }
+    }
+
     fn move_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(drag) = &self.drag else { return };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.cancel_drag(cx);
+        if self.drag.as_ref().is_none_or(|drag| drag.touch) {
             return;
         }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.cancel_drag(cx);
+        } else {
+            self.drag_to(
+                event.position,
+                event.modifiers.shift,
+                InputEvent::MouseMove(event.clone()),
+                cx,
+            );
+        }
+    }
+
+    fn drag_to(
+        &mut self,
+        position: Point<Pixels>,
+        shift: bool,
+        event: InputEvent,
+        cx: &mut Context<Self>,
+    ) {
         let Some((_, natural)) = self.current() else {
             return;
         };
-        let sign = if self.options.mode == ImageCropperMode::Frame {
-            -1.0
-        } else {
-            1.0
-        };
-        let delta = event.position - drag.start;
+        let Some(drag) = &mut self.drag else { return };
+        let delta = position - drag.start;
         if !drag.started && !crate::drag_and_drop::is_drag(delta) {
             return;
         }
-        let delta = (
-            sign * f64::from(delta.x) / drag.scale,
-            sign * f64::from(delta.y) / drag.scale,
-        );
-        let crop = geometry::resize(
+        let sign = if drag.pan { -1. } else { 1. };
+        let next = geometry::resize(
             drag.crop,
             natural,
             &self.options,
             drag.handle,
-            delta,
-            event.modifiers.shift,
+            (
+                sign * f64::from(delta.x) / drag.scale,
+                sign * f64::from(delta.y) / drag.scale,
+            ),
+            shift,
         );
-        let previous = drag.latest;
-        let changed = self.change_drag(previous, crop, event, cx);
-        if let Some(drag) = &mut self.drag {
+        drag.last_move = Some(event.clone());
+        if !drag.started {
             drag.started = true;
-            if changed {
-                drag.latest = crop;
-            }
-            drag.last_move = Some(event.clone());
+            let from = drag.crop;
+            self.start_from(from);
+            cx.notify();
         }
+        self.with_event(Some(event), |owner| owner.change(next, Reason::Drag, cx));
         cx.stop_propagation();
     }
 
-    fn change_drag(
-        &mut self,
-        previous: ImageCrop,
-        crop: ImageCrop,
-        event: &MouseMoveEvent,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let changed = self.with_event(Some(InputEvent::MouseMove(event.clone())), |owner| {
-            owner.change(previous, crop, Reason::Drag, cx)
-        });
-        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
-        if changed {
-            cx.emit(CropDragChanged {
-                change: CropChanged {
-                    crop,
-                    reason: Reason::Drag,
-                },
-                event: event.clone(),
-            });
-        }
-        changed
-    }
-
     fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.drag.take() {
-            self.commit(drag.crop, drag.latest, Reason::Drag, cx);
+        if let Some(drag) = self.drag.take()
+            && drag.started
+        {
+            self.commit(Reason::Drag, cx);
             cx.notify();
         }
     }
 
     fn cancel_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(drag) = self.drag.take() {
-            if let Some(event) = &drag.last_move {
-                self.change_drag(drag.latest, drag.crop, event, cx);
-            }
+        if let Some(drag) = self.drag.take()
+            && drag.started
+        {
+            self.with_event(drag.last_move, |owner| {
+                owner.change(drag.crop, Reason::Drag, cx);
+                owner.commit(Reason::Drag, cx);
+            });
             cx.notify();
         }
     }
@@ -912,43 +1032,82 @@ impl ImageCropper {
     }
 
     fn pinch(&mut self, event: &PinchEvent, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
-        match event.phase {
-            TouchPhase::Cancelled | TouchPhase::Ended => {
-                if let Some((_, _, last)) = &mut self.pinch_change {
-                    *last = event.clone();
-                    self.finish_pinch(event.phase == TouchPhase::Cancelled, cx);
-                    cx.stop_propagation();
-                }
+        if matches!(event.phase, TouchPhase::Cancelled | TouchPhase::Ended) {
+            if let Some(pinch) = &mut self.pinch_change {
+                pinch.last = event.clone();
+                self.finish_pinch(event.phase == TouchPhase::Cancelled, cx);
+                cx.stop_propagation();
             }
-            TouchPhase::Started | TouchPhase::Moved => {
-                let factor = 1.0 + f64::from(event.delta);
-                if let Some((crop, target)) = self.zoom_at_pointer(factor, event.position, bounds) {
-                    self.zoom_commit(cx);
-                    self.finish_wheel(cx);
-                    let (first, latest) = self
-                        .pinch_change
-                        .as_ref()
-                        .map_or((crop, crop), |(first, latest, _)| (*first, *latest));
-                    if self.with_event(Some(InputEvent::Pinch(event.clone())), |owner| {
-                        owner.change(latest, target, Reason::Pinch, cx)
-                    }) {
-                        self.pinch_change = Some((first, target, event.clone()));
-                    }
-                    cx.stop_propagation();
-                }
-            }
+            return;
         }
+        let Some((crop, natural)) = self.current() else {
+            return;
+        };
+        let factor = 1. + f64::from(event.delta);
+        if !factor.is_finite() || factor <= 0. {
+            return;
+        }
+        if self.pinch_change.is_none() {
+            if self.options.disabled
+                || self.options.mode != ImageCropperMode::Frame
+                || self.drag.is_some()
+            {
+                return;
+            }
+            let layout = geometry::layout(crop, natural, &self.options, bounds);
+            if layout.scale <= 0. {
+                return;
+            }
+            let at = event.position - layout.image.origin;
+            self.start_from(crop);
+            self.pinch_change = Some(Pinch {
+                crop,
+                anchor: (
+                    f64::from(at.x) / layout.scale,
+                    f64::from(at.y) / layout.scale,
+                ),
+                selection: layout.selection,
+                factor: 1.,
+                last: event.clone(),
+            });
+            cx.notify();
+        }
+        // GPUI reports incremental magnification. Keep the initial image point
+        // under the moving center even while the owner has not echoed a crop.
+        let Some(pinch) = &mut self.pinch_change else {
+            return;
+        };
+        pinch.last = event.clone();
+        pinch.factor *= factor;
+        let zoomed = geometry::zoom(
+            pinch.crop,
+            natural,
+            &self.options,
+            geometry::zoom_of(pinch.crop, natural) * pinch.factor,
+            Some(pinch.anchor),
+        );
+        let scale = f64::from(pinch.selection.size.width) / zoomed.width;
+        let middle = event.position - pinch.selection.origin;
+        let pan = (
+            pinch.anchor.0 - f64::from(middle.x) / scale - zoomed.x,
+            pinch.anchor.1 - f64::from(middle.y) / scale - zoomed.y,
+        );
+        let target = geometry::resize(zoomed, natural, &self.options, None, pan, false);
+        self.with_event(Some(InputEvent::Pinch(event.clone())), |owner| {
+            owner.change(target, Reason::Pinch, cx)
+        });
+        cx.stop_propagation();
     }
 
     fn finish_pinch(&mut self, cancel: bool, cx: &mut Context<Self>) {
-        if let Some((first, latest, event)) = self.pinch_change.take() {
-            self.with_event(Some(InputEvent::Pinch(event)), |owner| {
+        if let Some(pinch) = self.pinch_change.take() {
+            self.with_event(Some(InputEvent::Pinch(pinch.last)), |owner| {
                 if cancel {
-                    owner.change(latest, first, Reason::Pinch, cx);
-                } else {
-                    owner.commit(first, latest, Reason::Pinch, cx);
+                    owner.change(pinch.crop, Reason::Pinch, cx);
                 }
+                owner.commit(Reason::Pinch, cx);
             });
+            cx.notify();
         }
     }
 
@@ -958,26 +1117,18 @@ impl ImageCropper {
         else {
             return;
         };
-        self.zoom_commit(cx);
-        self.finish_pinch(false, cx);
-        let (first, latest) = self
-            .wheel_change
-            .as_ref()
-            .map_or((crop, crop), |(first, latest, _)| (*first, *latest));
-        if self.with_event(Some(InputEvent::Scroll(event.clone())), |owner| {
-            owner.change(latest, next, Reason::Wheel, cx)
-        }) {
-            self.wheel_change = Some((first, next, event.clone()));
-        } else if let Some((_, _, last)) = &mut self.wheel_change {
-            *last = event.clone();
-        }
-        if self.wheel_change.is_some() {
-            let timer = cx.background_executor().timer(Duration::from_millis(300));
-            self.wheel_commit = Some(cx.spawn(async move |this, cx| {
-                timer.await;
-                let _ = this.update(cx, Self::commit_wheel);
-            }));
-        }
+        self.start.get_or_insert(crop);
+        let event = InputEvent::Scroll(event.clone());
+        self.with_event(Some(event.clone()), |owner| {
+            owner.change(next, Reason::Wheel, cx)
+        });
+        let timer = cx.background_executor().timer(Duration::from_millis(300));
+        self.wheel_commit = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |owner, cx| {
+                owner.with_event(Some(event), |owner| owner.commit(Reason::Wheel, cx))
+            });
+        }));
         cx.stop_propagation();
     }
 
@@ -1055,8 +1206,6 @@ impl ImageCropper {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
 impl gpui::EventEmitter<CropChanged> for ImageCropper {}
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
-impl gpui::EventEmitter<CropDragChanged> for ImageCropper {}
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "image_cropper")))]
 impl gpui::EventEmitter<CropCommitted> for ImageCropper {}
 
 impl Focusable for ImageCropper {
@@ -1091,7 +1240,7 @@ impl ImageCropper {
         ImageCropperState {
             crop: self.crop,
             zoom: self.zoom(),
-            loading: self.loading.is_some(),
+            loading: self.source.is_none() && !self.load_error,
             error: self.load_error,
             dragging: self.is_dragging(),
             mode: self.options.mode,
@@ -1364,6 +1513,77 @@ mod tests {
         assert_eq!(*committed.borrow(), [Reason::ImageLoad, Reason::Imperative]);
     }
 
+    #[gpui::test]
+    fn controller_replacement_and_zoom_binding_keep_the_cause_and_input(cx: &mut TestAppContext) {
+        use gpui::AppContext;
+        let first = create_image_cropper_controller();
+        let second = create_image_cropper_controller();
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let cropper = cx.new(|cx| {
+            make_cropper(
+                ImageCropperOptions {
+                    controller: Some(first.clone()),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let zoom = cropper.update(cx, |view, cx| {
+            view.set_options(
+                ImageCropperOptions {
+                    controller: Some(second.clone()),
+                    on_crop_change: Some(Rc::new({
+                        let events = events.clone();
+                        move |_, d| {
+                            events
+                                .borrow_mut()
+                                .push((d.reason, d.source, d.event.is_some()))
+                        }
+                    })),
+                    on_crop_commit: Some(Rc::new({
+                        let events = events.clone();
+                        move |_, d| {
+                            events
+                                .borrow_mut()
+                                .push((d.reason, d.source, d.event.is_some()))
+                        }
+                    })),
+                    ..view.options()
+                },
+                cx,
+            );
+            ImageCropperZoom::bind(&ImageCropperParts::new(view, cx))
+        });
+        cx.update(|cx| {
+            assert!(first.get_crop(cx).is_none());
+            assert!(!first.set_zoom(2., Default::default(), cx));
+            assert!(second.set_zoom(
+                2.,
+                ImageCropperChangeOptions {
+                    event: Some(InputEvent::Scroll(Default::default())),
+                    reason: None
+                },
+                cx
+            ));
+            assert!(zoom.input(3., Some(InputEvent::Scroll(Default::default())), cx));
+            assert_eq!(events.borrow().len(), 3);
+            zoom.commit(Some(InputEvent::MouseUp(Default::default())), cx);
+            zoom.commit(None, cx);
+        });
+        assert_eq!(
+            *events.borrow(),
+            [
+                (Reason::Imperative, ChangeSource::Programmatic, true),
+                (Reason::Imperative, ChangeSource::Programmatic, true),
+                (Reason::ZoomInput, ChangeSource::Mouse, true),
+                (Reason::ZoomInput, ChangeSource::Mouse, true),
+            ]
+        );
+        drop(cropper);
+        cx.run_until_parked();
+        cx.update(|cx| assert!(!second.rotate(true, Default::default(), cx)));
+    }
+
     fn make_cropper(options: ImageCropperOptions, cx: &mut Context<ImageCropper>) -> ImageCropper {
         let mut cropper = mounted_cropper("Photo crop", options, cx);
         cropper
@@ -1620,6 +1840,109 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn touch_moves_and_resizes_a_box_and_pans_a_frame(cx: &mut TestAppContext) {
+        for (mode, resize) in [
+            (ImageCropperMode::r#box, false),
+            (ImageCropperMode::r#box, true),
+            (ImageCropperMode::Frame, false),
+        ] {
+            let commits = Rc::new(std::cell::Cell::new(0));
+            let options = ImageCropperOptions {
+                mode,
+                default_crop: Some(rect(100., 100., 100., 100.)),
+                on_crop_commit: Some(Rc::new({
+                    let commits = commits.clone();
+                    move |_, details| {
+                        assert_eq!(details.source, ChangeSource::Touch);
+                        assert!(
+                            matches!(&details.event,Some(InputEvent::TouchDrag(e)) if e.phase == TouchPhase::Ended)
+                        );
+                        commits.set(commits.get() + 1);
+                    }
+                })),
+                ..Default::default()
+            };
+            let (cropper, cx) = cx.add_window_view(|_, cx| {
+                let mut view = mounted_cropper("Photo", options.clone(), cx);
+                view.set_image(DynamicImage::new_rgb8(400, 300), cx)
+                    .unwrap();
+                view
+            });
+            let bounds = cx.debug_bounds("image-cropper-viewport").unwrap();
+            let crop = options.default_crop.unwrap();
+            let selection = geometry::layout(crop, (400, 300), &options, bounds).selection;
+            let mut start = selection.center();
+            if resize {
+                start.x = selection.right();
+            }
+            let end = start + point(px(20.), px(0.));
+            for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+                cx.simulate_event(TouchDragEvent {
+                    phase,
+                    start_position: start,
+                    position: if phase == TouchPhase::Started {
+                        start
+                    } else {
+                        end
+                    },
+                });
+            }
+            let next = cropper.read_with(cx, |v, _| v.crop().unwrap());
+            assert_eq!(commits.get(), 1, "{mode:?} resize={resize}");
+            if resize {
+                assert!(next.width > crop.width);
+                assert_eq!(next.x, crop.x)
+            } else if mode == ImageCropperMode::Frame {
+                assert!(next.x < crop.x)
+            } else {
+                assert!(next.x > crop.x)
+            }
+        }
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn moving_pinch_center_pans_and_release_outside_settles(cx: &mut TestAppContext) {
+        let (cropper, cx) = cx.add_window_view(|_, cx| {
+            make_cropper(
+                ImageCropperOptions {
+                    mode: ImageCropperMode::Frame,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let bounds = cx.debug_bounds("image-cropper-viewport").unwrap();
+        let at = bounds.center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.simulate_event(PinchEvent {
+            phase: TouchPhase::Started,
+            delta: 1.,
+            position: at,
+            ..Default::default()
+        });
+        let first = cropper.read_with(cx, |v, _| v.crop().unwrap());
+        cx.simulate_event(PinchEvent {
+            phase: TouchPhase::Moved,
+            delta: 0.,
+            position: at + point(px(40.), px(0.)),
+            ..Default::default()
+        });
+        let next = cropper.read_with(cx, |v, _| v.crop().unwrap());
+        assert!(next.x < first.x);
+        assert_eq!(next.width, first.width);
+        let outside = point(at.x, bounds.bottom() + px(10.));
+        cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+        cx.simulate_event(PinchEvent {
+            phase: TouchPhase::Ended,
+            position: outside,
+            ..Default::default()
+        });
+        assert!(!cropper.read_with(cx, |v, _| v.state().dragging));
+    }
+
+    #[gpui::test]
     fn controlled_crop_commits_a_proposal_without_moving_the_selection(cx: &mut TestAppContext) {
         let initial = rect(20.0, 20.0, 50.0, 40.0);
         let (cropper, cx) = cx.add_window_view(|_, cx| {
@@ -1842,7 +2165,8 @@ mod parity_tests {
             view.set_image(DynamicImage::new_rgb8(400, 300), cx)
                 .unwrap();
             view.clear(cx);
-            assert_eq!(view.crop(), None);
+            assert_eq!(view.crop(), Some(rect(10., 10., 50., 50.)));
+            assert!(view.state().loading);
             view.set_image(DynamicImage::new_rgb8(200, 100), cx)
                 .unwrap();
             assert_eq!(view.crop(), Some(rect(20.0, 10.0, 160.0, 80.0)));
@@ -2272,6 +2596,134 @@ mod parity_tests {
     }
 
     #[gpui::test]
+    fn owner_crop_survives_loading_and_ratio_proposals(cx: &mut TestAppContext) {
+        let given = rect(2.25, 4., 120., 60.);
+        let commits = Rc::new(RefCell::new(Vec::new()));
+        let cropper = cx.new(|cx| {
+            let commits = commits.clone();
+            let mut view = mounted_cropper(
+                "Photo",
+                ImageCropperOptions {
+                    crop: Some(given),
+                    min_width: 200.,
+                    on_crop_commit: Some(Rc::new(move |crop, details| {
+                        commits.borrow_mut().push((crop, details.reason));
+                    })),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(view.crop(), Some(given));
+            assert!(view.state().loading);
+            view.set_image(DynamicImage::new_rgb8(400, 300), cx)
+                .unwrap();
+            assert_eq!(view.crop(), Some(given));
+            assert!(view.display.is_some());
+            view
+        });
+        cropper.update(cx, |view, cx| {
+            view.set_options(
+                ImageCropperOptions {
+                    aspect_ratio: Some(1.),
+                    ..view.options()
+                },
+                cx,
+            );
+            assert!(commits.borrow().is_empty());
+        });
+        assert_eq!(
+            *commits.borrow(),
+            [(rect(0., 0., 200., 200.), Reason::AspectRatioChange)]
+        );
+        cropper.update(cx, |view, cx| {
+            assert_eq!(view.crop(), Some(given));
+            view.set_options(
+                ImageCropperOptions {
+                    crop: None,
+                    src: Some("missing-image.png".into()),
+                    ..view.options()
+                },
+                cx,
+            );
+            assert!(view.state().loading);
+            assert_eq!(view.crop(), Some(given));
+            assert!(!view.rotate(true, cx));
+        });
+        cx.run_until_parked();
+        cropper.read_with(cx, |view, _| {
+            assert!(view.state().error);
+            assert_eq!(view.crop(), Some(given));
+        });
+    }
+
+    #[gpui::test]
+    fn live_limits_apply_to_the_next_edit_only(cx: &mut TestAppContext) {
+        let given = rect(2.25, 4., 120., 60.);
+        let cropper = cx.new(|cx| {
+            loaded_cropper(
+                (400, 300),
+                ImageCropperOptions {
+                    default_crop: Some(given),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        cropper.update(cx, |view, cx| {
+            view.set_options(
+                ImageCropperOptions {
+                    min_width: 200.,
+                    ..view.options()
+                },
+                cx,
+            );
+        });
+        cropper.update(cx, |view, cx| {
+            assert_eq!(view.crop(), Some(given));
+            assert!(view.set_crop(rect(given.x, given.y, 0., -2.), cx));
+            assert_eq!(view.crop(), Some(rect(2., 4., 200., 30.)));
+        });
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn vetoing_escape_commits_the_last_accepted_drag_with_its_move(cx: &mut TestAppContext) {
+        let given = rect(100., 100., 100., 100.);
+        let commits = Rc::new(RefCell::new(Vec::new()));
+        let (cropper, cx) = cx.add_window_view(|_, cx| {
+            let commits = commits.clone();
+            loaded_cropper(
+                (400, 300),
+                ImageCropperOptions {
+                    mode: ImageCropperMode::Frame,
+                    default_crop: Some(given),
+                    on_crop_change: Some(Rc::new(move |crop, d| {
+                        if crop == given {
+                            d.cancel()
+                        }
+                    })),
+                    on_crop_commit: Some(Rc::new(move |crop, d| {
+                        let Some(InputEvent::MouseMove(event)) = &d.event else {
+                            panic!("expected the last pointer move")
+                        };
+                        commits.borrow_mut().push((crop, event.position));
+                    })),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let start = cx.debug_bounds("image-cropper-viewport").unwrap().center();
+        let end = start + point(px(20.), px(0.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+        cx.simulate_keystrokes("escape");
+        let held = cropper.read_with(cx, |view, _| view.crop().unwrap());
+        assert_ne!(given, held);
+        assert_eq!(*commits.borrow(), [(held, end)]);
+    }
+
+    #[gpui::test]
     fn aspect_ratio_change_fits_about_center_and_reports_reason(cx: &mut TestAppContext) {
         let cropper = cx.new(|cx| loaded_cropper((400, 300), Default::default(), cx));
         let changes = Rc::new(RefCell::new(Vec::new()));
@@ -2290,8 +2742,9 @@ mod parity_tests {
                 },
                 cx,
             );
-            assert_eq!(view.crop(), Some(expected));
+            assert_ne!(view.crop(), Some(expected));
         });
+        assert_eq!(cropper.read_with(cx, |view, _| view.crop()), Some(expected));
         assert_eq!(
             &*changes.borrow(),
             &[CropChanged {
@@ -2332,10 +2785,26 @@ mod parity_tests {
     #[cfg(debug_assertions)]
     fn interrupted_pointer_gestures_restore_crop_without_commit(cx: &mut TestAppContext) {
         for mode in [ImageCropperMode::r#box, ImageCropperMode::Frame] {
+            let drag_changes = Rc::new(RefCell::new(Vec::new()));
             let (cropper, cx) = cx.add_window_view(|_, cx| {
                 let mut view = mounted_cropper(
                     "Photo",
                     ImageCropperOptions {
+                        on_crop_change: Some(Rc::new({
+                            let moves = drag_changes.clone();
+                            move |crop, details| {
+                                let Some(InputEvent::MouseMove(event)) = &details.event else {
+                                    panic!("expected the pointer move")
+                                };
+                                moves.borrow_mut().push((
+                                    CropChanged {
+                                        crop,
+                                        reason: details.reason,
+                                    },
+                                    event.clone(),
+                                ));
+                            }
+                        })),
                         mode,
                         default_crop: Some(rect(100.0, 100.0, 100.0, 100.0)),
                         ..Default::default()
@@ -2348,20 +2817,15 @@ mod parity_tests {
             });
             let changes = Rc::new(RefCell::new(Vec::new()));
             let commits = Rc::new(Cell::new(0));
-            let drag_changes = Rc::new(RefCell::new(Vec::new()));
-            let (_change, _commit, _drag_change) = cx.update(|_, cx| {
+            let (_change, _commit) = cx.update(|_, cx| {
                 let changes = changes.clone();
                 let commits = commits.clone();
-                let drag_changes = drag_changes.clone();
                 (
                     cx.subscribe(&cropper, move |_, event: &CropChanged, _| {
                         changes.borrow_mut().push(*event)
                     }),
                     cx.subscribe(&cropper, move |_, _: &CropCommitted, _| {
                         commits.set(commits.get() + 1)
-                    }),
-                    cx.subscribe(&cropper, move |_, event: &CropDragChanged, _| {
-                        drag_changes.borrow_mut().push(event.clone());
                     }),
                 )
             });
@@ -2407,11 +2871,11 @@ mod parity_tests {
                     })
                 );
                 let events = drag_changes.borrow();
-                let restored = events.last().unwrap();
-                assert_eq!(restored.change, *changes.borrow().last().unwrap());
-                assert_eq!(restored.event.position, last_move);
-                assert_eq!(restored.event.pressed_button, Some(MouseButton::Left));
-                assert_eq!(restored.event.modifiers, last_modifiers);
+                let (change, restored) = events.last().unwrap();
+                assert_eq!(change, changes.borrow().last().unwrap());
+                assert_eq!(restored.position, last_move);
+                assert_eq!(restored.pressed_button, Some(MouseButton::Left));
+                assert_eq!(restored.modifiers, last_modifiers);
                 assert_eq!(commits.get(), 0);
                 cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
             }

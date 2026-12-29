@@ -28,7 +28,7 @@ const option = (name: string) => {
 }
 
 const entries = [
-  "renderer", "drawer", "checkbox", "file_input", "input", "password_input",
+  "renderer", "drawer", "checkbox", "file_input", "image_cropper", "input", "password_input",
   "shortcuts", "listbox", "tree", "async_options", "gesture", "overlays",
   "dialog", "alert_dialog", "popover", "hover_card", "tooltip",
 ] as const
@@ -306,15 +306,14 @@ if (option("list")) {
 
 console.log(lines.join("\n"))
 
-if (missingExports.length) {
-  console.error("Missing re-exports or different definitions:", missingExports)
-  process.exit(1)
-}
-
 let failed = false
 if (missingAliases.size) {
   failed = true
   console.log(`\nFAIL ${missingAliases.size} Rust items lack their upstream name as a doc alias. List: --list aliases. Fix: --write-aliases`)
+}
+if (missingExports.length) {
+  console.error("Missing re-exports or different definitions:", missingExports)
+  process.exit(1)
 }
 if (errors.length) {
   console.error("Invalid public surface or addition rules:", errors)

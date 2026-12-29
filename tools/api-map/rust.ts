@@ -312,10 +312,14 @@ export function entryExports(entry: string, items: RustItem[], sources: RustItem
   const missing: string[] = []
   const keys = new Set<string>()
   const sourceIds = new Map(sources.map(source => [source.path, source.id]))
+  const enums = new Set(sources.filter(source => source.kind === "enum" && mapped.has(surfaceKey(source))).map(source => source.path))
   const members = new Map<string, Set<number>>()
   for (const item of items) {
     if (!item.owner || item.ownerId === undefined || sourceIds.get(item.owner) !== item.ownerId) continue
-    if (!mapped.has(surfaceKey(item))) continue
+    // Re-exporting an enum necessarily exposes its variants, including
+    // numeric literals like ImageRotation. Check any unmapped variant at
+    // its defining path. Only the identical variant can share that check.
+    if (!mapped.has(surfaceKey(item)) && !(item.kind === "variant" && enums.has(item.owner))) continue
     if (!members.has(item.owner)) members.set(item.owner, new Set())
     members.get(item.owner)!.add(item.id)
   }

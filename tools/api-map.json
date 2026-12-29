@@ -398,6 +398,10 @@
   "forms::formatFileSize",
   "forms::relativePath"
  ],
+ "image_cropper": [
+  "image::ImageCrop",
+  "image::ImageRotation"
+ ],
  "input": [
   "forms::InputValueChangeReason"
  ],

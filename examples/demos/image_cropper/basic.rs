@@ -12,6 +12,7 @@ const RATIOS: [(&str, &str, Option<f64>); 4] = [
     ("landscape", "4:3", Some(4.0 / 3.0)),
     ("wide", "16:9", Some(16.0 / 9.0)),
 ];
+const RESULT_HEIGHT: f32 = 112.;
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let cropper = window.use_state(cx, |_, cx| {
@@ -71,7 +72,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                             move |_, _, cx| {
                                 let rendered = cropper
                                     .read(cx)
-                                    .crop()
+                                    .state()
+                                    .crop
                                     .and_then(|crop| export(crop, Default::default()));
                                 result.write(cx, rendered);
                             }
@@ -79,25 +81,34 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .child("Crop"),
                 ),
         )
-        .child(div().h(px(126.0)).child(cropper))
+        .child(
+            div()
+                .w_full()
+                .aspect_ratio(super::PHOTO_RATIO)
+                .child(cropper),
+        )
         .child(
             div()
                 .id("crop-result")
                 .debug_selector(|| "crop-result".to_owned())
-                .h(px(112.0))
-                .child(div().size_full().flex().justify_center().children(
-                    result.read(cx).clone().map(|image| {
-                        div()
-                            .id("crop-preview")
-                            .debug_selector(|| "crop-preview".to_owned())
-                            .h_full()
-                            .child(
-                                img(image)
-                                    .h_full()
-                                    .max_w_full()
-                                    .object_fit(gpui::ObjectFit::Contain),
-                            )
-                    }),
-                )),
+                .h(px(RESULT_HEIGHT))
+                .children(result.read(cx).clone().map(|image| {
+                    div()
+                        .id("crop-preview")
+                        .debug_selector(|| "crop-preview".to_owned())
+                        .role(gpui::Role::Image)
+                        .aria_label("Your crop")
+                        .size_full()
+                        .flex()
+                        .justify_center()
+                        .items_center()
+                        .child(
+                            img(image)
+                                .debug_selector(|| "crop-preview-image".to_owned())
+                                .max_w_full()
+                                .max_h(px(RESULT_HEIGHT))
+                                .object_fit(gpui::ObjectFit::Contain),
+                        )
+                })),
         )
 }

@@ -13,7 +13,12 @@ use gpui::{
     AnyElement, App, Empty, ImageAssetLoader, IntoElement, RenderImage, Resource, SharedString,
     Task, Window, img,
 };
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 /// Status of the current image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AvatarLoadingStatus {
@@ -58,7 +63,7 @@ pub type AvatarFallbackState = AvatarState;
 /// Fallback timing.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AvatarFallbackProps {
-    /// Time from mount until fallback content may appear.
+    /// The initial time from root mount until fallback content may appear.
     pub delay: Duration,
 }
 type Listener =
@@ -91,7 +96,7 @@ pub struct AvatarPrimitive {
     context: PrimitiveContext<Self>,
     image: RefCell<Option<Arc<RenderImage>>>,
     observed: RefCell<Option<(Option<Resource>, AvatarLoadingStatus)>>,
-    timer: RefCell<Option<Task<()>>>,
+    timer: OnceCell<Option<Task<()>>>,
 }
 impl AvatarPrimitive {
     /// The primitive's option schema.
@@ -176,19 +181,41 @@ impl PartSpec for AvatarPrimitive {
 }
 impl RootPart for AvatarPrimitive {
     fn rendered(instance: &Rc<PrimitiveInstance<Self>>, _: &Scope, _: &mut Window, cx: &mut App) {
-        if instance.observed.borrow().is_some() {
-            let instance = Rc::downgrade(instance);
-            cx.defer(move |cx| {
-                if let Some(i) = instance.upgrade()
-                    && !i.is_destroyed()
-                    && i.context().parts().get("image", "").is_none()
-                {
-                    i.observed.take();
-                    i.image.take();
-                    i.report(AvatarLoadingStatus::Idle, cx);
-                }
-            });
+        if instance.timer.get().is_some() && instance.observed.borrow().is_none() {
+            return;
         }
+        let weak = Rc::downgrade(instance);
+        cx.defer(move |cx| {
+            let Some(instance) = weak.upgrade().filter(|i| !i.is_destroyed()) else {
+                return;
+            };
+            // The fallback has supplied its initial props by the end of the frame.
+            let parts = instance.context().parts();
+            instance.timer.get_or_init(|| {
+                let delay = parts
+                    .get("fallback", "")
+                    .and_then(|part| part.props::<AvatarFallbackProps>())
+                    .map_or(Duration::ZERO, |props| props.delay);
+                (!delay.is_zero()).then(|| {
+                    let weak = weak.clone();
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(delay).await;
+                        cx.update(|cx| {
+                            if let Some(instance) = weak.upgrade().filter(|i| !i.is_destroyed()) {
+                                instance
+                                    .store()
+                                    .update(vec![()], false, |s| s.elapsed = true);
+                                instance.context().notify(cx);
+                            }
+                        });
+                    })
+                })
+            });
+            if parts.get("image", "").is_none() && instance.observed.take().is_some() {
+                instance.image.take();
+                instance.report(AvatarLoadingStatus::Idle, cx);
+            }
+        });
     }
 }
 /// The avatar root.
@@ -294,31 +321,6 @@ impl PartSpec for AvatarFallbackPart {
                     && (p.props.delay.is_zero() || s.elapsed)
             })
     }
-    fn bind(
-        p: &PartContext<AvatarPrimitive, Self::Props>,
-        _: SharedString,
-        _: &mut Window,
-        cx: &mut App,
-    ) {
-        let delay = p.props.delay;
-        if delay.is_zero() || p.instance.timer.borrow().is_some() {
-            return;
-        }
-        let weak = Rc::downgrade(&p.instance);
-        p.instance.timer.replace(Some(cx.spawn(async move |cx| {
-            cx.background_executor().timer(delay).await;
-            cx.update(|cx| {
-                if let Some(instance) = weak.upgrade()
-                    && !instance.is_destroyed()
-                {
-                    instance
-                        .store()
-                        .update(vec![()], false, |s| s.elapsed = true);
-                    instance.context().notify(cx)
-                }
-            });
-        })));
-    }
 }
 /// Content shown until the image loads.
 pub type AvatarFallback = PartElement<AvatarFallbackPart>;
@@ -339,10 +341,14 @@ impl AvatarFallback {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "avatar")))]
 mod tests {
     use super::*;
-    use AvatarLoadingStatus::{Error, Idle, Loaded};
+    use crate::kernel::ChangeSource;
+    use AvatarLoadingStatus::{Error, Idle, Loaded, Loading};
+    use AvatarLoadingStatusChangeReason::{ImageError, ImageLoad, SrcChange};
     use gpui::{Context, Render, TestAppContext, prelude::*};
+    #[derive(Default)]
     struct Profile {
         src: Option<Resource>,
+        mount_empty_image: bool,
         delay: Duration,
         events: Rc<RefCell<Vec<AvatarLoadingStatus>>>,
     }
@@ -350,25 +356,97 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let events = self.events.clone();
             Avatar::new()
-                .on_loading_status_change(move |status, _| events.borrow_mut().push(status))
+                .on_loading_status_change(move |status, details| {
+                    assert_eq!(
+                        details.interaction.reason,
+                        match status {
+                            Loaded => ImageLoad,
+                            Error => ImageError,
+                            Loading | Idle => SrcChange,
+                        }
+                    );
+                    assert_eq!(details.interaction.source, ChangeSource::Programmatic);
+                    assert_eq!(details.interaction.event, None);
+                    events.borrow_mut().push(status);
+                })
                 .when_some(self.src.clone(), |a, src| a.child(AvatarImage::new(src)))
+                .when(self.mount_empty_image, |a| {
+                    a.child(AvatarImage::with_props(None))
+                })
                 .child(AvatarFallback::new().delay(self.delay).child("AL"))
         }
     }
     #[gpui::test]
     fn avatar_delayed_fallback_starts_when_mounted(cx: &mut TestAppContext) {
         let clock = cx.executor().clone();
-        let (_, cx) = cx.add_window_view(|_, _| Profile {
-            src: None,
+        let (view, cx) = cx.add_window_view(|_, _| Profile {
             delay: Duration::from_millis(600),
-            events: Default::default(),
+            ..Profile::default()
         });
         cx.run_until_parked();
-        clock.advance_clock(Duration::from_millis(599));
+        clock.advance_clock(Duration::from_millis(300));
+        view.update(cx, |profile, cx| {
+            profile.delay = Duration::from_millis(1_200);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        clock.advance_clock(Duration::from_millis(299));
         assert!(cx.debug_bounds("avatar-fallback").is_none());
         clock.advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         assert!(cx.debug_bounds("avatar-fallback").is_some());
+    }
+
+    #[gpui::test]
+    fn avatar_uses_live_delay_for_presence_without_starting_a_new_timer(cx: &mut TestAppContext) {
+        let clock = cx.executor().clone();
+        let (view, cx) = cx.add_window_view(|_, _| Profile::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("avatar-fallback").is_some());
+        view.update(cx, |profile, cx| {
+            profile.delay = Duration::from_millis(600);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("avatar-fallback").is_none());
+        clock.advance_clock(Duration::from_millis(601));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("avatar-fallback").is_none());
+        view.update(cx, |profile, cx| {
+            profile.delay = Duration::ZERO;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("avatar-fallback").is_some());
+    }
+
+    #[gpui::test]
+    fn avatar_distinguishes_an_absent_image_from_an_image_without_a_source(
+        cx: &mut TestAppContext,
+    ) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, _| Profile {
+            events: events.clone(),
+            ..Profile::default()
+        });
+        cx.run_until_parked();
+        assert!(events.borrow().is_empty());
+        assert!(cx.debug_bounds("avatar-fallback").is_some());
+        assert!(cx.debug_bounds("avatar-image").is_none());
+        view.update(cx, |profile, cx| {
+            profile.mount_empty_image = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [Error]);
+        assert!(cx.debug_bounds("avatar-fallback").is_some());
+        assert!(cx.debug_bounds("avatar-image").is_none());
+        view.update(cx, |profile, cx| {
+            profile.mount_empty_image = false;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [Error, Idle]);
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -380,11 +458,16 @@ mod tests {
 
         let (finish, pending) = oneshot::channel::<()>();
         let pending = Mutex::new(Some(pending));
+        let (finish_removed, removed) = oneshot::channel::<()>();
+        let removed = Mutex::new(Some(removed));
         let image = include_bytes!("../examples/demos/image_cropper/photo.png");
         cx.update(|cx| {
             cx.set_http_client(FakeHttpClient::create(move |request| {
-                let pending = (request.uri().path() == "/pending.png")
-                    .then(|| pending.lock().unwrap().take().unwrap());
+                let pending = match request.uri().path() {
+                    "/pending.png" => pending.lock().unwrap().take(),
+                    "/removed.png" => removed.lock().unwrap().take(),
+                    _ => None,
+                };
                 async move {
                     if let Some(pending) = pending {
                         let _ = pending.await;
@@ -400,7 +483,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, _| Profile {
             src: Some(Resource::Uri("https://example.com/pending.png".into())),
             events: events.clone(),
-            delay: Duration::ZERO,
+            ..Profile::default()
         });
         cx.run_until_parked();
         assert_eq!(*events.borrow(), [AvatarLoadingStatus::Loading]);
@@ -416,18 +499,37 @@ mod tests {
         cx.run_until_parked();
         assert!(!events.borrow().contains(&Error));
 
+        let live_events = Rc::new(RefCell::new(Vec::new()));
+        view.update(cx, |profile, cx| {
+            profile.src = Some(Resource::Uri("https://example.com/removed.png".into()));
+            profile.events = live_events.clone();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [Loading, Loaded]);
+        assert!(live_events.borrow().is_empty());
+        assert!(cx.debug_bounds("avatar-image").is_some());
+        assert!(cx.debug_bounds("avatar-fallback").is_none());
+
         view.update(cx, |profile, cx| {
             profile.src = None;
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(events.borrow().last(), Some(&Idle));
+        assert_eq!(*live_events.borrow(), [Idle]);
+        assert!(cx.debug_bounds("avatar-image").is_none());
+        assert!(cx.debug_bounds("avatar-fallback").is_some());
+        let _ = finish_removed.send(());
+        cx.run_until_parked();
+        assert_eq!(*live_events.borrow(), [Idle]);
         view.update(cx, |profile, cx| {
             profile.src = Some(replacement);
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(events.borrow().ends_with(&[Idle, Loaded]), "{events:?}");
+        assert_eq!(*live_events.borrow(), [Idle, Loaded]);
+        assert!(cx.debug_bounds("avatar-image").is_some());
+        assert!(cx.debug_bounds("avatar-fallback").is_none());
     }
     #[gpui::test]
     fn avatar_reads_asset_completion_and_preserves_image_during_source_change(
@@ -450,8 +552,8 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         let (view, cx) = cx.add_window_view(|_, _| Profile {
             src: Some(path.clone().into()),
-            delay: Duration::ZERO,
             events: events.clone(),
+            ..Profile::default()
         });
         cx.run_until_parked();
         cx.update(|w, _| w.refresh());

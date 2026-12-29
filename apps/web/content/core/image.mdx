@@ -1,5 +1,5 @@
 ---
-title: Image
+title: Images
 description: Crop a native image with rotation, mirroring, a target size and an optional circle mask.
 ---
 
@@ -9,20 +9,34 @@ import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/image.mdx">UI SDK’s Image guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
+Use `gpui_ui_sdk::image` to cut a region out of an image and encode it as a new file. For example, export the selection from an [Image Cropper](/components/image-cropper/) to save or upload an avatar.
+
 ## Crop an Image
 
 Pass a decoded image, bytes or a local path to `crop_image`. The crop rectangle is in source-image pixels after any enabled rotation and flips.
+
+Use `crop_image_url` for HTTP or HTTPS sources. It returns a GPUI task and uses the app's HTTP client. Both functions report decoding and crop errors through their result.
 
 ## Turn and Flip
 
 Set `ImageRotation` and the independent horizontal and vertical flips in `ImageCrop`. The example crops the top-left 150-pixel square and resamples it to 96 pixels.
 
+A 400 × 300 image rotated by `ImageRotation::Deg90` has a 300 × 400 crop coordinate space. Its origin remains the top left after rotation and mirroring.
+
 <Demo
   name="behaviors/image-crop"
-  height={390}
+  height={540}
   caption="Turn or flip the image, then press Crop. The top-left square of the turned image becomes a 96 pixel file. Check Circle for round corners."
 />
 
 ## The File
 
-The result is a `CroppedImage` with bytes, MIME type and name. Decode those bytes for a GPUI preview or write them with the host’s file API. The circular mask preserves transparent corners in PNG.
+The result is a `CroppedImage` with bytes, MIME type and name. Decode those bytes for a GPUI preview or write them with the host’s file API.
+
+| Option            | Effect                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `r#type`          | PNG by default, with JPEG and WebP also supported. An unavailable encoder falls back to PNG.                                                |
+| `quality`         | A value from 0 to 1 for JPEG or lossy WebP. On WebAssembly, a lossy WebP request falls back to PNG.                                         |
+| `width`, `height` | Output size in pixels. Set one dimension to preserve the crop's ratio, or omit both to keep its size.                                       |
+| `shape`           | `CropImageShape::Circle` keeps the ellipse inside the crop. PNG and WebP preserve transparent corners. JPEG fills them with black.          |
+| `name`            | Overrides the output filename. The default uses the source filename when one is available and the extension of the format actually written. |

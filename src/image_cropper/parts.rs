@@ -104,6 +104,7 @@ impl ImageCropperPrimitive {
 pub struct ImageCropperParts {
     owner: gpui::WeakEntity<ImageCropper>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    handle_bounds: Rc<Cell<[Option<Bounds<Pixels>>; 8]>>,
     state: ImageCropperState,
     current: Option<(ImageCrop, (u32, u32))>,
     options: ImageCropperOptions,
@@ -118,6 +119,7 @@ impl ImageCropperParts {
         Self {
             owner: cx.entity().downgrade(),
             bounds: Rc::new(Cell::new(Bounds::default())),
+            handle_bounds: Default::default(),
             state: owner.state(),
             current: owner.current(),
             options: owner.options.clone(),
@@ -135,7 +137,7 @@ impl ImageCropperParts {
     }
 
     fn enabled(&self) -> bool {
-        self.state.crop.is_some() && !self.state.disabled
+        self.current.is_some() && !self.state.disabled
     }
 }
 
@@ -150,22 +152,50 @@ impl ImageCropperViewport {
         let bounds = parts.bounds.clone();
         let owner = parts.owner.clone();
         let release_owner = owner.clone();
+        let handles = parts.handle_bounds.clone();
+        let pinch = owner.clone();
         let move_owner = owner.clone();
         let measure = canvas(
-            move |viewport, _, _| bounds.set(viewport),
-            move |_, (), window, _| {
+            move |viewport, window, _| {
+                bounds.set(viewport);
+                window.insert_hitbox(viewport, gpui::HitboxBehavior::Normal)
+            },
+            move |viewport, hitbox, window, _| {
+                let pinch_hitbox = hitbox.clone();
+                window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+                    if phase.capture() && event.phase != TouchPhase::Started {
+                        let _ = pinch.update(cx, |owner, cx| {
+                            if owner.pinch_change.is_some() {
+                                owner.pinch(event, viewport, cx);
+                            }
+                        });
+                    } else if phase.bubble() && pinch_hitbox.is_hovered_at(event.position, window) {
+                        let _ = pinch.update(cx, |owner, cx| owner.pinch(event, viewport, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    let start = event.phase == TouchPhase::Started;
+                    if (start
+                        && phase.bubble()
+                        && hitbox.is_hovered_at(event.start_position, window))
+                        || (!start && phase.capture())
+                    {
+                        let _ = owner.update(cx, |owner, cx| {
+                            owner.touch_drag(event, viewport, &handles.get(), window, cx)
+                        });
+                    }
+                });
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.capture() {
-                        let _ = move_owner.update(cx, |owner, cx| {
-                            owner.with_event(Some(InputEvent::MouseMove(event.clone())), |owner| {
-                                owner.move_drag(event, cx)
-                            });
-                        });
+                        let _ = move_owner.update(cx, |owner, cx| owner.move_drag(event, cx));
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                     if phase.capture() && event.button == MouseButton::Left {
                         let _ = release_owner.update(cx, |owner, cx| {
+                            if owner.drag.as_ref().is_none_or(|d| d.touch) {
+                                return;
+                            }
                             owner.with_event(Some(InputEvent::MouseUp(event.clone())), |owner| {
                                 owner.end_drag(cx)
                             });
@@ -177,7 +207,6 @@ impl ImageCropperViewport {
         .absolute()
         .size_full();
         let start = parts.clone();
-        let pinch = parts.clone();
         let wheel = parts.clone();
         let mut viewport = element
             .id("image-cropper-viewport")
@@ -187,14 +216,9 @@ impl ImageCropperViewport {
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 let _ = start.owner.update(cx, |owner, cx| {
                     if owner.options.mode == ImageCropperMode::Frame {
-                        owner.begin_drag(event, start.bounds.get(), None, window, cx);
+                        owner.begin_drag(event.position, start.bounds.get(), None, window, cx);
                     }
                 });
-            })
-            .on_pinch(move |event: &PinchEvent, _, cx| {
-                let _ = pinch
-                    .owner
-                    .update(cx, |owner, cx| owner.pinch(event, pinch.bounds.get(), cx));
             })
             .on_scroll(move |event: &ScrollEvent, _, cx| {
                 let _ = wheel
@@ -257,6 +281,12 @@ impl ImageCropperSelection {
             .track_focus(&parts.focus.clone().tab_stop(parts.enabled()))
             .role(Role::Slider)
             .aria_label(parts.label.clone())
+            .when_some(current, |element, (crop, natural)| {
+                element
+                    .aria_min_numeric_value(0.)
+                    .aria_numeric_value(crop.x)
+                    .aria_max_numeric_value(geometry::shown(crop.rotation, natural).0 - crop.width)
+            })
             .aria_description("Arrow keys move the crop. Plus and minus zoom. R rotates.")
             .aria_value(parts.state.crop.map_or_else(String::new, |crop| {
                 format!(
@@ -267,7 +297,7 @@ impl ImageCropperSelection {
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 let _ = start.owner.update(cx, |owner, cx| {
                     if owner.options.mode == ImageCropperMode::r#box {
-                        owner.begin_drag(event, start.bounds.get(), None, window, cx);
+                        owner.begin_drag(event.position, start.bounds.get(), None, window, cx);
                     }
                 });
             })
@@ -326,7 +356,7 @@ impl ImageCropperHandle {
         props: ImageCropperHandleProps,
         element: Div,
     ) -> Option<impl IntoElement> {
-        if !parts.enabled() || parts.state.mode != ImageCropperMode::r#box {
+        if parts.state.mode != ImageCropperMode::r#box {
             return None;
         }
         let position = props.position;
@@ -344,6 +374,10 @@ impl ImageCropperHandle {
             "Bottom left corner",
         ][index];
         let (x, y) = position.axes();
+        let handle_bounds = parts.handle_bounds.clone();
+        let (crop, natural) = parts.current?;
+        let shown = geometry::shown(crop.rotation, natural);
+        let least = geometry::least(shown, &parts.options, parts.options.aspect());
         let keys = parts.clone();
         let start = parts.clone();
         Some(
@@ -352,14 +386,41 @@ impl ImageCropperHandle {
                 .absolute()
                 .left(relative((1.0 + x as f32) / 2.0))
                 .top(relative((1.0 + y as f32) / 2.0))
-                .track_focus(&parts.handles[index])
-                .tab_stop(true)
+                .track_focus(&parts.handles[index].clone().tab_stop(parts.enabled()))
                 .role(Role::Slider)
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            let mut handles = handle_bounds.get();
+                            handles[index] = Some(bounds);
+                            handle_bounds.set(handles);
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .aria_label(label)
+                .aria_numeric_value(if x == 0. { crop.height } else { crop.width })
+                .aria_value(format!("{} by {} pixels", crop.width, crop.height))
+                .aria_min_numeric_value(if x == 0. { least.1 } else { least.0 }.ceil())
+                .aria_max_numeric_value(if x == 0. { shown.1 } else { shown.0 })
+                .when(x == 0., |element| {
+                    element.aria_orientation(gpui::accesskit::Orientation::Vertical)
+                })
+                .when(y == 0., |element| {
+                    element.aria_orientation(gpui::accesskit::Orientation::Horizontal)
+                })
                 .aria_description("Use the arrow keys to resize. Hold Shift for a larger step.")
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     let _ = start.owner.update(cx, |owner, cx| {
-                        owner.begin_drag(event, start.bounds.get(), Some(position), window, cx);
+                        owner.begin_drag(
+                            event.position,
+                            start.bounds.get(),
+                            Some(position),
+                            window,
+                            cx,
+                        );
                     });
                 })
                 .on_key_down(move |event, _, cx| {
@@ -385,15 +446,19 @@ impl ImageCropperZoom {
     }
 
     /// Proposes a zoom change during adjustment.
-    pub fn input(&self, value: f64, cx: &mut App) -> bool {
+    pub fn input(&self, value: f64, event: Option<InputEvent>, cx: &mut App) -> bool {
         self.0
-            .update(cx, |owner, cx| owner.zoom_input(value, cx))
+            .update(cx, |owner, cx| {
+                owner.with_event(event, |owner| owner.zoom_input(value, cx))
+            })
             .unwrap_or(false)
     }
 
     /// Commits the adjustment.
-    pub fn commit(&self, cx: &mut App) {
-        let _ = self.0.update(cx, ImageCropper::zoom_commit);
+    pub fn commit(&self, event: Option<InputEvent>, cx: &mut App) {
+        let _ = self.0.update(cx, |owner, cx| {
+            owner.with_event(event, |owner| owner.zoom_commit(cx))
+        });
     }
 }
 

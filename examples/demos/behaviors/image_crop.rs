@@ -153,8 +153,12 @@ impl Render for Crop {
             }),
         );
         let preview = self.preview.clone().map(|image| {
+            let turned = matches!(self.rotation, ImageRotation::Deg90 | ImageRotation::Deg270);
+            let (width, height) = if turned { (150., 200.) } else { (200., 150.) };
             div()
                 .id("crop-source")
+                .w(px(width + 2.))
+                .h(px(height + 2.))
                 .role(gpui::Role::Image)
                 .aria_label("Four colored quarters")
                 .relative()
@@ -178,32 +182,35 @@ impl Render for Crop {
             .child(toggles)
             .children(preview)
             .child(
-                div()
-                    .w(px(82.))
-                    .debug_selector(|| "crop-utility-action".to_owned())
+                styles::row()
                     .child(
-                        styles::button(Button::new(), true)
-                            .w_full()
-                            .aria_label("Crop")
-                            .child("Crop")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.crop();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .children(self.output.clone().map(|image| {
-                div()
-                    .id("crop-utility-output")
-                    .debug_selector(|| "crop-utility-output".to_owned())
-                    .role(gpui::Role::Image)
-                    .aria_label("The cropped image")
-                    .child(
-                        img(image)
-                            .size(px(96.))
-                            .object_fit(gpui::ObjectFit::Contain),
+                        div()
+                            .w(px(82.))
+                            .debug_selector(|| "crop-utility-action".to_owned())
+                            .child(
+                                styles::button(Button::new(), true)
+                                    .w_full()
+                                    .aria_label("Crop")
+                                    .child("Crop")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.crop();
+                                        cx.notify();
+                                    })),
+                            ),
                     )
-            }))
+                    .children(self.output.clone().map(|image| {
+                        div()
+                            .id("crop-utility-output")
+                            .debug_selector(|| "crop-utility-output".to_owned())
+                            .role(gpui::Role::Image)
+                            .aria_label("The cropped image")
+                            .child(
+                                img(image)
+                                    .size(px(96.))
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            )
+                    })),
+            )
             .child(
                 div()
                     .id("crop-file-information")

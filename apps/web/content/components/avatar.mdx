@@ -25,9 +25,15 @@ Import the Avatar parts from `gpui_ui_sdk::avatar`.
 
 Place an `AvatarImage` and an `AvatarFallback` under `Avatar`. The parts share loading state.
 
+```text
+Avatar
+├── AvatarImage
+└── AvatarFallback
+```
+
 ## Usage
 
-Pass a GPUI resource to `AvatarImage::new` and name the root with `aria_label`. The demo requests the pinned portrait from the configured HTTP client and preserves its initials if loading fails.
+Pass a GPUI resource to `AvatarImage::new` and name the root with `aria_label`. The demo uses the portrait URL from the upstream example. The host's HTTP client fetches it, and the initials remain available if loading fails.
 
 ## Build Your Own
 
@@ -35,7 +41,7 @@ The root and image use the native part renderer. Use the same state-bearing part
 
 ## Fallback Delay
 
-Set `delay` on the fallback to avoid flashing initials during a fast image load.
+Set `delay` on the fallback to avoid flashing initials during a fast image load. The timer uses the delay from the root's first mount. Changing the delay on a mounted fallback does not restart that timer.
 
 ## Image Attributes
 
@@ -47,7 +53,7 @@ Use a Button for an avatar that opens a profile or menu, and give that trigger i
 
 ## Loading Status
 
-An already loaded image remains visible while a replacement loads. Failure can reveal the fallback. Observe accepted status changes with `on_loading_status_change`.
+Observe `Idle`, `Loading`, `Loaded` and `Error` transitions with `on_loading_status_change`. An already loaded image remains visible while a replacement loads. A failed replacement can reveal the fallback.
 
 ## Custom Rendering
 
@@ -95,7 +101,7 @@ Pass a GPUI `Resource` to `AvatarImage::new`.
 
 ### Events
 
-The loading status callback receives the new status and its cancelable event details.
+The loading status callback receives the proposed status and its event details. Call `details.cancel()` to keep the current status.
 
 ## Accessibility
 

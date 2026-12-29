@@ -593,7 +593,19 @@ fn image_cropper_basic_changes_ratio_and_saves_pressed_crop(cx: &mut TestAppCont
     assert_eq!(value(cx), "16:9");
     assert!(cx.debug_bounds("crop-preview").is_none());
     press("tab enter", cx);
-    assert!(cx.debug_bounds("crop-preview").is_some());
+    let preview = cx.debug_bounds("crop-preview").unwrap();
+    let result = cx.debug_bounds("crop-result").unwrap();
+    assert_eq!(preview, result);
+    let image = cx.debug_bounds("crop-preview-image").unwrap();
+    assert!(image.left() >= result.left() && image.right() <= result.right());
+    assert!(image.top() >= result.top() && image.bottom() <= result.bottom());
+    assert_eq!(f32::from(image.size.height), 112.);
+    assert_eq!(f32::from(result.size.height), 112.);
+    assert!(
+        nodes("Image", cx)
+            .iter()
+            .any(|node| node["label"] == "Your crop")
+    );
 }
 
 #[gpui::test]
@@ -609,6 +621,8 @@ fn image_cropper_aspect_ratio_changes_the_selection_and_can_flip(cx: &mut TestAp
     let initial = crop_value(cx);
     press("tab tab enter", cx);
     let square = crop_value(cx);
+    assert_eq!(focused(cx)["label"], "Square");
+    assert_eq!(focused(cx)["toggled"], "True");
     assert_ne!(initial, square);
     let text = square.as_str().unwrap();
     let dimensions: Vec<_> = text.split_whitespace().take(3).collect();
@@ -633,6 +647,11 @@ fn image_cropper_avatar_zooms_and_saves_the_circular_crop(cx: &mut TestAppContex
     assert!(cx.debug_bounds("saved-avatar").is_none());
     press("tab tab enter", cx);
     assert!(cx.debug_bounds("saved-avatar").is_some());
+    assert!(
+        nodes("Image", cx)
+            .iter()
+            .any(|node| node["label"] == "Your new avatar")
+    );
 }
 
 #[gpui::test]
@@ -7002,11 +7021,16 @@ fn number_and_color_demos_mount_all_native_utility_views(cx: &mut TestAppContext
 #[gpui::test]
 fn image_utility_demo_renders_the_encoded_crop(cx: &mut TestAppContext) {
     let view = mount("behaviors/image-crop", cx);
+    view.simulate_resize(gpui::size(gpui::px(326.), gpui::px(540.)));
+    view.run_until_parked();
+    press("tab tab enter", view);
     click("crop-utility-action", view);
     let result = view
         .debug_bounds("crop-utility-output")
         .expect("cropped output");
     assert_eq!(f32::from(result.size.height), 96.);
+    assert!(f32::from(result.bottom()) <= 540.);
+    assert!(f32::from(result.right()) <= 326.);
     assert!(nodes("Status", view).iter().any(|node| {
         node["label"]
             .as_str()

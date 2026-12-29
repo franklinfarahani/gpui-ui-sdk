@@ -48,14 +48,16 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             let cropper = cropper.clone();
             Button::new()
                 .id(label)
+                .aria_label(label)
                 .map(|button| styles::button(button, active))
+                .aria_toggled(gpui::Toggled::from(active))
                 .on_click(move |_, _, cx| {
                     selected.write(cx, ratio);
                     cropper.update(cx, |owner, cx| owner.set_options(options(ratio), cx));
                 })
                 .child(label)
         })))
-        .child(div().h(px(182.0)).child(cropper))
+        .child(cropper)
 }
 
 fn command(label: &'static str) -> gpui::Div {

@@ -1,3 +1,4 @@
+use crate::direct_manipulation::{Point, ResizeBox, ResizeHandle, ResizeLimits, resize_box};
 use gpui::{Bounds, Pixels, point, px, size};
 
 use super::{ImageCrop, ImageCropperMode, ImageCropperOptions, ImageRotation, rect};
@@ -61,16 +62,19 @@ impl ImageCropperHandlePosition {
     ];
 
     pub(super) fn axes(self) -> (f64, f64) {
-        use ImageCropperHandlePosition::*;
+        self.handle().axes()
+    }
+
+    fn handle(self) -> ResizeHandle {
         match self {
-            N => (0.0, -1.0),
-            E => (1.0, 0.0),
-            S => (0.0, 1.0),
-            W => (-1.0, 0.0),
-            Ne => (1.0, -1.0),
-            Nw => (-1.0, -1.0),
-            Se => (1.0, 1.0),
-            Sw => (-1.0, 1.0),
+            Self::N => ResizeHandle::N,
+            Self::E => ResizeHandle::E,
+            Self::S => ResizeHandle::S,
+            Self::W => ResizeHandle::W,
+            Self::Ne => ResizeHandle::Ne,
+            Self::Nw => ResizeHandle::Nw,
+            Self::Se => ResizeHandle::Se,
+            Self::Sw => ResizeHandle::Sw,
         }
     }
 }
@@ -82,7 +86,11 @@ pub(super) fn largest((width, height): (f64, f64), aspect: Option<f64>) -> (f64,
     })
 }
 
-fn least(shown: (f64, f64), options: &ImageCropperOptions, aspect: Option<f64>) -> (f64, f64) {
+pub(super) fn least(
+    shown: (f64, f64),
+    options: &ImageCropperOptions,
+    aspect: Option<f64>,
+) -> (f64, f64) {
     let (width, height) = largest(shown, aspect);
     let min_width = options.min_width.max(1.0);
     let min_height = options.min_height.max(1.0);
@@ -105,7 +113,7 @@ fn constrain(value: f64, low: f64, high: f64) -> f64 {
     value.max(low).min(high)
 }
 
-fn rounded(mut crop: ImageCrop, (width, height): (f64, f64)) -> ImageCrop {
+pub(super) fn rounded(mut crop: ImageCrop, (width, height): (f64, f64)) -> ImageCrop {
     crop.width = constrain(crop.width.round(), 1.0, width);
     crop.height = constrain(crop.height.round(), 1.0, height);
     crop.x = constrain(crop.x.round(), 0.0, width - crop.width);
@@ -158,11 +166,7 @@ pub(super) fn limit(
             crop.width.min(crop.height * ratio)
         };
         let next_width = constrain(target, min_width, width);
-        if !on_ratio
-            || next_width != crop.width
-            || crop.height < min_height
-            || crop.height > height + 0.5
-        {
+        if !on_ratio || next_width != crop.width {
             crop.height = next_width / ratio;
         }
         crop.width = next_width;
@@ -228,78 +232,33 @@ pub(super) fn resize(
     keep_ratio: bool,
 ) -> ImageCrop {
     let shown = shown(crop.rotation, natural);
-    let Some(handle) = handle else {
-        crop.x += dx;
-        crop.y += dy;
-        return rounded(crop, shown);
-    };
-    let (horizontal, vertical) = handle.axes();
-    let (center_x, center_y) = center(crop);
-    let anchor_x = if horizontal < 0.0 {
-        crop.x + crop.width
-    } else {
-        crop.x
-    };
-    let anchor_y = if vertical < 0.0 {
-        crop.y + crop.height
-    } else {
-        crop.y
-    };
-    let room_x = if horizontal < 0.0 {
-        anchor_x
-    } else {
-        shown.0 - anchor_x
-    };
-    let room_y = if vertical < 0.0 {
-        anchor_y
-    } else {
-        shown.1 - anchor_y
-    };
-    let mut width = crop.width + horizontal * dx;
-    let mut height = crop.height + vertical * dy;
     let aspect = options
         .aspect()
         .or_else(|| keep_ratio.then_some(crop.width / crop.height));
-    let (min_width, min_height) = least(shown, options, aspect);
-    if let Some(ratio) = aspect {
-        if horizontal == 0.0
-            || (vertical != 0.0
-                && (height / crop.height - 1.0).abs() > (width / crop.width - 1.0).abs())
-        {
-            width = height * ratio;
-        }
-        let fit_x = if horizontal == 0.0 {
-            2.0 * center_x.min(shown.0 - center_x)
-        } else {
-            room_x
-        };
-        let fit_y = if vertical == 0.0 {
-            2.0 * center_y.min(shown.1 - center_y)
-        } else {
-            room_y
-        };
-        width = constrain(width, min_width, fit_x.min(fit_y * ratio).max(min_width));
-        height = width / ratio;
-    } else {
-        width = constrain(width, min_width, room_x.max(min_width));
-        height = constrain(height, min_height, room_y.max(min_height));
-    }
-    crop.x = if horizontal < 0.0 {
-        anchor_x - width
-    } else if horizontal > 0.0 {
-        anchor_x
-    } else {
-        center_x - width / 2.0
+    let (x, y) = least(shown, options, aspect);
+    let from = ResizeBox {
+        x: crop.x,
+        y: crop.y,
+        width: crop.width,
+        height: crop.height,
     };
-    crop.y = if vertical < 0.0 {
-        anchor_y - height
-    } else if vertical > 0.0 {
-        anchor_y
-    } else {
-        center_y - height / 2.0
+    let limits = ResizeLimits {
+        aspect,
+        min: Point { x, y },
+        bounds: Some(ResizeBox {
+            x: 0.,
+            y: 0.,
+            width: shown.0,
+            height: shown.1,
+        }),
+        ..Default::default()
     };
-    crop.width = width;
-    crop.height = height;
+    let handle = handle.map_or(ResizeHandle::r#move, ImageCropperHandlePosition::handle);
+    let next = resize_box(from, handle, Point { x: dx, y: dy }, limits).unwrap_or(from);
+    crop.x = next.x;
+    crop.y = next.y;
+    crop.width = next.width;
+    crop.height = next.height;
     rounded(crop, shown)
 }
 

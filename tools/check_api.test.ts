@@ -290,6 +290,24 @@ test("Listbox, Tree and Async Options expose the shared Lists definitions", () =
   expect(entryExports("tree", [listbox, tree], [source], new Set()).keys).toEqual(new Set([surfaceKey(tree)]))
 })
 
+test("Image Cropper re-exports the Image geometry types", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  expect(api.image_cropper).toEqual(["image::ImageCrop", "image::ImageRotation"])
+  const source: RustItem = { id: 1, name: "ImageRotation", kind: "enum", path: "image::ImageRotation", aliases: [] }
+  const route = { ...source, path: "image_cropper::ImageRotation" }
+  const variant: RustItem = {
+    id: 2, name: "Deg90", kind: "variant", path: source.path + "::Deg90", aliases: [],
+    ownerId: source.id, owner: source.path,
+  }
+  const shared = { ...variant, owner: route.path, path: route.path + "::Deg90" }
+  const mapped = new Set([surfaceKey(source)])
+  const items = [source, variant, route, shared]
+  const { keys } = entryExports("image_cropper", items, [source], mapped)
+  expect(checkSurface(items, new Set([...mapped, ...keys]), []).extras).toEqual([variant])
+  const different = { ...shared, id: 3 }
+  expect(entryExports("image_cropper", [source, variant, route, different], [source], mapped).keys.has(surfaceKey(shared))).toBe(false)
+})
+
 test("control entries re-export the shared Forms definitions and their variants", () => {
   const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
   expect(api.checkbox).toEqual(["forms::CheckboxChangeOptions", "forms::CheckboxCheckedChangeReason", "forms::CheckboxState", "forms::CheckedState"])

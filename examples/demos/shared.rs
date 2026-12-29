@@ -79,6 +79,10 @@ impl Render for Stage {
         let colors = styles::colors();
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
+            "behaviors/image-crop" => 280.,
+            "image-cropper/basic" | "image-cropper/aspect-ratio" => {
+                (f32::from(window.viewport_size().width) - 24.).clamp(0., 384.)
+            }
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
             id if id.starts_with("carousel/") => {
                 let max = if id == "carousel/pages" { 512. } else { 384. };

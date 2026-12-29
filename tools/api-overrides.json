@@ -5889,11 +5889,6 @@
       "reason": "The upstream cropImage accepts URLs. Loading through the GPUI app HTTP client requires an asynchronous operation with an App context."
     },
     {
-      "path": "image_cropper::ImageCropper::set_source_url",
-      "kind": "method",
-      "reason": "Image Cropper source replacement can load a remote URL through the GPUI client. The typed native path source cannot represent that request."
-    },
-    {
       "path": "input::InputChangeOptions",
       "kind": "type",
       "reason": "change-options.test-d.ts restricts originating events and reasons to the input value channel. The type alias instantiates the shared ChangeOptions."

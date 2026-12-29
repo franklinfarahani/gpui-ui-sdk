@@ -223,7 +223,8 @@ impl ImageCropper {
                 owner.loading.take();
                 match result {
                     Ok(image) => {
-                        let _ = owner.set_image(image, cx);
+                        let source = CropFor::Configured(owner.options.src.clone());
+                        let _ = owner.loaded(image, source, cx);
                     }
                     Err(_) => {
                         owner.load_error = true;
@@ -247,17 +248,18 @@ impl ImageCropper {
 
     fn interaction(&self, reason: Reason) -> EventDetails<Reason, InputEvent> {
         let event = self.event.clone();
-        let source = event.as_ref().map_or_else(
-            || match reason {
-                Reason::Drag | Reason::Wheel => ChangeSource::Mouse,
-                Reason::Pinch => ChangeSource::Touch,
-                Reason::StepKey | Reason::ZoomKey | Reason::RotateKey => ChangeSource::Keyboard,
-                _ => crate::kernel::Cause::current()
-                    .source
-                    .unwrap_or(ChangeSource::Programmatic),
-            },
-            InputEvent::source,
-        );
+        let cause = crate::kernel::Cause::current();
+        let source = if cause.source == Some(ChangeSource::Agent) {
+            cause.acting_for.unwrap_or(ChangeSource::Agent)
+        } else if matches!(reason, Reason::Imperative | Reason::ImageLoad) {
+            ChangeSource::Programmatic
+        } else {
+            event
+                .as_ref()
+                .map(InputEvent::source)
+                .or(cause.source)
+                .unwrap_or(ChangeSource::Programmatic)
+        };
         EventDetails {
             reason,
             event,

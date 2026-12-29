@@ -1,23 +1,14 @@
 use super::initials;
-use gpui::{App, SharedUri, Window, div, prelude::*};
+use gpui::{App, SharedUri, Window, prelude::*};
 use gpui_ui_sdk::avatar::AvatarImage;
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(
-            initials("shadcn", "CN")
-                .role(gpui::Role::Image)
-                .size_10()
-                .rounded_full()
-                .overflow_hidden()
-                .child(
-                    AvatarImage::new(SharedUri::from("https://github.com/shadcn.png")).size_full(),
-                ),
-        )
-        .child(div().child("shadcn"))
+    initials("shadcn", "CN")
+        .role(gpui::Role::Image)
+        .size_10()
+        .rounded_full()
+        .overflow_hidden()
+        .child(AvatarImage::new(SharedUri::from("https://github.com/shadcn.png")).size_full())
 }
 
 #[cfg(test)]

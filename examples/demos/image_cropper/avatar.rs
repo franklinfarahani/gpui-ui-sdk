@@ -39,7 +39,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                     .on_value_change({
                                         let zoom = zoom.clone();
                                         let async_app = async_app.clone();
-                                        move |values, _| {
+                                        move |values, details| {
+                                            let event=details.event.clone();
                                             let Some(value) = values.as_ref().first().copied()
                                             else {
                                                 return;
@@ -48,16 +49,17 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                             async_app
                                                 .spawn(async move |cx| {
                                                     cx.update(|cx| {
-                                                        zoom.input(value, cx);
+                                                        zoom.input(value,event,cx);
                                                     })
                                                 })
                                                 .detach();
                                         }
                                     })
-                                    .on_value_commit(move |_, _| {
+                                    .on_value_commit(move |_, details| {
+                                        let event=details.event.clone();
                                         let zoom = zoom.clone();
                                         async_app
-                                            .spawn(async move |cx| cx.update(|cx| zoom.commit(cx)))
+                                            .spawn(async move |cx| cx.update(|cx| zoom.commit(event,cx)))
                                             .detach();
                                     })
                                     .w(px(104.0))
@@ -125,6 +127,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                 div()
                                     .id("saved-avatar")
                                     .debug_selector(|| "saved-avatar".to_owned())
+                                    .role(gpui::Role::Image)
+                                    .aria_label("Your new avatar")
                                     .size(px(40.0))
                                     .child(img(image).size_full())
                             })),

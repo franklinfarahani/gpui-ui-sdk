@@ -12,6 +12,7 @@ use std::sync::Arc;
 demos!(basic, aspect_ratio, avatar);
 
 const PHOTO: &[u8] = include_bytes!("photo.png");
+const PHOTO_RATIO: f32 = 32. / 21.;
 const POSITIONS: [Position; 8] = [
     Position::Nw,
     Position::N,
@@ -71,10 +72,18 @@ fn viewport(parts: &ImageCropperParts, frame: bool) -> impl IntoElement {
         parts,
         div()
             .w_full()
-            .h(px(if frame { 192.0 } else { 126.0 }))
+            .aspect_ratio(if frame { 1. } else { PHOTO_RATIO })
             .rounded(px(6.0))
             .bg(rgb(if frame { 0x0a0a0a } else { 0xe5e5e5 }))
-            .child(ImageCropperImage::render(parts))
+            .child(
+                div()
+                    .id("crop-source")
+                    .absolute()
+                    .size_full()
+                    .role(gpui::Role::Image)
+                    .aria_label("Mountains at sunset")
+                    .child(ImageCropperImage::render(parts)),
+            )
             .child(ImageCropperSelection::bind(parts, selection)),
     )
 }

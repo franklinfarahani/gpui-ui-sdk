@@ -14,6 +14,7 @@ Choose part of a photo to keep, such as an avatar or cover image. The crop uses 
 
 <Demo
   name="image-cropper/basic"
+  height={470}
   caption="Pick a ratio, drag the selection or one of its handles, then press Crop. Tab to the selection and use the arrow keys, with Shift to move further."
 />
 
@@ -45,7 +46,7 @@ ImageCropper
 - `ImageCropperSelection` positions a focusable selection over the image.
 - `ImageCropperGrid` places a visual guide inside the selection. Supply the guide as an element.
 - `ImageCropperHandle` goes inside the native selection so its position follows the relevant edge or corner.
-- `ImageCropperZoom` binds a slider's value changes and commits to the cropper.
+- `ImageCropperZoom` binds a slider's value changes and commits to the cropper. Forward `details.event.clone()` to `input` and `commit` to preserve the input source.
 - `ImageCropperRotate` turns the image one quarter clockwise.
 - `ImageCropperFlip` mirrors the image horizontally or vertically.
 
@@ -87,14 +88,15 @@ fn cover_photo(cx: &mut App) -> Entity<ImageCropper> {
 }
 ```
 
-The crop initializes after the image loads. It starts centered and at four fifths of the largest selection at the aspect ratio in box mode. In frame mode it starts with the largest selection. Supply `default_crop` to start with an explicit rectangle.
+The crop initializes after the image loads. It starts centered and at four fifths of the largest selection at the aspect ratio in box mode. In frame mode it starts with the largest selection. Supply `default_crop` to start with an explicit rectangle. The cropper uses that rectangle as supplied and applies limits when editing it.
 
 ## Aspect Ratio
 
-Set `aspect_ratio` to keep the crop's width over its height. Changing it fits the crop around its middle. A free crop keeps its current ratio while Shift is held during a handle drag. `min_width` and `min_height` set the lower bounds in image pixels.
+Set `aspect_ratio` to keep the crop's width over its height. Changing it proposes a fitted crop around the current crop's middle. A free crop keeps its current ratio while Shift is held during a handle drag. `min_width` and `min_height` set the lower bounds in image pixels.
 
 <Demo
   name="image-cropper/aspect-ratio"
+  height={390}
   caption="Choose Square or Wide, then drag an edge. Flip mirrors the image and the crop with it."
 />
 
@@ -115,11 +117,11 @@ For a round avatar, style the selection as a circle and pass `CropImageShape::Ci
 
 ## Disabled
 
-Set `ImageCropperOptions::disabled` to stop crop changes. The selection leaves the tab order and the handle bindings are hidden. Respect the disabled state when rendering an app-supplied zoom slider.
+Set `ImageCropperOptions::disabled` to stop crop changes. The selection and handles stay visible and leave the tab order. Respect the disabled state when rendering an app-supplied zoom slider.
 
 ## Controlled
 
-Set `crop` in the options and apply accepted proposals back with `set_options`. A proposal supplies the new crop and a [reason](#reasons). Call `details.cancel()` to keep the current crop. Use `on_crop_commit` to save after a gesture or key press completes.
+Set `crop` in the options and apply accepted proposals back with `set_options`. The cropper reads the supplied crop as-is and applies limits to proposed edits. A proposal supplies the new crop and a [reason](#reasons). Call `details.cancel()` to keep the current crop. Use `on_crop_commit` to save after a gesture or key press completes.
 
 Create a controller with `create_image_cropper_controller()` and pass a clone as the `controller` option. Use `set_zoom` on the controller with a value, `ImageCropperChangeOptions`, and the app context.
 
@@ -219,15 +221,15 @@ Pass the direction as a typed prop and read disabled state when styling the cont
 
 ### Controller
 
-| Method     | Effect                                                        |
-| ---------- | ------------------------------------------------------------- |
-| `get_crop` | Reads the current crop if the image has loaded.               |
-| `set_crop` | Proposes a crop within the current limits.                    |
-| `get_zoom` | Reads the current magnification.                              |
-| `set_zoom` | Zooms about the crop's middle.                                |
-| `rotate`   | Turns the image by one quarter clockwise or counterclockwise. |
-| `flip`     | Mirrors the image on the requested axis.                      |
-| `focus`    | Moves native focus to the crop selection.                     |
+| Method     | Effect                                                                     |
+| ---------- | -------------------------------------------------------------------------- |
+| `get_crop` | Reads the current crop, including an owner or default crop during loading. |
+| `set_crop` | Proposes a crop within the current limits.                                 |
+| `get_zoom` | Reads the current magnification.                                           |
+| `set_zoom` | Zooms about the crop's middle.                                             |
+| `rotate`   | Turns the image by one quarter clockwise or counterclockwise.              |
+| `flip`     | Mirrors the image on the requested axis.                                   |
+| `focus`    | Moves native focus to the crop selection.                                  |
 
 ### Events
 
@@ -239,6 +241,8 @@ Pass the direction as a typed prop and read disabled state when styling the cont
 ## Accessibility
 
 The cropper is a native accessible group. The selection and resize handles use slider roles. The selection announces its dimensions and image coordinates, such as “300 by 300 pixels, at 50, 0”. Give the cropper a name and label the app-supplied zoom slider.
+
+For an image preview in your own composition, give the element an image role and describe what it shows. The demos name both the source photo and the exported result.
 
 ### Keyboard
 

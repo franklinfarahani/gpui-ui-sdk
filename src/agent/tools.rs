@@ -177,7 +177,13 @@ fn describe(info: Component) -> Option<Value> {
 }
 
 fn tool_row(info: AgentComponent, within: bool) -> Value {
-    let mut out = Value::Object(info.state.into_iter().collect());
+    let mut state = info.state;
+    if info.component == "image-cropper" {
+        // Only crop is controlled. Zoom is derived for setZoom feedback.
+        state.remove("zoom");
+        state.remove("value");
+    }
+    let mut out = Value::Object(state.into_iter().collect());
     if !matches!(info.r#ref.as_str(), "closed" | "more") {
         out["label"] = Value::String(info.label);
     }
@@ -1338,6 +1344,13 @@ impl Batch {
             }
             row["gone"] = json!(gone);
         }
+        if info.component == "image-cropper"
+            && goal.action == "setCrop"
+            && info.state.properties.contains_key("crop")
+            && changes.is_empty()
+        {
+            row["result"] = json!(false);
+        }
         if !changes.is_empty() {
             row["changes"] = Value::Array(changes);
         }
@@ -1436,6 +1449,9 @@ fn append_changes(before: &Component, after: &Component, changes: &mut Vec<Value
         log(primary, &after.state.value);
     }
     for (name, value) in &after.state.properties {
+        if after.component == "image-cropper" && name == "zoom" {
+            continue;
+        }
         if name != primary && before.state.properties.get(name) != Some(value) {
             log(name, value);
         }

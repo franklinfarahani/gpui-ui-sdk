@@ -57,6 +57,7 @@ const map = {
   drawer: reexports("drawer"),
   checkbox: reexports("checkbox"),
   file_input: reexports("file-input"),
+  image_cropper: reexports("image-cropper"),
   input: reexports("input"),
   password_input: reexports("password-input"),
   shortcuts: reexports("shortcuts"),

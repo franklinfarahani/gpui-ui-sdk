@@ -210,6 +210,64 @@ fn agent_accordion_refuses_a_disabled_section(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn agent_cropper_edits_report_the_complete_crop_and_reject_bad_input(cx: &mut TestAppContext) {
+    use gpui_ui_sdk::{image_cropper::*, kernel::ChangeSource};
+    let (cropper, cx) = cx.add_window_view(|_, cx| {
+        let mut cropper = ImageCropper::new(
+            "Avatar",
+            ImageCropperOptions {
+                on_crop_change: Some(std::rc::Rc::new(|crop, details| {
+                    if details.reason == ImageCropperCropChangeReason::Imperative {
+                        assert_eq!(details.source, ChangeSource::Agent);
+                        if crop.flip_x {
+                            details.cancel()
+                        }
+                    }
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        cropper
+            .set_image(image::DynamicImage::new_rgba8(400, 300), cx)
+            .unwrap();
+        cropper
+    });
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&cropper, Access::Interactive, cx);
+        agent
+    });
+    agent.update(cx, |agent, cx| {
+        let snapshot = agent.call("snapshot", &json!({}), cx);
+        assert_eq!(
+            snapshot[0]["actions"],
+            json!(["setCrop", "rotate", "flip", "setZoom"])
+        );
+        assert_eq!(snapshot[0]["crop"]["width"], 320.);
+        assert!(snapshot[0].get("zoom").is_none());
+        let crop = json!({"x":10,"y":20,"width":100,"height":50});
+        let mut act = |name, args| agent.call("act", &action("Avatar", name, args), cx);
+        let first = act("setCrop", json!([crop]));
+        assert_eq!(first["steps"][0]["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(first["steps"][0]["changes"][0]["key"], "crop");
+        assert_eq!(act("setCrop", json!([crop]))["steps"][0]["result"], false);
+        let rotated = act("rotate", json!([]));
+        let value = &rotated["steps"][0]["changes"][0]["value"];
+        assert_eq!(value["rotation"], 90);
+        assert_eq!(value["x"], 230.);
+        let flipped = act("flip", json!(["vertical"]));
+        let value = &flipped["steps"][0]["changes"][0]["value"];
+        assert_eq!(value["flipY"], true);
+        assert_eq!(value["y"], 290.);
+        assert_eq!(act("flip", json!([]))["ok"], false);
+        assert_eq!(act("setCrop", json!([{"x":0}]))["ok"], false);
+        assert_eq!(act("rotate", json!([0]))["ok"], false);
+        assert_eq!(agent.call("snapshot", &json!({}), cx)[0]["crop"], *value);
+    });
+}
+
+#[gpui::test]
 fn agent_cropper_reports_an_unchanged_zoom_as_success(cx: &mut TestAppContext) {
     use gpui_ui_sdk::image_cropper::ImageCropper;
 
