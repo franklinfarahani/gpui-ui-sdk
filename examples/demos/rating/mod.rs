@@ -62,6 +62,16 @@ pub(crate) fn example(name: &str) -> Option<Example> {
 
 fn stars(root: Rating, step: f64) -> Rating {
     let colors = styles::colors();
+    // The full and clipped masks share a fixed box, independent of the
+    // platform font's star glyph, baseline and side bearings.
+    let star = |color: gpui::Rgba| {
+        div().size(px(30.)).flex().items_center().justify_center().child(
+            gpui::svg()
+                .data(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2 15 8.6 22 9.5 17 14.5 18.2 21.5 12 18.2 5.8 21.5 7 14.5 2 9.5 9 8.6Z" stroke="black" stroke-width="1.5" stroke-linejoin="round"/></svg>"#)
+                .size(px(24.))
+                .text_color(color),
+        )
+    };
     root.step(step)
         .flex()
         .gap(px(4.))
@@ -70,10 +80,8 @@ fn stars(root: Rating, step: f64) -> Rating {
                 .relative()
                 .size(px(30.))
                 .with_state(move |part, state| {
-                    part.text_size(px(24.))
-                        .text_color(colors.line)
-                        .when(state.disabled, |part| part.opacity(0.55))
-                        .child("★")
+                    part.when(state.disabled, |part| part.opacity(0.55))
+                        .child(star(colors.line))
                         .child(
                             div()
                                 .absolute()
@@ -82,14 +90,21 @@ fn stars(root: Rating, step: f64) -> Rating {
                                 .h_full()
                                 .w(px(30. * state.fill as f32))
                                 .overflow_hidden()
-                                .text_color(colors.ink)
-                                .child(div().w(px(30.)).child("★")),
+                                .child(star(if state.highlighted {
+                                    colors.muted
+                                } else {
+                                    colors.ink
+                                })),
                         )
                         .children(rating_item_values(index, step).into_iter().map(|score| {
                             RatingRadio::new(score)
                                 .absolute()
                                 .top_0()
                                 .h_full()
+                                .rounded_sm()
+                                .focus_visible(move |style| {
+                                    style.border_2().border_color(colors.ink)
+                                })
                                 .with_state(|radio, state| {
                                     radio
                                         .left(px(30. * state.offset as f32))

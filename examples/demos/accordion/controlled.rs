@@ -1,5 +1,5 @@
 // Adapted from UI SDK's controlled Accordion example (Apache-2.0).
-use super::{Accordion, AccordionItem, item, section};
+use super::{item, section};
 use crate::shared::styles;
 use gpui::{App, Context, Render, SharedString, Window, div, prelude::*};
 use gpui_ui_sdk::{
@@ -20,9 +20,10 @@ impl Render for Owner {
         let confirm = owner.clone();
         let app = cx.to_async();
         let schedule = app.clone();
-        styles::stack()
+        super::frame()
             .child(
                 styles::button(Button::new(), false)
+                    .self_start()
                     .child("Review security")
                     .on_click(move |_, _, cx| {
                         review.open("security", Default::default(), cx);
@@ -54,7 +55,7 @@ impl Render for Owner {
                     .max_h(gpui::px(215.))
                     .overflow_y_scroll()
                     .child(
-                        Accordion::new()
+                        super::root()
                             .multiple(true)
                             .controller(self.accordion.clone())
                             .value(self.value.clone())
@@ -77,28 +78,24 @@ impl Render for Owner {
                                 "Your name, email address and profile photo.",
                             ))
                             .child(section(
-                                AccordionItem::new().value("security").on_open_change(
-                                    move |open, details| {
-                                        if !open {
-                                            details.cancel();
-                                            let confirm = confirm.clone();
-                                            schedule
-                                                .spawn(async move |cx| {
-                                                    cx.update(|cx| {
-                                                        let _ = confirm.update(cx, |this, cx| {
-                                                            this.confirming = true;
-                                                            cx.notify();
-                                                        });
+                                super::row("security").on_open_change(move |open, details| {
+                                    if !open {
+                                        details.cancel();
+                                        let confirm = confirm.clone();
+                                        schedule
+                                            .spawn(async move |cx| {
+                                                cx.update(|cx| {
+                                                    let _ = confirm.update(cx, |this, cx| {
+                                                        this.confirming = true;
+                                                        cx.notify();
                                                     });
-                                                })
-                                                .detach();
-                                        }
-                                    },
-                                ),
+                                                });
+                                            })
+                                            .detach();
+                                    }
+                                }),
                                 "Security",
-                                div().p_2().child(
-                                    "Your password, passkeys and two-factor authentication.",
-                                ),
+                                "Your password, passkeys and two-factor authentication.",
                             ))
                             .child(item(
                                 "sessions",

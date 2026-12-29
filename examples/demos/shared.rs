@@ -96,7 +96,17 @@ impl Render for Stage {
             id if id.starts_with("waterfall/") => {
                 waterfall::shared::width(window.viewport_size().width)
             }
-            id if id.starts_with("resizable/") => {
+            id if id.starts_with("segmented-control/") => {
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., 310.)
+            }
+            "toggle/basic" | "collapsible/basic" => {
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., 320.)
+            }
+            id if id.starts_with("resizable/")
+                || id.starts_with("accordion/")
+                || id.starts_with("pagination/")
+                || id.starts_with("toolbar/") =>
+            {
                 (f32::from(window.viewport_size().width) - 16.).clamp(0., 448.)
             }
             "behaviors/area"
@@ -354,7 +364,6 @@ impl Render for Stage {
             id if id.starts_with("otp-input/")
                 || id.starts_with("file-input/")
                 || id.starts_with("guides/")
-                || id.starts_with("accordion/")
                 || id == "core/rating-agent"
                 || id.starts_with("behaviors/number-")
                 || id.starts_with("behaviors/date-")

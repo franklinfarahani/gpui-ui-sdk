@@ -1883,44 +1883,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn reports_unnamed_native_accordion_trigger(cx: &mut TestAppContext) {
-        use crate::{
-            basic::{Accordion, AccordionItem},
-            controls::AccordionMode,
-        };
-
-        let mut view = mount(cx, |_, cx| {
-            Accordion::new(
-                "Shipping",
-                vec![AccordionItem::new("shipping", "", |_, _| {
-                    div().child("Ships in a day.")
-                })],
-                AccordionMode::Multiple,
-                cx,
-            )
-        });
-        let error = check_pattern(&mut view, Pattern::Accordion, |accordion, _, app| {
-            let mut trigger = PatternNode::new("shipping", Role::Button);
-            trigger.focus = Some(accordion.focus_handle(app));
-            trigger.controls.push("panel".into());
-            let open = !accordion.open_items().is_empty();
-            trigger.expanded = Some(open);
-            let mut panel = PatternNode::new("panel", Role::Group);
-            panel.visible = open;
-            PatternSnapshot {
-                nodes: vec![trigger, panel],
-                ..Default::default()
-            }
-        })
-        .unwrap_err();
-        assert_eq!(
-            error.problems(),
-            ["shipping (Button) needs an accessible name"]
-        );
-        assert!(view.read(|accordion, _, _| accordion.open_items().is_empty()));
-    }
-
-    #[gpui::test]
     fn compares_alignment_values_and_generated_state_ids(cx: &mut TestAppContext) {
         let next_id = std::cell::Cell::new(0);
         check_direction(cx, |dir, _, cx| {

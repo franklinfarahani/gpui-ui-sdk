@@ -223,6 +223,8 @@ struct Scoped {
     leases: Vec<Rc<Lease>>,
 }
 
+struct RetainedPanel;
+
 #[cfg(debug_assertions)]
 struct MountedLeases {
     draw: u64,
@@ -254,7 +256,7 @@ impl Element for Scoped {
 
     fn request_layout(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
@@ -263,6 +265,14 @@ impl Element for Scoped {
         let layout = self.scope.enter(|| child.request_layout(window, cx));
         for handle in &self.handles {
             handle.set_layout(layout);
+        }
+        // Display:none skips prepaint. Preserve nested bindings during layout
+        // so retained fields don't repeatedly lose and re-register their labels.
+        if !self.leases.is_empty()
+            && let Some(id) = id
+            && Scope::current().find::<RetainedPanel>().is_some()
+        {
+            window.with_element_state(id, |_: Option<Vec<Rc<Lease>>>, _| ((), self.leases.clone()));
         }
         (layout, ())
     }
@@ -688,6 +698,12 @@ pub struct Mount<S: PartSpec> {
 #[cfg(debug_assertions)]
 pub(crate) struct HiddenFromAccessibility;
 
+enum MountMode {
+    Normal,
+    FallbackTabStop,
+    Retained,
+}
+
 impl<S: PartSpec> Mount<S> {
     pub(crate) fn tracked_scroll(&self) -> Option<gpui::ScrollHandle> {
         self.element.scroll.clone()
@@ -721,15 +737,19 @@ impl<S: PartSpec> Mount<S> {
 
     /// Makes the element from the state the part has now.
     pub fn build(self, window: &mut Window, cx: &mut App) -> AnyElement {
-        self.build_inner(false, window, cx)
+        self.build_inner(MountMode::Normal, window, cx)
     }
 
     /// A region that contributes its own stop only without tabbable content.
     pub(crate) fn build_with_tab_stop(self, window: &mut Window, cx: &mut App) -> AnyElement {
-        self.build_inner(true, window, cx)
+        self.build_inner(MountMode::FallbackTabStop, window, cx)
     }
 
-    fn build_inner(self, fallback: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+    pub(crate) fn build_retained(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.build_inner(MountMode::Retained, window, cx)
+    }
+
+    fn build_inner(self, mode: MountMode, window: &mut Window, cx: &mut App) -> AnyElement {
         let Self {
             translation,
             mut element,
@@ -832,7 +852,9 @@ impl<S: PartSpec> Mount<S> {
             scope = scope.with(children.clone());
         }
         let id = props.id().clone();
-        if fallback && let Some((_, stop @ true)) = &mut props.focus {
+        if matches!(mode, MountMode::FallbackTabStop)
+            && let Some((_, stop @ true)) = &mut props.focus
+        {
             let region = window.use_keyed_state(id.clone(), cx, |_, _| TabRegion::default());
             *stop = region.read(cx).stops == 0;
             scope = scope.with(Rc::new(region));
@@ -848,6 +870,14 @@ impl<S: PartSpec> Mount<S> {
         if lease.hidden.get() {
             scope = scope.with(Rc::new(HiddenFromAccessibility));
         }
+        // Keep the part's lease outside display:none. GPUI skips prepaint
+        // below that boundary, including accessibility and focus registration.
+        let built = if matches!(mode, MountMode::Retained) {
+            scope = scope.with(Rc::new(RetainedPanel));
+            div().hidden().absolute().child(built).into_any_element()
+        } else {
+            built
+        };
         wrap_at(
             scope,
             built,

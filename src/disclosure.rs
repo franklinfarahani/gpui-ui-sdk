@@ -31,6 +31,14 @@ impl<Reason: Clone> PendingReason<Reason> {
         self.asked = Some((reason, Instant::now()));
     }
 
+    #[cfg(all(
+        test,
+        any(not(sdk_focus), sdk_focus = "accordion", sdk_focus = "disclosure")
+    ))]
+    pub(crate) fn expire(&mut self) {
+        self.asked.as_mut().unwrap().1 -= Duration::from_millis(100);
+    }
+
     /// Consumes the reason once if fewer than 100 milliseconds have elapsed.
     pub fn take(&mut self) -> Reason {
         self.asked
@@ -55,17 +63,20 @@ pub(crate) fn render_panel<S: crate::parts::PartSpec>(
     let id = ("disclosure-panel", panel.entity_id());
     let phase = panel.read(cx).phase(cx);
     if phase == PresencePhase::Hidden {
-        return if retain && animated {
+        if !retain {
+            return gpui::Empty.into_any_element();
+        }
+        // Retention includes children supplied by with_state and render. Keep
+        // the animated wrapper's id so their keyed GPUI state survives closing.
+        let hidden = mount.build_retained(window, cx);
+        return if animated {
             gpui::div()
                 .id(id)
-                .hidden()
                 .absolute()
-                .child(mount.hidden())
+                .child(hidden)
                 .into_any_element()
-        } else if retain {
-            mount.hidden()
         } else {
-            gpui::Empty.into_any_element()
+            hidden
         };
     }
     if !animated && phase == PresencePhase::Shown {
@@ -101,7 +112,7 @@ mod tests {
         assert_eq!(reason.take(), "trigger");
         assert_eq!(reason.take(), "none");
         reason.set("trigger");
-        reason.asked.as_mut().unwrap().1 -= Duration::from_millis(100);
+        reason.expire();
         assert_eq!(reason.take(), "none");
         reason.set("find");
         assert_eq!(reason.take(), "find");

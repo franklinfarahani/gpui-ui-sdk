@@ -2294,6 +2294,11 @@
       "reason": "design.md forced adaptations: GPUI forwards captured mouse movement, release and layout changes from its frame callbacks"
     },
     {
+      "path": "accordion::AccordionStore",
+      "kind": "struct",
+      "reason": "Rust requires a public Primitive store type. Mounted order, panel exits and retention options are private to the store and absent from AccordionState."
+    },
+    {
       "path": "calendar::CalendarStore",
       "kind": "struct",
       "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."

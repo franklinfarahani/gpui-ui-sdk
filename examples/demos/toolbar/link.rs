@@ -1,16 +1,17 @@
 // Adapted from UI SDK's Toolbar link example (Apache-2.0).
 use super::{Toolbar, command, layout, separator};
+use crate::shared::styles;
 use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::toolbar::ToolbarLink;
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    let colors = crate::shared::styles::colors();
     let link = |name: &'static str| {
         ToolbarLink::new()
             .key(name)
             .px_2()
             .underline()
-            .focus_visible(move |style| style.bg(colors.surface_2))
+            .bg(styles::colors().paper)
+            .focus_visible(styles::search_focus)
             .child(name)
             .on_click(move |_, _, _| crate::shared::log(format!("Opened {name}")))
             .on_key_down(move |event, window, _| {

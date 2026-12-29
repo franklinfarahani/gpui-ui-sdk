@@ -1,6 +1,6 @@
 // Adapted from UI SDK’s Accordion animation example (Apache-2.0).
-use super::{Accordion, AccordionItem, AccordionPanel, panel_section};
-use gpui::{App, Window, div, prelude::*};
+use super::{AccordionPanel, panel_section};
+use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::accordion::AccordionPanelProps;
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
@@ -21,17 +21,17 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
             "No. Panels open on mount show at once.",
         ),
     ];
-    Accordion::new()
-        .default_value(["one"])
-        .children(items.map(|(key, label, body)| {
+    super::frame().child(super::root().default_value(["one"]).children(items.map(
+        |(key, label, body)| {
             panel_section(
-                AccordionItem::new().value(key),
+                super::row(key),
                 label,
                 AccordionPanel::with_props(AccordionPanelProps {
                     motion: Some(Default::default()),
                     ..Default::default()
                 }),
-                div().p_2().child(body),
+                body,
             )
-        }))
+        },
+    )))
 }

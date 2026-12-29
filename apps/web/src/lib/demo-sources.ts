@@ -204,6 +204,58 @@ examples(
 );
 
 examples(
+  [
+    "animation",
+    "basic",
+    "collapsible",
+    "controlled",
+    "deep-link",
+    "disabled",
+    "expand-all",
+    "find-in-page",
+    "keep-mounted",
+    "multiple",
+    "nested",
+    "render",
+    "rtl",
+    "search",
+  ].map((name) => `accordion/${name}`),
+  "accordion/mod",
+);
+
+examples(
+  ["animation", "basic", "controlled", "find-in-page", "keep-mounted", "rtl"].map(
+    (name) => `collapsible/${name}`,
+  ),
+  "collapsible/mod",
+);
+
+examples(
+  ["basic", "controlled", "disabled", "form", "vertical"].map(
+    (name) => `segmented-control/${name}`,
+  ),
+  "segmented_control/mod",
+);
+
+examples(
+  [
+    "controller",
+    "demo",
+    "disabled",
+    "group",
+    "input",
+    "link",
+    "loop",
+    "menu",
+    "rtl",
+    "select",
+    "toggle-group",
+    "vertical",
+  ].map((name) => `toolbar/${name}`),
+  "toolbar/mod",
+);
+
+examples(
   ["demo", "details", "feed", "horizontal", "status"].map((name) => `timeline/${name}`),
   "timeline/shared",
 );

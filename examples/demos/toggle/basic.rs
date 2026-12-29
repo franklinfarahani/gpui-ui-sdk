@@ -38,6 +38,8 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                             .rounded_md()
                             .border_1()
                             .border_color(colors.line)
+                            .bg(colors.paper)
+                            .focus_visible(styles::search_focus)
                             .px_2()
                             .text_xl()
                             .child(if state.pressed { "★" } else { "☆" }),

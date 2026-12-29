@@ -274,7 +274,8 @@ pub fn bind<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) 
     let binding = Rc::new(());
     part.context.handle.binding.replace(Rc::downgrade(&binding));
     let hooks = part.definition().start_binding(&part.current());
-    Subscription::new(move || drop((lease, hooks, binding)))
+    // Cleanup reads the remaining connected handles, including any newer binding.
+    Subscription::new(move || drop((binding, hooks, lease)))
 }
 
 impl<P: Primitive, Props: 'static, V: 'static> SlotDefinition<P, Props, V> {

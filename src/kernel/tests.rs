@@ -1553,3 +1553,30 @@ fn timeline_checks_the_applied_name_once_when_a_feed_binds(cx: &mut TestAppConte
     crate::testing::settle(cx);
     assert!(dev::WARNINGS.take().is_empty());
 }
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn accordion_warns_on_early_actions_and_single_mode_open_all(cx: &mut TestAppContext) {
+    use crate::accordion::{AccordionApi, create_accordion_controller};
+    if !dev::enabled() {
+        return;
+    }
+    dev::WARNINGS.take();
+    let controller = create_accordion_controller();
+    cx.update(|cx| {
+        assert!(!controller.is_open("a"));
+        assert!(controller.get_value().is_empty());
+        for _ in 0..2 {
+            assert!(!controller.open("a", Default::default(), cx));
+        }
+        let api = define_primitive::<AccordionApi>().create("questions", Default::default());
+        assert!(!api.open_all(Default::default(), cx));
+    });
+    assert_eq!(
+        dev::WARNINGS.take(),
+        [
+            "open() was called before its component attached and did nothing.",
+            "accordion#questions: openAll() needs an accordion with `multiple`."
+        ]
+    );
+}

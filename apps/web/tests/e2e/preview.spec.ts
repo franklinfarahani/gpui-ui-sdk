@@ -310,3 +310,23 @@ test("with the real module at most 8 demos run and an evicted one keeps a pictur
     expect(colors, (await root.getAttribute("data-demo")) ?? "").toBeGreaterThan(5);
   }
 });
+
+for (const [component, action] of [
+  ["collapsible", "Enter"],
+  ["pagination", "Tab"],
+  ["rating", "ArrowRight"],
+  ["segmented-control", "ArrowRight"],
+  ["toggle", "Enter"],
+  ["toolbar", "ArrowRight"],
+] as const) {
+  test(`${component} shows keyboard focus before the next action`, async ({ page }) => {
+    const example = component === "toolbar" ? "demo" : "basic";
+    const { canvas } = await launch(page, `/components/${component}/`, `${component}/${example}`);
+    const initial = await canvas.screenshot();
+    await page.keyboard.press("Tab");
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+    const focused = await canvas.screenshot();
+    await page.keyboard.press(action);
+    await expect.poll(async () => (await canvas.screenshot()).equals(focused)).toBe(false);
+  });
+}

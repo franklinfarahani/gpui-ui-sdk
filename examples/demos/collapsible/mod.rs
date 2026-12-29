@@ -47,7 +47,8 @@ fn card(
                 .border_1()
                 .border_color(colors.line)
                 .rounded_md()
-                .focus_visible(move |style| style.bg(colors.surface_2))
+                .bg(colors.paper)
+                .focus_visible(styles::search_focus)
                 .aria_label(title)
                 .with_state(move |trigger, state| {
                     trigger

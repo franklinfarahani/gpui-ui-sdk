@@ -144,7 +144,7 @@ fn named_item_state_contains_disabled_and_current_index(cx: &mut TestAppContext)
     visual.update(|_, _| {
         let api = control.0.instance().unwrap();
         assert_eq!(
-            api.item_state("two words", false),
+            api.item_state(&api.get(), &"two words".into(), false),
             AccordionItemState {
                 open: false,
                 disabled: true,
@@ -152,7 +152,7 @@ fn named_item_state_contains_disabled_and_current_index(cx: &mut TestAppContext)
             }
         );
         assert_eq!(
-            api.item_state("three", false),
+            api.item_state(&api.get(), &"three".into(), false),
             AccordionItemState {
                 open: false,
                 disabled: false,
@@ -211,6 +211,16 @@ fn accordion_search_reason_applies_only_to_the_accepted_opening(cx: &mut TestApp
         instance.set_options(options.clone());
         assert_eq!(instance.opened.borrow()["a"], PanelOpening::Instant);
         assert!(!instance.open("veto", find(), cx));
+        options.value = Some(vec!["a".into(), "veto".into()]);
+        instance.set_options(options.clone());
+        assert_eq!(instance.opened.borrow()["veto"], PanelOpening::Animate);
+        options.value = Some(vec!["a".into()]);
+        instance.set_options(options.clone());
+        assert!(instance.open("late", find(), cx));
+        instance.pending.borrow_mut().expire();
+        options.value = Some(vec!["a".into(), "late".into()]);
+        instance.set_options(options.clone());
+        assert_eq!(instance.opened.borrow()["late"], PanelOpening::Animate);
         assert!(instance.open("replaced-by-owner", find(), cx));
         options.value = Some(vec!["a".into(), "b".into()]);
         instance.set_options(options);
@@ -556,4 +566,439 @@ fn accordion_root_and_fieldset_disable_the_trigger_and_agent(cx: &mut TestAppCon
             }
         });
     }
+}
+
+#[gpui::test]
+fn accordion_proposals_keep_item_order_cancellation_and_input_priority(cx: &mut TestAppContext) {
+    use crate::kernel::{Cause, ChangeSource, with_source};
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let log = events.clone();
+    let api = define_primitive::<AccordionApi>().create(
+        "questions",
+        AccordionOptions {
+            default_value: vec!["a".into()],
+            on_value_change: Some(Rc::new(move |next, details| {
+                log.borrow_mut()
+                    .push(("root", !next.is_empty(), details.source));
+                if next.is_empty() {
+                    details.cancel();
+                    assert!(details.canceled());
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    cx.update(|cx| {
+        let _items = ["a", "b"].map(|key| {
+            let log = events.clone();
+            api.part::<_, AccordionItemState>(
+                "item",
+                Default::default(),
+                Rc::new(AccordionItemProps {
+                    value: Some(key.into()),
+                    on_open_change: Some(Rc::new(move |open, details| {
+                        log.borrow_mut().push((key, open, details.source));
+                    })),
+                    ..Default::default()
+                }),
+                cx,
+            )
+            .unwrap()
+        });
+        with_source(ChangeSource::Keyboard, || {
+            assert!(api.open("b", Default::default(), cx))
+        });
+        assert_eq!(
+            events.take(),
+            [
+                ("a", false, ChangeSource::Programmatic),
+                ("b", true, ChangeSource::Programmatic),
+                ("root", true, ChangeSource::Programmatic),
+            ]
+        );
+        Cause {
+            source: Some(ChangeSource::Agent),
+            acting_for: Some(ChangeSource::Keyboard),
+        }
+        .run(|| assert!(!api.close("b", Default::default(), cx)));
+        assert_eq!(
+            events.take(),
+            [
+                ("b", false, ChangeSource::Keyboard),
+                ("root", false, ChangeSource::Keyboard)
+            ]
+        );
+        assert_eq!(api.get_value(), ["b"]);
+    });
+}
+
+#[gpui::test]
+fn accordion_notifies_each_changed_part_and_only_the_switched_items(cx: &mut TestAppContext) {
+    use crate::kernel::{
+        BaseSlotProps, Part, Subscription, attrs, bind, part_state, present, subscribe,
+    };
+    use std::cell::Cell;
+
+    struct Watch {
+        heard: Rc<Cell<bool>>,
+        shown: Box<dyn Fn() -> String>,
+        _listener: Subscription,
+    }
+    fn watch<P: 'static, S: std::fmt::Debug + 'static>(part: Part<AccordionApi, P, S>) -> Watch {
+        let heard = Rc::new(Cell::new(false));
+        let flag = heard.clone();
+        let listener = subscribe(&part, move |_| flag.set(true));
+        Watch {
+            heard,
+            _listener: listener,
+            shown: Box::new(move || {
+                format!(
+                    "{} {} {:?} {:?} {}",
+                    part.slot(),
+                    part.key(),
+                    part_state(&part),
+                    attrs(&part),
+                    present(&part)
+                )
+            }),
+        }
+    }
+    let api = define_primitive::<AccordionApi>().create("a", AccordionOptions::default());
+    cx.update(|cx| {
+        let mut watches = vec![watch(
+            api.part::<(), AccordionState>("root", Default::default(), Rc::new(()), cx)
+                .unwrap(),
+        )];
+        let mut items = Vec::new();
+        let mut panels = Vec::new();
+        for key in ["a", "b", "c"] {
+            let base = || BaseSlotProps {
+                id: Some(key.into()),
+            };
+            let item = || {
+                Rc::new(AccordionItemProps {
+                    value: Some(key.into()),
+                    ..Default::default()
+                })
+            };
+            items.push(
+                api.part::<_, AccordionItemState>("item", base(), item(), cx)
+                    .unwrap(),
+            );
+            watches.push(watch(
+                api.part::<_, AccordionItemState>("item", base(), item(), cx)
+                    .unwrap(),
+            ));
+            Scope::default()
+                .with(Rc::new(ItemScope {
+                    root: api.clone(),
+                    key: key.into(),
+                }))
+                .enter(|| {
+                    watches.push(watch(
+                        api.part::<_, AccordionHeaderState>("header", base(), Rc::new(()), cx)
+                            .unwrap(),
+                    ));
+                    watches.push(watch(
+                        api.part::<_, AccordionTriggerState>(
+                            "trigger",
+                            base(),
+                            Rc::new(AccordionTriggerProps::default()),
+                            cx,
+                        )
+                        .unwrap(),
+                    ));
+                    let panel = || Rc::new(AccordionPanelProps::default());
+                    panels.push(
+                        api.part::<_, AccordionPanelState>("panel", base(), panel(), cx)
+                            .unwrap(),
+                    );
+                    watches.push(watch(
+                        api.part::<_, AccordionPanelState>("panel", base(), panel(), cx)
+                            .unwrap(),
+                    ));
+                });
+        }
+        let mut previous: Vec<_> = watches.iter().map(|w| (w.shown)()).collect();
+        let mut check = |step: &str| {
+            let mut count = 0;
+            for (w, old) in watches.iter().zip(&mut previous) {
+                let new = (w.shown)();
+                if w.heard.replace(false) {
+                    count += 1;
+                } else {
+                    assert_eq!(*old, new, "{step}");
+                }
+                *old = new;
+            }
+            count
+        };
+        assert!(api.open("c", Default::default(), cx));
+        check("open before binding");
+        let mut bound: Vec<_> = items.iter().map(bind).collect();
+        check("bind items");
+        let mut mounted: Vec<_> = panels.iter().map(bind).collect();
+        check("mount panels");
+        assert!(api.open("a", Default::default(), cx));
+        assert_eq!(check("switch"), 9);
+        assert!(present(&panels[2]) && !attrs(&panels[2]).hidden);
+        api.finish_exit("c");
+        check("exit finished");
+        assert!(!present(&panels[2]));
+        assert!(api.close("a", Default::default(), cx));
+        check("close");
+        drop(mounted.remove(1));
+        assert_eq!(check("remove panel"), 2);
+        mounted.push(bind(&panels[1]));
+        assert_eq!(check("return panel"), 2);
+        assert!(api.open("b", Default::default(), cx));
+        assert!(api.close("b", Default::default(), cx));
+        drop(mounted.pop());
+        check("remove during exit");
+        assert!(!present(&panels[1]));
+        api.set_options(AccordionOptions {
+            multiple: true,
+            ..Default::default()
+        });
+        assert!(api.open_all(Default::default(), cx));
+        assert_eq!(api.get_value(), ["a", "b", "c"]);
+        check("open several");
+        assert!(api.close_all(Default::default(), cx));
+        check("close all");
+        assert!(api.open("gone", Default::default(), cx));
+        assert_eq!(check("unknown item"), 1);
+        api.set_options(AccordionOptions {
+            multiple: true,
+            disabled: true,
+            ..Default::default()
+        });
+        check("disable");
+        drop(bound.remove(0));
+        check("remove item");
+        assert_eq!(part_state(&items[0]).index, -1);
+        assert_eq!(part_state(&items[1]).index, 0);
+    });
+}
+
+#[gpui::test]
+fn accordion_live_order_locks_and_rendered_names_match_a_fresh_mount(cx: &mut TestAppContext) {
+    struct Questions {
+        order: Vec<&'static str>,
+        open: &'static str,
+        controller: AccordionController,
+        snapshot: Rc<RefCell<HashMap<&'static str, (AccordionItemState, bool)>>>,
+    }
+    impl Render for Questions {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.snapshot.borrow_mut().clear();
+            Accordion::new()
+                .controller(self.controller.clone())
+                .value([self.open])
+                .collapsible(false)
+                .children(self.order.iter().copied().map(|key| {
+                    let snapshot = self.snapshot.clone();
+                    AccordionItem::new()
+                        .value(key)
+                        .disabled(key == "c")
+                        .child(
+                            AccordionHeader::new()
+                                .with_state(move |header, state| {
+                                    assert_eq!(state.disabled, key == "c");
+                                    header
+                                })
+                                .child(
+                                    AccordionTrigger::new()
+                                        .with_state(move |trigger, _| {
+                                            trigger.child(format!("Question {key}"))
+                                        })
+                                        .render(move |mut props, state, _, _| {
+                                            snapshot
+                                                .borrow_mut()
+                                                .insert(key, (*state, props.attrs_mut().disabled));
+                                            props.apply(gpui::div())
+                                        }),
+                                ),
+                        )
+                        .child(AccordionPanel::new().with_state(move |panel, state| {
+                            assert_eq!(state.disabled, key == "c");
+                            panel.child("Answer")
+                        }))
+                }))
+        }
+    }
+
+    let make = |order, open| Questions {
+        order,
+        open,
+        controller: create_accordion_controller(),
+        snapshot: Rc::default(),
+    };
+    let mut live = crate::testing::mount(cx, |_, _| make(vec!["a", "b", "c"], "a"));
+    live.settle();
+    let view = live.root().clone();
+    let controller = view.read_with(live.context(), |v, _| v.controller.clone());
+    for (order, open) in [
+        (vec!["a", "b", "c"], "a"),
+        (vec!["c", "b", "a"], "b"),
+        (vec!["b", "c"], "c"),
+        (vec![], "a"),
+        (vec!["c", "a"], "a"),
+    ] {
+        view.update(live.context(), |v, cx| {
+            v.order.clone_from(&order);
+            v.open = open;
+            cx.notify();
+        });
+        live.settle();
+        let actual = view.read_with(live.context(), |v, _| v.snapshot.borrow().clone());
+        let mut second = crate::testing::mount(cx, |_, _| make(order.clone(), open));
+        let fresh = second.root().clone();
+        second.settle();
+        assert_eq!(
+            actual,
+            fresh.read_with(second.context(), |v, _| v.snapshot.borrow().clone())
+        );
+        let api = controller.0.instance().unwrap();
+        assert_eq!(api.get().items, order);
+        assert_eq!(actual.len(), order.len());
+        for (index, key) in order.iter().enumerate() {
+            let (state, disabled) = actual[key];
+            assert_eq!(state.index, isize::try_from(index).unwrap());
+            assert_eq!(state.disabled, *key == "c");
+            assert_eq!(state.open, *key == open);
+            assert_eq!(disabled, state.disabled || state.open);
+        }
+        let binding = AccordionAgentBinding::new("Questions", controller.clone());
+        assert_eq!(
+            crate::agent::Control::inspect(&binding).items,
+            order
+                .iter()
+                .map(|key| format!("Question {key}"))
+                .collect::<Vec<_>>()
+        );
+        live.context()
+            .update(|_, cx| assert!(!controller.close(open, Default::default(), cx)));
+    }
+}
+
+#[gpui::test]
+fn accordion_pattern_probes_named_and_unnamed_mounted_triggers(cx: &mut TestAppContext) {
+    use crate::testing::{Pattern, PatternNode, PatternSnapshot, check_pattern, mount};
+
+    struct Shipping(AccordionController, bool);
+    impl Render for Shipping {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new().controller(self.0.clone()).children(
+                [
+                    (
+                        "shipping",
+                        if self.1 { "Shipping" } else { "" },
+                        "Ships in a day.",
+                    ),
+                    ("returns", "Returns", "Within a month."),
+                ]
+                .map(|(key, label, text)| {
+                    AccordionItem::new()
+                        .value(key)
+                        .child(AccordionHeader::new().child(AccordionTrigger::new().child(label)))
+                        .child(AccordionPanel::new().child(text))
+                }),
+            )
+        }
+    }
+
+    for named in [true, false] {
+        let controller = create_accordion_controller();
+        let mut view = mount(cx, |_, _| Shipping(controller.clone(), named));
+        let result = check_pattern(&mut view, Pattern::Accordion, |view, _, _| {
+            let Shipping(controller, _) = view;
+            let api = controller.0.instance().unwrap();
+            let mut snapshot = PatternSnapshot::default();
+            for handle in elements(api.context(), "trigger") {
+                let key = handle.key();
+                let mut trigger = PatternNode::new(key.to_string(), Role::Button);
+                trigger.name = handle.accessible_text.borrow().to_string();
+                trigger.focus = Some(handle.focus().clone());
+                trigger.expanded = Some(api.is_open(key));
+                if api.context().parts().get("panel", key).is_some() {
+                    let mut panel = PatternNode::new(format!("panel-{key}"), Role::Region);
+                    panel.visible = api.context().element("panel", Some(key)).is_some();
+                    trigger.controls.push(panel.id.clone());
+                    snapshot.nodes.push(panel);
+                }
+                snapshot.nodes.push(trigger);
+            }
+            snapshot
+        });
+        if named {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err().problems(),
+                ["shipping (Button) needs an accessible name"]
+            );
+        }
+        assert!(controller.get_value().is_empty());
+    }
+}
+
+#[test]
+fn accordion_schema_exposes_options_and_inherited_item_keys() {
+    let factory = define_primitive::<AccordionApi>();
+    let schema = crate::kernel::schema_of(&factory);
+    assert_eq!(schema.options.fields.len(), 10);
+    assert_eq!(schema.slots["item"].fields.len(), 4);
+    for (slot, fields) in [("header", 1), ("trigger", 2), ("panel", 3)] {
+        let props = &schema.slots[slot].fields;
+        assert_eq!(props.len(), fields);
+        assert!(matches!(
+            props["value"],
+            PropSpec::From {
+                kind: PropKind::String,
+                from: "item",
+                ..
+            }
+        ));
+    }
+}
+
+#[gpui::test]
+fn retained_panel_builds_its_custom_content_even_while_closed(cx: &mut TestAppContext) {
+    struct Draft(AccordionController, Rc<RefCell<Vec<bool>>>);
+    impl Render for Draft {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let log = self.1.clone();
+            Accordion::new()
+                .controller(self.0.clone())
+                .keep_mounted(true)
+                .child(
+                    AccordionItem::new()
+                        .value("reply")
+                        .child(AccordionTrigger::new().child("Reply"))
+                        .child(AccordionPanel::new().render(move |props, state, _, _| {
+                            log.borrow_mut().push(state.open);
+                            props.apply(gpui::div().child("Draft"))
+                        })),
+                )
+        }
+    }
+    let controller = create_accordion_controller();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut view = crate::testing::mount(cx, |_, _| Draft(controller.clone(), log.clone()));
+    for open in [false, true, false] {
+        if controller.is_open("reply") != open {
+            view.context()
+                .update(|_, cx| assert!(controller.toggle("reply", Default::default(), cx)));
+        }
+        view.settle();
+        assert_eq!(log.take().last(), Some(&open));
+        assert_eq!(controller.0.instance().unwrap().get().panels, ["reply"]);
+    }
+    // An open and close in one frame never starts a native transition.
+    view.context().update(|_, cx| {
+        assert!(controller.open("reply", Default::default(), cx));
+        assert!(controller.close("reply", Default::default(), cx));
+    });
+    view.settle();
+    assert!(controller.0.instance().unwrap().get().exiting.is_empty());
 }

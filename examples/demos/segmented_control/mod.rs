@@ -29,8 +29,19 @@ fn choices(
         .border_color(colors.line)
         .child(
             SegmentedControlIndicator::new()
+                .absolute()
                 .rounded_sm()
-                .bg(colors.surface_2),
+                .border_1()
+                .border_color(colors.ink)
+                .bg(colors.surface_1)
+                .with_state(|indicator, state| match state.bounds {
+                    Some(bounds) => indicator
+                        .left(bounds.origin.x)
+                        .top(bounds.origin.y)
+                        .w(bounds.size.width)
+                        .h(bounds.size.height),
+                    None => indicator.hidden(),
+                }),
         )
         .children(choices.iter().copied().map(|(key, label)| {
             SegmentedControlItem::new(key)
@@ -41,13 +52,16 @@ fn choices(
                 .items_center()
                 .flex()
                 .rounded_sm()
-                .focus_visible(move |style| style.bg(colors.surface_2))
-                .with_state(|item, state| {
-                    if state.disabled {
-                        item.opacity(0.5)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |style| styles::search_focus(style).bg(colors.tint))
+                .with_state(move |item, state| {
+                    item.text_color(if state.checked {
+                        colors.ink
                     } else {
-                        item
-                    }
+                        colors.muted
+                    })
+                    .when(state.disabled, |item| item.opacity(0.5))
                 })
                 .child(label)
         }))

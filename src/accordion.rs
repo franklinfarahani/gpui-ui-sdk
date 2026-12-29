@@ -7,9 +7,10 @@ pub use agent::AccordionAgentBinding;
 use crate::{
     disclosure::{PendingReason, bind_panel, create_pending_reason, focus_pressed_trigger},
     kernel::{
-        Attrs, Cause, Change, ChangeDetails, ChangeSource, Controller, EventDetails, Focusable,
-        InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, Scope, SlotDefinition,
-        SlotFactory, StatePatch, create_change, create_controller, dispatch, elements,
+        Attrs, Change, ChangeDetails, ChangeReason, Controller, EventDetails, Focusable,
+        InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, PropSpec, Scope, Selects,
+        SlotDefinition, SlotFactory, StatePatch, Subscription, create_change, create_controller,
+        dispatch, elements, selects,
     },
     motion::{PanelOpening, PanelOptions},
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
@@ -225,19 +226,47 @@ pub(crate) fn next_value(
     Some(old)
 }
 
+/// Persistent state of the accordion, including the order and presence of bound parts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccordionStore {
+    root: AccordionState,
+    collapsible: bool,
+    keep_mounted: bool,
+    hidden_until_found: bool,
+    items: Vec<SharedString>,
+    panels: Vec<SharedString>,
+    exiting: Vec<SharedString>,
+}
+
+impl AccordionStore {
+    fn locked(&self, key: &SharedString) -> bool {
+        !self.root.multiple && !self.collapsible && self.root.value.contains(key)
+    }
+
+    fn exiting_after(&self, next: &[SharedString]) -> Vec<SharedString> {
+        self.panels
+            .iter()
+            .filter(|key| {
+                !next.contains(key) && (self.exiting.contains(key) || self.root.value.contains(key))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 /// Operations available to the accordion's parts and controller.
 #[derive(Debug)]
 pub struct AccordionApi {
     context: PrimitiveContext<Self>,
     pending: Rc<RefCell<PendingReason<Option<Vec<SharedString>>>>>,
     opened: Rc<RefCell<HashMap<SharedString, PanelOpening>>>,
-    change: Change<AccordionState, &'static str, Vec<SharedString>>,
+    change: Change<AccordionStore, &'static str, Vec<SharedString>>,
 }
 
 impl Primitive for AccordionApi {
     const NAME: &'static str = "accordion";
     type Options = AccordionOptions;
-    type State = AccordionState;
+    type State = AccordionStore;
     type Key = &'static str;
     fn options() -> PropSchema {
         Self::schema()
@@ -253,30 +282,50 @@ impl Primitive for AccordionApi {
     }
 
     fn state(o: &Self::Options) -> Self::State {
-        AccordionState {
-            value: o.value.clone().unwrap_or_else(|| o.default_value.clone()),
-            disabled: o.disabled || o.form_disabled,
-            multiple: o.multiple,
+        AccordionStore {
+            root: AccordionState {
+                value: o.value.clone().unwrap_or_else(|| o.default_value.clone()),
+                disabled: o.disabled || o.form_disabled,
+                multiple: o.multiple,
+            },
+            collapsible: o.collapsible,
+            keep_mounted: o.keep_mounted,
+            hidden_until_found: o.hidden_until_found,
+            ..Default::default()
         }
     }
-    fn project(o: &Self::Options, _: &Self::State) -> StatePatch<Self::State, &'static str> {
+    fn project(o: &Self::Options, held: &Self::State) -> StatePatch<Self::State, &'static str> {
         let mut patch = StatePatch::default();
         if let Some(value) = &o.value {
+            if *value != held.root.value {
+                patch.set(
+                    "exiting",
+                    |s: &mut AccordionStore| &mut s.exiting,
+                    held.exiting_after(value),
+                );
+            }
             patch.set(
                 "value",
-                |s: &mut AccordionState| &mut s.value,
+                |s: &mut AccordionStore| &mut s.root.value,
                 value.clone(),
             );
         }
         patch.set(
             "disabled",
-            |s: &mut AccordionState| &mut s.disabled,
+            |s: &mut AccordionStore| &mut s.root.disabled,
             o.disabled || o.form_disabled,
         );
         patch.set(
             "multiple",
-            |s: &mut AccordionState| &mut s.multiple,
+            |s: &mut AccordionStore| &mut s.root.multiple,
             o.multiple,
+        );
+        patch.set("collapsible", |s| &mut s.collapsible, o.collapsible);
+        patch.set("keepMounted", |s| &mut s.keep_mounted, o.keep_mounted);
+        patch.set(
+            "hiddenUntilFound",
+            |s| &mut s.hidden_until_found,
+            o.hidden_until_found,
         );
         patch
     }
@@ -284,8 +333,8 @@ impl Primitive for AccordionApi {
         let change = create_change(
             context.store().clone(),
             "value",
-            |s| &s.value,
-            |s, value| s.value = value,
+            |s| &s.root.value,
+            |s, value| s.root.value = value,
         );
         change.sync(context.options().value.clone());
         let pending = Rc::new(RefCell::new(create_pending_reason(None)));
@@ -295,22 +344,27 @@ impl Primitive for AccordionApi {
         let store = context.store().clone();
         let watch = context.store().subscribe(move |update| {
             let state = store.get();
-            if update.previous.value == state.value {
+            if update.previous.root.value == state.root.value {
                 return;
             }
             let search_value = reason.borrow_mut().take();
-            let why = if search_value.as_ref() == Some(&state.value) {
+            let why = if search_value.as_ref() == Some(&state.root.value) {
                 PanelOpening::Instant
             } else {
                 PanelOpening::Animate
             };
             let mut modes = modes.borrow_mut();
-            for (key, open) in open_changes(&update.previous.value, &state.value) {
+            for (key, open) in open_changes(&update.previous.root.value, &state.root.value) {
                 if open {
                     modes.insert(key.clone(), why);
                 } else {
                     modes.remove(key);
                 }
+            }
+            drop(modes);
+            if !update.delivered {
+                let exiting = update.previous.exiting_after(&state.root.value);
+                store.update(vec!["exiting"], false, |s| s.exiting = exiting);
             }
         });
         context.on_destroy(move || drop(watch));
@@ -322,14 +376,7 @@ impl Primitive for AccordionApi {
         }
     }
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
-        let o = context.options();
-        self.change.sync(o.value.clone());
-        context
-            .store()
-            .update(vec!["disabled", "multiple"], false, |s| {
-                s.disabled = o.disabled || o.form_disabled;
-                s.multiple = o.multiple;
-            });
+        self.change.sync(context.options().value.clone());
     }
 }
 
@@ -380,6 +427,7 @@ impl AccordionApi {
         self.context
             .store()
             .get()
+            .root
             .value
             .iter()
             .any(|key| key.as_ref() == value)
@@ -393,11 +441,6 @@ impl AccordionApi {
             || options.form_disabled
             || self.item_props(key).is_some_and(|p| p.disabled)
     }
-    fn locked(&self, value: &str) -> bool {
-        let options = self.options();
-        !options.multiple && !options.collapsible && self.is_open(value)
-    }
-
     /// Sets open items. Within single mode only the first proposed item counts.
     #[doc(alias = "setValue")]
     pub fn set_value(
@@ -412,13 +455,14 @@ impl AccordionApi {
         }
         let old = self.get_value();
         let reason = options.reason.unwrap_or_default();
-        let source = options.event.as_ref().map_or_else(
-            || {
-                Cause::current()
-                    .source
-                    .unwrap_or(ChangeSource::Programmatic)
-            },
-            InputEvent::source,
+        let source = match reason {
+            AccordionValueChangeReason::Imperative => ChangeReason::Imperative,
+            AccordionValueChangeReason::TriggerPress => ChangeReason::TriggerPress,
+            AccordionValueChangeReason::FindInPage => ChangeReason::FindInPage,
+        }
+        .source(
+            options.event.as_ref().map(InputEvent::source),
+            Default::default(),
         );
         let details = EventDetails {
             reason,
@@ -494,11 +538,17 @@ impl AccordionApi {
     #[doc(alias = "openAll")]
     pub fn open_all(&self, options: AccordionChangeOptions, cx: &mut App) -> bool {
         if !self.options().multiple {
+            crate::kernel::warn(
+                "openAll() needs an accordion with `multiple`.",
+                Some((Self::NAME, Some(self.id()))),
+            );
             return false;
         }
         let mut next = self.get_value();
+        let mut seen = std::collections::HashSet::new();
+        next.retain(|key| seen.insert(key.clone()));
         for item in elements(&self.context, "item") {
-            if !next.contains(item.key()) && !self.item_disabled(item.key()) {
+            if seen.insert(item.key().clone()) && !self.item_disabled(item.key()) {
                 next.push(item.key().clone());
             }
         }
@@ -508,7 +558,8 @@ impl AccordionApi {
     #[doc(alias = "closeAll")]
     pub fn close_all(&self, options: AccordionChangeOptions, cx: &mut App) -> bool {
         let mut next = self.get_value();
-        next.retain(|value| self.locked(value) || self.item_disabled(value));
+        let state = self.context.store().get();
+        next.retain(|value| state.locked(value) || self.item_disabled(value));
         self.set_value(next, options, cx)
     }
     /// Focuses the requested trigger, or the first trigger when no value is given.
@@ -523,13 +574,49 @@ impl AccordionApi {
         }
     }
 
-    fn item_state(&self, key: &str, own_disabled: bool) -> AccordionItemState {
-        AccordionItemState {
-            open: self.is_open(key),
-            disabled: own_disabled || self.item_disabled(key),
-            index: elements(&self.context, "item")
+    // GPUI supplies traversal order once every child has joined the frame.
+    fn sync_parts(&self) -> bool {
+        let keys = |slot| {
+            elements(&self.context, slot)
                 .iter()
-                .position(|item| item.key().as_ref() == key)
+                .map(|part| part.key().clone())
+                .collect::<Vec<_>>()
+        };
+        let panels = keys("panel");
+        let mut patch = StatePatch::default();
+        let items = keys("item");
+        let current = self.context.store().get();
+        let reordered = items != current.items;
+        patch.set("items", |s: &mut AccordionStore| &mut s.items, items);
+        let mut exiting = current.exiting;
+        exiting.retain(|key| panels.contains(key));
+        patch.set("exiting", |s| &mut s.exiting, exiting);
+        patch.set("panels", |s| &mut s.panels, panels);
+        self.context.store().set(patch, false);
+        reordered
+    }
+
+    fn finish_exit(&self, key: &str) {
+        self.context.store().update(vec!["exiting"], false, |s| {
+            s.exiting.retain(|value| value != key)
+        });
+    }
+
+    fn item_state(
+        &self,
+        s: &AccordionStore,
+        key: &SharedString,
+        own_disabled: bool,
+    ) -> AccordionItemState {
+        AccordionItemState {
+            open: s.root.value.contains(key),
+            disabled: own_disabled
+                || s.root.disabled
+                || self.item_props(key).is_some_and(|p| p.disabled),
+            index: s
+                .items
+                .iter()
+                .position(|item| item == key)
                 .and_then(|index| isize::try_from(index).ok())
                 .unwrap_or(-1),
         }
@@ -572,7 +659,7 @@ impl AccordionController {
         cx: &mut App,
     ) -> bool {
         self.0
-            .instance()
+            .for_action("setValue")
             .is_some_and(|api| api.set_value(value, options, cx))
     }
     /// Opens an item.
@@ -583,14 +670,14 @@ impl AccordionController {
         cx: &mut App,
     ) -> bool {
         self.0
-            .instance()
+            .for_action("open")
             .is_some_and(|api| api.open(value, options, cx))
     }
     /// Closes an item.
     #[must_use]
     pub fn close(&self, value: &str, options: AccordionChangeOptions, cx: &mut App) -> bool {
         self.0
-            .instance()
+            .for_action("close")
             .is_some_and(|api| api.close(value, options, cx))
     }
     /// Toggles an item.
@@ -601,7 +688,7 @@ impl AccordionController {
         cx: &mut App,
     ) -> bool {
         self.0
-            .instance()
+            .for_action("toggle")
             .is_some_and(|api| api.toggle(value, options, cx))
     }
     /// Opens every enabled item when multiple items may open.
@@ -609,7 +696,7 @@ impl AccordionController {
     #[must_use]
     pub fn open_all(&self, options: AccordionChangeOptions, cx: &mut App) -> bool {
         self.0
-            .instance()
+            .for_action("openAll")
             .is_some_and(|api| api.open_all(options, cx))
     }
     /// Closes every enabled item that may close.
@@ -617,12 +704,12 @@ impl AccordionController {
     #[must_use]
     pub fn close_all(&self, options: AccordionChangeOptions, cx: &mut App) -> bool {
         self.0
-            .instance()
+            .for_action("closeAll")
             .is_some_and(|api| api.close_all(options, cx))
     }
     /// Focuses the named trigger or the first trigger.
     pub fn focus(&self, value: Option<&str>, window: &mut Window, cx: &mut App) {
-        if let Some(api) = self.0.instance() {
+        if let Some(api) = self.0.for_action("focus") {
             api.focus(value, window, cx);
         }
     }
@@ -633,11 +720,27 @@ impl PartSpec for AccordionApi {
     type Props = ();
     type State = AccordionState;
     fn slot() -> SlotDefinition<Self, (), AccordionState> {
-        SlotDefinition::new("root", |s: &AccordionState, _| s.clone())
+        SlotDefinition::new("root", |s: &AccordionStore, _| s.root.clone())
     }
 }
 
 impl RootPart for AccordionApi {
+    fn rendered(
+        instance: &Rc<crate::kernel::PrimitiveInstance<Self>>,
+        _: &Scope,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        let instance = Rc::downgrade(instance);
+        cx.defer(move |cx| {
+            if let Some(instance) = instance.upgrade()
+                && instance.sync_parts()
+            {
+                instance.context().notify(cx);
+            }
+        });
+    }
+
     fn prepare(o: &mut AccordionOptions, scope: &Scope) {
         o.form_disabled = crate::field::set_disables(scope);
     }
@@ -733,6 +836,44 @@ fn item_key(scope: &Scope) -> SharedString {
         .map_or_else(SharedString::default, |scope| scope.key.clone())
 }
 
+// Standalone kernel bindings have no root render to collect them.
+fn bind_part<P>(part: &crate::kernel::PartContext<AccordionApi, P>) -> Option<Subscription> {
+    if part.instance.context().parts().rendered(&part.handle) {
+        return None;
+    }
+    part.instance.sync_parts();
+    let instance = Rc::downgrade(&part.instance);
+    Some(Subscription::new(move || {
+        if let Some(instance) = instance.upgrade() {
+            instance.sync_parts();
+        }
+    }))
+}
+
+fn item_value<P>() -> Selects<AccordionApi, P> {
+    selects(
+        "value",
+        "value",
+        |part| vec![part.handle.key().clone()],
+        |s: &AccordionStore| serde_json::json!(s.root.value),
+    )
+}
+
+fn ignore<P>(field: &'static str) -> Selects<AccordionApi, P> {
+    selects(field, field, |_| Vec::new(), |_| serde_json::Value::Null)
+}
+
+fn inherited_value() -> PropSchema {
+    PropSchema::default().with(
+        "value",
+        PropSpec::From {
+            kind: PropKind::String,
+            from: "item",
+            required: false,
+        },
+    )
+}
+
 /// Implementation of the item slot.
 #[derive(Debug)]
 pub struct ItemPart;
@@ -788,10 +929,21 @@ impl PartSpec for ItemPart {
         }))
     }
     fn slot() -> SlotDefinition<AccordionApi, Self::Props, Self::State> {
-        SlotDefinition::<AccordionApi, AccordionItemProps, _>::new("item", |_, p| {
-            p.instance.item_state(p.handle.key(), p.props.disabled)
+        SlotDefinition::<AccordionApi, AccordionItemProps, _>::new("item", |s, p| {
+            p.instance.item_state(s, p.handle.key(), p.props.disabled)
         })
         .key(|props| props.value.clone().unwrap_or_default())
+        .props(
+            PropSchema::default()
+                .with("value", PropKind::Id)
+                .with("disabled", PropKind::Boolean)
+                .with("onOpenChange", PropKind::Callback)
+                .with("onOpenChangeComplete", PropKind::Callback),
+        )
+        .bind(bind_part)
+        .selects(item_value())
+        .selects(ignore("exiting"))
+        .selects(ignore("panels"))
     }
 }
 
@@ -820,10 +972,14 @@ impl PartSpec for HeaderPart {
         item_key(around)
     }
     fn slot() -> SlotDefinition<AccordionApi, Self::Props, Self::State> {
-        SlotDefinition::<AccordionApi, AccordionHeaderProps, _>::new("header", |_, p| {
-            p.instance.item_state(p.handle.key(), false)
+        SlotDefinition::<AccordionApi, AccordionHeaderProps, _>::new("header", |s, p| {
+            p.instance.item_state(s, p.handle.key(), false)
         })
         .requires_scope(|instance, scope| owned_item(instance, scope).is_some())
+        .props(inherited_value())
+        .selects(item_value())
+        .selects(ignore("exiting"))
+        .selects(ignore("panels"))
         .role(Role::Heading)
     }
 }
@@ -871,19 +1027,30 @@ impl PartSpec for TriggerPart {
         }
     }
     fn slot() -> SlotDefinition<AccordionApi, Self::Props, Self::State> {
-        SlotDefinition::<AccordionApi, AccordionTriggerProps, _>::new("trigger", |_, p| {
-            p.instance.item_state(p.handle.key(), p.props.disabled)
+        SlotDefinition::<AccordionApi, AccordionTriggerProps, _>::new("trigger", |s, p| {
+            p.instance.item_state(s, p.handle.key(), p.props.disabled)
         })
         .requires_scope(|instance, scope| owned_item(instance, scope).is_some())
+        .props(inherited_value().with("disabled", PropKind::Boolean))
+        .bind_rendered_text()
+        .selects(item_value())
+        .selects(ignore("exiting"))
+        .selects(selects(
+            "panels",
+            "panels",
+            |part| vec![part.handle.key().clone()],
+            |s| serde_json::json!(s.panels),
+        ))
         .focusable(|_, _| Focusable::Tab)
-        .attrs(|_, p| {
+        .attrs(|s, p| {
             let key = p.handle.key();
             Attrs {
                 role: Some(Role::Button),
-                expanded: Some(p.instance.is_open(key)),
+                expanded: Some(s.root.value.contains(key)),
                 disabled: p.props.disabled
-                    || p.instance.item_disabled(key)
-                    || p.instance.locked(key),
+                    || s.root.disabled
+                    || p.instance.item_props(key).is_some_and(|item| item.disabled)
+                    || s.locked(key),
                 ..Default::default()
             }
         })
@@ -1006,10 +1173,16 @@ impl PartSpec for PanelPart {
                         .element("trigger", Some(&key))
                         .map(|handle| handle.focus().clone()),
                     on_settled: Some(Rc::new(move |open, _, _| {
-                        if let Some(instance) = target.upgrade()
-                            && let Some(callback) = instance
-                                .item_props(&key)
-                                .and_then(|props| props.on_open_change_complete.clone())
+                        let Some(instance) = target.upgrade() else {
+                            return;
+                        };
+                        instance.opened.borrow_mut().remove(&key);
+                        if !open {
+                            instance.finish_exit(&key);
+                        }
+                        if let Some(callback) = instance
+                            .item_props(&key)
+                            .and_then(|props| props.on_open_change_complete.clone())
                         {
                             callback(open);
                         }
@@ -1039,16 +1212,37 @@ impl PartSpec for PanelPart {
                     PanelOpening::Animate
                 };
                 panel.set_open(open, mode, window, cx);
+            } else if !open
+                && panel.phase(cx) == crate::motion::PresencePhase::Hidden
+                && api.get().exiting.contains(key)
+            {
+                // A retained panel can open and close between draws. No
+                // transition started, so no settlement callback will run.
+                api.finish_exit(key);
             }
         });
         crate::disclosure::render_panel(mount, &panel, retain, animated, window, cx)
     }
     fn slot() -> SlotDefinition<AccordionApi, Self::Props, Self::State> {
-        SlotDefinition::<AccordionApi, AccordionPanelProps, _>::new("panel", |_, p| {
-            p.instance.item_state(p.handle.key(), false)
+        SlotDefinition::<AccordionApi, AccordionPanelProps, _>::new("panel", |s, p| {
+            p.instance.item_state(s, p.handle.key(), false)
         })
         .requires_scope(|instance, scope| owned_item(instance, scope).is_some())
-        .attrs(|_, part| {
+        .props(
+            inherited_value()
+                .with("keepMounted", PropKind::Boolean)
+                .with("hiddenUntilFound", PropKind::Boolean),
+        )
+        .bind(bind_part)
+        .selects(item_value())
+        .selects(ignore("panels"))
+        .selects(selects(
+            "exiting",
+            "exiting",
+            |part| vec![part.handle.key().clone()],
+            |s| serde_json::json!(s.exiting),
+        ))
+        .attrs(|s, part| {
             let label = part
                 .instance
                 .context
@@ -1059,15 +1253,16 @@ impl PartSpec for PanelPart {
                 });
             Attrs {
                 role: Some(Role::Region),
+                hidden: !s.root.value.contains(part.handle.key())
+                    && !s.exiting.contains(part.handle.key()),
                 label,
                 ..Default::default()
             }
         })
         .focusable(|_, _| Focusable::Programmatic)
-        .present(|_, p| {
-            let o = p.instance.options();
-            p.instance.is_open(p.handle.key())
-                || p.props.motion.is_some()
+        .present(|o, p| {
+            o.root.value.contains(p.handle.key())
+                || o.exiting.contains(p.handle.key())
                 || p.props.keep_mounted.unwrap_or(o.keep_mounted)
                 || p.props.hidden_until_found.unwrap_or(o.hidden_until_found)
         })
