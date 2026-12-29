@@ -675,7 +675,11 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     write.replace(rows.to_vec());
                     true
                 })),
-                max_depth: (kind == Example::Limits).then_some(1),
+                max_depth: if kind == Example::Limits {
+                    Some(Box::new(|| 1))
+                } else {
+                    None
+                },
                 message: match kind {
                     Example::Limits => Some(Box::new(limits::message)),
                     Example::Layers => Some(Box::new(layers::message)),

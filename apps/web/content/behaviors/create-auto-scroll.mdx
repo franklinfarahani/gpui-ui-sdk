@@ -78,7 +78,7 @@ Each axis takes the first target in the path that can move in that direction. At
 
 ## Scroll the Built-In Drags
 
-Reorder, tree reorder and transfer use `create_auto_scroll` when a floating preview is enabled. `DragScroll::Auto` uses enclosing SDK scroll areas. Choose `Disabled` to opt out or `Custom` to include your own handles. The built-in drag uses the scroll callback to recalculate placement. Use a standalone `AutoScroll` when you need your own `on_scroll` handler.
+Reorder, tree reorder and transfer scroll at the edges when a floating preview is enabled. `DragScroll::Auto` uses enclosing SDK scroll areas. Choose `Disabled` to opt out. For plain GPUI containers, pass `DragScrollOptions` and a hit path to `DragScroll::Custom`. Set `edge`, `speed` and `inset` to tune scrolling, and leave the dragged item out of the path. The drag controller recalculates placement after each scroll. Use a standalone `AutoScroll` for your own `on_scroll` or `ignore` callback.
 
 <Snippet file="src/drag_and_drop/binding.rs" item="enum DragScroll" />
 

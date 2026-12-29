@@ -131,6 +131,43 @@ fn single_selection_extends_by_choosing_and_toggles_off() {
 }
 
 #[test]
+fn selection_reads_multiple_and_selectable_options_on_each_operation() {
+    use std::cell::Cell;
+
+    let store = Values::new(keys(&["a"]), []);
+    let owner = store.clone();
+    let multiple = Rc::new(Cell::new(false));
+    let selectable = Rc::new(Cell::new(false));
+    let (model, _guard) = selection(
+        &store,
+        SelectionOptions {
+            key: |keys| keys,
+            set: Rc::new(move |value, _: ChangeOptions<()>| accept(&owner, value)),
+            order: Rc::new(|| keys(&["a", "b", "c"])),
+            multiple: Some(Rc::new({
+                let multiple = multiple.clone();
+                move || multiple.get()
+            })),
+            selectable: Some(Rc::new({
+                let selectable = selectable.clone();
+                move |key| key != "b" || selectable.get()
+            })),
+        },
+    );
+    model.toggle_all(Default::default());
+    assert_eq!(store.get(), ["a"]);
+    multiple.set(true);
+    model.toggle_all(Default::default());
+    assert_eq!(store.get(), ["a", "c"]);
+    selectable.set(true);
+    model.toggle_all(Default::default());
+    assert_eq!(store.get(), ["a", "c", "b"]);
+    multiple.set(false);
+    model.extend("b", None, None, Default::default());
+    assert_eq!(store.get(), ["b"]);
+}
+
+#[test]
 fn reordering_keys_changes_the_store_without_changing_membership() {
     let (store, model, _guard) = setup(true, accept);
     model.choose("a", Default::default());
@@ -309,4 +346,45 @@ fn lasso_draws_and_selects_against_bounds_of_a_scrolled_parent(cx: &mut gpui::Te
     assert!(lasso.pointer_up(end));
     assert_eq!(lasso.selection(), ["card"]);
     assert!(lasso.style().is_none());
+}
+
+#[test]
+fn dropping_a_dragging_lasso_clears_the_owner_draft_without_committing() {
+    use crate::{
+        direct_manipulation::{Pointer, Rect},
+        layout::Point,
+    };
+
+    let field = Rc::new(RefCell::new(None));
+    let mut lasso = create_lasso(
+        Vec::new(),
+        LassoOptions {
+            draft: Some(LassoDraftKey {
+                get: Rc::new({
+                    let field = field.clone();
+                    move || field.borrow().clone()
+                }),
+                set: Rc::new({
+                    let field = field.clone();
+                    move |draft| *field.borrow_mut() = draft
+                }),
+            }),
+            set: Some(Box::new(|_, _| {
+                panic!("teardown must not commit a selection")
+            })),
+            ..Default::default()
+        },
+    );
+    let pointer = |x, y| Pointer::mouse(Point { x, y }, Default::default());
+    let surface = Rect {
+        left: 0.,
+        top: 0.,
+        right: 100.,
+        bottom: 100.,
+    };
+    assert!(lasso.pointer_down(pointer(10., 10.), surface, &[]));
+    lasso.pointer_move(pointer(50., 50.));
+    assert!(field.borrow().is_some());
+    drop(lasso);
+    assert!(field.borrow().is_none());
 }

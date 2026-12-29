@@ -4,6 +4,37 @@ use gpui::{App, Bounds, Pixels, Point, ScrollHandle, Window, point, px};
 
 type Inset = dyn Fn(&ScrollTarget) -> ScrollInset;
 
+/// Edge scrolling for a reorder or transfer preview. The drag controller
+/// owns placement updates and the hit path excludes the dragged item.
+#[derive(Clone)]
+pub struct DragScrollOptions {
+    /// Recompute the occluded edges of each target before scrolling.
+    pub inset: Option<Rc<Inset>>,
+    /// Maximum width of an edge band.
+    pub edge: Pixels,
+    /// Maximum displacement per animation frame.
+    pub speed: Pixels,
+}
+
+impl std::fmt::Debug for DragScrollOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DragScrollOptions")
+            .field("edge", &self.edge)
+            .field("speed", &self.speed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for DragScrollOptions {
+    fn default() -> Self {
+        Self {
+            inset: None,
+            edge: px(48.),
+            speed: px(18.),
+        }
+    }
+}
+
 /// Occluded edges of a scrollport, such as those covered by a sticky header.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScrollInset {
@@ -64,12 +95,18 @@ impl std::fmt::Debug for AutoScrollOptions {
 
 impl Default for AutoScrollOptions {
     fn default() -> Self {
+        Self::for_drag(DragScrollOptions::default())
+    }
+}
+
+impl AutoScrollOptions {
+    fn for_drag(options: DragScrollOptions) -> Self {
         Self {
             ignore: None,
-            inset: None,
+            inset: options.inset,
             on_scroll: None,
-            edge: px(48.),
-            speed: px(18.),
+            edge: options.edge,
+            speed: options.speed,
         }
     }
 }
@@ -151,11 +188,12 @@ impl AutoScroll {
     }
 
     pub(super) fn for_drag(
-        mut options: AutoScrollOptions,
+        options: DragScrollOptions,
         track: impl Fn(&FrameDelta) + 'static,
     ) -> Self {
-        options.on_scroll = None;
-        Self::new(options, move |frame, _, _| track(&frame.delta))
+        Self::new(AutoScrollOptions::for_drag(options), move |frame, _, _| {
+            track(&frame.delta)
+        })
     }
 
     /// Resolves scrollports on each frame using the current window geometry.

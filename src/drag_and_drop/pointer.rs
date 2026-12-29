@@ -20,7 +20,7 @@ pub(crate) fn is_drag_press(event: &MouseDownEvent) -> bool {
 
 /// Tests whether either axis has reached the standard drag threshold.
 #[must_use]
-pub fn is_drag(displacement: Point<Pixels>) -> bool {
+pub(crate) fn is_drag(displacement: Point<Pixels>) -> bool {
     displacement.x.abs() >= DRAG_THRESHOLD || displacement.y.abs() >= DRAG_THRESHOLD
 }
 
@@ -97,6 +97,7 @@ struct Gesture {
     source: DragSource,
     id: usize,
     origin: Point<Pixels>,
+    press_before_pickup: Option<Point<Pixels>>,
     last: Point<Pixels>,
     started: bool,
     dragged: bool,
@@ -454,6 +455,7 @@ impl DragBinding {
             id,
             source,
             origin: position,
+            press_before_pickup: None,
             last: position,
             started: self.0.options.threshold == px(0.) && self.0.start.is_none(),
             dragged: false,
@@ -802,7 +804,7 @@ impl DragBinding {
             };
             self.0.waiting.take();
             if picked {
-                gesture.dragged = is_drag(displacement);
+                gesture.press_before_pickup = Some(origin);
                 gesture.origin = event.position;
                 gesture.last = event.position;
                 gesture.started = self.0.options.threshold == px(0.) && self.0.start.is_none();
@@ -910,6 +912,10 @@ impl DragBinding {
         drop(gesture.pointer_lock);
         (self.0.end)(end, window, cx);
         gesture.dragged
+            || matches!(end, DragEnd::Released(position) if
+            gesture.press_before_pickup.is_some_and(|press| {
+                is_drag(position - press) && !is_drag(position - gesture.origin)
+            }))
     }
 }
 
@@ -1635,20 +1641,27 @@ mod tests {
         let log = Rc::new(RefCell::new(Vec::new()));
         let ends = log.clone();
         let binding = bind_drag(BindDragOptions {
+            lock: true,
             on_end: Some(Box::new(move |_, _, _| ends.borrow_mut().push("end"))),
             ..Default::default()
         });
         let (_, cx) = cx.add_window_view(|_, _| Swipe(binding.clone(), log.clone()));
         let start = point(px(4.), px(4.));
-        for (x, y, expected) in [
-            (6., 4., &["tap", "click"][..]),
-            (4., 25., &["click"]),
-            (25., 4., &["end"]),
+        for (x, y, up_x, expected) in [
+            (6., 4., 6., &["tap", "click"][..]),
+            (4., 25., 4., &["click"]),
+            (25., 4., 26., &["end"]),
+            (25., 4., 6., &["end", "click"]),
         ] {
             let pos = point(px(x), px(y));
             cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
             cx.simulate_mouse_move(pos, MouseButton::Left, Modifiers::default());
-            cx.simulate_mouse_up(pos, MouseButton::Left, Modifiers::default());
+            assert!(binding.pointer_lock_input().is_none());
+            cx.simulate_mouse_up(
+                point(px(up_x), px(y)),
+                MouseButton::Left,
+                Modifiers::default(),
+            );
             assert_eq!(log.take(), expected);
             assert!(binding.source().is_none());
         }

@@ -32,7 +32,7 @@ Store rows in depth-first order. Use unique, stable keys and start at depth zero
 
 ### Add the Behavior
 
-Pass initial rows and `TreeReorderOptions` to `create_tree_reorder`. In a controlled outline, `key` reads the current rows, `set` decides whether to commit a proposed change, and `draft` reports a provisional move or `None` when it ends. Keep the draft separate from the rows you save.
+Pass initial rows and `TreeReorderOptions` to `create_tree_reorder`. In a controlled outline, `key` reads the current rows, `set` decides whether to commit a proposed change, and `draft` reports a provisional move or `None` when it ends. Keep the draft separate from the rows you save. While the owner processes a drop, the draft keeps the proposed rows visible with an empty `keys` list. An imperative move waits for the owner to supply the new rows.
 
 ### Render the Rows
 
@@ -58,7 +58,7 @@ The pointer’s vertical position chooses a gap between visible rows. Horizontal
 
 ## Limit the Depth
 
-Set `max_depth` to the greatest allowed zero-based depth. A value of `1` permits roots and their children. A root with a child already at that limit can move among roots, but indenting it would place the child too deep.
+Have `max_depth` return the greatest allowed zero-based depth. The controller reads it again on each move. A value of `1` permits roots and their children. A root with a child already at that limit can move among roots, but indenting it would place the child too deep.
 
 ## Keep an Item in Place
 

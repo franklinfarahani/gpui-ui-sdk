@@ -21,8 +21,9 @@ pub enum DragScroll {
     Auto,
     /// Do not scroll.
     Disabled,
-    /// Supply a hit path each frame, including any plain GPUI containers outside the SDK.
-    Custom(AutoScrollOptions, Rc<HitPath>),
+    /// Supply a hit path each frame, excluding the dragged item. Include
+    /// any plain GPUI containers outside the SDK.
+    Custom(DragScrollOptions, Rc<HitPath>),
 }
 impl std::fmt::Debug for DragScroll {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -169,6 +170,25 @@ impl<K: Clone + Eq + Hash + 'static> Targets<K> {
 #[derive(Debug, Default)]
 pub(super) struct DragSession(RefCell<Option<super::pointer::WeakDragBinding>>);
 
+// Past an edge, keep scrolling only ports that are still registered.
+fn automatic_path(
+    mut ports: Vec<ScrollTarget>,
+    pointer: Point<Pixels>,
+    dragged: usize,
+    previous: &mut Vec<usize>,
+) -> Vec<ScrollTarget> {
+    ports.retain(|port| port.id != dragged);
+    let hit = |port: &ScrollTarget| port.handle.bounds().contains(&pointer);
+    if ports.iter().any(hit) {
+        ports.retain(hit);
+    } else {
+        ports.retain(|port| previous.contains(&port.id));
+    }
+    previous.clear();
+    previous.extend(ports.iter().map(|port| port.id));
+    ports
+}
+
 pub(super) fn begin_move<T>(
     owner: &RefCell<T>,
     state: impl FnOnce(&T) -> (&DragSession, Option<bool>),
@@ -233,7 +253,7 @@ pub(crate) fn begin<T: 'static>(
     } else {
         let options = match scroll {
             DragScroll::Custom(opts, _) => opts.clone(),
-            _ => AutoScrollOptions::default(),
+            _ => DragScrollOptions::default(),
         };
         let pointer = current.clone();
         let scroll_owner = moved.clone();
@@ -250,13 +270,19 @@ pub(crate) fn begin<T: 'static>(
             }
             _ => {
                 let owner = moved.clone();
+                let dragged = std::ptr::from_ref(part) as usize;
+                let previous = RefCell::new(Vec::new());
                 scroller.with_hit_path(move |p, _, _| {
-                    let ports = targets(&owner.upgrade()?.borrow());
-                    let hits: Vec<_> = ports
-                        .into_iter()
-                        .filter(|t| t.handle.bounds().contains(&p))
-                        .collect();
-                    (!hits.is_empty()).then_some(hits)
+                    let Some(owner) = owner.upgrade() else {
+                        return Some(Vec::new());
+                    };
+                    let ports = targets(&owner.borrow());
+                    Some(automatic_path(
+                        ports,
+                        p,
+                        dragged,
+                        &mut previous.borrow_mut(),
+                    ))
                 })
             }
         })
@@ -343,6 +369,26 @@ pub(crate) fn begin<T: 'static>(
 mod tests {
     use super::*;
     use gpui::{TestAppContext, point, px, size};
+
+    #[test]
+    fn past_the_edge_only_registered_ancestors_continue_scrolling() {
+        let target = |id| ScrollTarget {
+            id,
+            handle: gpui::ScrollHandle::new(),
+            inset: Default::default(),
+        };
+        let outside = point(px(-1.), px(-1.));
+        let mut previous = vec![1, 2, 3];
+        let path = automatic_path(
+            vec![target(1), target(3), target(4)],
+            outside,
+            1,
+            &mut previous,
+        );
+        assert_eq!(path.len(), 1);
+        assert_eq!(path[0].id, 3);
+        assert!(automatic_path(vec![target(2)], outside, 1, &mut previous).is_empty());
+    }
 
     #[gpui::test]
     fn a_rebound_drag_key_uses_only_the_latest_measured_part_and_scrollport(

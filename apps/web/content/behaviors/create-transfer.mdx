@@ -84,7 +84,7 @@ Return the additional keys from `group(picked_key)` when a selected item is pick
 
 ## Move from Code
 
-Call `transfer.r#move(key, list, index, window, cx)` with the item key, destination list and insertion index. After an accepted move, a bound row [keeps focus](/behaviors/keep-focus/) on the moved control when possible.
+Call `transfer.r#move(key, list, index, window, cx)` with the item key, destination list and insertion index. If the destination is missing, the proposal adds it when the item is accepted. The insertion stops at the end of the list, but `TransferChange.index` keeps the index you requested. For a drop, it reports the picked item’s actual position. If a keyboard or pointer move reaches a list that the owner no longer supplies, the draft clears without a drop. After an accepted move, a bound row [keeps focus](/behaviors/keep-focus/) on the moved control when possible.
 
 ## Respond to a Move
 

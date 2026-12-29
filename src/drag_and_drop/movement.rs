@@ -152,7 +152,8 @@ pub struct TransferChange {
     pub from: String,
     /// Destination list.
     pub to: String,
-    /// Zero-based destination position of the picked-up item.
+    /// Zero-based destination position of the picked-up item for a drop,
+    /// or the requested insertion index for an imperative move.
     pub index: usize,
     /// Original list of each moved item, in committed order.
     pub moved: Vec<TransferOrigin>,
@@ -282,14 +283,17 @@ fn locate(lists: &TransferLists, key: &str) -> Option<(usize, usize)> {
     })
 }
 
-fn transferred(lists: &TransferLists, keys: &[String], list: usize, index: usize) -> TransferLists {
+fn transferred(lists: &TransferLists, keys: &[String], list: &str, index: usize) -> TransferLists {
     let mut next = lists.clone();
     for (_, items) in &mut next {
         items.retain(|item| !keys.contains(item));
     }
-    let into = &mut next[list].1;
-    let index = index.min(into.len());
-    into.splice(index..index, keys.iter().cloned());
+    if let Some((_, into)) = next.iter_mut().find(|(name, _)| name == list) {
+        let index = index.min(into.len());
+        into.splice(index..index, keys.iter().cloned());
+    } else {
+        next.push((list.into(), keys.to_vec()));
+    }
     next
 }
 
@@ -396,14 +400,16 @@ impl Transfer {
             .is_some_and(|disabled| disabled(key))
     }
 
-    fn takes(&self, lists: &TransferLists, list: usize, key: &str) -> bool {
-        let (name, items) = &lists[list];
-        items.iter().any(|item| item == key)
+    fn takes(&self, lists: &TransferLists, list: &str, key: &str) -> bool {
+        lists
+            .iter()
+            .find(|(name, _)| name == list)
+            .is_some_and(|(_, items)| items.iter().any(|item| item == key))
             || self
                 .options
                 .accepts
                 .as_ref()
-                .is_none_or(|accepts| accepts(key, name))
+                .is_none_or(|accepts| accepts(key, list))
     }
 
     fn announce(&mut self, phase: MovePhase, key: &str, count: usize) {
@@ -481,7 +487,7 @@ impl Transfer {
                 item.as_str() == key
                     || (group.contains(item)
                         && !self.disabled(item)
-                        && self.takes(latest, list, item))
+                        && self.takes(latest, &latest[list].0, item))
             })
             .cloned()
             .collect();
@@ -489,7 +495,7 @@ impl Transfer {
             .iter()
             .filter(|item| !keys.contains(item))
             .count();
-        let lists = transferred(latest, &keys, list, index);
+        let lists = transferred(latest, &keys, &latest[list].0, index);
         let count = keys.len();
         let draft = TransferDraft {
             key: key.into(),
@@ -557,7 +563,7 @@ impl Transfer {
             let Some(target) = lists.iter().position(|(list, _)| list == name) else {
                 return;
             };
-            if !draft.keys.iter().all(|key| self.takes(lists, target, key)) {
+            if !draft.keys.iter().all(|key| self.takes(lists, name, key)) {
                 return;
             }
             let index = draft.lists[old_destination].1[..block_at]
@@ -572,7 +578,7 @@ impl Transfer {
                 .count();
             (source, index)
         };
-        draft.lists = transferred(lists, &draft.keys, target, index);
+        draft.lists = transferred(lists, &draft.keys, &lists[target].0, index);
         self.draft = Some(draft);
     }
 
@@ -592,22 +598,27 @@ impl Transfer {
         let Some(draft) = self.draft.as_ref() else {
             return false;
         };
-        let Some(target) = draft.lists.iter().position(|(name, _)| name == list) else {
-            return false;
-        };
         if !draft
             .keys
             .iter()
-            .all(|key| self.takes(&draft.lists, target, key))
+            .all(|key| self.takes(&draft.lists, list, key))
         {
             return false;
         }
-        let next = transferred(&draft.lists, &draft.keys, target, index);
+        let next = transferred(&draft.lists, &draft.keys, list, index);
         if next == draft.lists {
             return false;
         }
         let (key, count) = (draft.key.clone(), draft.keys.len());
         self.in_step(|this| {
+            // Core rebases each projected draft against the owner's lists.
+            // A measured target can outlive its list between renders.
+            if !this.latest().iter().any(|(name, _)| name == list) {
+                this.draft = None;
+                this.publish();
+                this.announce_in(MovePhase::Move, &key, count, Some(next));
+                return;
+            }
             this.draft.as_mut().expect("draft is active").lists = next;
             this.draft_moved = true;
             this.publish();
@@ -629,15 +640,16 @@ impl Transfer {
         };
         let target = lists
             .into_iter()
-            .filter(|(name, _)| draft.lists.iter().any(|(list, _)| list == name.as_ref()))
             .min_by(|(_, a), (_, b)| distance(*a, pointer).total_cmp(&distance(*b, pointer)));
         let Some((name, _)) = target else {
             return false;
         };
         let name = name.as_ref();
-        let Some((_, rows)) = draft.lists.iter().find(|(list, _)| list == name) else {
-            return false;
-        };
+        let rows = draft
+            .lists
+            .iter()
+            .find(|(list, _)| list == name)
+            .map_or(&[][..], |(_, rows)| rows.as_slice());
         let y = pointer.y
             + scrolled
                 .filter(|(list, _)| *list == name)
@@ -671,7 +683,7 @@ impl Transfer {
             } else {
                 ReorderReason::MoveKey
             };
-            let changed = this.commit(draft.lists, &draft.key, &draft.keys, reason);
+            let changed = this.commit(draft.lists, &draft.key, &draft.keys, reason, None);
             this.publish();
             changed
         })
@@ -711,16 +723,13 @@ impl Transfer {
         if locate(lists, key).is_none() {
             return false;
         }
-        let Some(target) = lists.iter().position(|(name, _)| name == list) else {
-            return false;
-        };
-        if !self.takes(lists, target, key) {
+        if !self.takes(lists, list, key) {
             return false;
         }
         let keys = [key.into()];
-        let next = transferred(lists, &keys, target, index);
+        let next = transferred(lists, &keys, list, index);
         let focus = self.items.move_focus(&keys[0], window, cx);
-        let done = self.commit(next, key, &keys, ReorderReason::Imperative);
+        let done = self.commit(next, key, &keys, ReorderReason::Imperative, Some(index));
         if done && let Some(target) = focus {
             crate::focus::keep_focus(target, window, cx);
         }
@@ -733,6 +742,7 @@ impl Transfer {
         key: &str,
         keys: &[String],
         reason: ReorderReason,
+        requested_index: Option<usize>,
     ) -> bool {
         let latest = self.latest();
         if next == *latest {
@@ -765,7 +775,7 @@ impl Transfer {
             key: key.into(),
             from: latest[from].0.clone(),
             to: next[to].0.clone(),
-            index,
+            index: requested_index.unwrap_or(index),
             moved,
         };
         if self
@@ -928,14 +938,17 @@ impl Transfer {
                     || draft.lists.iter().map(|entry| entry.0.clone()).collect(),
                     |order| order(),
                 );
-                if (key == "left") != rtl {
+                let backwards = (key == "left") != rtl;
+                if backwards {
                     names.reverse();
                 }
-                if let Some(current) = names.iter().position(|item| item == name) {
-                    for target in &names[current + 1..] {
-                        if self.move_synced(target, at) {
-                            break;
-                        }
+                let start = names
+                    .iter()
+                    .position(|item| item == name)
+                    .map_or(if backwards { names.len() } else { 0 }, |at| at + 1);
+                for target in &names[start..] {
+                    if self.move_synced(target, at) {
+                        break;
                     }
                 }
                 return;
@@ -2242,7 +2255,7 @@ mod tests {
     }
 
     #[test]
-    fn transfer_ignores_unregistered_targets_and_uses_destination_row_midpoints() {
+    fn transfer_uses_destination_row_midpoints() {
         use gpui::{point, px, size};
 
         let changes = Rc::new(RefCell::new(Vec::new()));
@@ -2262,7 +2275,6 @@ mod tests {
         );
         let rect = |x, y, h| Bounds::new(point(px(x), px(y)), size(px(100.), px(h)));
         let lists = [
-            ("stale", rect(120., 0., 100.)),
             ("left", rect(0., 0., 100.)),
             ("right", rect(120., 0., 100.)),
         ];

@@ -2887,7 +2887,7 @@ mod tests {
             depth,
         });
         let model = Rc::new(RefCell::new(
-            create_tree_reorder(rows.to_vec(), None).unwrap(),
+            create_tree_reorder(rows.to_vec(), Default::default()).unwrap(),
         ));
         let controller = create_tree_controller();
         let (_, cx) = cx.add_window_view(|_, _| {
@@ -2940,7 +2940,7 @@ mod tests {
             depth: 0,
         });
         let model = Rc::new(RefCell::new(
-            create_tree_reorder(rows.to_vec(), None).unwrap(),
+            create_tree_reorder(rows.to_vec(), Default::default()).unwrap(),
         ));
         let (_, cx) = cx.add_window_view(|_, _| {
             DataTree(TreeOptions {

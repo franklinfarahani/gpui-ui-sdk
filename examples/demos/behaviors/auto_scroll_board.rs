@@ -3,7 +3,7 @@ use super::transfer_examples::Transfers;
 use crate::shared::styles;
 use gpui::{App, Context, Div, IntoElement, ScrollHandle, Window, div, prelude::*, px};
 use gpui_ui_sdk::drag_and_drop::{
-    AutoScrollOptions, DragScroll, ScrollTarget, TransferLists, TransferOptions,
+    DragScroll, DragScrollOptions, ScrollTarget, TransferLists, TransferOptions,
 };
 use std::rc::Rc;
 
@@ -67,7 +67,7 @@ impl WeekScroll {
     fn scrolling(&self) -> DragScroll {
         let scroll = self.clone();
         DragScroll::Custom(
-            AutoScrollOptions {
+            DragScrollOptions {
                 edge: px(40.),
                 speed: px(12.),
                 ..Default::default()

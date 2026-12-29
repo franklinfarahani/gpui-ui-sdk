@@ -91,13 +91,21 @@ struct LassoGesture {
     items: Vec<PartBounds>,
 }
 
-/// Rectangle selection behavior.
+/// Rectangle selection behavior. Dropping an active lasso cancels its draft.
 #[derive(Debug)]
 pub struct Lasso {
     options: LassoOptions,
     gesture: Option<LassoGesture>,
     draft: Option<LassoDraft>,
     selection: Vec<String>,
+}
+
+impl Drop for Lasso {
+    fn drop(&mut self) {
+        if self.gesture.is_some() {
+            self.cancel();
+        }
+    }
 }
 
 /// Creates a rectangle selection model with the given current selection.

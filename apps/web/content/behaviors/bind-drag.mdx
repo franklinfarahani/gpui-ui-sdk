@@ -132,4 +132,4 @@ The native API is in `gpui_ui_sdk::drag_and_drop`.
 
 ### Functions
 
-Use `bind_drag(options)` for direct callbacks or `DragBinding::for_view` for a view with its own state. Use `is_drag(displacement)` to test the shared 3px threshold. `cancel` flushes pending movement before it reports cancellation. `stop` clears capture and pending work without further callbacks.
+Use `bind_drag(options)` for direct callbacks or `DragBinding::for_view` for a view with its own state. A displacement of at least `DRAG_THRESHOLD` on either axis counts as a drag. `cancel` flushes pending movement before it reports cancellation. `stop` clears capture and pending work without further callbacks.

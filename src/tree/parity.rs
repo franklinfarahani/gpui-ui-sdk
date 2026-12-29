@@ -1237,7 +1237,13 @@ fn keyboard_reorder_cancels_and_commits_nesting(cx: &mut TestAppContext) {
         ("docs", 0),
         ("README.md", 0),
     ]);
-    let model = form_model(original.clone(), Some(2).into());
+    let model = form_model(
+        original.clone(),
+        crate::drag_and_drop::TreeReorderOptions {
+            max_depth: Some(Box::new(|| 2)),
+            ..Default::default()
+        },
+    );
     let controller = create_tree_controller();
     let (_, cx) = cx.add_window_view(|_, _| FlatOutline {
         options: TreeOptions {

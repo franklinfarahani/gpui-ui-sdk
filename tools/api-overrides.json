@@ -2554,6 +2554,26 @@
       "reason": "design.md forced adaptations: GPUI frame callbacks need persistent scroll state and typed measured scroll handles in place of DOM hit paths and offsets."
     },
     {
+      "path": "drag_and_drop::DragScrollOptions",
+      "kind": "struct",
+      "reason": "Rust names the edge, speed and inset subset of AutoScrollOptions used by the three drag controllers. Core omits onScroll and ignore from their createAutoScroll options."
+    },
+    {
+      "path": "drag_and_drop::DragScrollOptions::edge",
+      "kind": "field",
+      "reason": "Rust names the edge, speed and inset subset of AutoScrollOptions used by the three drag controllers. Core omits onScroll and ignore from their createAutoScroll options."
+    },
+    {
+      "path": "drag_and_drop::DragScrollOptions::inset",
+      "kind": "field",
+      "reason": "Rust names the edge, speed and inset subset of AutoScrollOptions used by the three drag controllers. Core omits onScroll and ignore from their createAutoScroll options."
+    },
+    {
+      "path": "drag_and_drop::DragScrollOptions::speed",
+      "kind": "field",
+      "reason": "Rust names the edge, speed and inset subset of AutoScrollOptions used by the three drag controllers. Core omits onScroll and ignore from their createAutoScroll options."
+    },
+    {
       "path": "drag_and_drop::DragScroll",
       "kind": "enum",
       "reason": "design.md forced adaptations: GPUI frame callbacks need persistent scroll state and typed measured scroll handles in place of DOM hit paths and offsets."
@@ -2591,11 +2611,6 @@
     {
       "path": "drag_and_drop::PointerSample::origin",
       "kind": "field",
-      "reason": "design.md forced adaptations: GPUI installs event listeners per frame. Native mouse, touch and relative input share gesture state, the press position, a movement threshold and an explicit end event."
-    },
-    {
-      "path": "drag_and_drop::is_drag",
-      "kind": "function",
       "reason": "design.md forced adaptations: GPUI installs event listeners per frame. Native mouse, touch and relative input share gesture state, the press position, a movement threshold and an explicit end event."
     },
     {

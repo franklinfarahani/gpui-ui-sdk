@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     drag_and_drop::{
-        AutoScrollOptions, DragBinding, DragScroll, MoveKeyResult, MovePhase, Reorder,
+        DragBinding, DragScroll, DragScrollOptions, MoveKeyResult, MovePhase, Reorder,
         ReorderOptions, ReorderOrientation, ScrollTarget, create_reorder, reorder_message,
     },
     focus::{RovingFocus, create_roving_focus, spatial_move},
@@ -547,7 +547,7 @@ pub(super) fn open(kind: QueueKind, window: &mut Window, cx: &mut App) -> impl I
                 })),
                 announce: Some(Box::new(move |_| changed.set(true))),
                 create_auto_scroll: DragScroll::Custom(
-                    AutoScrollOptions {
+                    DragScrollOptions {
                         edge: px(40.),
                         speed: px(if kind == QueueKind::Episodes { 8. } else { 12. }),
                         ..Default::default()

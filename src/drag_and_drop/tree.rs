@@ -127,7 +127,8 @@ pub fn tree_reorder_message<K>(message: &TreeReorderMessage<K>) -> String {
 pub struct TreeReorderOptions<K = String> {
     /// Reads authoritative rows.
     pub key: Option<Box<dyn Fn() -> Vec<TreeReorderRow<K>>>>,
-    /// Receives provisional rows and clears on release.
+    /// Receives the pickup and any pending drop. Pending rows have no
+    /// moving keys until the owner replies or the drop expires.
     pub draft: Option<Box<DraftWriter<K>>>,
     /// Approves a new outline.
     pub set: Option<Box<Setter<K>>>,
@@ -135,7 +136,7 @@ pub struct TreeReorderOptions<K = String> {
     pub indent: Option<Box<dyn Fn() -> f32>>,
     /// Greatest depth of a descendant.
     #[doc(alias = "maxDepth")]
-    pub max_depth: Option<usize>,
+    pub max_depth: Option<Box<dyn Fn() -> usize>>,
     /// Rejects pickups for disabled rows.
     pub disabled: Option<Box<Disabled<K>>>,
     /// Supplies accessible names.
@@ -151,7 +152,7 @@ pub struct TreeReorderOptions<K = String> {
 impl<K> std::fmt::Debug for TreeReorderOptions<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TreeReorderOptions")
-            .field("max_depth", &self.max_depth)
+            .field("has_max_depth", &self.max_depth.is_some())
             .field("preview", &self.preview)
             .finish_non_exhaustive()
     }
@@ -172,17 +173,11 @@ impl<K> Default for TreeReorderOptions<K> {
         }
     }
 }
-impl<K> From<Option<usize>> for TreeReorderOptions<K> {
-    fn from(max_depth: Option<usize>) -> Self {
-        Self {
-            max_depth,
-            ..Self::default()
-        }
-    }
-}
 
 #[derive(Debug)]
 struct PendingRows<K> {
+    key: K,
+    pointer: bool,
     authoritative: Vec<TreeReorderRow<K>>,
     earlier: Vec<Vec<TreeReorderRow<K>>>,
     deadline: web_time::Instant,
@@ -210,9 +205,8 @@ pub struct TreeReorder<K> {
 #[doc(alias = "createTreeReorder")]
 pub fn create_tree_reorder<K: Clone + Eq + Hash + ToString + 'static>(
     rows: Vec<TreeReorderRow<K>>,
-    options: impl Into<TreeReorderOptions<K>>,
+    options: TreeReorderOptions<K>,
 ) -> Result<TreeReorder<K>, InvalidTreeRows> {
-    let options = options.into();
     let rows = options.key.as_ref().map_or(rows, |read| read());
     validate_rows(&rows)?;
     Ok(TreeReorder {
@@ -280,6 +274,9 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
             if let Some(pending) = &mut self.pending {
                 if rows == self.rows {
                     self.pending = None;
+                    if self.draft.is_none() {
+                        self.publish();
+                    }
                     return;
                 }
                 if let Some(index) = pending.earlier.iter().position(|value| value == &rows) {
@@ -298,22 +295,49 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                     && let Some(pending) = self.pending.take()
                 {
                     self.rebase(pending.authoritative);
+                    if self.draft.is_none() {
+                        self.publish();
+                    }
                 }
                 self.cancel();
             }
         }
     }
-    fn report(&mut self, phase: MovePhase, key: &K) {
-        if let Some(write) = &self.options.draft {
-            write(self.draft.as_ref());
+    fn publish(&self) {
+        let Some(write) = &self.options.draft else {
+            return;
+        };
+        if let Some(held) = &self.draft {
+            write(Some(held));
+        } else if let Some(pending) = &self.pending {
+            write(Some(&TreeReorderDraft {
+                key: pending.key.clone(),
+                rows: self.rows.clone(),
+                keys: Vec::new(),
+                pointer: pending.pointer,
+                aim: 0,
+                moved: false,
+            }));
+        } else {
+            write(None);
         }
+    }
+
+    fn report(&mut self, phase: MovePhase, key: &K) {
+        self.report_in(phase, key, None);
+    }
+
+    fn report_in(&mut self, phase: MovePhase, key: &K, proposed: Option<&[TreeReorderRow<K>]>) {
+        self.publish();
         // A direct move may have rebased another row's pickup. Announce
         // the committed position even while the draft is still visible.
-        let rows = if phase == MovePhase::Drop {
-            &self.rows[..]
-        } else {
-            self.displayed()
-        };
+        let rows = proposed.unwrap_or_else(|| {
+            if phase == MovePhase::Drop {
+                self.rows.as_slice()
+            } else {
+                self.displayed()
+            }
+        });
         let Some(at) = Self::index(rows, key) else {
             return;
         };
@@ -386,14 +410,16 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         };
         let unchanged = self.rows == draft.rows;
         let changed = self.commit(draft.rows, draft.key.clone(), reason);
-        self.report(
-            if unchanged || changed {
-                MovePhase::Drop
-            } else {
-                MovePhase::Cancel
-            },
-            &draft.key,
-        );
+        if !changed {
+            self.report(
+                if unchanged {
+                    MovePhase::Drop
+                } else {
+                    MovePhase::Cancel
+                },
+                &draft.key,
+            );
+        }
         changed
     }
     /// Move a subtree without a pickup, keeping focus within the bound row.
@@ -407,14 +433,18 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
     ) -> bool {
         let focus = self.items.move_focus(key, window, cx);
         self.follow();
-        let Some(next) = Self::project(&self.rows, key, before, depth, self.options.max_depth)
-        else {
+        let Some(next) = Self::project(
+            &self.rows,
+            key,
+            before,
+            depth,
+            self.options.max_depth.as_ref().map(|read| read()),
+        ) else {
             return false;
         };
         if !self.commit(next, key.clone(), TreeReorderReason::Imperative) {
             return false;
         }
-        self.report(MovePhase::Drop, key);
         if let Some(target) = focus {
             crate::focus::keep_focus(target, window, cx);
         }
@@ -619,7 +649,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
             &draft.key,
             before,
             depth,
-            self.options.max_depth,
+            self.options.max_depth.as_ref().map(|read| read()),
         ) else {
             return false;
         };
@@ -669,11 +699,11 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
     /// Only on a broken internal invariant: a draft always contains its grabbed row.
     fn set_rows(&mut self, rows: Vec<TreeReorderRow<K>>) -> Result<(), InvalidTreeRows> {
         validate_rows(&rows)?;
+        let active = self.draft.is_some() || self.pending.is_some();
         self.pending = None;
-        let active = self.draft.is_some();
         self.rebase(rows);
-        if active && let Some(write) = &self.options.draft {
-            write(self.draft.as_ref());
+        if active {
+            self.publish();
         }
         Ok(())
     }
@@ -696,7 +726,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                 &draft.key,
                 before,
                 depth,
-                self.options.max_depth,
+                self.options.max_depth.as_ref().map(|read| read()),
             )
         } else {
             None
@@ -774,7 +804,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
             index,
         };
         let change = TreeReordered {
-            key,
+            key: key.clone(),
             parent: place.parent,
             index: place.index,
             reason,
@@ -787,13 +817,34 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         {
             return false;
         }
-        if self.options.key.as_ref().is_some_and(|read| read() != rows) {
+        let owner = self.options.key.as_ref().map(|read| read());
+        let authoritative = self
+            .pending
+            .as_ref()
+            .map_or(&self.rows, |pending| &pending.authoritative);
+        if let Some(owner) = owner.filter(|owner| owner != &rows) {
+            if owner != *authoritative && validate_rows(&owner).is_ok() {
+                self.pending = None;
+                self.rebase(owner);
+                self.report_in(MovePhase::Drop, &key, Some(&rows));
+                return true;
+            }
+            // Only a drop keeps its projection while the owner saves.
+            if reason == TreeReorderReason::Imperative {
+                self.report_in(MovePhase::Drop, &key, Some(&rows));
+                return true;
+            }
+            let pointer = reason == TreeReorderReason::Drag;
             let deadline = web_time::Instant::now() + std::time::Duration::from_secs(1);
             if let Some(pending) = &mut self.pending {
+                pending.key = key.clone();
+                pending.pointer = pointer;
                 pending.earlier.push(self.rows.clone());
                 pending.deadline = deadline;
             } else {
                 self.pending = Some(PendingRows {
+                    key: key.clone(),
+                    pointer,
                     authoritative: self.rows.clone(),
                     earlier: Vec::new(),
                     deadline,
@@ -803,6 +854,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
             self.pending = None;
         }
         self.rebase(rows);
+        self.report(MovePhase::Drop, &key);
         true
     }
 
@@ -986,11 +1038,8 @@ mod tests {
         outline(&[('i', 0), ('p', 0), ('s', 1), ('c', 2), ('a', 1), ('z', 0)])
     }
 
-    #[gpui::test]
-    fn tree_reads_acknowledged_rows_after_the_deadline_without_another_move(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    #[test]
+    fn tree_reads_acknowledged_rows_after_the_deadline_without_another_move() {
         for synchronous in [true, false] {
             let owner = Rc::new(RefCell::new(outline(&[('a', 0), ('b', 0)])));
             let read = owner.clone();
@@ -1009,16 +1058,40 @@ mod tests {
                 },
             )
             .unwrap();
-            assert!(cx.update(|window, cx| tree.r#move(&'a', None, 0, window, cx)));
+            let published = Rc::new(RefCell::new(None));
+            let output = published.clone();
+            tree.options.draft = Some(Box::new(move |draft| {
+                output.replace(draft.cloned());
+            }));
+            assert!(tree.grab(&'a'));
+            assert!(tree.place_before(None, 0));
+            assert!(tree.drop());
             let accepted = outline(&[('b', 0), ('a', 0)]);
             if synchronous {
                 assert!(tree.pending.is_none());
             } else {
+                let state = published.borrow();
+                let draft = state.as_ref().unwrap();
+                assert!(draft.keys.is_empty());
+                assert_eq!(draft.rows, accepted);
                 owner.replace(accepted.clone());
                 tree.pending.as_mut().unwrap().deadline = web_time::Instant::now();
             }
             assert_eq!(tree.rows(), accepted);
+            assert!(published.borrow().is_none());
         }
+    }
+
+    #[gpui::test]
+    fn an_imperative_tree_move_waits_for_controlled_rows(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        let initial = outline(&[('a', 0), ('b', 0)]);
+        let (mut tree, owner) = controlled_tree(initial.clone(), |_, _| true);
+        assert!(cx.update(|window, cx| tree.r#move(&'a', None, 0, window, cx)));
+        assert_eq!(tree.rows(), initial);
+        let accepted = outline(&[('b', 0), ('a', 0)]);
+        owner.replace(accepted.clone());
+        assert_eq!(tree.rows(), accepted);
     }
 
     #[gpui::test]
@@ -1216,7 +1289,9 @@ mod tests {
                     .child(div().id("outside").track_focus(&self.1).child("Outside"))
             }
         }
-        let tree = Rc::new(RefCell::new(create_tree_reorder(rows(), None).unwrap()));
+        let tree = Rc::new(RefCell::new(
+            create_tree_reorder(rows(), TreeReorderOptions::default()).unwrap(),
+        ));
         let part = cx.update(|cx| crate::kernel::Parts::default().ensure("row", &"a".into(), cx));
         let (view, cx) = cx.add_window_view(|_, cx| View(part.focus().clone(), cx.focus_handle()));
         let _guard =
@@ -1312,7 +1387,8 @@ mod tests {
     fn horizontal_reorder_stops_at_slot_depth_bounds() {
         let original = notes();
         let shown = original.iter().map(|row| row.key).collect();
-        let mut tree = create_tree_reorder(original.clone(), None).unwrap();
+        let mut tree =
+            create_tree_reorder(original.clone(), TreeReorderOptions::default()).unwrap();
         assert!(tree.grab(&'a'));
         assert!(tree.keyboard_step("left", &shown, false));
         assert_eq!(tree.rows()[4].depth, 0);
@@ -1330,7 +1406,7 @@ mod tests {
     fn vertical_reorder_preserves_aim_and_does_not_adopt_following_children() {
         let original = notes();
         let shown = original.iter().map(|row| row.key).collect();
-        let mut tree = create_tree_reorder(original, None).unwrap();
+        let mut tree = create_tree_reorder(original, TreeReorderOptions::default()).unwrap();
         assert!(tree.grab(&'i'));
         assert!(tree.keyboard_step("down", &shown, false));
         assert_eq!(tree.rows()[1], TreeReorderRow { key: 'i', depth: 1 });
@@ -1348,7 +1424,7 @@ mod tests {
 
     #[test]
     fn collapsed_slots_follow_the_hidden_subtree_and_cap_depth_at_visible_parent() {
-        let mut tree = create_tree_reorder(notes(), None).unwrap();
+        let mut tree = create_tree_reorder(notes(), TreeReorderOptions::default()).unwrap();
         let shown = HashSet::from(['i', 'p', 'z']);
         assert!(tree.grab(&'i'));
         assert!(tree.keyboard_step("down", &shown, false));
@@ -1362,12 +1438,24 @@ mod tests {
 
     #[gpui::test]
     fn reorder_caps_depth_and_skips_slots_that_cannot_fit_a_subtree(cx: &mut gpui::TestAppContext) {
-        let mut tree = create_tree_reorder(notes(), Some(1)).unwrap();
+        let depth = Rc::new(std::cell::Cell::new(1));
+        let limit = depth.clone();
+        let mut tree = create_tree_reorder(
+            notes(),
+            TreeReorderOptions {
+                max_depth: Some(Box::new(move || limit.get())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let shown = notes().into_iter().map(|row| row.key).collect();
         assert!(tree.grab(&'z'));
         assert!(tree.keyboard_step("right", &shown, false));
         assert!(!tree.keyboard_step("right", &shown, false));
         assert_eq!(tree.rows()[5].depth, 1);
+        depth.set(2);
+        assert!(tree.keyboard_step("right", &shown, false));
+        assert_eq!(tree.rows()[5].depth, 2);
 
         let original = outline(&[
             ('p', 0),
@@ -1382,7 +1470,7 @@ mod tests {
         let mut tree = create_tree_reorder(
             original,
             TreeReorderOptions {
-                max_depth: Some(2),
+                max_depth: Some(Box::new(|| 2)),
                 set: Some(Box::new(|_, _| panic!("invalid move"))),
                 ..Default::default()
             },
@@ -1505,6 +1593,38 @@ mod tests {
         let changed = outline(&[('d', 0), ('a', 0)]);
         owner.replace(changed.clone());
         assert_eq!(tree.rows(), changed);
+    }
+
+    #[test]
+    fn tree_drop_exposes_synchronous_owner_rows_without_another_read() {
+        let initial = outline(&[('a', 0), ('b', 0)]);
+        let resolved = outline(&[('b', 0), ('c', 0), ('a', 0)]);
+        let owner = Rc::new(RefCell::new(initial));
+        let read = owner.clone();
+        let write = owner.clone();
+        let next_owner = resolved.clone();
+        let mut tree = create_tree_reorder(
+            vec![],
+            TreeReorderOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                set: Some(Box::new(move |next, _| {
+                    assert_eq!(next, outline(&[('b', 0), ('a', 0)]));
+                    write.replace(next_owner.clone());
+                    true
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(tree.grab(&'a'));
+        assert!(tree.place_before(None, 0));
+        assert!(tree.drop());
+        assert!(tree.pending.is_none());
+        assert_eq!(tree.displayed(), resolved);
+        assert_eq!(
+            tree.announcement(),
+            Some("Dropped a at level 1, position 2 of 2.")
+        );
     }
 
     #[test]
@@ -1670,7 +1790,7 @@ mod tests {
         let mut reorder = create_tree_reorder(
             rows(),
             TreeReorderOptions {
-                max_depth: Some(2),
+                max_depth: Some(Box::new(|| 2)),
                 set: Some(Box::new(|_, change| {
                     assert_eq!(change.parent, Some('e'));
                     assert_eq!(change.index, 0);
@@ -1696,9 +1816,9 @@ mod tests {
     fn rejects_duplicates_and_invalid_depth_jumps() {
         let mut input = rows();
         input[1].depth = 2;
-        assert!(create_tree_reorder(input, None).is_err());
+        assert!(create_tree_reorder(input, TreeReorderOptions::default()).is_err());
         let mut input = rows();
         input[1].key = 'a';
-        assert!(create_tree_reorder(input, None).is_err());
+        assert!(create_tree_reorder(input, TreeReorderOptions::default()).is_err());
     }
 }

@@ -532,6 +532,87 @@ fn transfer_pending_drops_start_the_next_pickup_and_imperative_move(cx: &mut gpu
 }
 
 #[test]
+fn transfer_forward_navigation_can_enter_an_explicit_order_from_outside_it() {
+    let mut transfer = create_transfer(
+        board(&[("todo", &["a"]), ("review", &[]), ("done", &[])]),
+        TransferOptions {
+            order: Some(Box::new(|| vec!["review".into(), "done".into()])),
+            accepts: Some(Box::new(|_, list| list != "review")),
+            ..Default::default()
+        },
+    );
+    press(&mut transfer, "a", "space");
+    press(&mut transfer, "a", "left");
+    assert_eq!(transfer.lists()[0].1, ["a"]);
+    press(&mut transfer, "a", "right");
+    assert_eq!(transfer.lists()[2].1, ["a"]);
+    assert!(transfer.drop());
+    assert_eq!(transfer.committed()[2].1, ["a"]);
+}
+
+#[test]
+fn transfer_rejects_a_group_then_loses_the_pickup_at_a_missing_destination() {
+    let mut transfer = create_transfer(
+        board(&[("todo", &["a", "b"])]),
+        TransferOptions {
+            group: Some(Box::new(|_| keys(&["b"]))),
+            accepts: Some(Box::new(|key, list| list != "review" || key != "b")),
+            order: Some(Box::new(|| keys(&["todo", "review", "done"]))),
+            ..Default::default()
+        },
+    );
+    press(&mut transfer, "a", "space");
+    assert!(!transfer.move_to("review", 0));
+    assert!(transfer.moving("b"));
+    assert_eq!(*transfer.lists(), board(&[("todo", &["a", "b"])]));
+    press(&mut transfer, "a", "right");
+    assert!(transfer.draft().is_none());
+    assert_eq!(*transfer.lists(), board(&[("todo", &["a", "b"])]));
+    assert!(!transfer.drop());
+}
+
+#[test]
+fn pointer_transfer_to_a_stale_binding_clears_the_pickup_without_committing() {
+    let mut transfer = create_transfer(board(&[("todo", &["a"])]), TransferOptions::default());
+    assert!(transfer.start_grab("a", true));
+    assert!(transfer.place_pointer(
+        point(px(150.), px(20.)),
+        [
+            ("todo", rect(0., 0., 100., 40.)),
+            ("done", rect(120., 0., 100., 40.)),
+        ],
+        |_| None,
+        None,
+    ));
+    assert!(transfer.draft().is_none());
+    assert_eq!(*transfer.lists(), board(&[("todo", &["a"])]));
+    assert!(!transfer.drop());
+}
+
+#[gpui::test]
+fn imperative_transfer_can_append_a_list_and_reports_the_requested_index(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let mut options = TransferOptions {
+        accepts: Some(Box::new(|_, list| list != "review")),
+        ..Default::default()
+    };
+    let changes = record_proposals(&mut options);
+    let mut transfer = create_transfer(board(&[("todo", &["a"])]), options);
+    cx.update(|window, cx| {
+        assert!(!transfer.r#move("a", "review", 0, window, cx));
+        assert!(transfer.r#move("a", "done", 10, window, cx));
+    });
+    assert_eq!(
+        transfer.committed(),
+        &board(&[("todo", &[]), ("done", &["a"])])
+    );
+    assert_eq!(changes.borrow().len(), 1);
+    assert_eq!(changes.borrow()[0].1.index, 10);
+}
+
+#[test]
 fn transfer_steps_wrap_pickup_move_cancel_and_commit() {
     let active = Rc::new(Cell::new(false));
     let wrapping = active.clone();
