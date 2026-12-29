@@ -1,10 +1,9 @@
 //! Shared data, navigation and execution for the native Command palette.
 
 use crate::{
-    collections::{Command as RankedItem, rank_commands},
     lists::AsyncOptionsStatus,
     platform::ShortcutPlatform,
-    text::{MatchMode, TextInput, fuzzy_score, match_ranges},
+    text::{Folder, MatchMode, TextInput, match_ranges, score_folded},
 };
 use gpui::{prelude::*, *};
 use std::{future::Future, pin::Pin, rc::Rc};
@@ -701,80 +700,60 @@ impl<K: Clone + Eq + 'static> Command<K> {
         if query.trim().is_empty() {
             return items.iter().collect();
         }
-        let scored = self.options.score.is_some() || self.mode == MatchMode::Fuzzy;
+        if self.options.score.is_none() && self.mode != MatchMode::Fuzzy {
+            if self.mode == MatchMode::Unfiltered {
+                return items.iter().collect();
+            }
+            return items
+                .iter()
+                .filter(|item| {
+                    std::iter::once(item.label.as_ref())
+                        .chain(item.keywords.iter().map(String::as_str))
+                        .any(|label| !match_ranges(label, query, self.mode).is_empty())
+                })
+                .collect();
+        }
+
+        // Resolve the current locale and fold the query once per search.
+        let folder = Folder::user();
+        let needle = folder.fold(query);
+        let needle = needle.trim();
+        let fuzzy = |text: &str| score_folded(folder.fold(text).trim(), needle);
         let score = |item: &SearchItem<K>| {
-            self.options.score.as_ref().map_or_else(
-                || {
-                    item.keywords
-                        .iter()
-                        .fold(fuzzy_score(&item.label, query), |score, word| {
-                            score.max(fuzzy_score(word, query) * 0.95)
-                        })
-                },
-                |filter| filter(item, query),
-            )
+            if let Some(filter) = &self.options.score {
+                return filter(item, query);
+            }
+            item.keywords.iter().fold(fuzzy(&item.label), |best, word| {
+                best.max(fuzzy(word) * 0.95)
+            })
         };
         // Composed commands keep their authored order for display and navigation.
-        // Only data commands use the score to reorder matches.
-        if scored && self.composed_items().is_some() {
+        if self.composed_items().is_some() {
             return items.iter().filter(|item| score(item) > 0.0).collect();
         }
-        if scored && items.iter().any(|item| item.group.is_some()) {
-            let mut groups: Vec<Vec<(&SearchItem<K>, f64)>> = Vec::new();
-            for group in items.chunk_by(|left, right| {
-                left.group.is_some() && left.entry == right.entry && left.group == right.group
-            }) {
-                let mut matches: Vec<_> = group
-                    .iter()
-                    .filter_map(|item| {
-                        let score = score(item);
-                        (score > 0.0).then_some((item, score))
-                    })
-                    .collect();
-                if !matches.is_empty() {
-                    matches.sort_by(|left, right| right.1.total_cmp(&left.1));
-                    groups.push(matches);
-                }
-            }
-            groups.sort_by(|left, right| right[0].1.total_cmp(&left[0].1));
-            return groups.into_iter().flatten().map(|(item, _)| item).collect();
-        }
-        if let Some(filter) = &self.options.score {
-            let mut ranked = items
+        let rank = |rows: &'a [SearchItem<K>]| {
+            let mut matches: Vec<_> = rows
                 .iter()
                 .filter_map(|item| {
-                    let score = filter(item, query);
+                    let score = score(item);
                     (score > 0.0).then_some((item, score))
                 })
-                .collect::<Vec<_>>();
-            ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-            return ranked.into_iter().map(|(item, _)| item).collect();
-        }
-        if self.mode == MatchMode::Unfiltered {
-            return items.iter().collect();
-        }
-        if self.mode == MatchMode::Fuzzy {
-            let data: Vec<_> = items
-                .iter()
-                .map(|item| RankedItem {
-                    key: item,
-                    label: item.label.to_string(),
-                    keywords: item.keywords.clone(),
-                })
                 .collect();
-            return rank_commands(&data, query)
-                .into_iter()
-                .map(|row| row.command.key)
-                .collect();
+            matches.sort_by(|left, right| right.1.total_cmp(&left.1));
+            matches
+        };
+        if !items.iter().any(|item| item.group.is_some()) {
+            return rank(items).into_iter().map(|(item, _)| item).collect();
         }
-        items
-            .iter()
-            .filter(|item| {
-                std::iter::once(item.label.as_ref())
-                    .chain(item.keywords.iter().map(String::as_str))
-                    .any(|label| !match_ranges(label, query, self.mode).is_empty())
+        let mut groups: Vec<_> = items
+            .chunk_by(|left, right| {
+                left.group.is_some() && left.entry == right.entry && left.group == right.group
             })
-            .collect()
+            .map(rank)
+            .filter(|group| !group.is_empty())
+            .collect();
+        groups.sort_by(|left, right| right[0].1.total_cmp(&left[0].1));
+        groups.into_iter().flatten().map(|(item, _)| item).collect()
     }
 
     pub(crate) fn replace_pages(&mut self, next: &[K], cx: &mut Context<Self>) -> bool {

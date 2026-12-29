@@ -1,4 +1,4 @@
-//! Framework-independent collection models for tree views and command palettes.
+//! Framework-independent collection models for tree views.
 
 use crate::forms::CheckedState;
 use crate::lists::{TreeCheckStrategy, TreeCollectionNode, TreeCycle};
@@ -288,52 +288,8 @@ impl Tree {
     }
 }
 
-/// A searchable command on the current palette page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Command<K> {
-    /// Application command identity.
-    pub(crate) key: K,
-    /// Display label and primary search text.
-    pub(crate) label: String,
-    /// Secondary search terms.
-    pub(crate) keywords: Vec<String>,
-}
-
-/// A matching command and its score in the range (0, 1].
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CommandMatch<'a, K> {
-    /// Original command, borrowed from the caller's list.
-    pub(crate) command: &'a Command<K>,
-    /// Match quality.
-    score: f64,
-}
-
-/// Filters and ranks a page of commands. Keywords receive 95% of their
-/// raw score. Equal scores, including empty-query matches, keep input order.
-pub(crate) fn rank_commands<'a, K>(
-    commands: &'a [Command<K>],
-    query: &str,
-) -> Vec<CommandMatch<'a, K>> {
-    let needle = crate::text::normalize(query);
-    let mut matches: Vec<_> = commands
-        .iter()
-        .filter_map(|command| {
-            let label = crate::text::score_folded(&crate::text::normalize(&command.label), &needle);
-            let score = command.keywords.iter().fold(label, |best, keyword| {
-                best.max(
-                    crate::text::score_folded(&crate::text::normalize(keyword), &needle) * 0.95,
-                )
-            });
-            (score > 0.0).then_some(CommandMatch { command, score })
-        })
-        .collect();
-    matches.sort_by(|left, right| right.score.total_cmp(&left.score));
-    matches
-}
-
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "collections")))]
 mod tests {
-    use super::*;
     use crate::text::fuzzy_score;
 
     #[test]
@@ -354,39 +310,5 @@ mod tests {
         assert!(fuzzy_score("Git push", "git ps") > 0.0);
         assert!(fuzzy_score("🚀 ship", "🚀s") > 0.0);
         assert!(fuzzy_score("xpush push", "push") > fuzzy_score("xpush xpush", "push"));
-    }
-
-    #[test]
-    fn ranks_keywords_and_preserves_ties() {
-        let commands = [
-            Command {
-                key: 0,
-                label: "Deploy".into(),
-                keywords: vec!["push".into()],
-            },
-            Command {
-                key: 1,
-                label: "Push".into(),
-                keywords: vec![],
-            },
-            Command {
-                key: 2,
-                label: "Push".into(),
-                keywords: vec![],
-            },
-            Command {
-                key: 3,
-                label: "Quit".into(),
-                keywords: vec![],
-            },
-        ];
-        let ranked = |query| {
-            rank_commands(&commands, query)
-                .into_iter()
-                .map(|entry| entry.command.key)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ranked("PUSH"), [1, 2, 0]);
-        assert_eq!(ranked("  "), [0, 1, 2, 3]);
     }
 }

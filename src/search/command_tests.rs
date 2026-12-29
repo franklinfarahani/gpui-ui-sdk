@@ -51,14 +51,14 @@ fn command_fuzzy_scores_follow_match_quality() {
         "Assets",
         "Show emoji teams",
     ]
-    .map(|text| super::fuzzy_score(text, "set"));
+    .map(|text| crate::text::fuzzy_score(text, "set"));
     assert!(scores.windows(2).all(|pair| pair[0] > pair[1]));
     assert!(scores.iter().all(|score| *score > 0.0));
 }
 
 #[core::prelude::v1::test]
 fn command_fuzzy_scores_require_order_and_reward_word_starts() {
-    let score = super::fuzzy_score;
+    let score = crate::text::fuzzy_score;
     assert!(score("Git push", "gp") > score("Grep", "gp"));
     assert!(score("git push", "git ps") > 0.0);
     assert_eq!(score("Calendar", "xyz"), 0.0);
@@ -67,7 +67,39 @@ fn command_fuzzy_scores_require_order_and_reward_word_starts() {
 
 #[core::prelude::v1::test]
 fn command_fuzzy_scores_ignore_case_and_accents() {
-    assert!(super::fuzzy_score("Éclair", "ECL") > 0.9);
+    assert!(crate::text::fuzzy_score("Éclair", "ECL") > 0.9);
+}
+
+#[gpui::test]
+fn ranks_keywords_and_preserves_ties(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut deploy = SearchItem::new(0, "Deploy");
+        deploy.keywords = vec!["push".into(), "  Éclair  ".into()];
+        Command::new(
+            "Command",
+            vec![
+                deploy,
+                SearchItem::new(1, "Push"),
+                SearchItem::new(2, "Push"),
+                SearchItem::new(3, "Quit"),
+            ],
+            Default::default(),
+            window,
+            cx,
+        )
+    });
+    view.read_with(cx, |command, _| {
+        let ranked = |query| {
+            command
+                .visible_for(query)
+                .into_iter()
+                .map(|item| item.key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ranked("PUSH"), [1, 2, 0]);
+        assert_eq!(ranked("  "), [0, 1, 2, 3]);
+        assert_eq!(ranked("  eclAiR  "), [0]);
+    });
 }
 
 #[gpui::test]
