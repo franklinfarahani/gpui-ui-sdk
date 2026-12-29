@@ -89,6 +89,17 @@ pub(crate) struct DialogLayer {
     pub(crate) order: Rc<Cell<Option<u32>>>,
 }
 
+impl DialogLayer {
+    fn order_for(&self, focus: &gpui::FocusHandle, window: &Window) -> Option<u32> {
+        let panel = self.panel.as_ref()?;
+        if panel == focus || panel.contains(focus, window) {
+            self.order.get()
+        } else {
+            None
+        }
+    }
+}
+
 // A context area belongs to its popup for secondary presses only. Use
 // the same test for the layer itself and for layers underneath it.
 pub(crate) type PopupContains = Rc<dyn Fn(Point<Pixels>, MouseButton, &App) -> bool>;
@@ -101,7 +112,20 @@ type TakesEscape = Box<dyn Fn(&Window, &App) -> bool>;
 
 type TriggerContains = Box<dyn Fn(&gpui::FocusHandle, &Window) -> bool>;
 
+// A child can outlive the layer that contained its previous focus.
+// Ask the opener about that focus and its live fallback at return time.
+pub(crate) type LayerReturn = Rc<
+    dyn Fn(
+        Option<gpui::FocusHandle>,
+        &gpui::FocusHandle,
+        &dyn Fn(&gpui::FocusHandle) -> bool,
+        &Window,
+        &App,
+    ) -> Option<gpui::FocusHandle>,
+>;
+
 pub(crate) struct MenuLayer {
+    pub(crate) return_target: LayerReturn,
     pub(crate) panel: gpui::FocusHandle,
     pub(crate) on_trigger: TriggerContains,
     pub(crate) full: bool,
@@ -540,39 +564,47 @@ pub(crate) fn mark_layer_closed(window: WindowId, cx: &mut App) {
     }
 }
 
-pub(crate) fn key_open_prefers_trigger(
+pub(crate) fn recently_closed(window: &Window, cx: &App) -> bool {
+    cx.try_global::<ClosedLayers>()
+        .is_some_and(|closed| closed.0.contains(&window.window_handle().window_id()))
+}
+
+pub(crate) enum OpenerLayer {
+    Menu(LayerReturn),
+    Other,
+}
+
+pub(crate) fn opener_layer(
     focus: &gpui::FocusHandle,
     window: &Window,
     cx: &App,
-) -> bool {
+) -> Option<OpenerLayer> {
     let id = window.window_handle().window_id();
-    if cx
-        .try_global::<ClosedLayers>()
-        .is_some_and(|closed| closed.0.contains(&id))
-        || dialog_order_for(focus, window, cx).is_some()
-    {
-        return true;
-    }
-    let Some(stack) = cx.try_global::<Stack>() else {
-        return false;
-    };
-    stack
+    cx.try_global::<Stack>()?
         .0
         .iter()
+        .rev()
         .filter_map(Weak::upgrade)
         .filter(|entry| entry.window == id)
-        .any(|entry| {
+        .find_map(|entry| {
             if let Some((panel, _)) = &entry.native {
-                return panel.contains(focus, window);
+                return panel.contains(focus, window).then_some(OpenerLayer::Other);
             }
             let options = entry.options.borrow();
-            let Some(menu) = options.as_ref().and_then(|options| options.menu.as_ref()) else {
-                return false;
-            };
-            menu.root.as_ref().is_some_and(|root| {
-                (menu.takes_escape)(window, cx)
-                    && (root.panel.contains(focus, window) || (root.on_trigger)(focus, window))
-            })
+            let options = options.as_ref()?;
+            if options
+                .scope
+                .as_ref()
+                .and_then(|scope| scope.order_for(focus, window))
+                .is_some()
+            {
+                return Some(OpenerLayer::Other);
+            }
+            let menu = options.menu.as_ref()?;
+            let root = menu.root.as_ref()?;
+            ((menu.takes_escape)(window, cx)
+                && (root.panel.contains(focus, window) || (root.on_trigger)(focus, window)))
+            .then(|| OpenerLayer::Menu(root.return_target.clone()))
         })
 }
 
@@ -590,13 +622,7 @@ pub(crate) fn dialog_order_for(
         .filter(|entry| entry.window == window.window_handle().window_id())
         .find_map(|entry| {
             let options = entry.options.borrow();
-            let scope = options.as_ref()?.scope.as_ref()?;
-            let panel = scope.panel.as_ref()?;
-            if panel == focus || panel.contains(focus, window) {
-                scope.order.get()
-            } else {
-                None
-            }
+            options.as_ref()?.scope.as_ref()?.order_for(focus, window)
         })
 }
 

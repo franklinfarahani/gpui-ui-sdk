@@ -189,7 +189,11 @@ When you call `MenuController::open` without an event, Escape returns focus to t
 
 If you press the key on the trigger or inside another menu or dialog, Escape returns focus to the trigger. When you switch menus in a Menubar, Escape takes you to the new menu’s trigger.
 
-If the trigger disappears or can no longer take focus, the menu tries the control that had focus when it opened. For example, open a second menu from an item in the first and give it a separate anchor. If you hide the second trigger, Escape returns to the item while the first menu stays open. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
+If the trigger disappears or can no longer take focus, the menu tries the control that had focus when it opened. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
+
+For example, use a shortcut in a field to open a menu. From an item, open a second menu with a separate anchor. If you hide the second trigger, Escape returns to the item while the first menu stays open.
+
+If the first menu closes before you press Escape, focus returns to the field. If you also remove the field, focus goes to the first menu’s trigger.
 
 Pressing empty space closes the menu on mouse-down. Focus returns after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
 

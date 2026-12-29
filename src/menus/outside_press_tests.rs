@@ -169,7 +169,7 @@ fn an_inert_menu_cannot_intercept_an_outside_press(cx: &mut TestAppContext) {
         (false, MenubarModal::None),
         (false, MenubarModal::Full),
     ] {
-        for panel in [true, false] {
+        for (panel, initial_focus) in [(true, true), (false, true), (true, false), (false, false)] {
             let changes = Rc::new(RefCell::new(Vec::new()));
             let config = |name, modal| MenuOptions {
                 modal: Some(modal),
@@ -186,6 +186,9 @@ fn an_inert_menu_cannot_intercept_an_outside_press(cx: &mut TestAppContext) {
             };
             let (mut view, root) = fixture(cx, false, config("root", MenubarModal::Full));
             let other = mount_other_with_options(&mut view, config("other", other_modal));
+            if initial_focus {
+                view.context().update(|w, cx| root.focus_trigger(w, cx));
+            }
             for menu in if first {
                 [&root, &other]
             } else {
@@ -220,7 +223,19 @@ fn an_inert_menu_cannot_intercept_an_outside_press(cx: &mut TestAppContext) {
             );
             up(&mut view, at);
             assert!(!root.is_open() && !other.is_open());
-            view.read(|_, w, cx| assert!(root.trigger_element(cx).unwrap().focus.is_focused(w)));
+            // An eventless open inherits the earlier Menu's return path.
+            // Starting on the root button gives both paths the same destination.
+            let expected = if first || initial_focus {
+                &root
+            } else {
+                &other
+            };
+            view.read(|_, w, cx| {
+                assert!(
+                    expected.trigger_element(cx).unwrap().focus.is_focused(w),
+                    "{initial_focus} {first} {other_modal:?} {panel}"
+                );
+            });
         }
     }
 }
@@ -253,7 +268,12 @@ fn mount_other_with_options(view: &mut Mounted<Fixture>, options: MenuOptions) -
 }
 
 #[gpui::test]
-fn outside_press_returns_only_to_the_menu_that_held_focus(cx: &mut TestAppContext) {
+fn outside_release_uses_the_focused_menus_opening_event_and_return_path(cx: &mut TestAppContext) {
+    check_outside_return(cx, false);
+    check_outside_return(cx, true);
+}
+
+fn check_outside_return(cx: &mut TestAppContext, forwarded: bool) {
     let (mut view, controller) = fixture(
         cx,
         false,
@@ -265,8 +285,16 @@ fn outside_press_returns_only_to_the_menu_that_held_focus(cx: &mut TestAppContex
     let other = mount_other(&mut view);
     let trigger = open(&mut view, &controller);
     let at = view.read(|_, _, cx| other.trigger_element(cx).unwrap().bounds.center());
-    view.context()
-        .update(|window, cx| drop(other.open(Default::default(), window, cx)));
+    view.context().update(|window, cx| {
+        drop(other.open(
+            crate::menu::MenuOpenOptions {
+                event: forwarded.then(forwarded_key),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ))
+    });
     view.settle();
     let top = view.read(|_, window, cx| {
         assert!(controller.is_open() && other.is_open());
@@ -277,8 +305,8 @@ fn outside_press_returns_only_to_the_menu_that_held_focus(cx: &mut TestAppContex
     assert!(!controller.is_open() && !other.is_open());
     up(&mut view, plain());
     view.read(|_, w, _| {
-        assert!(!trigger.is_focused(w));
-        assert!(top.is_focused(w));
+        assert_eq!(trigger.is_focused(w), !forwarded);
+        assert_eq!(top.is_focused(w), forwarded);
     });
     open(&mut view, &controller);
     down(&mut view, at);

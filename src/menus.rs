@@ -1061,6 +1061,7 @@ pub struct Menu {
     button_focus: FocusHandle,
     focus: FocusHandle,
     origin: ReturnOrigin,
+    layer_return: crate::platform::LayerReturn,
     last_allowed: Option<gpui::WeakFocusHandle>,
     pending_origin: OpenOrigin,
     root: usize,
@@ -1177,6 +1178,7 @@ impl EventEmitter<MenuOpenChanged> for Menu {}
 struct ReturnOrigin {
     before: Option<gpui::WeakFocusHandle>,
     prefer_before: bool,
+    inherited: Option<crate::platform::LayerReturn>,
 }
 
 struct ReturnTrigger {
@@ -1192,6 +1194,43 @@ impl ReturnOrigin {
             .and_then(gpui::WeakFocusHandle::upgrade)
     }
 
+    fn resolve(
+        &self,
+        panel: &FocusHandle,
+        target: Option<FocusHandle>,
+        trigger: Option<&ReturnTrigger>,
+        allowed: &dyn Fn(&FocusHandle) -> bool,
+        window: &Window,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        // GPUI can retain a focus node even when hidden() skipped its layout.
+        let eligible = |candidate: &FocusHandle| {
+            allowed(candidate)
+                && trigger.is_none_or(|button| {
+                    *candidate != button.handle || (button.visible && button.focusable)
+                })
+        };
+        let direct = |candidate: Option<FocusHandle>| {
+            crate::popups::first_return_target(candidate.filter(eligible), Some(panel), window)
+        };
+        let button = || direct(trigger.map(|button| button.handle.clone()));
+        let prior = || {
+            let before = direct(self.before());
+            match &self.inherited {
+                // An inherited field can itself be the unavailable button.
+                Some(upstream) => upstream(before, panel, &eligible, window, cx),
+                None => before,
+            }
+        };
+        direct(target).or_else(|| {
+            if self.prefer_before {
+                prior().or_else(button)
+            } else {
+                button().or_else(prior)
+            }
+        })
+    }
+
     fn restore(
         &self,
         panel: &FocusHandle,
@@ -1200,23 +1239,7 @@ impl ReturnOrigin {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let before = self.before();
-        // GPUI can retain a focus node even when hidden() skipped its layout.
-        let button = trigger.as_ref().map(|button| button.handle.clone());
-        let defaults = if self.prefer_before {
-            [before, button]
-        } else {
-            [button, before]
-        };
-        let candidates = target
-            .into_iter()
-            .chain(defaults.into_iter().flatten())
-            .filter(|candidate| {
-                trigger.as_ref().is_none_or(|button| {
-                    *candidate != button.handle || (button.visible && button.focusable)
-                })
-            });
-        if let Some(target) = crate::popups::first_return_target(candidates, Some(panel), window) {
+        if let Some(target) = self.resolve(panel, target, trigger.as_ref(), &|_| true, window, cx) {
             target.focus(window, cx);
         } else if let Some(button) = trigger
             && button.visible
@@ -2194,8 +2217,10 @@ impl Menu {
                 ..MenuOptions::default()
             },
             button_focus,
+            layer_return: Self::layer_return(focus.clone(), cx),
             focus,
             origin: ReturnOrigin::default(),
+
             last_allowed: None,
             pending_origin: OpenOrigin::default(),
             root,
@@ -2796,6 +2821,7 @@ impl Menu {
         else {
             return;
         };
+        let layer = crate::platform::opener_layer(&before, window, cx);
         let prefer_before = match origin {
             OpenOrigin::Imperative => true,
             OpenOrigin::Trigger => false,
@@ -2803,14 +2829,64 @@ impl Menu {
                 !self
                     .controller_focus(&[], cx)
                     .is_some_and(|trigger| trigger.contains(&before, window))
-                    && !crate::platform::key_open_prefers_trigger(&before, window, cx)
+                    && layer.is_none()
+                    && !crate::platform::recently_closed(window, cx)
                     && !crate::popups::in_popup_content(&before, window, cx)
             }
         };
         self.origin = ReturnOrigin {
             before: Some(before.downgrade()),
             prefer_before,
+            inherited: match layer {
+                Some(crate::platform::OpenerLayer::Menu(resolve)) => Some(resolve),
+                _ => None,
+            },
         };
+    }
+
+    fn layer_return(panel: FocusHandle, cx: &Context<Self>) -> crate::platform::LayerReturn {
+        // Keep the last field if the app removes the entire Menu. Retaining
+        // the entity or its callback chain here would keep cycles alive.
+        let released = Rc::new(OnceCell::new());
+        let saved = released.clone();
+        cx.on_release(move |menu, _| {
+            if let Some(before) = menu.origin.before.take() {
+                _ = saved.set(before);
+            }
+        })
+        .detach();
+        let owner = cx.weak_entity();
+        let resolving = Cell::new(false);
+        Rc::new(move |before, closing, allowed, window, cx| {
+            // Reopening A from B can make each point to the other. The
+            // closing Menu can also still be borrowed by its key handler.
+            if &panel == closing {
+                return before;
+            }
+            let Some(owner) = owner.upgrade() else {
+                let prior = released.get().and_then(gpui::WeakFocusHandle::upgrade);
+                return crate::popups::first_return_target(
+                    before
+                        .into_iter()
+                        .chain(prior)
+                        .filter(|focus| allowed(focus) && !panel.contains(focus, window)),
+                    Some(closing),
+                    window,
+                );
+            };
+            let menu = owner.read(cx);
+            // Exit and keep_mounted can leave an inert panel in the focus tree.
+            let before = before.filter(|focus| menu.is_open() || !panel.contains(focus, window));
+            if resolving.replace(true) {
+                return before;
+            }
+            let trigger = menu.return_trigger(cx);
+            let target =
+                menu.origin
+                    .resolve(closing, before, trigger.as_ref(), allowed, window, cx);
+            resolving.set(false);
+            target
+        })
     }
 
     fn return_trigger(&self, cx: &App) -> Option<ReturnTrigger> {
@@ -5141,6 +5217,7 @@ impl Menu {
                     .is_none()
                     .then(|| self.button_focus.clone());
                 crate::platform::MenuLayer {
+                    return_target: self.layer_return.clone(),
                     panel: self.focus.clone(),
                     full: self.effective_modal() == MenubarModal::Full,
                     on_trigger: Box::new(move |target, window| {
@@ -5921,6 +5998,9 @@ mod detached_bar_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod focus_dismissal_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod inherited_return_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod controller_writes_tests;
