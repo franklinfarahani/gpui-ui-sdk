@@ -5844,6 +5844,21 @@
       "reason": "Kernel development diagnostics check conflicting controlled and default options. Rust needs an explicit projection because it cannot reflect over generic option fields."
     },
     {
+      "path": "menu::MenuWaitKey",
+      "kind": "enum",
+      "reason": "menu-api.ts:924–933 accepts arbitrary keys. GPUI data items have native paths instead of framework-assigned slot keys. Rust needs a typed input for either address."
+    },
+    {
+      "path": "menu::MenuWaitKey::Key",
+      "kind": "variant",
+      "reason": "menu-api.ts:924–933 uses a string local to the initiating Menu for wait, isPending and clearError."
+    },
+    {
+      "path": "menu::MenuWaitKey::Path",
+      "kind": "variant",
+      "reason": "menu-parts.ts:1079 waits on the bound item key. GPUI identifies bound rows by their native paths across nested data menus."
+    },
+    {
       "path": "menu::MenuChangeOptions",
       "kind": "type",
       "reason": "Menu controller open and close accept inline options, including anchor, abort signal and close result. Rust names those object types and fields."

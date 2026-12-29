@@ -369,6 +369,175 @@ fn trigger_menu_loading_status_controls_unmatched_results(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn trigger_menu_status_waits_for_typing_to_pause_and_has_no_stale_message(cx: &mut TestAppContext) {
+    let mut view = crate::testing::mount(cx, |_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).parts(Default::default())
+    });
+    view.context().simulate_accessibility_activation();
+    let menu = view.root().clone();
+    menu.update(view.context(), |menu, cx| {
+        assert!(menu.set_parts(
+            "@",
+            vec![
+                TriggerSuggestion::new("alice", "Alice"),
+                TriggerSuggestion::new("alan", "Alan")
+            ],
+            true,
+            cx,
+        ));
+        type_at_end(menu, "@", cx);
+    });
+    view.settle();
+    let clock = view.context().executor();
+    clock.advance_clock(Duration::from_millis(200));
+    menu.update(view.context(), |menu, cx| type_at_end(menu, "@ali", cx));
+    // settle and accessibility_tree each advance two frames. Draw directly
+    // so the assertion before the deadline observes the 349th millisecond.
+    view.context()
+        .update(|window, cx| window.draw(cx).clear(cx));
+    view.context().run_until_parked();
+    clock.advance_clock(Duration::from_millis(349));
+    view.context().run_until_parked();
+    assert!(view.read(|menu, _, _| menu.status_message.is_empty()));
+    clock.advance_clock(Duration::from_millis(1));
+    view.context().run_until_parked();
+    assert!(!view.read(|menu, _, _| menu.status_message.is_empty()));
+    view.settle();
+    let message = "1 suggestion. Up and Down to choose, Enter to insert";
+    let tree = view.accessibility_tree().unwrap().to_string();
+    let json_label = |message: &str| serde_json::to_string(message).unwrap();
+    assert!(tree.contains(&json_label(message)), "{tree}");
+    assert!(!tree.contains("2 suggestions"), "{tree}");
+
+    menu.update(view.context(), |menu, cx| type_at_end(menu, "@alic", cx));
+    view.settle();
+    clock.advance_clock(Duration::from_millis(350));
+    view.settle();
+    assert_eq!(
+        view.read(|menu, _, _| menu.status_message.to_string()),
+        format!("{message}\u{00a0}"),
+    );
+
+    menu.update(view.context(), |menu, cx| type_at_end(menu, "@z", cx));
+    view.settle();
+    clock.advance_clock(Duration::from_millis(350));
+    view.settle();
+    let tree = view.accessibility_tree().unwrap().to_string();
+    assert!(tree.contains("No matches"), "{tree}");
+    assert!(!tree.contains("Up and Down to choose"), "{tree}");
+
+    menu.update(view.context(), |menu, cx| {
+        type_at_end(menu, "@ali", cx);
+        menu.dismiss(cx);
+    });
+    view.settle();
+    clock.advance_clock(Duration::from_millis(350));
+    view.settle();
+    let tree = view.accessibility_tree().unwrap().to_string();
+    assert!(
+        !tree.contains("No matches") && !tree.contains("Up and Down to choose"),
+        "{tree}"
+    );
+
+    let mut node = gpui::accesskit::Node::new(Role::Status);
+    status_liveness(&mut node);
+    assert_eq!(node.live(), Some(gpui::accesskit::Live::Polite));
+    assert!(node.is_live_atomic());
+}
+
+#[gpui::test]
+fn an_authored_status_replaces_the_automatic_suggestion_message(cx: &mut TestAppContext) {
+    let mut view = crate::testing::mount(cx, |_, cx| {
+        let mut parts = TriggerMenuParts::default();
+        crate::trigger_menu::TriggerMenuStatus::new(|state| {
+            let text = format!("{} people", state.count);
+            div().child(
+                div()
+                    .id("people")
+                    .role(Role::Label)
+                    .aria_label(text.clone())
+                    .child(text),
+            )
+        })
+        .bind(&mut parts);
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).parts(parts)
+    });
+    view.context().simulate_accessibility_activation();
+    view.root()
+        .clone()
+        .update(view.context(), |menu, cx| type_at_end(menu, "@al", cx));
+    view.settle();
+    view.context()
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    let tree = view.accessibility_tree().unwrap().to_string();
+    assert!(tree.contains("2 people"), "{tree}");
+    assert!(!tree.contains("Up and Down to choose"), "{tree}");
+}
+
+#[gpui::test]
+fn trigger_menu_explicit_idle_overrides_a_loader_until_the_status_is_unset(
+    cx: &mut TestAppContext,
+) {
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .with_loader("@", |_| std::future::pending())
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@z", cx);
+        assert_eq!(*menu.loading(), AsyncOptionsStatus::Loading);
+        assert!(menu.is_open());
+        menu.set_status(AsyncOptionsStatus::Idle, cx);
+        assert_eq!(*menu.loading(), AsyncOptionsStatus::Idle);
+        assert!(!menu.is_open());
+        menu.set_status(None, cx);
+        assert_eq!(*menu.loading(), AsyncOptionsStatus::Loading);
+        assert!(menu.is_open());
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_query_callback_follows_a_filtered_match_even_if_the_list_is_closed(
+    cx: &mut TestAppContext,
+) {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        TriggerMenu::from_options(
+            "People",
+            cx.focus_handle(),
+            TriggerMenuOptions {
+                triggers: vec![people("@")],
+                on_query_change: Some(Rc::new({
+                    let heard = heard.clone();
+                    move |query, details| {
+                        assert_eq!(details.trigger, "@");
+                        assert_eq!(
+                            details.change.reason,
+                            TriggerMenuQueryChangeReason::InputChange
+                        );
+                        heard.borrow_mut().push(query.to_owned());
+                        details.change.cancel();
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    menu.update(cx, |menu, cx| {
+        assert!(menu.set_parts("@", people("@").items, false, cx));
+        type_at_end(menu, "@al", cx);
+        assert!(menu.is_open());
+        type_at_end(menu, "@alz", cx);
+        assert!(!menu.is_open());
+        type_at_end(menu, "@alzz", cx);
+        assert!(!menu.is_open());
+    });
+    assert_eq!(*heard.borrow(), ["al", "alz", "alzz"]);
+}
+
+#[gpui::test]
 fn trigger_menu_parts_apply_row_and_empty_state_changes_together(cx: &mut TestAppContext) {
     let menu =
         cx.new(|cx| TriggerMenu::new("People", vec![people("@"), people("/")], cx.focus_handle()));
@@ -877,6 +1046,43 @@ fn trigger_menu_agent_checks_each_named_argument_before_choosing(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn trigger_controller_result_uses_the_close_the_controlled_owner_applied(cx: &mut TestAppContext) {
+    use crate::popups::PopupResultReason::Closed;
+    use crate::trigger_menu::create_trigger_menu_controller;
+    use futures_util::FutureExt;
+
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| TokenInput::new("Message", vec![], window, cx));
+    let controller = create_trigger_menu_controller();
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .with_controlled_open(false)
+            .controller(controller.clone(), cx)
+    });
+    menu.update(cx, |menu, cx| menu.follow_token_editor(Some(&editor), cx));
+    let mut result =
+        Box::pin(cx.update(|window, cx| controller.open(Default::default(), window, cx)));
+    assert!(result.as_mut().now_or_never().is_none());
+    menu.update(cx, |menu, cx| menu.set_controlled_open(true, cx));
+    cx.update(|_, cx| {
+        assert!(controller.is_open(cx));
+        assert!(controller.close(
+            TriggerMenuChangeOptions {
+                reason: Some(TriggerMenuOpenChangeReason::ClosePress),
+                event: None,
+            },
+            cx,
+        ));
+    });
+    assert!(result.as_mut().now_or_never().is_none());
+    menu.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
+    assert_eq!(
+        result.as_mut().now_or_never().unwrap().reason,
+        Closed(TriggerMenuOpenChangeReason::ClosePress),
+    );
+}
+
+#[gpui::test]
 async fn trigger_open_writes_one_marker_and_settles_only_its_session(cx: &mut TestAppContext) {
     use crate::{
         popups::PopupResultReason::Closed,
@@ -966,5 +1172,41 @@ async fn trigger_open_writes_one_marker_and_settles_only_its_session(cx: &mut Te
     assert_eq!(
         reopened.await.reason,
         Closed(TriggerMenuOpenChangeReason::Imperative)
+    );
+}
+
+#[gpui::test]
+fn overlapping_trigger_actions_keep_the_first_announcement_deadline(cx: &mut TestAppContext) {
+    let mut view = crate::testing::mount(cx, |_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+    });
+    view.context().simulate_accessibility_activation();
+    let menu = view.root().clone();
+    let clock = view.context().executor();
+    let mut start = || {
+        menu.update(view.context(), |menu, cx| {
+            menu.track_pending_announcement(Box::pin(std::future::pending()), cx)
+        })
+    };
+    let first = start();
+    clock.advance_clock(Duration::from_millis(600));
+    let second = start();
+    drop(first);
+    view.context().run_until_parked();
+    clock.advance_clock(Duration::from_millis(400));
+    assert!(
+        view.accessibility_tree()
+            .unwrap()
+            .to_string()
+            .contains("Loading")
+    );
+    drop(second);
+    view.settle();
+    assert!(
+        !view
+            .accessibility_tree()
+            .unwrap()
+            .to_string()
+            .contains("Loading")
     );
 }

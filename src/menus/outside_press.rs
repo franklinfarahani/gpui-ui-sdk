@@ -26,7 +26,7 @@ impl Menu {
         let panel = self.focus.clone();
         let content_session = self.content_session;
         let sheet = self.resolved_sheet;
-        let origin = self.origin.clone();
+        let origin = self.state.origin.borrow().clone();
         let state = Rc::downgrade(&self.state);
         let window = self.window;
         // The owner setter has no Window. Start observing release only

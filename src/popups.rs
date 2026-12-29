@@ -407,6 +407,7 @@ struct ReturnRoutes(Vec<std::rc::Weak<ReturnRoute>>);
 impl gpui::Global for ReturnRoutes {}
 
 struct ReturnRoute {
+    trigger: Option<FocusHandle>,
     panel: FocusHandle,
     targets: Vec<FocusHandle>,
 }
@@ -437,8 +438,32 @@ fn containing_route(
         .find(|route| route.panel.contains(origin, window))
 }
 
-pub(crate) fn in_popup_content(origin: &FocusHandle, window: &Window, cx: &gpui::App) -> bool {
-    containing_route(origin, window, cx).is_some()
+pub(crate) fn popup_opener(
+    origin: &FocusHandle,
+    window: &Window,
+    cx: &gpui::App,
+) -> Option<Vec<gpui::WeakFocusHandle>> {
+    let route = cx
+        .try_global::<ReturnRoutes>()?
+        .0
+        .iter()
+        .rev()
+        .filter_map(std::rc::Weak::upgrade)
+        .find(|route| {
+            route.panel.contains(origin, window)
+                || route
+                    .trigger
+                    .as_ref()
+                    .is_some_and(|trigger| trigger.contains(origin, window))
+        })?;
+    Some(
+        route
+            .targets
+            .iter()
+            .chain(&route.trigger)
+            .map(FocusHandle::downgrade)
+            .collect(),
+    )
 }
 
 fn return_path(
@@ -843,11 +868,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         if popup
             .route
             .as_ref()
-            .is_some_and(|route| route.panel == *focus)
+            .is_some_and(|route| route.panel == *focus && route.trigger == popup.trigger_focus)
         {
             return;
         }
         let route = Rc::new(ReturnRoute {
+            trigger: popup.trigger_focus.clone(),
             panel: focus.clone(),
             targets: popup.return_path.clone(),
         });
@@ -1497,15 +1523,19 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         let reason = outcome.reason;
         if !open {
             popup.open_anchor = None;
-            if popup.route.take().is_some()
-                && popup
+            if popup.route.take().is_some() {
+                let target = popup
                     .opener
                     .iter()
                     .chain(&popup.trigger_focus)
                     .chain(&popup.return_path)
-                    .any(|target| target.is_rendered(window))
-            {
-                crate::platform::mark_layer_closed(window.window_handle().window_id(), cx);
+                    .find(|target| target.is_rendered(window))
+                    .map(FocusHandle::downgrade);
+                crate::platform::mark_layer_closed(
+                    window.window_handle().window_id(),
+                    crate::platform::ClosedLayer::Target(target),
+                    cx,
+                );
             }
             if !exiting {
                 popup.content_bounds.set(None);
@@ -1551,6 +1581,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             {
                 // The preferred target may leave between down and up.
                 let route = ReturnRoute {
+                    trigger: None,
                     panel,
                     targets: candidates.collect(),
                 };

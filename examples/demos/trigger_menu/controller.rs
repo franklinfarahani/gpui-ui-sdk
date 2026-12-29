@@ -1,11 +1,13 @@
-use crate::shared::styles;
+use crate::shared::{log, styles};
 use gpui::{App, Context, Entity, Focusable, KeyDownEvent, Render, Window, div, prelude::*};
 use gpui_ui_sdk::date::{NameWidth, date_parts, month_names, today_date};
 use gpui_ui_sdk::{
+    button::Button,
+    kernel::ChangeReason,
     token_input::TokenInput,
     trigger_menu::{
         TriggerDefinition, TriggerMenu, TriggerMenuController, TriggerMenuDataItem,
-        TriggerMenuOptions, TriggerMenuParts, create_trigger_menu_controller,
+        TriggerMenuOpenOptions, TriggerMenuOptions, TriggerMenuParts, create_trigger_menu_controller,
     },
 };
 use std::rc::Rc;
@@ -23,14 +25,10 @@ impl Render for Preview {
 
         let mention = self.controller.clone();
         let insert = self.controller.clone();
-        let button = |label| {
-            div()
+        let button = |label: &'static str| {
+            styles::button(Button::new(), false)
                 .id(label)
-                .role(gpui::Role::Button)
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
+                .aria_label(label)
                 .child(label)
         };
         div()
@@ -51,7 +49,19 @@ impl Render for Preview {
                     .flex()
                     .gap_2()
                     .child(button("Mention").on_click(move |_, window, cx| {
-                        drop(mention.open(Default::default(), window, cx));
+                        let closed = mention.open(
+                            TriggerMenuOpenOptions {
+                                trigger: Some("@".into()),
+                                ..Default::default()
+                            },
+                            window,
+                            cx,
+                        );
+                        cx.spawn(async move |_| {
+                            let reason = ChangeReason::from(closed.await.reason);
+                            log(format!("Closed ({})", reason.as_str()));
+                        })
+                        .detach();
                     }))
                     .child(button("Insert Date").on_click(move |_, window, cx| {
                         insert.focus(window, cx);
@@ -96,14 +106,6 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 TriggerMenuOptions {
                     triggers: vec![TriggerDefinition::new("@", Vec::from(people))],
                     controller: Some(controller.clone()),
-                    on_open_change: Some(Rc::new(|open, _, details| {
-                        if !open {
-                            crate::shared::log(format!(
-                                "Closed ({:?})",
-                                details.interaction.reason
-                            ));
-                        }
-                    })),
                     ..Default::default()
                 },
                 window,
@@ -141,4 +143,25 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             controller,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::shared::LOGGED;
+    use crate::tests::{focused, mount, nodes, press};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn mention_button_opens_the_editor_and_logs_the_close_result(cx: &mut TestAppContext) {
+        let view = mount("trigger-menu/controller", cx);
+        press("tab", view);
+        assert_eq!(focused(view)["label"], "Mention");
+        press("enter", view);
+        assert_eq!(focused(view)["value"], "@");
+        assert_eq!(nodes("ListBoxOption", view).len(), 5);
+        assert!(LOGGED.take().is_empty());
+        press("down enter", view);
+        assert!(nodes("ListBoxOption", view).is_empty());
+        assert_eq!(LOGGED.take(), ["Closed (item-press)"]);
+    }
 }

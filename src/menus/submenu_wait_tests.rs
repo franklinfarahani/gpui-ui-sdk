@@ -70,6 +70,134 @@ fn wait(
     (release, delivered)
 }
 
+#[gpui::test]
+fn named_waits_accept_duplicates_and_keep_menu_scopes_separate(cx: &mut TestAppContext) {
+    let (mut view, root, child) = fixture(cx);
+    set_child_open(&mut view, true);
+    let key = "unregistered:α";
+    let (first, first_task) = deferred(cx);
+    let (second, second_task) = deferred(cx);
+    let (child_send, child_task) = deferred(cx);
+    let root_completions = Rc::new(Cell::new(0));
+    let child_completed = Rc::new(Cell::new(false));
+    view.context().update(|_, cx| {
+        for task in [first_task.take().unwrap(), second_task.take().unwrap()] {
+            let completions = root_completions.clone();
+            assert!(root.wait(
+                key,
+                task,
+                move |_| completions.set(completions.get() + 1),
+                cx
+            ));
+            assert!(root.is_pending(key, cx));
+        }
+        let completed = child_completed.clone();
+        assert!(child.wait(
+            key,
+            child_task.take().unwrap(),
+            move |_| completed.set(true),
+            cx
+        ));
+        assert!(child.is_pending(key, cx));
+        assert!(!child.is_pending(SAVE, cx));
+    });
+
+    first.send(Err("named failure".into())).unwrap();
+    view.settle();
+    assert_eq!(root_completions.get(), 0);
+    view.context().update(|_, cx| {
+        assert!(!root.is_pending(key, cx));
+        assert!(child.is_pending(key, cx));
+        assert!(!child.clear_error(key, cx));
+        assert!(!root.clear_error("unregistered:β", cx));
+        assert!(root.clear_error(key, cx));
+        assert!(!root.clear_error(key, cx));
+    });
+    second.send(Ok(())).unwrap();
+    child_send.send(Ok(())).unwrap();
+    view.settle();
+    assert_eq!(root_completions.get(), 1);
+    assert!(child_completed.get());
+    view.read(|_, _, cx| {
+        assert!(!root.is_pending(key, cx));
+        assert!(!child.is_pending(key, cx));
+    });
+}
+
+#[gpui::test]
+fn named_shortcut_waits_share_the_root_data_shortcut_key(cx: &mut TestAppContext) {
+    let (mut view, root, child) = fixture(cx);
+    set_child_open(&mut view, true);
+    let (first, first_task) = deferred(cx);
+    let (second, second_task) = deferred(cx);
+    let completions = Rc::new(Cell::new(0));
+    view.context().update(|_, cx| {
+        for task in [first_task.take().unwrap(), second_task.take().unwrap()] {
+            let completions = completions.clone();
+            assert!(root.wait(
+                "shortcut:save",
+                task,
+                move |_| completions.set(completions.get() + 1),
+                cx,
+            ));
+        }
+        assert!(root.is_pending(SHORTCUT, cx));
+        assert!(!child.is_pending("shortcut:save", cx));
+        assert!(!root.wait(
+            SHORTCUT,
+            Task::ready(Ok(())),
+            |_| panic!("pending path"),
+            cx
+        ));
+    });
+    second.send(Ok(())).unwrap();
+    view.settle();
+    assert_eq!(completions.get(), 1);
+    assert!(!view.read(|_, _, cx| root.is_pending(SHORTCUT, cx)));
+    first.send(Ok(())).unwrap();
+    view.settle();
+    assert_eq!(completions.get(), 2);
+}
+
+#[gpui::test]
+fn a_named_wait_cannot_clear_the_replacement_submenu_store(cx: &mut TestAppContext) {
+    let (mut view, root, child) = fixture(cx);
+    set_child_open(&mut view, true);
+    let (old, old_task) = deferred(cx);
+    let key = "sync";
+    view.context().update(|_, cx| {
+        assert!(child.wait(
+            key,
+            old_task.take().unwrap(),
+            |_| panic!("rejected wait"),
+            cx
+        ));
+        assert!(child.is_pending(key, cx));
+        assert!(root.hide(cx));
+    });
+    view.settle();
+    view.context().update(|window, cx| {
+        drop(root.open(Default::default(), window, cx));
+    });
+    view.settle();
+    assert!(child.is_open());
+
+    let (current, current_task) = deferred(cx);
+    view.context().update(|_, cx| {
+        assert!(!child.is_pending(key, cx));
+        assert!(child.wait(key, current_task.take().unwrap(), |_| {}, cx));
+    });
+    old.send(Err("stale".into())).unwrap();
+    view.settle();
+    view.context().update(|_, cx| {
+        assert!(child.is_pending(key, cx));
+        assert!(!child.clear_error(key, cx));
+    });
+    current.send(Ok(())).unwrap();
+    view.settle();
+    assert!(!view.read(|_, _, cx| child.is_pending(key, cx)));
+}
+
 fn set_child_open(view: &mut Mounted<Menu>, open: bool) {
     view.root().clone().update(view.context(), |menu, cx| {
         assert!(menu.set_controlled_submenu_open(SUBMENU, open, cx));

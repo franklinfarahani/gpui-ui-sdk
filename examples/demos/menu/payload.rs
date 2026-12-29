@@ -42,10 +42,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
     let state = window.use_state(cx, |window, cx| {
         let controller = create_menu_controller();
-        let active: Rc<Cell<Option<File>>> = Rc::default();
         let menu = cx.new(|cx| {
-            let action_file = active.clone();
-            let payload = active.clone();
+            let action_menu = controller.clone();
             Menu::from_options(
                 "File actions",
                 MenuOptions {
@@ -57,11 +55,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         MenuEntry::Separator,
                         MenuItem::action("delete", "Delete").into(),
                     ],
-                    on_payload_change: Some(Rc::new(move |file, _| {
-                        payload.set(file.and_then(|file| file.get::<File>()).copied());
-                    })),
                     on_action: Some(Rc::new(move |action, _| {
-                        if let Some(file) = action_file.get() {
+                        let payload = action_menu.get_payload();
+                        if let Some(file) = payload.as_ref().and_then(|value| value.get::<File>()) {
                             log(format!("{action} {}", file.name));
                         }
                         None
@@ -125,7 +121,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let measure = bounds.clone();
         styles::button(Button::new(), false)
             .relative()
-            .aria_label(format!("Actions for {}", file.name))
+            .aria_label(text.clone())
             .child(text)
             .child(
                 canvas(move |bounds, _, _| measure.set(bounds), |_, (), _, _| {})

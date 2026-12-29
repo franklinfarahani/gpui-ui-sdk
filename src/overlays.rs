@@ -1635,7 +1635,7 @@ impl OverlayHost {
             });
         });
         let surface = popup.downgrade();
-        let layer = crate::platform::NativeLayer::push(window, cx, &focus, move |at, cx| {
+        let layer = crate::platform::NativeLayer::push(window, cx, &focus, None, move |at, cx| {
             surface.upgrade().is_some_and(|popup| {
                 let popup = popup.read(cx);
                 popup.shield()
@@ -1888,12 +1888,16 @@ impl OverlayHost {
             .filter(|handle| handle.is_rendered(window))
             .or(entry.restore.as_ref())
             .cloned();
-        if restore
+        let target = entry
+            .restore
             .as_ref()
-            .is_some_and(|target| target.is_rendered(window))
-        {
-            crate::platform::mark_layer_closed(window.window_handle().window_id(), cx);
-        }
+            .filter(|target| target.is_rendered(window))
+            .map(FocusHandle::downgrade);
+        crate::platform::mark_layer_closed(
+            window.window_handle().window_id(),
+            crate::platform::ClosedLayer::Target(target),
+            cx,
+        );
         let exits: Vec<_> = self
             .entries
             .iter()

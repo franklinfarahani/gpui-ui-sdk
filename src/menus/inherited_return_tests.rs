@@ -17,6 +17,8 @@ struct Host {
     shortcuts: Entity<Shortcuts>,
     field: FocusHandle,
     show_field: bool,
+    second_trigger: bool,
+    neighbour: Option<FocusHandle>,
     hide_second_trigger: bool,
     second_anchor: Point<Pixels>,
 }
@@ -42,13 +44,18 @@ impl Render for Host {
                     .bind(self.first_id, "File", &self.a, window, cx),
                 )
             })
-            .child(
-                MenuTrigger::new(Default::default(), |state| {
-                    div().size(px(40.)).child(state.label)
-                })
-                .bind("b", "Edit", &self.b, window, cx)
-                .when(self.hide_second_trigger, |trigger| trigger.hidden()),
-            )
+            .when(self.second_trigger, |root| {
+                root.child(
+                    MenuTrigger::new(Default::default(), |state| {
+                        div().size(px(40.)).child(state.label)
+                    })
+                    .bind("b", "Edit", &self.b, window, cx)
+                    .when(self.hide_second_trigger, |trigger| trigger.hidden()),
+                )
+            })
+            .when_some(self.neighbour.as_ref(), |root, after| {
+                root.child(div().track_focus(after).child("After"))
+            })
             .children(self.first.clone())
             .child(self.second.clone())
             .on_key_down(move |event, window, cx| {
@@ -79,6 +86,33 @@ enum Case {
     Forwarded,
     EarlierFocusOnSecondButton,
     OwnerRemoved,
+    SameDispatch,
+    SelfReopen,
+    Unfocused,
+    Delayed,
+    RemovedAtClose,
+    RemovedAfterClose,
+    SecondButton,
+    EventlessSwitch,
+    Release,
+}
+
+#[gpui::test]
+fn a_same_dispatch_switch_inherits_only_the_closed_menus_default_target(cx: &mut TestAppContext) {
+    use Case::*;
+    for case in [
+        SameDispatch,
+        SelfReopen,
+        Unfocused,
+        Delayed,
+        RemovedAtClose,
+        RemovedAfterClose,
+        SecondButton,
+        EventlessSwitch,
+        Release,
+    ] {
+        check_return(cx, case);
+    }
 }
 
 #[gpui::test]
@@ -108,7 +142,7 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
     let anchor = point(px(180.), px(120.));
     let mut view = mount(cx, |window, cx| Host {
         first_id: "a",
-        eventless: case == Eventless,
+        eventless: matches!(case, Eventless | EventlessSwitch),
         first: Some(cx.new(|cx| {
             Menu::from_options(
                 "File",
@@ -169,6 +203,8 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
         shortcuts: SHORTCUTS(window, cx),
         field: cx.focus_handle().tab_stop(true),
         show_field: true,
+        second_trigger: !matches!(case, Delayed | SameDispatch | SelfReopen),
+        neighbour: (case == RemovedAfterClose).then(|| cx.focus_handle().tab_stop(true)),
         hide_second_trigger: false,
         second_anchor: anchor,
     });
@@ -201,9 +237,70 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
         );
     });
 
-    view.keys("ctrl-k");
+    let switch = matches!(
+        case,
+        SameDispatch
+            | SelfReopen
+            | Unfocused
+            | Delayed
+            | RemovedAtClose
+            | RemovedAfterClose
+            | SecondButton
+            | EventlessSwitch
+            | Release
+    );
+    if case == RemovedAtClose {
+        view.root().clone().update(view.context(), |host, cx| {
+            host.show_field = false;
+            cx.notify();
+        });
+        view.settle();
+    }
+    if switch {
+        view.context().update(|window, cx| {
+            let panel = a.popup_element(cx).unwrap().focus;
+            assert!(a.close(Default::default(), cx));
+            assert!(panel.is_focused(window));
+            if case == Unfocused {
+                window.blur(cx);
+            }
+            if case != Delayed {
+                drop(b.open(
+                    MenuOpenOptions {
+                        event: (case != EventlessSwitch).then(|| {
+                            InputEvent::Key(gpui::KeyDownEvent {
+                                keystroke: gpui::Keystroke::parse("ctrl-k").unwrap(),
+                                is_held: false,
+                                prefer_character_input: false,
+                            })
+                        }),
+                        anchor: Some(anchor.into()),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                ));
+            }
+        });
+        if case == Delayed {
+            view.settle();
+            view.context().update(|w, cx| {
+                assert!(w.focused(cx).is_none());
+                drop(b.open(
+                    MenuOpenOptions {
+                        anchor: Some(anchor.into()),
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ));
+            });
+        }
+    } else {
+        view.keys("ctrl-k");
+    }
     view.settle();
-    assert!(a.is_open());
+    assert_eq!(a.is_open(), !switch);
     assert!(b.is_open());
     assert_eq!(b.anchor(), Some(Bounds::new(anchor, size(px(0.), px(0.)))));
     view.read(|host, window, cx| {
@@ -211,9 +308,11 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
         assert_eq!(host.second.read(cx).highlighted().unwrap().value, "second");
     });
 
-    view.context()
-        .update(|_, cx| assert!(a.close(Default::default(), cx)));
-    view.settle();
+    if !switch {
+        view.context()
+            .update(|_, cx| assert!(a.close(Default::default(), cx)));
+        view.settle();
+    }
     assert!(!a.is_open());
     if case == Exiting {
         view.read(|host, _, cx| assert!(host.first.as_ref().unwrap().read(cx).exit.is_some()));
@@ -243,9 +342,13 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
     });
 
     let old_button = view.read(|_, _, cx| a.trigger_element(cx).unwrap().focus);
-    let remove_field = matches!(case, FieldRemoved | ReplaceButton);
+    let remove_field = matches!(
+        case,
+        FieldRemoved | ReplaceButton | RemovedAtClose | RemovedAfterClose
+    );
     view.root().clone().update(view.context(), |host, cx| {
-        host.hide_second_trigger = !matches!(case, Eventless | Forwarded);
+        host.hide_second_trigger =
+            !matches!(case, Eventless | Forwarded | SecondButton | EventlessSwitch);
         host.show_field = !remove_field;
         if case == ReplaceButton {
             host.first_id = "replacement";
@@ -262,22 +365,70 @@ fn check_return(cx: &mut TestAppContext, case: Case) {
         assert_eq!(field.is_rendered(window), !remove_field);
     });
 
-    view.keys("escape");
+    if case == SelfReopen {
+        view.context().update(|window, cx| {
+            assert!(b.close(Default::default(), cx));
+            drop(b.open(
+                MenuOpenOptions {
+                    anchor: Some(anchor.into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+        });
+        view.settle();
+        assert!(b.is_open());
+        view.read(|_, window, cx| assert!(b.popup_element(cx).unwrap().focus.is_focused(window)));
+    }
+    if case == Release {
+        let at = point(px(600.), px(400.));
+        view.context()
+            .simulate_mouse_down(at, MouseButton::Left, Default::default());
+        view.settle();
+        assert!(!b.is_open());
+        view.read(|_, w, _| assert!(!field.is_focused(w)));
+        view.context()
+            .simulate_mouse_up(at, MouseButton::Left, Default::default());
+    } else {
+        view.keys("escape");
+    }
     view.settle();
     assert!(!b.is_open());
-    assert_eq!(closed.get(), Some(MenuOpenChangeReason::EscapeKey));
-    view.read(|_, window, cx| {
+    assert_eq!(
+        closed.get(),
+        Some(if case == Release {
+            MenuOpenChangeReason::OutsidePress
+        } else {
+            MenuOpenChangeReason::EscapeKey
+        })
+    );
+    view.read(|host, window, cx| {
         let expected = match case {
-            Forwarded => b.trigger_element(cx).unwrap().focus,
-            FieldRemoved | ReplaceButton | Reopen | EarlierFocusOnSecondButton => {
+            Delayed => {
+                assert!(
+                    window.focused(cx).is_none(),
+                    "{case:?} {:?}",
+                    window.focused(cx)
+                );
+                return;
+            }
+            RemovedAfterClose => host.neighbour.clone().unwrap(),
+            Forwarded | SecondButton => b.trigger_element(cx).unwrap().focus,
+            FieldRemoved | ReplaceButton | Reopen | EarlierFocusOnSecondButton | RemovedAtClose => {
                 let button = a.trigger_element(cx).unwrap().focus;
                 if case == ReplaceButton {
                     assert_ne!(button, old_button);
                 }
                 button
             }
-            Kept | Exiting | Eventless | OwnerRemoved => field,
+            Kept | Exiting | Eventless | OwnerRemoved | SameDispatch | SelfReopen | Unfocused
+            | EventlessSwitch | Release => field,
         };
-        assert!(expected.is_focused(window), "{case:?}");
+        assert!(
+            expected.is_focused(window),
+            "{case:?} expected {expected:?}, actual {:?}",
+            window.focused(cx)
+        );
     });
 }

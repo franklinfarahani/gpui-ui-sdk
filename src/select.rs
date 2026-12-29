@@ -1442,12 +1442,14 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
     }
     if !exiting && select.layer.borrow().is_none() {
         let weak = Rc::downgrade(&select);
+        let trigger = select.focus_of("trigger", "", cx);
         select
             .layer
             .replace(Some(crate::platform::NativeLayer::push(
                 window,
                 cx,
                 part.handle.focus(),
+                Some(trigger),
                 move |at, _| {
                     weak.upgrade().is_some_and(|select| {
                         select.sheet.get()

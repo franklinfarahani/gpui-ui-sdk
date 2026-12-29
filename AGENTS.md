@@ -3,6 +3,27 @@
 The commands below use the optional `rtk` output filter. If it is unavailable,
 omit `rtk` or `rtk proxy` and run the underlying command directly.
 
+### Structural parity workflow
+
+- Keep the full upstream parity goal. Plan one component or a substantial
+  shared subsystem at a time. Compare pinned source, assertions and current
+  behavior together. Group related fixes, regressions, guide and demo updates.
+  Investigate additional cases when source, tests or failures warrant them.
+- Give independent components or disjoint files to lower-cost Codex routine
+  workers. The lead owns architecture, integration, Cargo, substantive review
+  and local commits. Preserve concurrent edits. Review and verify each
+  coherent group before staging it. Recheck fixes against the reviewed tree.
+- During iteration run focused Rust tests and relevant upstream comparisons.
+  Per component run affected browser tests, type checks and formatting, and
+  review the combined diff. At batch boundaries run ordinary full Rust tests,
+  Clippy, API maps, the behavior ledger and affected site and browser checks.
+  Run the full README and release checks, historical browser regressions,
+  package verification and cumulative review on the final integrated tree.
+  Pull any checks forward when a change creates a specific risk.
+- Track completed components, observed differences, API and assertion gaps,
+  platform limits, evidence and next work concisely. Carry unresolved items
+  forward. Keep local verification records under `.scratch/`.
+
 ### Builds and parallel work
 
 - Keep independent edits in one checkout when file ownership allows it. Have one

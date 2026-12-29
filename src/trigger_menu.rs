@@ -114,8 +114,9 @@ pub struct TriggerMenuParts {
     pub empty: Rc<TriggerMenuEmptyRenderer>,
     /// Renders an argument hint.
     pub hint: Rc<TriggerMenuHintRenderer>,
-    /// Renders loading or error status.
-    pub status: Rc<TriggerMenuStatusRenderer>,
+    /// Supplies status content. Without a renderer the mounted status announces
+    /// a summary once typing pauses.
+    pub status: Option<Rc<TriggerMenuStatusRenderer>>,
     /// Renders a visual divider between suggestions.
     pub separator: Rc<dyn Fn() -> Div>,
 }
@@ -251,7 +252,10 @@ pub struct TriggerMenuQueryChangeDetails<'a> {
     /// The argument being entered, if any.
     pub argument: Option<&'a str>,
     /// Why the editor query was reported. Cancellation cannot change the editor's text.
-    pub change: &'a mut crate::kernel::ChangeDetails<TriggerMenuQueryChangeReason>,
+    pub change: &'a mut crate::kernel::ChangeDetails<
+        TriggerMenuQueryChangeReason,
+        crate::kernel::InputEvent,
+    >,
 }
 
 /// Receives the changed query from the editor.
@@ -295,8 +299,8 @@ pub struct TriggerMenuOptions {
     /// Receives the proposed edit for an item.
     #[doc(alias = "onSelect")]
     pub on_select: Option<Rc<OnTriggerMenuSelect>>,
-    /// Loading status supplied by the application.
-    pub status: crate::lists::AsyncOptionsStatus,
+    /// Loading status supplied by the application. Absent follows the loader.
+    pub status: Option<crate::lists::AsyncOptionsStatus>,
     /// Whether the first eligible item highlights automatically.
     #[doc(alias = "autoHighlight")]
     pub auto_highlight: bool,
@@ -323,7 +327,7 @@ impl Default for TriggerMenuOptions {
             on_query_change: None,
             on_highlight: None,
             on_select: None,
-            status: crate::lists::AsyncOptionsStatus::Idle,
+            status: None,
             auto_highlight: true,
             r#loop: true,
             shortcut: "ctrl+space".into(),
@@ -353,7 +357,7 @@ impl Default for TriggerMenuParts {
             group_label: Rc::new(|label| gpui::div().child(label)),
             empty: Rc::new(|_| gpui::div()),
             hint: Rc::new(|state| gpui::div().child(state.hint)),
-            status: Rc::new(|state| gpui::div().child(state.message)),
+            status: None,
             separator: Rc::new(gpui::div),
         }
     }
@@ -828,7 +832,7 @@ macro_rules! suggestion_slot {
 
             /// Applies this renderer to the app's parts.
             pub fn bind(self, parts: &mut TriggerMenuParts) {
-                parts.$field = self.0;
+                parts.$field = self.0.into();
             }
         }
 

@@ -872,7 +872,9 @@ fn forwarded_key_tab_uses_the_trigger_and_escape_skips_a_removed_origin(cx: &mut
 }
 
 #[gpui::test]
-fn forwarded_key_from_a_popover_returns_to_the_menu_button(cx: &mut TestAppContext) {
+fn forwarded_key_from_a_popover_prefers_the_menu_button_then_the_popup_origin(
+    cx: &mut TestAppContext,
+) {
     use crate::popups::{self, POPOVER_PRESET, PopupController};
 
     struct Page {
@@ -904,7 +906,7 @@ fn forwarded_key_from_a_popover_returns_to_the_menu_button(cx: &mut TestAppConte
         }
     }
 
-    for close_first in [false, true] {
+    for (close_first, button) in [(false, true), (true, true), (false, false), (true, false)] {
         let controller = create_menu_controller();
         let popover = popups::create_popup(POPOVER_PRESET, None, None);
         let mut view = mount(cx, |window, cx| Page {
@@ -913,7 +915,7 @@ fn forwarded_key_from_a_popover_returns_to_the_menu_button(cx: &mut TestAppConte
             panel: cx.focus_handle(),
             field: cx.focus_handle().tab_stop(true),
             menu: cx.new(|cx| {
-                Menu::from_options(
+                let menu = Menu::from_options(
                     "Menu",
                     MenuOptions {
                         controller: Some(controller.clone()),
@@ -921,7 +923,12 @@ fn forwarded_key_from_a_popover_returns_to_the_menu_button(cx: &mut TestAppConte
                     },
                     window,
                     cx,
-                )
+                );
+                if button {
+                    menu
+                } else {
+                    menu.external_triggers()
+                }
             }),
         });
         let (opener, field) = view.read(|host, _, _| (host.opener.clone(), host.field.clone()));
@@ -936,11 +943,16 @@ fn forwarded_key_from_a_popover_returns_to_the_menu_button(cx: &mut TestAppConte
             field.focus(window, cx);
             if close_first {
                 assert!(popover.close(Default::default(), None, window, cx));
-                opener.focus(window, cx);
+                if button {
+                    opener.focus(window, cx);
+                } else {
+                    window.blur(cx);
+                }
             }
             drop(controller.open(
                 crate::menu::MenuOpenOptions {
                     event: Some(forwarded_key()),
+                    anchor: Some(point(px(200.), px(150.)).into()),
                     ..Default::default()
                 },
                 window,
@@ -949,13 +961,23 @@ fn forwarded_key_from_a_popover_returns_to_the_menu_button(cx: &mut TestAppConte
         });
         view.settle();
         view.read(|_, w, cx| assert!(controller.popup_element(cx).unwrap().focus.is_focused(w)));
+        if !button && !close_first {
+            // Moving to the independent Menu already dismissed the Popover on focus out.
+            assert!(!popover.is_open());
+            view.read(|_, w, _| assert!(!field.is_rendered(w)));
+        }
         view.keys("escape");
         view.settle();
         assert!(!controller.is_open());
         view.read(|_, w, cx| {
+            let target = if button {
+                controller.trigger_element(cx).unwrap().focus
+            } else {
+                opener.clone()
+            };
             assert!(
-                controller.trigger_element(cx).unwrap().focus.is_focused(w),
-                "close_first={close_first}"
+                target.is_focused(w),
+                "close_first={close_first} button={button}"
             )
         });
     }

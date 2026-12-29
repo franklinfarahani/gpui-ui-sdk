@@ -193,7 +193,9 @@ If the trigger disappears or can no longer take focus, the menu tries the contro
 
 For example, use a shortcut in a field to open a menu. From an item, open a second menu with a separate anchor. If you hide the second trigger, Escape returns to the item while the first menu stays open.
 
-If the first menu closes before you press Escape, focus returns to the field. If you also remove the field, focus goes to the first menu’s trigger.
+If the first menu was still open when the second opened, the second can follow the first menu’s current return path. Once the first menu closes, Escape can take you back to the field. If the field is gone, the first menu’s trigger can still receive focus.
+
+If you close the first menu and open the second in the same dispatch, the second saves a single default destination from the first. For a shortcut that opened the first menu from a field, that destination is the field, even if the first menu skips restoring its own focus. If the field disappears, the second menu continues with its own fallbacks. An open on a later foreground turn does not inherit that saved destination.
 
 Pressing empty space closes the menu on mouse-down. Focus returns after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
 

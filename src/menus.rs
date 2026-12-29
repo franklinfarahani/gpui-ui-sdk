@@ -413,6 +413,7 @@ type MenuSelectHandler = Box<dyn Fn(&MenuSelection, &mut bool) -> MenuActionFutu
 enum ActionKey {
     Row(usize),
     Shortcut(SharedString),
+    Named(Option<usize>, SharedString),
 }
 
 impl ActionKey {
@@ -420,6 +421,7 @@ impl ActionKey {
         match self {
             Self::Row(id) => rows[*id].parent,
             Self::Shortcut(_) => None,
+            Self::Named(panel, _) => *panel,
         }
     }
 }
@@ -699,6 +701,8 @@ impl PanelInput {
 // A controller may be read from a change callback while GPUI has leased the
 // entity for update. Keep these values on the menu and lend controllers a Weak.
 pub(crate) struct MenuState {
+    origin: RefCell<ReturnOrigin>,
+    released_path: Rc<OnceCell<Vec<gpui::WeakFocusHandle>>>,
     pub(crate) entity: gpui::WeakEntity<Menu>,
     pub(crate) open: Cell<bool>,
     submenus: submenu::Nodes,
@@ -1060,8 +1064,6 @@ pub struct Menu {
     options: MenuOptions,
     button_focus: FocusHandle,
     focus: FocusHandle,
-    origin: ReturnOrigin,
-    layer_return: crate::platform::LayerReturn,
     last_allowed: Option<gpui::WeakFocusHandle>,
     pending_origin: OpenOrigin,
     root: usize,
@@ -1178,57 +1180,149 @@ impl EventEmitter<MenuOpenChanged> for Menu {}
 struct ReturnOrigin {
     before: Option<gpui::WeakFocusHandle>,
     prefer_before: bool,
-    inherited: Option<crate::platform::LayerReturn>,
+    inherited: Option<Inherited>,
+}
+
+#[derive(Clone)]
+enum Inherited {
+    Live(Rc<MenuReturn>),
+    Closed(SavedTarget),
+    Popup(Vec<gpui::WeakFocusHandle>),
+}
+
+pub(crate) struct MenuReturn {
+    panel: FocusHandle,
+    owner: Weak<MenuState>,
+    inline: Option<(FocusHandle, bool)>,
+    released_path: Rc<OnceCell<Vec<gpui::WeakFocusHandle>>>,
 }
 
 struct ReturnTrigger {
     handle: FocusHandle,
     focusable: bool,
     visible: bool,
+    binding: Option<Weak<external_trigger::Trigger>>,
+}
+
+// A controller can close without a Window. Freeze the order and identities
+// now, then use the dispatch tree at the next open to pick a single element.
+// Neither the marker nor the new Menu keeps the old callback chain alive.
+pub(crate) struct ClosedMenu {
+    path: ReturnPath,
+    target: OnceCell<Option<SavedTarget>>,
+}
+
+impl ClosedMenu {
+    fn target(&self, window: &Window) -> Option<SavedTarget> {
+        self.target
+            .get_or_init(|| self.path.first(window, false))
+            .clone()
+    }
+}
+
+#[derive(Clone)]
+struct SavedTarget {
+    handle: gpui::WeakFocusHandle,
+    button: Option<Weak<external_trigger::Trigger>>,
+}
+
+#[derive(Default)]
+struct ReturnPath {
+    candidates: Vec<gpui::WeakFocusHandle>,
+    buttons: Vec<ReturnTrigger>,
+    excluded: Vec<FocusHandle>,
+    visited: Vec<FocusHandle>,
+}
+
+impl ReturnPath {
+    fn first(&self, window: &Window, restoring: bool) -> Option<SavedTarget> {
+        self.candidates.iter().find_map(|candidate| {
+            let focus = candidate.upgrade()?;
+            if !focus.is_rendered(window)
+                || self
+                    .excluded
+                    .iter()
+                    .any(|panel| panel.contains(&focus, window))
+            {
+                return None;
+            }
+            let button = self.buttons.iter().find(|button| button.handle == focus);
+            if restoring && button.is_some_and(|button| !button.visible || !button.focusable) {
+                return None;
+            }
+            Some(SavedTarget {
+                handle: candidate.clone(),
+                button: button.and_then(|button| button.binding.clone()),
+            })
+        })
+    }
+
+    fn push(&mut self, origin: &ReturnOrigin, trigger: Option<ReturnTrigger>) {
+        let button = trigger.as_ref().map(|button| button.handle.downgrade());
+        self.buttons.extend(trigger);
+        if !origin.prefer_before {
+            self.candidates.extend(button.clone());
+        }
+        self.candidates.extend(origin.before.clone());
+        match &origin.inherited {
+            Some(Inherited::Live(layer)) if !self.visited.contains(&layer.panel) => {
+                self.visited.push(layer.panel.clone());
+                // An owner can close this menu inside its own entity update.
+                // Read the shared state without reborrowing that entity.
+                if let Some(owner) = layer.owner.upgrade() {
+                    if !owner.open.get() {
+                        self.excluded.push(layer.panel.clone());
+                    }
+                    let trigger = match &layer.inline {
+                        Some((handle, focusable)) => Some(ReturnTrigger {
+                            handle: handle.clone(),
+                            focusable: *focusable,
+                            visible: owner.inline_trigger.bounds.get().is_some(),
+                            binding: None,
+                        }),
+                        None => owner.external.return_trigger(),
+                    };
+                    self.push(&owner.origin.borrow(), trigger);
+                } else {
+                    self.excluded.push(layer.panel.clone());
+                    if let Some(path) = layer.released_path.get() {
+                        self.candidates.extend(path.iter().cloned());
+                    }
+                }
+            }
+            Some(Inherited::Popup(targets)) => self.candidates.extend(targets.iter().cloned()),
+            Some(Inherited::Closed(saved)) => {
+                if let Some(binding) = &saved.button {
+                    if let Some(button) = binding.upgrade() {
+                        self.buttons.push(button.return_trigger());
+                        self.candidates.push(saved.handle.clone());
+                    }
+                } else {
+                    self.candidates.push(saved.handle.clone());
+                }
+            }
+            _ => {}
+        }
+        if origin.prefer_before {
+            self.candidates.extend(button);
+        }
+    }
 }
 
 impl ReturnOrigin {
-    fn before(&self) -> Option<FocusHandle> {
-        self.before
-            .as_ref()
-            .and_then(gpui::WeakFocusHandle::upgrade)
-    }
-
-    fn resolve(
+    fn path(
         &self,
         panel: &FocusHandle,
         target: Option<FocusHandle>,
-        trigger: Option<&ReturnTrigger>,
-        allowed: &dyn Fn(&FocusHandle) -> bool,
-        window: &Window,
-        cx: &App,
-    ) -> Option<FocusHandle> {
-        // GPUI can retain a focus node even when hidden() skipped its layout.
-        let eligible = |candidate: &FocusHandle| {
-            allowed(candidate)
-                && trigger.is_none_or(|button| {
-                    *candidate != button.handle || (button.visible && button.focusable)
-                })
-        };
-        let direct = |candidate: Option<FocusHandle>| {
-            crate::popups::first_return_target(candidate.filter(eligible), Some(panel), window)
-        };
-        let button = || direct(trigger.map(|button| button.handle.clone()));
-        let prior = || {
-            let before = direct(self.before());
-            match &self.inherited {
-                // An inherited field can itself be the unavailable button.
-                Some(upstream) => upstream(before, panel, &eligible, window, cx),
-                None => before,
-            }
-        };
-        direct(target).or_else(|| {
-            if self.prefer_before {
-                prior().or_else(button)
-            } else {
-                button().or_else(prior)
-            }
-        })
+        trigger: Option<ReturnTrigger>,
+    ) -> ReturnPath {
+        let mut path = ReturnPath::default();
+        path.visited.push(panel.clone());
+        path.excluded.push(panel.clone());
+        path.candidates
+            .extend(target.map(|handle| handle.downgrade()));
+        path.push(self, trigger);
+        path
     }
 
     fn restore(
@@ -1239,15 +1333,20 @@ impl ReturnOrigin {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(target) = self.resolve(panel, target, trigger.as_ref(), &|_| true, window, cx) {
-            target.focus(window, cx);
-        } else if let Some(button) = trigger
-            && button.visible
-            && !button.focusable
-            && button.handle.is_rendered(window)
+        let fallback = trigger.as_ref().map(|button| button.handle.clone());
+        let path = self.path(panel, target, trigger);
+        if let Some(target) = path
+            .first(window, true)
+            .and_then(|target| target.handle.upgrade())
         {
-            button.handle.focus(window, cx);
-            crate::focus::focus_past_closing_surface(&button.handle, window, cx);
+            target.focus(window, cx);
+        } else if let Some(button) = fallback
+            && button.is_rendered(window)
+        {
+            button.focus(window, cx);
+            crate::focus::focus_past_closing_surface(&button, window, cx);
+        } else if panel.contains_focused(window, cx) {
+            window.blur(cx);
         }
     }
 }
@@ -1512,15 +1611,22 @@ impl Menu {
 
     pub(crate) fn wait_for_item(
         &mut self,
-        path: &[&str],
+        scope: &[SharedString],
+        key: crate::menu::MenuWaitKey<'_>,
         task: Task<Result<(), SharedString>>,
         done: impl FnOnce(&mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(key) = self.action_key(path) else {
+        let path = matches!(key, crate::menu::MenuWaitKey::Path(_));
+        let Some(key) = self.wait_key(scope, key) else {
             return false;
         };
-        self.wait_for_action(key, task, Some(ActionDone::Callback(Box::new(done))), cx)
+        let done = Some(ActionDone::Callback(Box::new(done)));
+        if path {
+            return self.wait_for_action(key, task, done, cx);
+        }
+        self.start_wait(key, task, done, cx);
+        true
     }
 
     fn wait_for_action(
@@ -1533,6 +1639,17 @@ impl Menu {
         if self.pending_actions.contains_key(&key) {
             return false;
         }
+        self.start_wait(key, task, done, cx);
+        true
+    }
+
+    fn start_wait(
+        &mut self,
+        key: ActionKey,
+        task: Task<Result<(), SharedString>>,
+        done: Option<ActionDone>,
+        cx: &mut Context<Self>,
+    ) {
         let pending = self.begin_action(key.clone(), 1, key.panel(&self.rows), cx);
         cx.spawn(async move |menu, cx| {
             let result = task.await;
@@ -1542,7 +1659,6 @@ impl Menu {
         })
         .detach();
         cx.notify();
-        true
     }
 
     /// Connects an app trigger and its disabled state, shortcut or payload.
@@ -1597,8 +1713,22 @@ impl Menu {
         self.state.open.get()
     }
 
-    pub(crate) fn clear_error(&mut self, path: &[&str], cx: &mut Context<Self>) -> bool {
-        let Some(key) = self.action_key(path) else {
+    pub(crate) fn wait_pending(
+        &self,
+        scope: &[SharedString],
+        key: crate::menu::MenuWaitKey<'_>,
+    ) -> bool {
+        self.wait_key(scope, key)
+            .is_some_and(|key| self.pending_actions.contains_key(&key))
+    }
+
+    pub(crate) fn clear_wait_error(
+        &mut self,
+        scope: &[SharedString],
+        key: crate::menu::MenuWaitKey<'_>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(key) = self.wait_key(scope, key) else {
             return false;
         };
         let cleared = self.action_errors.remove(&key).is_some();
@@ -2191,8 +2321,18 @@ impl Menu {
             .iter()
             .position(|section| !section.disabled)
             .unwrap_or(0);
+        cx.on_release(|menu, _| {
+            // A child can outlive its opener. Preserve the remaining weak
+            // destinations without retaining the released chain or a cycle.
+            let state = &menu.state;
+            let path = state.origin.take().path(&menu.focus, None, None);
+            _ = state.released_path.set(path.candidates);
+        })
+        .detach();
         Self {
             state: Rc::new(MenuState {
+                origin: RefCell::default(),
+                released_path: Rc::default(),
                 entity: cx.weak_entity(),
                 open: Cell::new(false),
                 submenus,
@@ -2217,9 +2357,7 @@ impl Menu {
                 ..MenuOptions::default()
             },
             button_focus,
-            layer_return: Self::layer_return(focus.clone(), cx),
             focus,
-            origin: ReturnOrigin::default(),
 
             last_allowed: None,
             pending_origin: OpenOrigin::default(),
@@ -2332,6 +2470,26 @@ impl Menu {
     #[must_use]
     pub fn action_error(&self, path: &[&str]) -> Option<&SharedString> {
         self.action_errors.get(&self.action_key(path)?)
+    }
+
+    fn wait_key(
+        &self,
+        scope: &[SharedString],
+        key: crate::menu::MenuWaitKey<'_>,
+    ) -> Option<ActionKey> {
+        use crate::menu::MenuWaitKey;
+        match key {
+            MenuWaitKey::Path(path) => self.action_key(path),
+            MenuWaitKey::Key(key) if scope.is_empty() => match key.strip_prefix("shortcut:") {
+                Some(value) => Some(ActionKey::Shortcut(value.to_owned().into())),
+                None => Some(ActionKey::Named(None, key.to_owned().into())),
+            },
+            MenuWaitKey::Key(key) => {
+                let scope: Vec<_> = scope.iter().map(AsRef::as_ref).collect();
+                let panel = self.action_row(&scope)?;
+                Some(ActionKey::Named(Some(panel), key.to_owned().into()))
+            }
+        }
     }
 
     fn action_key(&self, path: &[&str]) -> Option<ActionKey> {
@@ -2770,10 +2928,20 @@ impl Menu {
                 .map_or(FocusReturn::Now, |close| close.restore_focus);
             // Core records a connected trigger on close even when it cannot
             // take focus. Actual restoration also checks visibility and disabling.
-            if self.state.measured.borrow().contains_key(&Root)
-                && (self.return_trigger(cx).is_some() || self.origin.before().is_some())
-            {
-                crate::platform::mark_layer_closed(self.window.window_id(), cx);
+            if self.state.measured.borrow().contains_key(&Root) {
+                let closed = ClosedMenu {
+                    path: self.state.origin.borrow().path(
+                        &self.focus,
+                        None,
+                        self.return_trigger(cx),
+                    ),
+                    target: OnceCell::new(),
+                };
+                crate::platform::mark_layer_closed(
+                    self.window.window_id(),
+                    crate::platform::ClosedLayer::Menu(closed),
+                    cx,
+                );
             }
             if mode != FocusReturn::Skip {
                 self.restore_focus(mode, cx);
@@ -2815,78 +2983,57 @@ impl Menu {
     }
 
     fn remember_origin(&mut self, origin: OpenOrigin, window: &Window, cx: &App) {
-        let Some(before) = window
+        use crate::platform::{ClosedLayer, OpenerLayer};
+        let before = window
             .focused(cx)
-            .filter(|focus| !self.focus.contains(focus, window))
-        else {
-            return;
+            .filter(|focus| !self.focus.contains(focus, window));
+        let layer = before
+            .as_ref()
+            .and_then(|focus| crate::platform::opener_layer(focus, window, cx));
+        let popup = || {
+            before
+                .as_ref()
+                .and_then(|focus| crate::popups::popup_opener(focus, window, cx))
         };
-        let layer = crate::platform::opener_layer(&before, window, cx);
+        let (inherited, has_opener) = match layer {
+            Some(OpenerLayer::Menu(layer)) => (Some(Inherited::Live(layer)), true),
+            Some(OpenerLayer::Other) => (popup().map(Inherited::Popup), true),
+            None if let Some(targets) = popup() => (Some(Inherited::Popup(targets)), true),
+            None => match crate::platform::recently_closed(window, cx) {
+                Some(ClosedLayer::Menu(closed)) => {
+                    let target = closed.target(window);
+                    let has_target = target.is_some();
+                    (target.map(Inherited::Closed), has_target)
+                }
+                Some(ClosedLayer::Target(target)) => (
+                    target.clone().map(|handle| {
+                        Inherited::Closed(SavedTarget {
+                            handle,
+                            button: None,
+                        })
+                    }),
+                    target.is_some(),
+                ),
+                None => (None, false),
+            },
+        };
         let prefer_before = match origin {
             OpenOrigin::Imperative => true,
             OpenOrigin::Trigger => false,
             OpenOrigin::KeyDown => {
-                !self
-                    .controller_focus(&[], cx)
-                    .is_some_and(|trigger| trigger.contains(&before, window))
-                    && layer.is_none()
-                    && !crate::platform::recently_closed(window, cx)
-                    && !crate::popups::in_popup_content(&before, window, cx)
+                !has_opener
+                    && before.as_ref().is_some_and(|focus| {
+                        !self
+                            .controller_focus(&[], cx)
+                            .is_some_and(|trigger| trigger.contains(focus, window))
+                    })
             }
         };
-        self.origin = ReturnOrigin {
-            before: Some(before.downgrade()),
+        self.state.origin.replace(ReturnOrigin {
+            before: before.map(|focus| focus.downgrade()),
             prefer_before,
-            inherited: match layer {
-                Some(crate::platform::OpenerLayer::Menu(resolve)) => Some(resolve),
-                _ => None,
-            },
-        };
-    }
-
-    fn layer_return(panel: FocusHandle, cx: &Context<Self>) -> crate::platform::LayerReturn {
-        // Keep the last field if the app removes the entire Menu. Retaining
-        // the entity or its callback chain here would keep cycles alive.
-        let released = Rc::new(OnceCell::new());
-        let saved = released.clone();
-        cx.on_release(move |menu, _| {
-            if let Some(before) = menu.origin.before.take() {
-                _ = saved.set(before);
-            }
-        })
-        .detach();
-        let owner = cx.weak_entity();
-        let resolving = Cell::new(false);
-        Rc::new(move |before, closing, allowed, window, cx| {
-            // Reopening A from B can make each point to the other. The
-            // closing Menu can also still be borrowed by its key handler.
-            if &panel == closing {
-                return before;
-            }
-            let Some(owner) = owner.upgrade() else {
-                let prior = released.get().and_then(gpui::WeakFocusHandle::upgrade);
-                return crate::popups::first_return_target(
-                    before
-                        .into_iter()
-                        .chain(prior)
-                        .filter(|focus| allowed(focus) && !panel.contains(focus, window)),
-                    Some(closing),
-                    window,
-                );
-            };
-            let menu = owner.read(cx);
-            // Exit and keep_mounted can leave an inert panel in the focus tree.
-            let before = before.filter(|focus| menu.is_open() || !panel.contains(focus, window));
-            if resolving.replace(true) {
-                return before;
-            }
-            let trigger = menu.return_trigger(cx);
-            let target =
-                menu.origin
-                    .resolve(closing, before, trigger.as_ref(), allowed, window, cx);
-            resolving.set(false);
-            target
-        })
+            inherited,
+        });
     }
 
     fn return_trigger(&self, cx: &App) -> Option<ReturnTrigger> {
@@ -2897,6 +3044,7 @@ impl Menu {
             handle: self.inline_trigger(cx),
             focusable: self.trigger_focusable(),
             visible: self.state.inline_trigger.bounds.get().is_some(),
+            binding: None,
         })
     }
 
@@ -2908,7 +3056,7 @@ impl Menu {
         }
         let trigger = self.return_trigger(cx);
         let panel = self.focus.clone();
-        let origin = self.origin.clone();
+        let origin = self.state.origin.borrow().clone();
         let window = self.window;
         let state = Rc::downgrade(&self.state);
         cx.defer(move |cx| {
@@ -2944,8 +3092,13 @@ impl Menu {
                 None | Some(crate::popups::PopupFocusTarget::Trigger)
             )
         {
-            self.origin
-                .restore(&self.focus, None, self.return_trigger(cx), window, cx);
+            self.state.origin.borrow().restore(
+                &self.focus,
+                None,
+                self.return_trigger(cx),
+                window,
+                cx,
+            );
         }
     }
 
@@ -3270,7 +3423,7 @@ impl Menu {
             if !self.content_attached(Root) {
                 self.content_session = self.open_session;
             }
-            self.origin = ReturnOrigin::default();
+            self.state.origin.take();
             self.last_allowed.take();
             self.prepare_presentation();
             self.end_exit(None);
@@ -4003,13 +4156,20 @@ impl Menu {
 
         // A remounted panel has a new store, even for an identical path.
         // Only the original store can receive the pending and error updates.
-        if self
-            .pending_actions
-            .get(&key)
-            .is_some_and(|current| Rc::ptr_eq(current, &pending))
-        {
+        let panel = key.panel(&self.rows);
+        let current_store = match &key {
+            ActionKey::Row(_) => self
+                .pending_actions
+                .get(&key)
+                .is_some_and(|current| Rc::ptr_eq(current, &pending)),
+            ActionKey::Named(Some(id), _) => pending
+                .child
+                .as_ref()
+                .is_some_and(|original| Rc::ptr_eq(original, &self.node(*id).session.borrow())),
+            ActionKey::Named(None, _) | ActionKey::Shortcut(_) => true,
+        };
+        if current_store {
             self.pending_actions.remove(&key);
-            let panel = key.panel(&self.rows);
             if !self
                 .pending_actions
                 .keys()
@@ -5217,7 +5377,13 @@ impl Menu {
                     .is_none()
                     .then(|| self.button_focus.clone());
                 crate::platform::MenuLayer {
-                    return_target: self.layer_return.clone(),
+                    return_target: Rc::new(MenuReturn {
+                        panel: self.focus.clone(),
+                        owner: Rc::downgrade(&self.state),
+                        inline: (!self.external_triggers)
+                            .then(|| (self.inline_trigger(cx), self.trigger_focusable())),
+                        released_path: self.state.released_path.clone(),
+                    }),
                     panel: self.focus.clone(),
                     full: self.effective_modal() == MenubarModal::Full,
                     on_trigger: Box::new(move |target, window| {

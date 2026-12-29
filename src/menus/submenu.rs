@@ -888,10 +888,10 @@ impl Menu {
             // dropping the tasks disconnects aborts from the next mount.
             self.results.remove(&Some(id));
             self.pending_announcements.remove(&Some(id));
-            for row in items(&self.rows[id].children) {
-                self.pending_actions.remove(&ActionKey::Row(row));
-                self.action_errors.remove(&ActionKey::Row(row));
-            }
+            self.pending_actions
+                .retain(|key, _| key.panel(&self.rows) != Some(id));
+            self.action_errors
+                .retain(|key, _| key.panel(&self.rows) != Some(id));
             self.detach_children(Some(id));
         }
     }

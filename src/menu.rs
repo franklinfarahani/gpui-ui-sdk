@@ -196,6 +196,34 @@ pub struct MenuController(
     Vec<SharedString>,
 );
 
+/// Identifies a pending action in the controller's menu.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MenuWaitKey<'a> {
+    /// An arbitrary key local to this menu or submenu.
+    Key(&'a str),
+    /// A native data item path, including its root section, or a single
+    /// `shortcut:<value>` key for a root data shortcut.
+    Path(&'a [&'a str]),
+}
+
+impl<'a> From<&'a str> for MenuWaitKey<'a> {
+    fn from(key: &'a str) -> Self {
+        Self::Key(key)
+    }
+}
+
+impl<'a> From<&'a [&'a str]> for MenuWaitKey<'a> {
+    fn from(path: &'a [&'a str]) -> Self {
+        Self::Path(path)
+    }
+}
+
+impl<'a, const N: usize> From<&'a [&'a str; N]> for MenuWaitKey<'a> {
+    fn from(path: &'a [&'a str; N]) -> Self {
+        Self::Path(path)
+    }
+}
+
 /// Operations available to a menu caller.
 pub type MenuApi = MenuController;
 
@@ -1425,21 +1453,22 @@ impl MenuController {
         self.focus(window, cx);
     }
 
-    /// Whether an item path or a single `shortcut:<value>` key is pending.
+    /// Whether the key or native item path is pending.
     #[must_use]
     #[doc(alias = "isPending")]
-    pub fn is_pending(&self, path: &[&str], cx: &gpui::App) -> bool {
-        let menu = self.entity();
-        menu.is_some_and(|menu| menu.read(cx).action_pending(path))
+    pub fn is_pending<'a>(&self, key: impl Into<MenuWaitKey<'a>>, cx: &gpui::App) -> bool {
+        self.entity()
+            .is_some_and(|menu| menu.read(cx).wait_pending(&self.1, key.into()))
     }
 
-    /// Clears the failure for an item path or a single `shortcut:<value>` key.
+    /// Clears the latest failure if it belongs to the key or native item path.
     #[doc(alias = "clearError")]
-    pub fn clear_error(&self, path: &[&str], cx: &mut gpui::App) -> bool {
-        let menu = self.target();
-        menu.is_some_and(|menu| {
-            menu.update(cx, |menu, cx| menu.clear_error(path, cx))
-                .unwrap_or(false)
+    pub fn clear_error<'a>(&self, key: impl Into<MenuWaitKey<'a>>, cx: &mut gpui::App) -> bool {
+        self.target().is_some_and(|menu| {
+            menu.update(cx, |menu, cx| {
+                menu.clear_wait_error(&self.1, key.into(), cx)
+            })
+            .unwrap_or(false)
         })
     }
 
@@ -1823,24 +1852,24 @@ impl MenuController {
         }
     }
 
-    /// Marks a full item path or a single `shortcut:<value>` key pending until
-    /// the task settles. Success runs `done` after pending observers, unless
-    /// the menu containing the item has closed in the meantime. Shortcut keys
-    /// belong to the root. A controlled close takes effect on the owner update.
-    /// If a parent unmounts a still-open child, its pending state disappears
-    /// but an earlier successful task can still call `done`.
+    /// Marks a key in this menu pending. Each wait can complete independently
+    /// and the first settlement clears the pending state for that key.
+    /// Success runs `done` after pending observers if the menu did not close.
     ///
-    /// Returns false for an unknown path, an already pending key or a detached
-    /// controller.
-    pub fn wait(
+    /// A native item path can also be passed to wait on a specific row.
+    /// Returns false for a detached controller, an unknown path or an
+    /// already pending path.
+    pub fn wait<'a>(
         &self,
-        path: &[&str],
+        key: impl Into<MenuWaitKey<'a>>,
         task: gpui::Task<Result<(), SharedString>>,
         done: impl FnOnce(&mut gpui::App) + 'static,
         cx: &mut gpui::App,
     ) -> bool {
         self.entity().is_some_and(|menu| {
-            menu.update(cx, |menu, cx| menu.wait_for_item(path, task, done, cx))
+            menu.update(cx, |menu, cx| {
+                menu.wait_for_item(&self.1, key.into(), task, done, cx)
+            })
         })
     }
 }

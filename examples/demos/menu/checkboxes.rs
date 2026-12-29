@@ -13,9 +13,7 @@ fn entry(value: &'static str, label: &'static str, checked: bool) -> MenuEntry {
         default_checked: checked,
         disabled: false,
         close_on_select: false,
-        on_checked_change: Some(Rc::new(move |checked, _| {
-            log(format!("{value} {}", if checked { "on" } else { "off" }))
-        })),
+        on_checked_change: None,
     })
 }
 
@@ -24,6 +22,10 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         super::menu(
             "View",
             MenuOptions {
+                on_checked_change: Some(Rc::new(|checked, details| {
+                    let value = details.value;
+                    log(format!("{value} {}", if checked { "on" } else { "off" }));
+                })),
                 items: vec![
                     MenuGroup::entry(
                         Some("Appearance".into()),

@@ -112,20 +112,8 @@ type TakesEscape = Box<dyn Fn(&Window, &App) -> bool>;
 
 type TriggerContains = Box<dyn Fn(&gpui::FocusHandle, &Window) -> bool>;
 
-// A child can outlive the layer that contained its previous focus.
-// Ask the opener about that focus and its live fallback at return time.
-pub(crate) type LayerReturn = Rc<
-    dyn Fn(
-        Option<gpui::FocusHandle>,
-        &gpui::FocusHandle,
-        &dyn Fn(&gpui::FocusHandle) -> bool,
-        &Window,
-        &App,
-    ) -> Option<gpui::FocusHandle>,
->;
-
 pub(crate) struct MenuLayer {
-    pub(crate) return_target: LayerReturn,
+    pub(crate) return_target: Rc<crate::menus::MenuReturn>,
     pub(crate) panel: gpui::FocusHandle,
     pub(crate) on_trigger: TriggerContains,
     pub(crate) full: bool,
@@ -147,8 +135,14 @@ struct LayerOptions {
     dialog: bool,
 }
 
+struct NativeSurface {
+    panel: gpui::FocusHandle,
+    trigger: Option<gpui::FocusHandle>,
+    hit: NativeHit,
+}
+
 struct Entry {
-    native: Option<(gpui::FocusHandle, NativeHit)>,
+    native: Option<NativeSurface>,
     window: WindowId,
     persistent: bool,
     pressed_outside: Cell<bool>,
@@ -175,8 +169,8 @@ impl Entry {
     }
 
     fn holds(&self, at: Point<Pixels>, button: MouseButton, cx: &App) -> bool {
-        if let Some((_, hit)) = &self.native {
-            return hit(at, cx);
+        if let Some(surface) = &self.native {
+            return (surface.hit)(at, cx);
         }
         self.bounds.get().is_some_and(|bounds| bounds.contains(&at))
             || self
@@ -221,11 +215,16 @@ impl NativeLayer {
         window: &Window,
         cx: &mut App,
         panel: &gpui::FocusHandle,
+        trigger: Option<gpui::FocusHandle>,
         hit: impl Fn(Point<Pixels>, &App) -> bool + 'static,
     ) -> Self {
         let entry = Rc::new(Entry {
             window: window.window_handle().window_id(),
-            native: Some((panel.clone(), Box::new(hit))),
+            native: Some(NativeSurface {
+                panel: panel.clone(),
+                trigger,
+                hit: Box::new(hit),
+            }),
             persistent: false,
             pressed_outside: Cell::default(),
             bounds: Cell::default(),
@@ -552,11 +551,21 @@ pub(crate) fn covered_focus(focus: &gpui::FocusHandle, window: &Window, cx: &App
 // a Menubar switch that has already closed its previous member. Keep this
 // through deferred owner updates and expire it on the next foreground turn.
 #[derive(Default)]
-struct ClosedLayers(std::collections::HashSet<WindowId>);
+struct ClosedLayers(std::collections::HashMap<WindowId, ClosedLayer>);
+
+pub(crate) enum ClosedLayer {
+    Menu(crate::menus::ClosedMenu),
+    Target(Option<gpui::WeakFocusHandle>),
+}
 impl Global for ClosedLayers {}
 
-pub(crate) fn mark_layer_closed(window: WindowId, cx: &mut App) {
-    if cx.default_global::<ClosedLayers>().0.insert(window) {
+pub(crate) fn mark_layer_closed(window: WindowId, layer: ClosedLayer, cx: &mut App) {
+    if cx
+        .default_global::<ClosedLayers>()
+        .0
+        .insert(window, layer)
+        .is_none()
+    {
         cx.spawn(async move |cx| {
             cx.update(|cx| cx.default_global::<ClosedLayers>().0.remove(&window));
         })
@@ -564,13 +573,14 @@ pub(crate) fn mark_layer_closed(window: WindowId, cx: &mut App) {
     }
 }
 
-pub(crate) fn recently_closed(window: &Window, cx: &App) -> bool {
-    cx.try_global::<ClosedLayers>()
-        .is_some_and(|closed| closed.0.contains(&window.window_handle().window_id()))
+pub(crate) fn recently_closed<'a>(window: &Window, cx: &'a App) -> Option<&'a ClosedLayer> {
+    cx.try_global::<ClosedLayers>()?
+        .0
+        .get(&window.window_handle().window_id())
 }
 
 pub(crate) enum OpenerLayer {
-    Menu(LayerReturn),
+    Menu(Rc<crate::menus::MenuReturn>),
     Other,
 }
 
@@ -587,8 +597,13 @@ pub(crate) fn opener_layer(
         .filter_map(Weak::upgrade)
         .filter(|entry| entry.window == id)
         .find_map(|entry| {
-            if let Some((panel, _)) = &entry.native {
-                return panel.contains(focus, window).then_some(OpenerLayer::Other);
+            if let Some(surface) = &entry.native {
+                return (surface.panel.contains(focus, window)
+                    || surface
+                        .trigger
+                        .as_ref()
+                        .is_some_and(|trigger| trigger.contains(focus, window)))
+                .then_some(OpenerLayer::Other);
             }
             let options = entry.options.borrow();
             let options = options.as_ref()?;

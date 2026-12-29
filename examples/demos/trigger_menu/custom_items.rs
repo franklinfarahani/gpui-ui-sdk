@@ -5,10 +5,13 @@ use gpui_ui_sdk::{
     token_input::TokenInput,
     trigger_menu::{
         TriggerDefinition, TriggerMenu, TriggerMenuDataEntry, TriggerMenuDataGroup,
-        TriggerMenuDataItem, TriggerMenuOptions, TriggerMenuParts, TriggerSpaces,
+        TriggerMenuDataItem, TriggerMenuItemIcon, TriggerMenuOptions, TriggerMenuParts,
+        TriggerSpaces,
     },
 };
 use std::rc::Rc;
+
+const PEOPLE_ICON: &str = "M4 20v-2a4 4 0 0 1 4-4h2a4 4 0 0 1 4 4v2M16 14a4 4 0 0 1 4 4v2M12 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0M15 4a3 3 0 1 1 0 6";
 
 struct Preview {
     editor: Entity<TokenInput>,
@@ -104,6 +107,19 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .shadow_lg()
                 }),
                 item: Rc::new(move |item, state| {
+                    let everyone = item.value.as_ref() == "here";
+                    let label = if everyone {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(TriggerMenuItemIcon::bind(Default::default(), |_| {
+                                styles::Icon(PEOPLE_ICON, 16.).into_any_element()
+                            }))
+                            .child("Notify everyone here")
+                    } else {
+                        div().child(item.label.clone())
+                    };
                     div()
                         .px_2()
                         .py_1()
@@ -113,12 +129,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .items_center()
                         .justify_between()
                         .gap_3()
-                        .child(if item.value.as_ref() == "here" {
-                            "♟ Notify everyone here".into()
-                        } else {
-                            item.label.clone()
-                        })
-                        .when(item.value.as_ref() != "here", |row| {
+                        .child(label)
+                        .when(!everyone, |row| {
                             row.child(div().text_xs().text_color(colors.muted).child(
                                 if state.disabled {
                                     "Deactivated".to_owned()

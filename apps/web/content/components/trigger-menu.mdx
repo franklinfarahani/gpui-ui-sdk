@@ -71,7 +71,9 @@ Return `TriggerMenuData` from the future you pass to `with_loader`. A loader can
 
 If the application manages the request, pass its original `TriggerMatch` to `set_items` with the results. The menu rejects a response for a different match.
 
-Superseding a query cancels its task, and the previous results stay in the list while the next query loads within the same trigger. Use the application’s status renderer to show loading or failure.
+Superseding a query cancels its task, and the previous results stay in the list while the next query loads within the same trigger. Use the status renderer to show loading or failure. Omit `TriggerMenuOptions::status` to follow the loader, or set it when your app manages the request.
+
+With the default `TriggerMenuParts`, a live region announces the suggestion count, loading or empty results after typing pauses for 350 milliseconds. Supply a status renderer to speak your own message instead. Without a parts binding, render `prepare_announcements` once in the window for shared announcements.
 
 <Demo
   name="trigger-menu/async"
@@ -125,7 +127,9 @@ Pass the open state in `TriggerMenuOptions`. Apply updates with `set_controlled_
 
 ## Controller
 
-Create a handle with `create_trigger_menu_controller` and pass it to the root. Use `set_open` for an existing match. Call `open` with `TriggerMenuOpenOptions` to type a missing trigger at the caret and wait for the close reason. Send on the optional signal to request dismissal. The controller also focuses the editor, chooses a value and inserts text or a token.
+Create a handle with `create_trigger_menu_controller` and pass it to the root. Use `set_open` for an existing match. Call `open` with `TriggerMenuOpenOptions` to type a missing trigger at the caret. Await the returned future for that opening’s close reason, or send on the optional signal to request dismissal.
+
+The controller also focuses the editor, chooses a value and inserts text or a token.
 
 <Demo
   name="trigger-menu/controller"

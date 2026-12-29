@@ -107,7 +107,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .px_2()
                         .child(format!("No channels match “{}”", state.query))
                 }),
-                status: Rc::new(move |state| {
+                status: Some(Rc::new(move |state| {
                     div().px_2().text_sm().text_color(colors.muted).when_some(
                         match (state.loading, state.count) {
                             (true, _) => Some("Loading channels…".to_owned()),
@@ -115,9 +115,17 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                             (false, 1) => Some("1 channel".to_owned()),
                             (false, count) => Some(format!("{count} channels")),
                         },
-                        |status, message| status.child(message),
+                        |status, message| {
+                            status.child(
+                                div()
+                                    .id("channel-count")
+                                    .role(gpui::Role::Label)
+                                    .aria_label(message.clone())
+                                    .child(message),
+                            )
+                        },
                     )
-                }),
+                })),
                 ..Default::default()
             });
             menu.follow_token_editor(Some(&editor), cx);

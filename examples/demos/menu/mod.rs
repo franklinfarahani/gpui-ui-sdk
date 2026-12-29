@@ -1,6 +1,9 @@
 use crate::shared::{log, styles};
 use gpui::{Context, SharedString, Window, div, prelude::*, px};
-use gpui_ui_sdk::menu::{Menu, MenuItem, MenuItemKind, MenuItemProps, MenuOptions, MenuParts};
+use gpui_ui_sdk::menu::{
+    Menu, MenuItem, MenuItemIndicator, MenuItemIndicatorProps, MenuItemKind, MenuItemProps,
+    MenuOptions, MenuParts,
+};
 use gpui_ui_sdk::platform::{ShortcutPlatform, format_shortcut, is_apple};
 use std::rc::Rc;
 
@@ -76,6 +79,11 @@ pub(crate) fn menu(
                 .shortcut
                 .as_ref()
                 .map(|keys| format_shortcut(keys, platform));
+            let indicator = MenuItemIndicator::bind(
+                &state,
+                MenuItemIndicatorProps { keep_mounted: true },
+                |_| div().w(px(14.)).child("✓"),
+            );
             let row = div()
                 .min_w(px(160.))
                 .px_2()
@@ -89,9 +97,7 @@ pub(crate) fn menu(
                     div()
                         .flex()
                         .gap_1()
-                        .when_some(state.checked, |d, checked| {
-                            d.child(div().w(px(14.)).when(checked, |d| d.child("✓")))
-                        })
+                        .children(indicator)
                         .child(state.item.label),
                 )
                 .when_some(shortcut, |d, keys| {

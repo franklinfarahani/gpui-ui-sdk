@@ -218,6 +218,13 @@ pub struct TriggerSelected {
     pub after: TriggerAfter,
 }
 
+// All overlapping token actions share the first deadline. The last
+// completion or cancellation releases this task.
+struct PendingStatus {
+    visible: std::cell::Cell<bool>,
+    _timer: Task<()>,
+}
+
 type PendingToken = Pin<Box<dyn Future<Output = Result<TokenPatch, String>>>>;
 type SelectHandler = Rc<dyn Fn(&mut TriggerMenuSelectDetails)>;
 
@@ -408,7 +415,10 @@ pub struct TriggerMenu {
     on_highlight: Option<Rc<OnTriggerMenuHighlight>>,
     rejected_open: bool,
     pending_announcement: SharedString,
-    pending_status: Vec<std::rc::Weak<std::cell::Cell<bool>>>,
+    pending_status: std::rc::Weak<PendingStatus>,
+    status_request: Option<StatusRequest>,
+    status_message: SharedString,
+    status_task: Option<Task<()>>,
     shortcut: SharedString,
     command_arguments: HashMap<(SharedString, SharedString), Vec<TriggerArgument>>,
     command: Option<Command>,
@@ -422,6 +432,7 @@ pub struct TriggerMenu {
     unfiltered: HashSet<SharedString>,
     controlled_open: Option<bool>,
     requested_open: bool,
+    pending_owner_close: Option<TriggerMenuChangeOptions>,
     panel_input: PanelInput,
     close_waiters: Vec<
         futures_channel::oneshot::Sender<
@@ -439,7 +450,7 @@ pub struct TriggerMenu {
     load_status: AsyncOptionsStatus,
     load_level: Option<(usize, usize)>,
     load_error: Option<SharedString>,
-    external_status: AsyncOptionsStatus,
+    external_status: Option<AsyncOptionsStatus>,
     token_editor: Option<WeakEntity<TokenInput>>,
     editor_subscription: Option<Subscription>,
     external_editor: Option<Rc<dyn crate::text::TextEditorAdapter>>,
@@ -546,7 +557,10 @@ impl TriggerMenu {
             on_highlight: None,
             rejected_open: false,
             pending_announcement: "Loading".into(),
-            pending_status: Vec::new(),
+            pending_status: std::rc::Weak::new(),
+            status_request: None,
+            status_message: SharedString::default(),
+            status_task: None,
             shortcut: "ctrl+space".into(),
             command_arguments: HashMap::new(),
             command: None,
@@ -560,6 +574,7 @@ impl TriggerMenu {
             unfiltered: HashSet::new(),
             controlled_open: None,
             requested_open: false,
+            pending_owner_close: None,
             panel_input: PanelInput::default(),
             close_waiters: Vec::new(),
             abort_tasks: Vec::new(),
@@ -570,7 +585,7 @@ impl TriggerMenu {
             load_status: AsyncOptionsStatus::Idle,
             load_level: None,
             load_error: None,
-            external_status: AsyncOptionsStatus::Idle,
+            external_status: None,
             token_editor: None,
             editor_subscription: None,
             external_editor: None,
@@ -823,7 +838,8 @@ impl TriggerMenu {
         let exit = self.exit_snapshot();
         self.controlled_open = Some(open);
         if !open {
-            self.finish_session(&TriggerMenuChangeOptions::default());
+            let close = self.pending_owner_close.take().unwrap_or_default();
+            self.finish_session(&close);
         }
         self.rejected_open = false;
         self.update_exit(exit, cx);
@@ -854,6 +870,7 @@ impl TriggerMenu {
         let open = self.wants_open();
         if open != self.requested_open {
             if open {
+                self.pending_owner_close = None;
                 self.panel_input = PanelInput {
                     pointer: options
                         .event
@@ -861,6 +878,8 @@ impl TriggerMenu {
                         .is_some_and(|event| crate::kernel::pointer_modality(event.source(), None)),
                     ..Default::default()
                 };
+            } else if self.controlled_open == Some(true) {
+                self.pending_owner_close = Some(options.clone());
             } else {
                 self.finish_session(&options);
             }
@@ -1079,10 +1098,15 @@ impl TriggerMenu {
     }
 
     /// Updates an externally managed status, including when the query has no rows.
-    pub fn set_status(&mut self, status: AsyncOptionsStatus, cx: &mut Context<Self>) {
+    /// Pass `None` to use the current loader's status.
+    pub fn set_status(
+        &mut self,
+        status: impl Into<Option<AsyncOptionsStatus>>,
+        cx: &mut Context<Self>,
+    ) {
         let previous = self.matched().cloned();
         let exit = self.exit_snapshot();
-        self.external_status = status;
+        self.external_status = status.into();
         self.sync_open_request(false, cx);
         self.update_exit(exit, cx);
         let current = self.matched().cloned();
@@ -1111,11 +1135,7 @@ impl TriggerMenu {
     /// Returns the current trigger's loader status.
     #[must_use]
     pub fn loading(&self) -> &AsyncOptionsStatus {
-        if self.external_status == AsyncOptionsStatus::Idle {
-            &self.load_status
-        } else {
-            &self.external_status
-        }
+        self.external_status.as_ref().unwrap_or(&self.load_status)
     }
 
     fn start_load(&mut self, cx: &mut Context<Self>) {
@@ -1415,54 +1435,71 @@ impl TriggerMenu {
             self.continuation = None;
         }
         if self.matched != result {
+            let previous_query = self
+                .candidate()
+                .map_or("", |(_, matched)| matched.query.as_str());
+            let changed_query = result.as_ref().is_some_and(|(id, matched)| {
+                !self.is_dismissed(*id, matched) && matched.query != previous_query
+            });
             self.matched = result;
+            if changed_query {
+                let reason = if user_edit {
+                    TriggerMenuQueryChangeReason::InputChange
+                } else {
+                    TriggerMenuQueryChangeReason::Imperative
+                };
+                self.report_query(reason, None);
+            }
             self.start_load(cx);
             self.refresh(cx);
         }
         self.update_exit(exit, cx);
         let current = self.matched().cloned();
         if previous != current {
-            if let Some(callback) = &self.on_query_change
-                && let Some(matched) = &current
-                && previous
-                    .as_ref()
-                    .map_or("", |previous| previous.query.as_str())
-                    != matched.query
-            {
-                let reason = if user_edit {
-                    TriggerMenuQueryChangeReason::InputChange
-                } else {
-                    TriggerMenuQueryChangeReason::Imperative
-                };
-                let kernel_reason = if user_edit {
-                    crate::kernel::ChangeReason::InputChange
-                } else {
-                    crate::kernel::ChangeReason::Imperative
-                };
-                crate::kernel::dispatch(
-                    &matched.query,
-                    crate::kernel::EventDetails {
-                        reason,
-                        source: kernel_reason.source(None, Default::default()),
-                        event: None,
-                    },
-                    |query, change| {
-                        callback(
-                            query,
-                            TriggerMenuQueryChangeDetails {
-                                trigger: &matched.trigger,
-                                argument: self.argument().map(|arg| arg.name.as_ref()),
-                                change,
-                            },
-                        )
-                    },
-                );
-            }
             cx.emit(TriggerQueryChanged(current));
         }
         if previous != self.matched().cloned() || anchor_changed {
             cx.notify();
         }
+    }
+
+    fn report_query(
+        &self,
+        reason: TriggerMenuQueryChangeReason,
+        event: Option<crate::kernel::InputEvent>,
+    ) {
+        let (Some(callback), Some((_, matched))) = (&self.on_query_change, self.candidate()) else {
+            return;
+        };
+        let kernel_reason = match reason {
+            TriggerMenuQueryChangeReason::InputChange => crate::kernel::ChangeReason::InputChange,
+            TriggerMenuQueryChangeReason::Imperative => crate::kernel::ChangeReason::Imperative,
+            TriggerMenuQueryChangeReason::ItemPress => crate::kernel::ChangeReason::ItemPress,
+        };
+        crate::kernel::dispatch(
+            &matched.query,
+            crate::kernel::EventDetails {
+                source: kernel_reason.source(
+                    event.as_ref().map(crate::kernel::InputEvent::source),
+                    Default::default(),
+                ),
+                reason,
+                event,
+            },
+            |query, change| {
+                callback(
+                    query,
+                    TriggerMenuQueryChangeDetails {
+                        trigger: &matched.trigger,
+                        argument: self
+                            .command
+                            .as_ref()
+                            .map(|command| command.argument().name.as_ref()),
+                        change,
+                    },
+                )
+            },
+        );
     }
 
     /// Updates the mounted rows and empty-state presence together after a view update.
@@ -1748,6 +1785,7 @@ impl TriggerMenu {
         if self.is_open() {
             return false;
         }
+        let needs_query = self.candidate().is_none();
         if self.matched.is_none() {
             self.matched = self
                 .editor_caret
@@ -1757,6 +1795,16 @@ impl TriggerMenu {
             return false;
         }
         self.dismissed = None;
+        if needs_query
+            && self
+                .candidate()
+                .is_some_and(|(_, matched)| !matched.query.is_empty())
+        {
+            self.report_query(
+                TriggerMenuQueryChangeReason::Imperative,
+                options.event.clone(),
+            );
+        }
         self.rejected_open = false;
         self.requested_open = false;
         self.start_load(cx);
@@ -1994,7 +2042,7 @@ impl TriggerMenu {
                     value: None,
                 }],
             });
-            self.enter_argument(edit, cx);
+            self.enter_argument(edit, event, cx);
             return true;
         }
         let after = if tab && item.after == TriggerAfter::Submit {
@@ -2025,7 +2073,15 @@ impl TriggerMenu {
         true
     }
 
-    fn enter_argument(&mut self, edit: TriggerArgumentEdit, cx: &mut Context<Self>) {
+    fn enter_argument(
+        &mut self,
+        edit: TriggerArgumentEdit,
+        event: Option<crate::kernel::InputEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed_query = self
+            .candidate()
+            .is_some_and(|(_, matched)| !matched.query.is_empty());
         let command = self.command.as_ref().unwrap();
         let start = command.start();
         let matched = TriggerMatch {
@@ -2036,6 +2092,9 @@ impl TriggerMenu {
         };
         self.matched = Some((command.rule, matched.clone()));
         self.dismissed = None;
+        if changed_query {
+            self.report_query(TriggerMenuQueryChangeReason::ItemPress, event);
+        }
         self.refresh(cx);
         self.cancel_load();
         cx.emit(edit);
@@ -2086,6 +2145,7 @@ impl TriggerMenu {
                     range: matched.range(),
                     replacement: text,
                 },
+                event,
                 cx,
             );
             return true;
@@ -2323,25 +2383,29 @@ impl TriggerMenu {
         pending: PendingToken,
         cx: &mut Context<Self>,
     ) -> PendingToken {
-        let visible = Rc::new(std::cell::Cell::new(false));
-        let weak = Rc::downgrade(&visible);
-        self.pending_status.push(weak.clone());
-        let timer = cx.background_executor().timer(Duration::from_secs(1));
-        let announce = cx.spawn(async move |view, cx| {
-            timer.await;
-            if let Some(visible) = weak.upgrade() {
-                visible.set(true);
-                _ = view.update(cx, |_, cx| cx.notify());
-            }
+        let status = self.pending_status.upgrade().unwrap_or_else(|| {
+            let timer = cx
+                .background_executor()
+                .timer(crate::kernel::PENDING_ANNOUNCE_DELAY);
+            let status = Rc::new(PendingStatus {
+                visible: std::cell::Cell::new(false),
+                _timer: cx.spawn(async move |view, cx| {
+                    timer.await;
+                    _ = view.update(cx, |menu, cx| {
+                        if let Some(status) = menu.pending_status.upgrade() {
+                            status.visible.set(true);
+                            cx.notify();
+                        }
+                    });
+                }),
+            });
+            self.pending_status = Rc::downgrade(&status);
+            status
         });
         Box::pin(cx.spawn(async move |view, cx| {
-            let _announce = announce;
             let result = pending.await;
-            drop(visible);
-            _ = view.update(cx, |menu, cx| {
-                menu.pending_status.retain(|entry| entry.strong_count() > 0);
-                cx.notify();
-            });
+            drop(status);
+            _ = view.update(cx, |_, cx| cx.notify());
             result
         }))
     }
@@ -2699,33 +2763,158 @@ impl TriggerMenu {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct StatusRequest {
+    matched: TriggerMatch,
+    message: SharedString,
+}
+
+fn status_liveness(node: &mut gpui::accesskit::Node) {
+    node.set_live(gpui::accesskit::Live::Polite);
+    node.set_live_atomic();
+}
+
+impl TriggerMenu {
+    fn argument_hint(&self) -> Option<String> {
+        let command = self.command.as_ref().filter(|_| self.is_open())?;
+        let typing = self
+            .matched()
+            .is_some_and(|matched| !matched.query.is_empty());
+        let hint = command.arguments[command.frames.len() - usize::from(!typing)..]
+            .iter()
+            .map(|arg| {
+                arg.hint
+                    .as_ref()
+                    .map_or_else(|| format!("<{}>", arg.name), ToString::to_string)
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!hint.is_empty()).then_some(hint)
+    }
+
+    fn status_request(&self, hint: Option<&str>) -> Option<StatusRequest> {
+        let (_, matched) = self.candidate()?;
+        let message = if *self.loading() == AsyncOptionsStatus::Loading {
+            "Loading".into()
+        } else if !self.is_open() {
+            return None;
+        } else if let Some(argument) = self.argument().filter(|arg| arg.items.is_none()) {
+            match hint {
+                Some(hint) => format!("{}. {hint}", argument.name).into(),
+                None => format!("{}.", argument.name).into(),
+            }
+        } else if self.visible.is_empty() {
+            "No matches".into()
+        } else {
+            let count = self.visible.len();
+            let suggestions = if count == 1 {
+                "suggestion"
+            } else {
+                "suggestions"
+            };
+            let next = if self.command.is_some() {
+                ", Tab for the next"
+            } else {
+                ""
+            };
+            format!("{count} {suggestions}. Up and Down to choose, Enter to insert{next}").into()
+        };
+        Some(StatusRequest {
+            matched: matched.clone(),
+            message,
+        })
+    }
+
+    fn update_status_announcement(
+        &mut self,
+        hint: Option<&str>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .parts
+            .as_ref()
+            .is_some_and(|parts| parts.status.is_some())
+        {
+            return;
+        }
+        let request = self.status_request(hint);
+        if self.status_request == request {
+            return;
+        }
+        self.status_task.take();
+        self.status_request = request;
+        let Some(request) = &self.status_request else {
+            self.status_message = SharedString::default();
+            return;
+        };
+        let message = request.message.clone();
+        if self.parts.is_none() {
+            crate::platform::announce(
+                message,
+                crate::platform::AnnounceOptions {
+                    window: Some(window.window_handle()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            return;
+        }
+        let pause = cx.background_executor().timer(Duration::from_millis(350));
+        self.status_task = Some(cx.spawn(async move |menu, cx| {
+            pause.await;
+            _ = menu.update(cx, |menu, cx| {
+                // Updating a live node to the same label does not announce it again.
+                menu.status_message = if menu.status_message == message {
+                    format!("{message}\u{00a0}").into()
+                } else {
+                    message
+                };
+                cx.notify();
+            });
+        }));
+    }
+}
+
 impl Render for TriggerMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hint = self.argument_hint();
+        self.update_status_announcement(hint.as_deref(), window, cx);
         let argument = self.argument();
-        let hint = self
-            .command
-            .as_ref()
-            .filter(|_| self.is_open())
-            .map(|command| {
-                let typing = self
-                    .matched()
-                    .is_some_and(|matched| !matched.query.is_empty());
-                command.arguments[command.frames.len() - usize::from(!typing)..]
-                    .iter()
-                    .map(|arg| {
-                        arg.hint
-                            .as_ref()
-                            .map_or_else(|| format!("<{}>", arg.name), ToString::to_string)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .filter(|hint| !hint.is_empty());
         div()
             .id("trigger-menu")
+            .when_some(self.parts.as_ref(), |view, parts| {
+                let Some(render) = &parts.status else {
+                    return view.child(crate::platform::live_region(
+                        "trigger-menu-status", Role::Status, self.status_message.clone(),
+                    ));
+                };
+                let message = match self.loading() {
+                    AsyncOptionsStatus::Idle => SharedString::default(),
+                    AsyncOptionsStatus::Loading => "Loading suggestions…".into(),
+                    AsyncOptionsStatus::Error => self.load_error.clone().unwrap_or_else(|| "Could not load suggestions".into()),
+                };
+                view.child(render(crate::trigger_menu::TriggerMenuStatusState {
+                    argument,
+                    count: self.visible.len(),
+                    loading: *self.loading() == AsyncOptionsStatus::Loading,
+                    open: self.is_open(),
+                    status: self.loading(),
+                    message,
+                }).id("trigger-load-status")
+                    .role(Role::Status)
+                    .a11y_synthetic_children(|tree| status_liveness(tree.parent_node())))
+            })
             .when(
-                !self.pending_announcement.is_empty() && self.pending_status.iter().filter_map(std::rc::Weak::upgrade).any(|visible| visible.get()),
-                |view| view.child(div().id("trigger-pending-status").role(Role::Status).aria_label(self.pending_announcement.clone()).absolute().size_0()),
+                !self.pending_announcement.is_empty()
+                    && self.pending_status.upgrade().is_some_and(|status| status.visible.get()),
+                |view| {
+                    view.child(crate::platform::live_region(
+                        "trigger-pending-status",
+                        Role::Status,
+                        self.pending_announcement.clone(),
+                    ))
+                },
             )
             .when(
                 !self.is_open()
@@ -2782,7 +2971,7 @@ impl Render for TriggerMenu {
                                 |parts| (parts.hint)(crate::trigger_menu::TriggerMenuHintState { argument, hint: hint.clone().into() }),
                             )
                             .id("trigger-argument-hint")
-                            .role(Role::Status),
+                            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden()),
                     ))
                 },
             )
@@ -2814,43 +3003,9 @@ impl Render for TriggerMenu {
                                                 |parts| (parts.hint)(crate::trigger_menu::TriggerMenuHintState { argument, hint: hint.clone().into() }),
                                             )
                                             .id("trigger-argument-hint")
-                                            .role(Role::Status),
+                                            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden()),
                                     )
                                 })
-                                .when_some(
-                                    match self.loading() {
-                                        AsyncOptionsStatus::Idle if self.parts.is_some() => {
-                                            Some(SharedString::default())
-                                        }
-                                        AsyncOptionsStatus::Idle => None,
-                                        AsyncOptionsStatus::Loading => {
-                                            Some("Loading suggestions…".into())
-                                        }
-                                        AsyncOptionsStatus::Error => self
-                                            .load_error
-                                            .clone()
-                                            .or_else(|| Some("Could not load suggestions".into())),
-                                    },
-                                    |view, status| {
-                                        view.child(
-                                            self.parts
-                                                .as_ref()
-                                                .map_or_else(
-                                                    || div().child(status.clone()),
-                                                    |parts| (parts.status)(crate::trigger_menu::TriggerMenuStatusState {
-                                                argument,
-                                                count: self.visible.len(),
-                                                loading: *self.loading() == AsyncOptionsStatus::Loading,
-                                                open: self.is_open(),
-                                                status: self.loading(),
-                                                message: status.clone(),
-                                            }),
-                                                )
-                                                .id("trigger-load-status")
-                                                .role(Role::Status),
-                                        )
-                                    },
-                                )
                                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
@@ -2884,7 +3039,8 @@ impl Render for TriggerMenu {
                                                 }),
                                                 )
                                                 .id("trigger-menu-empty")
-                                                .role(Role::Status),
+                                                .role(Role::Status)
+                                                .a11y_synthetic_children(|tree| status_liveness(tree.parent_node())),
                                         )
                                     },
                                 )

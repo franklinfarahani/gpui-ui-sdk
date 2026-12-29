@@ -18,7 +18,7 @@ enum Kind {
     Context,
 }
 
-struct Trigger {
+pub(super) struct Trigger {
     kind: Kind,
     key: ElementId,
     focus: FocusHandle,
@@ -30,6 +30,17 @@ struct Trigger {
 struct ActiveTrigger {
     element: Option<Rc<Trigger>>,
     context: bool,
+}
+
+impl Trigger {
+    pub(super) fn return_trigger(self: &Rc<Self>) -> super::ReturnTrigger {
+        super::ReturnTrigger {
+            handle: self.focus.clone(),
+            focusable: self.focusable.get(),
+            visible: self.rendered.bounds.get().is_some(),
+            binding: Some(Rc::downgrade(self)),
+        }
+    }
 }
 
 impl Triggers {
@@ -71,11 +82,7 @@ impl Triggers {
 
     pub(super) fn return_trigger(&self) -> Option<super::ReturnTrigger> {
         let trigger = self.active().element?;
-        Some(super::ReturnTrigger {
-            handle: trigger.focus.clone(),
-            focusable: trigger.focusable.get(),
-            visible: trigger.rendered.bounds.get().is_some(),
-        })
+        Some(trigger.return_trigger())
     }
 
     pub(super) fn trigger_box(&self) -> Option<Rc<crate::platform::TriggerBox>> {

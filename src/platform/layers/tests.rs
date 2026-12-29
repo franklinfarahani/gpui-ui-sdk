@@ -366,8 +366,66 @@ fn an_outside_press_listener_leaves_escape_with_the_native_layer(cx: &mut TestAp
     }
     let (host, cx) = cx.add_window_view(|window, cx| {
         let panel = cx.focus_handle();
-        Host(NativeLayer::push(window, cx, &panel, |_, _| false))
+        Host(NativeLayer::push(window, cx, &panel, None, |_, _| false))
     });
     crate::testing::settle(cx);
     cx.update(|window, cx| host.update(cx, |host, cx| assert!(host.0.topmost(window, cx))));
+}
+
+#[gpui::test]
+fn a_closed_target_is_window_local_and_a_targetless_close_replaces_it(cx: &mut TestAppContext) {
+    let first = cx.add_window(|_, _| Page::default());
+    let second = cx.add_window(|_, _| Page::default());
+    first.update(cx, |_, window, cx| {
+        let target = cx.focus_handle();
+        let id = window.window_handle().window_id();
+        mark_layer_closed(id, ClosedLayer::Target(Some(target.downgrade())), cx);
+        second.update(cx, |_, other, cx| {
+            assert!(recently_closed(other, cx).is_none());
+        }).unwrap();
+        assert!(matches!(recently_closed(window, cx), Some(ClosedLayer::Target(Some(handle))) if handle.upgrade() == Some(target)));
+        mark_layer_closed(id, ClosedLayer::Target(None), cx);
+        assert!(matches!(recently_closed(window, cx), Some(ClosedLayer::Target(None))));
+    }).unwrap();
+    cx.run_until_parked();
+    first
+        .update(cx, |_, window, cx| {
+            assert!(recently_closed(window, cx).is_none())
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn the_virtual_focus_trigger_belongs_to_its_active_native_layer(cx: &mut TestAppContext) {
+    struct Host {
+        _layer: NativeLayer,
+        trigger: FocusHandle,
+        field: FocusHandle,
+    }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .track_focus(&self.trigger)
+                .child(div().track_focus(&self.field))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let trigger = cx.focus_handle();
+        let panel = cx.focus_handle();
+        Host {
+            _layer: NativeLayer::push(window, cx, &panel, Some(trigger.clone()), |_, _| false),
+            trigger,
+            field: cx.focus_handle(),
+        }
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| {
+        let host = host.read(cx);
+        for focus in [&host.trigger, &host.field] {
+            assert!(matches!(
+                opener_layer(focus, window, cx),
+                Some(OpenerLayer::Other)
+            ));
+        }
+    });
 }

@@ -4,6 +4,23 @@ use gpui::{Context, Render, TestAppContext, div};
 
 struct Empty;
 
+#[gpui::test]
+fn a_mounted_panel_updates_its_return_route_when_the_trigger_changes(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    cx.update(|_, cx| {
+        let controller = create_popup::<(), ()>(POPOVER_PRESET, None, None);
+        let panel = cx.focus_handle();
+        let trigger = cx.focus_handle();
+        controller.bind_return_route(&panel, cx);
+        controller.0.borrow_mut().trigger_focus = Some(trigger.clone());
+        controller.bind_return_route(&panel, cx);
+        let routes = &cx.global::<ReturnRoutes>().0;
+        let active: Vec<_> = routes.iter().filter_map(std::rc::Weak::upgrade).collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].trigger.as_ref(), Some(&trigger));
+    });
+}
+
 impl Render for Empty {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
         div()

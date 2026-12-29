@@ -3,8 +3,8 @@ use gpui::{App, Context, Entity, Focusable, KeyDownEvent, Render, Window, div, p
 use gpui_ui_sdk::{
     token_input::TokenInput,
     trigger_menu::{
-        TriggerBoundary, TriggerDefinition, TriggerMenu, TriggerMenuDataItem, TriggerMenuOptions,
-        TriggerMenuParts,
+        TriggerBoundary, TriggerDefinition, TriggerMenu, TriggerMenuDataItem, TriggerMenuItemIcon,
+        TriggerMenuItemIconProps, TriggerMenuOptions, TriggerMenuParts,
     },
 };
 use std::rc::Rc;
@@ -73,6 +73,13 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .shadow_lg()
                 }),
                 item: Rc::new(move |item, state| {
+                    let glyph = match item.value.as_ref() {
+                        "reply" => "↩",
+                        "remind" => "◷",
+                        "search" => "⌕",
+                        "share" => "↗",
+                        _ => "×",
+                    };
                     div()
                         .px_2()
                         .py_1()
@@ -81,13 +88,12 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().w(gpui::px(16.)).child(match item.value.as_ref() {
-                            "reply" => "↩",
-                            "remind" => "◷",
-                            "search" => "⌕",
-                            "share" => "↗",
-                            _ => "×",
-                        }))
+                        .child(TriggerMenuItemIcon::bind(
+                            TriggerMenuItemIconProps {
+                                mirror: item.value == "reply",
+                            },
+                            |_| div().w(gpui::px(16.)).child(glyph).into_any_element(),
+                        ))
                         .child(item.label.clone())
                         .map(|row| styles::search_option(row, state.highlighted))
                 }),
