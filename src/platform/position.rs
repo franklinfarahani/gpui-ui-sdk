@@ -6,7 +6,12 @@ use gpui::{
     InspectorElementId, IntoElement, LayoutId, Pixels, Point, Size, Style, Window, deferred, point,
     px, size,
 };
-use std::{panic::Location, rc::Rc};
+use std::{
+    any::Any,
+    cell::Cell,
+    panic::Location,
+    rc::{Rc, Weak},
+};
 
 /// Preferred popup side, including reading-direction-relative sides.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -430,12 +435,47 @@ pub(crate) fn compute_placement(
     }
 }
 
+/// A bound trigger without a kernel part still has an element lifetime.
+/// Its rendered box is distinct from raw layout used for focus and hit testing.
+#[derive(Debug, Default)]
+pub(crate) struct TriggerBox {
+    pub(crate) bounds: Cell<Option<Bounds<Pixels>>>,
+    pub(crate) pending: Cell<bool>,
+}
+
+pub(crate) enum PositionAnchor {
+    Explicit(Anchor),
+    Trigger(Rc<TriggerBox>),
+}
+
+impl PositionAnchor {
+    pub(crate) fn rendered_rect(&self) -> Option<Bounds<Pixels>> {
+        match self {
+            Self::Explicit(anchor) => anchor.rendered_rect(),
+            Self::Trigger(trigger) => trigger.bounds.get(),
+        }
+    }
+
+    // Only allocation identity matters here. A weak reference distinguishes
+    // a newly bound trigger with the same key without keeping the old one alive.
+    fn connected_identity(&self) -> Option<Weak<dyn Any>> {
+        match self {
+            Self::Explicit(Anchor::Virtual(_)) => None,
+            Self::Explicit(Anchor::Element(part)) => part
+                .is_connected()
+                .then(|| Rc::downgrade(part) as Weak<dyn Any>),
+            Self::Trigger(trigger) => Some(Rc::downgrade(trigger) as Weak<dyn Any>),
+        }
+    }
+}
+
 /// Tracks an anchored popup across native layout passes.
 #[derive(Debug, Default)]
 pub(crate) struct Position {
     surroundings: Option<(Bounds<Pixels>, Bounds<Pixels>, Placing)>,
     placement: Option<Placement>,
-    rendered: std::rc::Weak<PartHandle>,
+    rendered: Option<Weak<dyn Any>>,
+    pending_trigger: Weak<TriggerBox>,
 }
 
 impl Position {
@@ -443,26 +483,36 @@ impl Position {
     /// the box of that same, still connected element proposes dismissal.
     pub(crate) fn sample(
         &mut self,
-        anchor: Option<&Anchor>,
+        anchor: Option<&PositionAnchor>,
         on_hidden: Option<&OnAnchorHidden>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
+        // A trigger on another deferred surface can prepaint after this
+        // panel. Wait one draw for its first measurement as this anchor.
+        // On subsequent late draws the last committed box belongs to it.
+        let pending = std::mem::take(&mut self.pending_trigger);
         let anchor = anchor?;
-        let bounds = anchor.rendered_rect();
-        match anchor {
-            Anchor::Virtual(_) => self.rendered = Default::default(),
-            Anchor::Element(part) if bounds.is_some() => self.rendered = Rc::downgrade(part),
-            Anchor::Element(part)
-                if part.is_connected() && self.rendered.ptr_eq(&Rc::downgrade(part)) =>
-            {
-                // Consume the transition even when the owner vetoes the close.
-                self.rendered = Default::default();
-                if let Some(hidden) = on_hidden.cloned() {
-                    window.defer(cx, move |window, cx| hidden(window, cx));
-                }
+        if let PositionAnchor::Trigger(trigger) = anchor
+            && trigger.pending.get()
+        {
+            self.pending_trigger = Rc::downgrade(trigger);
+            if !pending.ptr_eq(&self.pending_trigger) {
+                window.defer(cx, |window, _| window.refresh());
+                return None;
             }
-            Anchor::Element(_) => {}
+        }
+        let bounds = anchor.rendered_rect();
+        if bounds.is_some() {
+            self.rendered = anchor.connected_identity();
+        } else if let (Some(last), Some(current)) = (&self.rendered, anchor.connected_identity())
+            && last.ptr_eq(&current)
+        {
+            // Consume the transition even when the owner vetoes the close.
+            self.rendered = None;
+            if let Some(hidden) = on_hidden.cloned() {
+                window.defer(cx, move |window, cx| hidden(window, cx));
+            }
         }
         // Before the first placement an unrendered element still supplies
         // its empty bounding rectangle. Subsequent losses retain placement.
@@ -737,7 +787,7 @@ pub(crate) fn position_with_anchor(
 ) -> impl IntoElement {
     deferred(Positioned {
         id: ElementId::CodeLocation(*Location::caller()),
-        anchor,
+        anchor: PositionAnchor::Explicit(anchor),
         build: Rc::new(el),
         options,
         on_anchor_hidden,
@@ -747,7 +797,7 @@ pub(crate) fn position_with_anchor(
 
 struct Positioned {
     id: ElementId,
-    anchor: Anchor,
+    anchor: PositionAnchor,
     build: Build,
     options: PositionOptions,
     on_anchor_hidden: Option<OnAnchorHidden>,

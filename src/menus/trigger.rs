@@ -2469,7 +2469,7 @@ impl TriggerMenu {
             let session = self.session;
             gpui::deferred(crate::menu::PlacedMenuPanel {
                 element: el.into_any_element(),
-                anchor: Some(anchor),
+                anchor: Some(crate::platform::PositionAnchor::Explicit(anchor)),
                 in_dialog: false,
                 position: self.position.clone(),
                 on_anchor_hidden: Rc::new(move |_, cx| {

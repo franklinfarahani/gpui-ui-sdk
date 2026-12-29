@@ -24,7 +24,7 @@ struct Trigger {
     focus: FocusHandle,
     disabled: Cell<bool>,
     focusable: Cell<bool>,
-    bounds: Cell<Bounds<Pixels>>,
+    rendered: Rc<crate::platform::TriggerBox>,
 }
 
 struct ActiveTrigger {
@@ -69,11 +69,15 @@ impl Triggers {
         trigger.focusable.get().then(|| trigger.focus.clone())
     }
 
+    pub(super) fn trigger_box(&self) -> Option<Rc<crate::platform::TriggerBox>> {
+        Some(self.active().element?.rendered.clone())
+    }
+
     pub(super) fn native_part(&self) -> Option<crate::menu::MenuNativePart> {
         let trigger = self.active().element?;
         Some(crate::menu::MenuNativePart {
             focus: trigger.focus.clone(),
-            bounds: trigger.bounds.get(),
+            bounds: trigger.rendered.bounds.get().unwrap_or_default(),
         })
     }
 
@@ -82,10 +86,13 @@ impl Triggers {
     }
 
     fn at(&self, point: Point<Pixels>, matches: impl Fn(&Trigger) -> bool) -> bool {
-        self.mounted
-            .borrow()
-            .iter()
-            .any(|t| t.bounds.get().contains(&point) && matches(t))
+        self.mounted.borrow().iter().any(|t| {
+            t.rendered
+                .bounds
+                .get()
+                .is_some_and(|bounds| bounds.contains(&point))
+                && matches(t)
+        })
     }
 
     pub(super) fn on_enabled_context(&self, point: Point<Pixels>) -> bool {
@@ -99,9 +106,12 @@ impl Triggers {
         let active = self.active();
         self.at(point, |t| t.kind == Kind::Button && !t.disabled.get())
             || (!active.context || button == MouseButton::Right)
-                && active
-                    .element
-                    .is_some_and(|t| t.bounds.get().contains(&point))
+                && active.element.is_some_and(|t| {
+                    t.rendered
+                        .bounds
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&point))
+                })
     }
 
     fn expanded(&self, key: &ElementId) -> bool {
@@ -140,7 +150,7 @@ impl BarButton {
                 trigger.focus.clone(),
                 self.label.clone(),
                 self.disabled,
-                trigger.bounds.get(),
+                trigger.rendered.bounds.get().unwrap_or_default(),
                 Some((trigger.key.clone(), self.payload.clone())),
             ));
         }
@@ -162,13 +172,34 @@ impl Trigger {
         self: Rc<Self>,
         target: Weak<MenuState>,
         button: Option<BarButton>,
+        cx: &mut App,
     ) -> impl IntoElement {
+        // A caller can apply hidden() even after bind returns. GPUI skips the
+        // measuring canvas under display:none, but prepaints a zero-size box.
+        // A later deferred surface can still measure the trigger. Commit a
+        // missing box only after all of this draw's prepaint passes finish.
+        if self.rendered.bounds.get().is_some() {
+            self.rendered.pending.set(true);
+            let trigger = self.clone();
+            let target = target.clone();
+            cx.defer(move |cx| {
+                if trigger.rendered.pending.replace(false)
+                    && trigger.rendered.bounds.take().is_some()
+                    && let Some(state) = target.upgrade()
+                    && state.open.get()
+                    && state.external.expanded(&trigger.key)
+                {
+                    cx.notify(state.entity.entity_id());
+                }
+            });
+        }
         canvas(
             move |bounds, window, cx| {
                 window.with_global_id("menu-focus-hit".into(), |id, window| {
                     crate::parts::track_focus_hit(id, bounds, window, cx);
                 });
-                let changed = self.bounds.replace(bounds) != bounds;
+                self.rendered.pending.set(false);
+                let changed = self.rendered.bounds.replace(Some(bounds)) != Some(bounds);
                 let Some(state) = target.upgrade() else {
                     return;
                 };
@@ -219,7 +250,7 @@ impl BoundTrigger {
                     focus,
                     disabled: Cell::default(),
                     focusable: Cell::default(),
-                    bounds: Cell::default(),
+                    rendered: Rc::default(),
                 }),
                 window: window.window_handle(),
                 menu: Weak::new(),
@@ -403,7 +434,7 @@ impl MenuContextTrigger {
             trigger.disabled.set(disabled);
             trigger.focusable.set(!disabled);
             let focus = trigger.focus.clone();
-            let area = area.child(trigger.measure(target, None));
+            let area = area.child(trigger.measure(target, None, cx));
             let Some(menu) = controller.target() else {
                 return area.into_any_element();
             };
@@ -530,7 +561,7 @@ impl MenuTrigger {
             }
         })
         .track_focus(&trigger.focus.clone().tab_stop(tab))
-        .child(trigger.clone().measure(target, Some(button)))
+        .child(trigger.clone().measure(target, Some(button), cx))
         .when(disabled, |element| {
             element.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
         })
@@ -590,7 +621,13 @@ impl MenuTrigger {
             if stroke.key == "enter" && !stroke.modifiers.modified() && !window.default_prevented()
             {
                 if !event.is_held {
-                    keyboard(Some(enter_click(trigger.bounds.get())), window, cx);
+                    keyboard(
+                        Some(enter_click(
+                            trigger.rendered.bounds.get().unwrap_or_default(),
+                        )),
+                        window,
+                        cx,
+                    );
                 }
                 window.prevent_default();
                 cx.stop_propagation();

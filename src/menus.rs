@@ -681,6 +681,7 @@ pub(crate) struct MenuState {
     measured: RefCell<Vec<MeasuredPanel>>,
     arrows: RefCell<HashMap<usize, (crate::platform::PhysicalSide, Bounds<Pixels>)>>,
     trigger_id: Cell<usize>,
+    inline_trigger: Rc<crate::platform::TriggerBox>,
 }
 
 #[derive(Default)]
@@ -981,11 +982,13 @@ impl MenuState {
         }
     }
 
-    fn trigger_bounds(&self) -> Option<Bounds<Pixels>> {
-        if let Some(trigger) = self.external.native_part() {
-            return Some(trigger.bounds);
-        }
-        self.geometry.borrow().get(&self.trigger_id.get()).copied()
+    fn trigger_box(&self) -> Option<Rc<crate::platform::TriggerBox>> {
+        self.external.trigger_box().or_else(|| {
+            self.geometry
+                .borrow()
+                .contains_key(&self.trigger_id.get())
+                .then(|| self.inline_trigger.clone())
+        })
     }
 
     fn measure_panel(&self, depth: usize, owner: usize, bounds: Bounds<Pixels>) {
@@ -1301,7 +1304,11 @@ impl Menu {
             }
             return Some(crate::menu::MenuNativePart {
                 focus: self.inline_trigger(cx),
-                bounds: self.state.trigger_bounds()?,
+                bounds: *self
+                    .state
+                    .geometry
+                    .borrow()
+                    .get(&self.state.trigger_id.get())?,
             });
         }
         Some(crate::menu::MenuNativePart {
@@ -2007,6 +2014,7 @@ impl Menu {
                 measured: RefCell::default(),
                 arrows: RefCell::default(),
                 trigger_id: Cell::new(rows.len() + root),
+                inline_trigger: Rc::default(),
             }),
             label,
             sections,
@@ -3882,7 +3890,7 @@ impl Menu {
         let error = self.action_errors.get(&key);
         let state = self.state.clone();
         let entity = cx.entity_id();
-        let element = self.parts.as_ref().map_or_else(
+        let mut element = self.parts.as_ref().map_or_else(
             || {
                 div()
                     .flex()
@@ -3907,11 +3915,21 @@ impl Menu {
                 })
             },
         );
+        let hidden = element.style().display == Some(gpui::Display::None);
+        let opener = self.rows[id]
+            .submenu
+            .as_ref()
+            .map(|node| node.trigger.clone());
         div()
             .on_children_prepainted(move |children, window, cx| {
                 if !inert && let Some(&bounds) = children.first() {
                     state.measure_release(ReleaseTarget::Item { depth, id }, bounds, window);
-                    if state.geometry.borrow_mut().insert(id, bounds) != Some(bounds) && expanded {
+                    let changed = state.geometry.borrow_mut().insert(id, bounds) != Some(bounds);
+                    let rendered = (!hidden).then_some(bounds);
+                    let box_changed = opener
+                        .as_ref()
+                        .is_some_and(|opener| opener.bounds.replace(rendered) != rendered);
+                    if expanded && (changed || box_changed) {
                         cx.defer(move |cx| cx.notify(entity));
                     }
                 }
@@ -4428,12 +4446,17 @@ impl Menu {
                 .or_else(|| self.content_props.anchor.clone())
         };
         let position = self.state.measured.borrow()[depth].position.clone();
-        let current = match &anchor {
-            Some(anchor) => anchor.rendered_rect(),
-            None if depth == 0 => self.state.trigger_bounds(),
-            None => self.state.geometry.borrow().get(&bounds_id).copied(),
+        use crate::platform::PositionAnchor;
+        let anchor = match anchor {
+            Some(anchor) => Some(PositionAnchor::Explicit(anchor)),
+            None if depth == 0 => self.state.trigger_box().map(PositionAnchor::Trigger),
+            None => Some(PositionAnchor::Trigger(
+                self.node(bounds_id).trigger.clone(),
+            )),
         };
-        let bounds = current
+        let bounds = anchor
+            .as_ref()
+            .and_then(PositionAnchor::rendered_rect)
             .or_else(|| position.placement.borrow().last_anchor())
             .unwrap_or_default();
         let state = self.state.clone();
@@ -4527,10 +4550,6 @@ impl Menu {
         }
         let (vertical, rtl) = self.panel_axes(depth);
         let props = &self.content_props;
-        let anchor = anchor.or_else(|| {
-            current
-                .map(|bounds| crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into())
-        });
         let mut options = props.position_options(vertical, rtl);
         if depth > 0 && props.side_offset.is_none() {
             options.side_offset = px(0.);
@@ -4865,7 +4884,7 @@ impl Render for Menu {
                         let disabled = section.disabled || bar_disabled;
                         let bar_button = bar.as_ref().map(Rc::downgrade);
                         let view = cx.weak_entity();
-                        let element = self.parts.as_ref().map_or_else(
+                        let mut element = self.parts.as_ref().map_or_else(
                             || div().px_3().py_2().child(section.label.clone()),
                             |parts| {
                                 (parts.trigger)(MenuTriggerState {
@@ -4876,6 +4895,7 @@ impl Render for Menu {
                                 })
                             },
                         );
+                        let hidden = element.style().display == Some(gpui::Display::None);
                         div()
                             .on_children_prepainted(move |children, window, cx| {
                                 if let Some(&bounds) = children.first() {
@@ -4894,10 +4914,11 @@ impl Render for Menu {
                                             menu.sections[index].disabled, bounds, None,
                                         ));
                                     }
-                                    if state.geometry.borrow_mut().insert(trigger_id, bounds)
-                                        != Some(bounds)
-                                        && expanded
-                                    {
+                                    let changed = state.geometry.borrow_mut().insert(trigger_id, bounds) != Some(bounds);
+                                    let rendered = (!hidden).then_some(bounds);
+                                    let box_changed = trigger_id == state.trigger_id.get()
+                                        && state.inline_trigger.bounds.replace(rendered) != rendered;
+                                    if expanded && (changed || box_changed) {
                                         cx.defer(move |cx| cx.notify(entity));
                                     }
                                 }

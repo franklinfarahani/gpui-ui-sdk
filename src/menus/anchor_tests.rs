@@ -378,3 +378,497 @@ fn default_content_tracks_and_retains_an_open_controllers_anchor(cx: &mut TestAp
     change(&mut view, |s| s.hidden[1] = true);
     assert!(!root.is_open());
 }
+
+#[gpui::test]
+fn a_still_bound_inline_trigger_that_stops_rendering_asks_once(cx: &mut TestAppContext) {
+    let root = create_menu_controller();
+    let hidden = Rc::new(Cell::new(false));
+    let requests = Rc::new(Cell::new(0));
+    let mut view = mount(cx, |window, cx| {
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                controller: Some(root.clone()),
+                items: vec![MenuItem::action("save", "Save").into()],
+                on_open_change: Some(Rc::new({
+                    let requests = requests.clone();
+                    move |open, details| {
+                        if !open {
+                            assert_eq!(details.reason, MenuOpenChangeReason::AnchorHidden);
+                            requests.set(requests.get() + 1);
+                            details.cancel();
+                        }
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .trigger(
+            MenuTrigger::new(Default::default(), {
+                let hidden = hidden.clone();
+                move |_| {
+                    div()
+                        .ml(px(120.))
+                        .w(px(80.))
+                        .h(px(30.))
+                        .when(hidden.get(), |d| d.hidden())
+                }
+            }),
+            window,
+            cx,
+        )
+    });
+    view.context().update(|window, _| window.activate_window());
+    view.settle();
+    let trigger = view.read(|_, _, cx| root.trigger_element(cx).unwrap().bounds.center());
+    view.click(trigger, gpui::Modifiers::default());
+    view.settle();
+    let row = view.part("menu-item-0").unwrap();
+    for (hide, count) in [(true, 1), (true, 1), (false, 1), (true, 2)] {
+        hidden.set(hide);
+        view.root()
+            .clone()
+            .update(view.context(), |_, cx| cx.notify());
+        view.settle();
+        assert_eq!(requests.get(), count);
+        assert!(root.is_open());
+        assert_eq!(view.part("menu-item-0"), Some(row));
+    }
+    hidden.set(false);
+    refresh(&mut view);
+    let point = point(px(300.), px(150.));
+    view.context().update(|window, cx| {
+        drop(root.open(
+            MenuOpenOptions {
+                payload: Some(Some("elsewhere".into())),
+                anchor: Some(point.into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ));
+    });
+    view.settle();
+    let moved = view.part("menu-item-0").unwrap();
+    assert_ne!(moved, row);
+    hidden.set(true);
+    refresh(&mut view);
+    assert_eq!(requests.get(), 2);
+    assert_eq!(root.anchor().unwrap().origin, point);
+    assert_eq!(view.part("menu-item-0"), Some(moved));
+}
+
+struct ExternalAnchorScene {
+    menu: Entity<Menu>,
+    controller: MenuController,
+    mounted: [bool; 2],
+    late: bool,
+    hide_on_switch: bool,
+    hidden: [bool; 2],
+}
+
+impl Render for ExternalAnchorScene {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut scene = div().size_full().flex().gap(px(120.));
+        for (i, key) in ["external-first", "external-second"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut slot = div().w(px(80.)).h(px(30.)).flex_none();
+            if self.mounted[i] {
+                let hidden = self.hidden[i];
+                slot = slot.child(
+                    MenuTrigger::new(Default::default(), {
+                        let hide_on_open = i == 1 && self.hide_on_switch;
+                        move |state| {
+                            div()
+                                .size_full()
+                                .when(hide_on_open && state.open, |d| d.hidden())
+                        }
+                    })
+                    .bind(key, key, &self.controller, window, cx)
+                    .when(hidden, |trigger| trigger.hidden())
+                    .debug_selector(move || key.into()),
+                );
+            }
+            scene = if self.late {
+                scene.child(deferred(slot).priority(10))
+            } else {
+                scene.child(slot)
+            };
+        }
+        scene.child(self.menu.clone())
+    }
+}
+
+#[gpui::test]
+fn only_the_selected_bound_external_trigger_reports_a_lost_layout_box(cx: &mut TestAppContext) {
+    use MenuOpenChangeReason::{AnchorHidden, Imperative};
+
+    let controller = create_menu_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let during_render = Rc::new(Cell::new(None));
+    let mut view = mount(cx, |window, cx| ExternalAnchorScene {
+        menu: cx.new(|cx| {
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    controller: Some(controller.clone()),
+                    items: vec![MenuItem::action("save", "Save").into()],
+                    on_open_change: Some(Rc::new({
+                        let reasons = reasons.clone();
+                        move |open, details| {
+                            if !open {
+                                assert!(details.event.is_none());
+                                reasons.borrow_mut().push(details.reason);
+                                details.cancel();
+                            }
+                        }
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .external_triggers()
+            .content(MenuContent::new(Default::default(), {
+                let controller = controller.clone();
+                let during_render = during_render.clone();
+                move |_| {
+                    during_render.set(controller.anchor());
+                    div().w(px(90.))
+                }
+            }))
+        }),
+        controller: controller.clone(),
+        mounted: [true; 2],
+        late: false,
+        hide_on_switch: false,
+        hidden: [false; 2],
+    });
+    view.context().update(|window, _| window.activate_window());
+    view.settle();
+    // A fresh open before the next frame must not see the last closed frame's box.
+    let root = view.root().clone();
+    view.context().update(|window, cx| {
+        root.update(cx, |scene, cx| {
+            scene.hidden[0] = true;
+            cx.notify();
+        });
+        drop(controller.open(Default::default(), window, cx));
+    });
+    view.settle();
+    assert!(reasons.borrow().is_empty(), "{:?}", reasons.borrow());
+    assert_eq!(controller.anchor(), None);
+    assert_eq!(
+        view.read(|_, _, cx| controller.popup_element(cx).unwrap().bounds.origin),
+        point(px(0.), px(4.))
+    );
+    root.update(view.context(), |scene, cx| {
+        scene.hidden[0] = false;
+        cx.notify();
+    });
+    view.settle();
+    let first = view.part("external-first").unwrap();
+    let second = view.part("external-second").unwrap();
+    assert!(controller.anchor().unwrap().contains(&first));
+    let first_row = view.part("menu-item-0").unwrap();
+    root.update(view.context(), |scene, cx| {
+        scene.late = true;
+        cx.notify();
+    });
+    view.settle();
+    assert!(reasons.borrow().is_empty(), "{:?}", reasons.borrow());
+    assert_eq!(during_render.get(), controller.anchor());
+    root.update(view.context(), |scene, cx| {
+        scene.late = false;
+        cx.notify();
+    });
+    view.settle();
+
+    for (hidden, expected) in [
+        ([false, true], 0),
+        ([true, true], 1),
+        ([true, true], 1),
+        ([false, false], 1),
+        ([true, false], 2),
+    ] {
+        root.update(view.context(), |scene, cx| {
+            scene.hidden = hidden;
+            cx.notify();
+        });
+        view.settle();
+        assert_eq!(*reasons.borrow(), vec![AnchorHidden; expected]);
+        assert_eq!(controller.anchor().is_none(), hidden[0]);
+        assert!(view.read(|_, _, cx| controller.trigger_element(cx).is_some()));
+        assert!(controller.is_open());
+        assert_eq!(view.part("menu-item-0"), Some(first_row));
+    }
+
+    root.update(view.context(), |scene, cx| {
+        scene.hide_on_switch = true;
+        cx.notify();
+    });
+    view.settle();
+    view.click(second, gpui::Modifiers::default());
+    view.settle();
+    assert_eq!(controller.anchor(), None);
+    assert_eq!(*reasons.borrow(), [AnchorHidden, AnchorHidden]);
+    assert_eq!(view.part("menu-item-0"), Some(first_row));
+    root.update(view.context(), |scene, cx| {
+        scene.hide_on_switch = false;
+        cx.notify();
+    });
+    view.settle();
+    assert!(controller.anchor().unwrap().contains(&second));
+    let second_row = view.part("menu-item-0").unwrap();
+    assert_ne!(first_row, second_row);
+    assert_eq!(*reasons.borrow(), [AnchorHidden, AnchorHidden]);
+
+    root.update(view.context(), |scene, cx| {
+        scene.mounted[1] = false;
+        cx.notify();
+    });
+    view.settle();
+    assert_eq!(*reasons.borrow(), [AnchorHidden, AnchorHidden, Imperative]);
+    assert!(controller.is_open());
+    assert_eq!(view.part("menu-item-0"), Some(second_row));
+
+    // A fresh binding with the same key has never rendered a box.
+    for (hidden, expected) in [(true, 3), (false, 3), (true, 4)] {
+        root.update(view.context(), |scene, cx| {
+            scene.mounted[1] = true;
+            scene.hidden[1] = hidden;
+            cx.notify();
+        });
+        view.settle();
+        assert_eq!(reasons.borrow().len(), expected);
+        assert_eq!(controller.anchor().is_none(), hidden);
+        assert_eq!(view.part("menu-item-0"), Some(second_row));
+    }
+    assert_eq!(reasons.borrow().last(), Some(&AnchorHidden));
+}
+
+fn refresh(view: &mut Mounted<Menu>) {
+    view.root()
+        .clone()
+        .update(view.context(), |_, cx| cx.notify());
+    view.settle();
+}
+
+#[gpui::test]
+fn controlled_menu_tracks_an_empty_box_and_restarts_hidden_after_owner_close(
+    cx: &mut TestAppContext,
+) {
+    let root = create_menu_controller();
+    let hidden = Rc::new(Cell::new(true));
+    let requests = Rc::new(Cell::new(0));
+    let mut view = mount(cx, |window, cx| {
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                controller: Some(root.clone()),
+                open: Some(true),
+                items: vec![MenuItem::action("save", "Save").into()],
+                on_open_change: Some(Rc::new({
+                    let requests = requests.clone();
+                    move |open, details| {
+                        assert!(!open);
+                        assert_eq!(details.reason, MenuOpenChangeReason::AnchorHidden);
+                        requests.set(requests.get() + 1);
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .trigger(
+            MenuTrigger::new(Default::default(), {
+                let hidden = hidden.clone();
+                move |_| {
+                    div()
+                        .ml(px(120.))
+                        .size_0()
+                        .when(hidden.get(), |d| d.hidden())
+                }
+            }),
+            window,
+            cx,
+        )
+        .content(
+            MenuContent::new(Default::default(), |_| div().w(px(90.))).arrow(MenuArrow::new(
+                |_| {
+                    div()
+                        .size(px(8.))
+                        .debug_selector(|| "tip".into())
+                        .into_any_element()
+                },
+            )),
+        )
+    });
+    view.settle();
+    let placement =
+        |view: &mut Mounted<Menu>| [view.part("menu-item-0").unwrap(), view.part("tip").unwrap()];
+    let initial = placement(&mut view);
+    assert_eq!(root.anchor(), None);
+    hidden.set(false);
+    refresh(&mut view);
+    let visible = placement(&mut view);
+    assert_eq!(visible, initial.map(|p| p + point(px(120.), px(0.))));
+    assert_eq!(root.anchor().unwrap().size, gpui::Size::default());
+    let menu = view.root().clone();
+    menu.update(view.context(), |menu, cx| {
+        menu.set_trigger_disabled(true, cx)
+    });
+    view.settle();
+    assert_eq!(requests.get(), 0);
+    hidden.set(true);
+    for _ in 0..2 {
+        refresh(&mut view);
+        assert_eq!(requests.get(), 1);
+        assert_eq!(root.anchor(), None);
+        assert_eq!(placement(&mut view), visible);
+    }
+    menu.update(view.context(), |menu, cx| {
+        menu.set_controlled_open(false, cx);
+        menu.set_controlled_open(true, cx);
+    });
+    view.settle();
+    assert_eq!(requests.get(), 1);
+    assert_eq!(placement(&mut view), initial);
+}
+
+#[gpui::test]
+fn context_loss_follows_the_keyboard_area_but_not_the_pointer(cx: &mut TestAppContext) {
+    use crate::menu::MenuContextTrigger;
+    let root = create_menu_controller();
+    let hidden = Rc::new(Cell::new(false));
+    let mut view = mount(cx, |window, cx| {
+        Menu::new(
+            "Edit",
+            vec![MenuItem::action("copy", "Copy").into()],
+            window,
+            cx,
+        )
+        .controller(root.clone(), cx)
+        .context_trigger(MenuContextTrigger::new(Default::default(), {
+            let hidden = hidden.clone();
+            move |_| {
+                div()
+                    .w(px(190.))
+                    .h(px(44.))
+                    .when(hidden.get(), |area| area.hidden())
+            }
+        }))
+    });
+    view.context().update(|window, _| window.activate_window());
+    view.settle();
+    let trigger = view.read(|_, _, cx| root.trigger_element(cx).unwrap());
+    let at = trigger.bounds.center();
+    view.context()
+        .simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+    view.context()
+        .simulate_mouse_up(at, MouseButton::Right, gpui::Modifiers::none());
+    view.settle();
+    let row = view.part("menu-item-0").unwrap();
+    hidden.set(true);
+    refresh(&mut view);
+    assert_eq!(root.anchor().unwrap().origin, at);
+    assert_eq!(view.part("menu-item-0"), Some(row));
+    assert!(view.context().update(|_, cx| root.hide(cx)));
+    hidden.set(false);
+    refresh(&mut view);
+    view.context().update(|w, cx| trigger.focus.focus(w, cx));
+    view.context().simulate_keystrokes("shift-f10");
+    view.settle();
+    assert!(root.is_open());
+    assert_eq!(root.anchor(), Some(trigger.bounds));
+    hidden.set(true);
+    refresh(&mut view);
+    assert!(!root.is_open());
+    assert!(!view.read(|_, w, _| trigger.focus.is_focused(w)));
+}
+
+#[gpui::test]
+fn a_hidden_opener_closes_only_the_submenu_and_sheets_ignore_both_triggers(
+    cx: &mut TestAppContext,
+) {
+    use futures_util::FutureExt;
+    for presentation in [Presentation::Popover, Presentation::Sheet] {
+        let root = create_menu_controller();
+        let hide_row = Rc::new(Cell::new(false));
+        let hide_button = Rc::new(Cell::new(false));
+        let mut view = mount(cx, |window, cx| {
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    controller: Some(root.clone()),
+                    items: vec![
+                        MenuItem::submenu(
+                            "more",
+                            "More",
+                            vec![MenuItem::action("save", "Save").into()],
+                        )
+                        .into(),
+                    ],
+                    presentation,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .parts(MenuParts {
+                trigger: Rc::new({
+                    let hidden = hide_button.clone();
+                    move |_| {
+                        div()
+                            .w(px(80.))
+                            .h(px(30.))
+                            .when(hidden.get(), |d| d.hidden())
+                    }
+                }),
+                item: Rc::new({
+                    let hidden = hide_row.clone();
+                    move |s| {
+                        div()
+                            .w(px(90.))
+                            .h(px(24.))
+                            .when(hidden.get() && s.item.value == "more", |d| d.hidden())
+                    }
+                }),
+                ..Default::default()
+            })
+        });
+        view.context().update(|window, cx| {
+            window.activate_window();
+            drop(root.open(Default::default(), window, cx));
+        });
+        view.settle();
+        let child = view.read(|_, _, cx| root.submenu(&["File", "more"], cx).unwrap());
+        let wait = view
+            .context()
+            .update(|window, cx| child.open(Default::default(), window, cx));
+        view.settle();
+        assert!(view.part("menu-item-0").is_some());
+        hide_row.set(true);
+        refresh(&mut view);
+        assert!(root.is_open());
+        assert_eq!(child.anchor(), None);
+        if presentation == Presentation::Sheet {
+            hide_button.set(true);
+            refresh(&mut view);
+            assert!(child.is_open() && root.is_open());
+            assert!(view.part("menu-item-0").is_some());
+        } else {
+            assert!(!child.is_open());
+            assert_eq!(
+                wait.now_or_never().unwrap().reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::AnchorHidden)
+            );
+            assert!(view.part("menu-item-0").is_none());
+        }
+    }
+}

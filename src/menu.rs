@@ -976,7 +976,7 @@ pub(crate) struct MenuPosition {
 
 pub(crate) struct PlacedMenuPanel {
     pub(crate) element: gpui::AnyElement,
-    pub(crate) anchor: Option<crate::platform::Anchor>,
+    pub(crate) anchor: Option<crate::platform::PositionAnchor>,
     pub(crate) position: Rc<MenuPosition>,
     pub(crate) on_anchor_hidden: crate::platform::OnAnchorHidden,
     pub(crate) in_dialog: bool,

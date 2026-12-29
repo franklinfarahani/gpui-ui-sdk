@@ -9,6 +9,7 @@ pub(super) type Nodes = HashMap<Vec<SharedString>, Rc<Node>>;
 #[derive(Debug, Default)]
 pub(super) struct Node {
     pub(super) id: usize,
+    pub(super) trigger: Rc<crate::platform::TriggerBox>,
     pub(super) open: Cell<bool>,
     payload: RefCell<Option<crate::lists::Value>>,
     pub(super) anchor: RefCell<Option<crate::platform::Anchor>>,
@@ -62,14 +63,15 @@ impl MenuState {
         if path.is_empty() {
             return match self.anchor(None) {
                 Some(anchor) => anchor.rendered_rect(),
-                None => self.trigger_bounds(),
+                None => self.trigger_box()?.bounds.get(),
             };
         }
         let node = self.submenus.get(path)?;
         if let Some(anchor) = node.anchor.borrow().as_ref() {
             return anchor.rendered_rect();
         }
-        self.submenu_trigger(path)
+        self.submenu_trigger(path)?;
+        node.trigger.bounds.get()
     }
 
     pub(crate) fn scoped_mounted(&self, path: &[SharedString]) -> bool {

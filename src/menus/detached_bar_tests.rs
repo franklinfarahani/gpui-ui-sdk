@@ -18,6 +18,7 @@ struct Bar {
     show_bar: bool,
     show_edit: bool,
     button_outside: bool,
+    hidden: bool,
     area: bool,
     disabled: bool,
     alias: bool,
@@ -64,6 +65,7 @@ impl Render for Bar {
                 |state| div().size(px(60.)).child(state.label),
             )
             .bind(label, label, &self.controller, window, cx)
+            .when(self.hidden, |button| button.hidden())
             .debug_selector(move || label.into());
             if self.button_outside {
                 row = row.child(button);
@@ -119,6 +121,7 @@ fn fixture(
         show_bar: true,
         show_edit: true,
         button_outside: false,
+        hidden: false,
         area: false,
         disabled: false,
         alias: false,
@@ -424,4 +427,27 @@ fn disabled_detached_button_keeps_the_only_available_stop(cx: &mut TestAppContex
     assert!(!bar.is_open());
     view.keys("tab");
     assert!(view.read(|_, window, _| after.is_focused(window)));
+}
+
+#[gpui::test]
+fn hiding_a_bound_member_closes_its_menu_without_returning_focus(cx: &mut TestAppContext) {
+    use futures_util::FutureExt;
+    let (mut view, bar, file) = fixture(cx, true);
+    view.context().update(|w, cx| bar.focus(w, cx));
+    view.keys("down");
+    assert!(file.is_open());
+    let wait = view
+        .context()
+        .update(|w, cx| file.open(Default::default(), w, cx));
+    change(&mut view, |bar| bar.hidden = true);
+    assert!(!file.is_open());
+    assert_eq!(
+        wait.now_or_never().unwrap().reason,
+        PopupResultReason::Closed(MenuOpenChangeReason::AnchorHidden)
+    );
+    assert!(!view.read(|_, w, cx| file.trigger_element(cx).unwrap().focus.is_focused(w)));
+    change(&mut view, |bar| bar.hidden = false);
+    view.context().update(|w, cx| file.focus_trigger(w, cx));
+    view.keys("down");
+    assert!(file.is_open());
 }
