@@ -349,6 +349,7 @@ bun tools/reference.ts "$UI" | diff - tests/reference.jsonl
 bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
 bun tools/date-intl.ts | cmp - src/date/intl.json
 bun tools/date-fields.ts | cmp - src/date/utc-fields.json
+bun tools/number-intl.ts | cmp - src/number/intl.json
 node tools/locale-aliases.mjs | cmp - src/text/locale_aliases.rs
 node tools/list-format.mjs | rustfmt --edition 2024 | cmp - src/lists/label_patterns.rs
 bun tools/date-periods.ts | cmp - src/date_input/periods.json

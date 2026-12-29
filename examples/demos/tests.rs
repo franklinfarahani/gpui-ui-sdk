@@ -6827,6 +6827,20 @@ fn number_demos_show_native_locale_and_log_scale_results(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn number_step_demo_snaps_drafts_on_enter_and_blur(cx: &mut TestAppContext) {
+    let view = mount("behaviors/number-steps", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["value"], "2.5");
+    press("ctrl-a 3 . 2 enter", view);
+    assert_eq!(focused(view)["value"], "3");
+    let role = focused(view)["role"].as_str().unwrap().to_owned();
+    press("ctrl-a 4 . 8", view);
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    assert_eq!(nodes(&role, view)[0]["value"], "5");
+}
+
+#[gpui::test]
 fn number_and_color_demos_mount_all_native_utility_views(cx: &mut TestAppContext) {
     for name in ["format", "parse", "scale", "scrub", "steps"] {
         let view = mount(&format!("behaviors/number-{name}"), cx);

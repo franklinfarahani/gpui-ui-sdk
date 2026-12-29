@@ -51,11 +51,11 @@ pub fn date_formatter(
             },
         );
     }
-    let formatter: &'static DateTimeFormat = Box::leak(Box::new(formatter));
-    if let Ok(mut map) = formatters.lock() {
-        map.insert(key, formatter);
-    }
-    formatter
+    // Construction can race a second lookup. Only the winning entry needs
+    // static storage, and every caller must receive the same formatter.
+    let mut map = formatters.lock().unwrap_or_else(|error| error.into_inner());
+    map.entry(key)
+        .or_insert_with(|| Box::leak(Box::new(formatter)))
 }
 
 /// The date `Intl` formats for an ISO date, panicking as upstream throws a `RangeError` when it isn't one.

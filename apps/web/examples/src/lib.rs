@@ -118,9 +118,18 @@ pub fn start(
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Caveat.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Symbols.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Arabic.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Devanagari.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese1.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese2.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese3.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese4.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese5.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese6.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese7.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese8.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese9.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese11.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Japanese15.ttf")),
             ])
             .expect("load preview fonts");
         open(cx, move |window, cx| {

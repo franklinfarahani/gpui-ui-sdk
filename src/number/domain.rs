@@ -36,9 +36,10 @@ pub fn wrap(value: f64, min: f64, max: f64) -> f64 {
     (((value - min) % span + span) % span) + min
 }
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "number", sdk_focus = "testing")))]
 /// Direction in which a slider's value increases along the track.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TrackDirection {
+pub(crate) enum TrackDirection {
     /// Horizontal, increasing to the right.
     #[default]
     LeftToRight,

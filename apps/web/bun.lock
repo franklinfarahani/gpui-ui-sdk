@@ -22,6 +22,7 @@
         "@astrojs/check": "0.9.12",
         "@axe-core/playwright": "4.14.1",
         "@fontsource/caveat": "6.0.0",
+        "@fontsource/noto-sans-devanagari": "6.0.0",
         "@fontsource/noto-sans-jp": "6.0.0",
         "@fontsource/noto-sans-symbols-2": "5.3.1",
         "@fontsource/noto-serif": "6.0.0",
@@ -240,6 +241,8 @@
     "@fontsource/caveat": ["@fontsource/caveat@6.0.0", "", {}, "sha512-F2+7r93mjaowUUAqIDzuvBhBnp58Tfu1HXWZVerpLK+f5qehEAUOVgeZuIqDxPvfQw2gVgDRUFsu016P8G/0zQ=="],
 
     "@fontsource/noto-sans-arabic": ["@fontsource/noto-sans-arabic@6.0.0", "", {}, "sha512-1o+7NXKsptntoqyLh6PJMirHBP34XoANYh5jA+kQyCRcX6BWHymXDnethsLy9NpE1maVvp9kPN7cjZHqGuYoKw=="],
+
+    "@fontsource/noto-sans-devanagari": ["@fontsource/noto-sans-devanagari@6.0.0", "", {}, "sha512-gDOWkfmsrB/ohAcqm3tH8VHktFpp6mm/ykY3E563Qs4ytUBWx6kZHqZPlyUUo0PVzsQgjW8HOJOjyMxBF3o2Bg=="],
 
     "@fontsource/noto-sans-jp": ["@fontsource/noto-sans-jp@6.0.0", "", {}, "sha512-lBzmqE1RtFobYYG/YBDA7EdVw77bY704uz20iy0jDpwG75/dllVHIyAcVgd/Tafgcvnz9nRlfAnhSj0AtQBnkA=="],
 

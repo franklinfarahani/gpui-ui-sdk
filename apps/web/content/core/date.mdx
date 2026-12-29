@@ -55,6 +55,7 @@ Use Calendar’s day parts to handle arrow keys, roving focus and page changes w
 
 <Demo
   name="core/month-grid"
+  height={400}
   caption="Tab into the month and use the arrow keys to move by days and weeks. Move beyond the month to turn the page, or change the locale to see a different first weekday."
 />
 
@@ -64,6 +65,7 @@ The default grid has six rows. Set `fixed_weeks` to `Some(false)` for the shorte
 
 <Demo
   name="behaviors/month-sizes"
+  height={380}
   caption="Clear Six weeks each. February, March, and August 2026 need four, five, and six rows when weeks start on Sunday."
 />
 
@@ -73,7 +75,7 @@ Format only the visible label. Keep the ISO value as the key even when a differe
 
 ### Names in Any Language
 
-Pass a locale to `format_date` and `format_date_range`. Supply `first_day_of_week` to `weekday_names` so the column labels line up with the dates.
+Pass a locale to `format_date` and `format_date_range`. Both use midnight UTC. Set `time_style` alongside `date_style` to include the time. When choosing individual fields, leave both styles unset. Supply `first_day_of_week` to `weekday_names` so the column labels line up with the dates.
 
 <Demo
   name="behaviors/date-locale"

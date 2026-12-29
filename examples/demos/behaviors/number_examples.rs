@@ -1,18 +1,19 @@
-use crate::shared::styles;
+use crate::shared::{log, styles};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Modifiers, PathBuilder, Pixels, Render,
-    SharedString, Window, canvas, div, point, prelude::*, px,
+    SharedString, Subscription, Window, canvas, div, point, prelude::*, px,
 };
 use gpui_ui_sdk::{
     button::Button,
-    field::{Field, FieldLabel},
+    field::{Field, FieldDescription, FieldLabel},
     input::Input,
     number::{
-        NumberArrows, NumberFormat, NumberFormatOptions, NumberKeyOptions, NumberPartKind,
-        NumberRange, NumberScale, NumberSnap, NumberStyle, ScrubEase, StepRange, format_number,
-        format_number_range, format_number_to_parts, fraction_of, is_partial_number, parse_number,
-        scrub_to, step_by, step_from_key, value_at,
+        NumberArrows, NumberFormat, NumberFormatOptions, NumberKeyOptions, NumberNotation,
+        NumberPartKind, NumberRange, NumberScale, NumberSnap, NumberStyle, ScrubEase, StepRange,
+        format_number, format_number_range, format_number_to_parts, fraction_of, is_partial_number,
+        parse_number, scrub_to, step_by, step_from_key, value_at,
     },
+    select::{Select, SelectContent, SelectItem, SelectTrigger},
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -25,20 +26,26 @@ pub(crate) enum Example {
     Parse,
 }
 
-const LOCALES: [&str; 7] = [
-    "en-US", "de-DE", "fr-FR", "ja-JP", "zh-CN", "ar-EG", "hi-IN",
-];
 const POINTS: [f64; 5] = [0., 9.5, 24., 38.5, 52.];
 const SECTIONS: [&str; 5] = ["Intro", "Verse", "Chorus", "Bridge", "Outro"];
+const SCALE_POSITION: NumberRange<'static> = NumberRange {
+    min: 0.,
+    max: 1.,
+    step: 0.001,
+    large_step: Some(0.1),
+    small_step: None,
+    snap: None,
+};
 
 struct NumberDemo {
     kind: Example,
     selected: f64,
     input: Option<SharedString>,
-    locale: usize,
-    style: usize,
+    locale: &'static str,
+    style: &'static str,
     logarithmic: bool,
     focus: FocusHandle,
+    _blur: Option<Subscription>,
     track: Rc<Cell<Bounds<Pixels>>>,
     dragging: bool,
 }
@@ -74,6 +81,37 @@ fn range(example: Example) -> NumberRange<'static> {
 }
 
 impl NumberDemo {
+    fn current(&self) -> f64 {
+        self.input
+            .as_ref()
+            .and_then(|text| parse_number(text, Some(self.locale), None))
+            .map_or(self.selected, |value| {
+                scrub_to(value, range(self.kind), true, ScrubEase::default()).value
+            })
+    }
+
+    fn commit(&mut self) {
+        self.selected = self.current();
+        self.input = None;
+    }
+
+    fn log_parse(&self) {
+        if let Some(text) = &self.input {
+            let locale = self.locale;
+            let verdict = parse_number(text, Some(locale), None).map_or_else(
+                || {
+                    if is_partial_number(text, Some(locale), None, true) {
+                        "keep typing".into()
+                    } else {
+                        "not a number".into()
+                    }
+                },
+                |value| value.to_string(),
+            );
+            log(format!("“{text}” in {locale}: {verdict}"));
+        }
+    }
+
     fn scale(&self) -> NumberScale {
         if self.kind == Example::Scale && self.logarithmic {
             NumberScale::Log
@@ -87,6 +125,11 @@ impl NumberDemo {
         if bounds.size.width > px(0.) {
             let fraction = f64::from((x - bounds.left()) / bounds.size.width);
             let range = range(self.kind);
+            if self.kind == Example::Scale {
+                let position = scrub_to(fraction, SCALE_POSITION, false, ScrubEase::Off).value;
+                self.selected = value_at(position, range, self.scale());
+                return;
+            }
             let value = value_at(fraction, range, self.scale());
             self.selected = scrub_to(
                 value,
@@ -108,21 +151,26 @@ impl NumberDemo {
             ..Default::default()
         };
         let key = &event.keystroke;
-        let locale = Some(LOCALES[self.locale]);
-        let current = self
-            .input
-            .as_ref()
-            .and_then(|text| parse_number(text, locale, None))
-            .unwrap_or(self.selected);
         if let Some(next) = step_from_key(key, options, false) {
-            self.selected = step_by(
-                current,
-                next,
-                range(self.kind),
-                !(key.modifiers.control || key.modifiers.platform),
-            );
+            let range = range(self.kind);
+            self.selected = if self.kind == Example::Scale {
+                let position = fraction_of(self.selected, range, self.scale());
+                value_at(
+                    step_by(position, next, SCALE_POSITION, false),
+                    range,
+                    self.scale(),
+                )
+            } else {
+                step_by(
+                    self.current(),
+                    next,
+                    range,
+                    self.kind == Example::Steps
+                        || !(key.modifiers.control || key.modifiers.platform),
+                )
+            };
         } else if key.key == "enter" && self.kind == Example::Steps {
-            self.selected = scrub_to(current, range(self.kind), false, ScrubEase::default()).value;
+            self.commit();
         } else {
             return;
         }
@@ -133,6 +181,34 @@ impl NumberDemo {
     }
 }
 
+fn picker(
+    label: &'static str,
+    selected: &'static str,
+    choices: &'static [&'static str],
+    cx: &mut Context<NumberDemo>,
+    change: fn(&mut NumberDemo, &'static str),
+) -> impl IntoElement + use<> {
+    let owner = cx.weak_entity();
+    Select::new()
+        .value(Some(selected))
+        .on_value_change(move |value, _, _, cx| {
+            if let Some(&choice) = choices.iter().find(|&&name| Some(name) == value.as_deref()) {
+                let _ = owner.update(cx, |this, cx| {
+                    change(this, choice);
+                    cx.notify();
+                });
+            }
+        })
+        .child(styles::trigger(SelectTrigger::new().aria_label(label)).child(selected))
+        .child(
+            styles::content(SelectContent::new()).children(
+                choices
+                    .iter()
+                    .map(|&name| styles::item(SelectItem::new(name)).child(name)),
+            ),
+        )
+}
+
 impl Render for NumberDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.kind;
@@ -141,114 +217,141 @@ impl Render for NumberDemo {
             .id("number-example")
             .debug_selector(|| "number-example".to_owned());
         if matches!(kind, Example::Format | Example::Parse) {
-            let locales: &[usize] = if kind == Example::Parse {
-                &[0, 1, 2, 5]
+            const STYLES: &[&str] = &["Currency", "Percent", "Compact", "Unit"];
+            let locales: &[&str] = if kind == Example::Parse {
+                &["en-US", "de-DE", "fr-FR", "ar-EG"]
             } else {
-                &[0, 1, 3, 4, 5, 6]
+                &["en-US", "de-DE", "ja-JP", "zh-CN", "ar-EG", "hi-IN"]
             };
-            shell = shell.child(
-                styles::row()
-                    .flex_wrap()
-                    .children(locales.iter().copied().map(|index| {
-                        styles::button(Button::new(), self.locale == index)
-                            .aria_label(LOCALES[index])
-                            .child(LOCALES[index])
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.locale = index;
-                                cx.notify();
-                            }))
-                    })),
-            );
+            let mut controls = styles::row().flex_wrap().child(picker(
+                "Locale",
+                self.locale,
+                locales,
+                cx,
+                |this, choice| {
+                    this.locale = choice;
+                    if this.kind == Example::Parse {
+                        this.log_parse();
+                    }
+                },
+            ));
+            if kind == Example::Format {
+                controls =
+                    controls.child(picker("Style", self.style, STYLES, cx, |this, choice| {
+                        this.style = choice
+                    }));
+            }
+            shell = shell.child(controls);
         }
         if kind == Example::Format {
-            let formats = ["Currency", "Percent", "Compact", "Unit"];
-            shell = shell.child(styles::row().children(formats.into_iter().enumerate().map(
-                |(index, name)| {
-                    styles::button(Button::new(), self.style == index)
-                        .aria_label(name)
-                        .child(name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.style = index;
-                            cx.notify();
-                        }))
-                },
-            )));
-            let (style, from, to, unit) = match self.style {
-                0 => (NumberStyle::Currency("EUR".into()), 1234.5, 2500., ""),
-                1 => (NumberStyle::Percent, 0.256, 0.5, ""),
-                2 => (NumberStyle::Decimal, 1.234567, 9.8, "M"),
-                _ => (
-                    NumberStyle::Unit("kilometer-per-hour".into()),
-                    88.,
-                    120.,
-                    "",
-                ),
+            let (style, from, to) = match self.style {
+                "Currency" => (NumberStyle::Currency("EUR".into()), 1234.5, 2500.),
+                "Percent" => (NumberStyle::Percent, 0.256, 0.5),
+                "Compact" => (NumberStyle::Decimal, 1_234_567., 9_800_000.),
+                _ => (NumberStyle::Unit("kilometer-per-hour".into()), 88., 120.),
             };
             let options = NumberFormatOptions {
                 style,
-                maximum_fraction_digits: Some(1),
+                maximum_fraction_digits: (self.style == "Percent").then_some(1),
+                notation: if self.style == "Compact" {
+                    NumberNotation::Compact
+                } else {
+                    NumberNotation::Standard
+                },
                 ..Default::default()
             };
             let format = Some(NumberFormat::Options(&options));
-            let locale = Some(LOCALES[self.locale]);
+            let locale = Some(self.locale);
             shell = shell
                 .child(
-                    div()
-                        .flex()
-                        .text_xl()
-                        .children(
-                            format_number_to_parts(Some(from), locale, format)
-                                .into_iter()
-                                .map(|part| {
-                                    div()
-                                        .when(
-                                            matches!(
-                                                part.kind,
-                                                NumberPartKind::Fraction | NumberPartKind::Currency
-                                            ),
-                                            |value| value.text_color(colors.muted),
-                                        )
-                                        .child(part.value)
-                                }),
-                        )
-                        .child(unit),
+                    div().flex().text_xl().children(
+                        format_number_to_parts(Some(from), locale, format)
+                            .into_iter()
+                            .map(|part| {
+                                div()
+                                    .when(
+                                        matches!(
+                                            part.kind,
+                                            NumberPartKind::Fraction | NumberPartKind::Currency
+                                        ),
+                                        |value| value.text_color(colors.muted),
+                                    )
+                                    .child(part.value)
+                            }),
+                    ),
                 )
                 .child(format!(
-                    "{}{unit}",
+                    "Plain  {}",
+                    format_number(Some(from), locale, format)
+                ))
+                .child(format!(
+                    "Range  {}",
                     format_number_range(from, to, locale, format)
                 ));
         } else if matches!(kind, Example::Parse | Example::Steps) {
+            let locale = Some(self.locale);
             let draft = self.input.clone().unwrap_or_else(|| {
-                format_number(Some(self.selected), Some(LOCALES[self.locale]), None).into()
+                let options = NumberFormatOptions {
+                    maximum_fraction_digits: Some(1),
+                    ..Default::default()
+                };
+                format_number(
+                    Some(self.selected),
+                    locale,
+                    Some(NumberFormat::Options(&options)),
+                )
+                .into()
             });
             let label = if kind == Example::Steps {
-                "Quantity"
+                "Quantity in kg"
             } else {
                 "Amount"
             };
+            let parsed = (kind == Example::Parse)
+                .then(|| parse_number(&draft, locale, None))
+                .flatten();
+            let partial = kind == Example::Parse
+                && parsed.is_none()
+                && is_partial_number(&draft, locale, None, true);
+            let description = if kind == Example::Steps {
+                "Arrows step by 0.5, Shift by 5 and Alt by 0.1. Home and End go to 0 and 20.".into()
+            } else {
+                format!("Like {}", format_number(Some(9876.5), locale, None))
+            };
             let owner = cx.weak_entity();
-            shell =
-                shell
-                    .when(kind == Example::Steps, |shell| {
-                        shell.capture_key_down(
-                            cx.listener(|this, event, window, cx| this.key(event, window, cx)),
+            shell = shell
+                .when(kind == Example::Steps, |shell| {
+                    shell.track_focus(&self.focus).capture_key_down(
+                        cx.listener(|this, event, window, cx| this.key(event, window, cx)),
+                    )
+                })
+                .child(
+                    styles::field(Field::new())
+                        .invalid(kind == Example::Parse && parsed.is_none() && !partial)
+                        .child(styles::field_label(FieldLabel::new()).child(label))
+                        .child(
+                            Input::new()
+                                .border_1()
+                                .border_color(colors.line)
+                                .rounded_md()
+                                .p_1()
+                                .value(draft.clone())
+                                .on_value_change(move |value, _, _, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.input = Some(value.clone());
+                                        if this.kind == Example::Parse {
+                                            this.log_parse();
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
                         )
-                    })
-                    .child(Field::new().child(FieldLabel::new().child(label)).child(
-                        Input::new().value(draft.clone()).on_value_change(
-                            move |value, _, _, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.input = Some(value.clone());
-                                    cx.notify();
-                                });
-                            },
-                        ),
-                    ));
+                        .child(FieldDescription::new().child(description)),
+                );
             if kind == Example::Parse {
-                let locale = Some(LOCALES[self.locale]);
-                let description = if let Some(value) = parse_number(&draft, locale, None) {
+                let description = if let Some(value) = parsed {
                     format!("Parsed: {value}")
-                } else if is_partial_number(&draft, locale, None, true) {
+                } else if partial {
                     "Still typing".to_owned()
                 } else {
                     "Invalid number".to_owned()
@@ -316,12 +419,15 @@ impl Render for NumberDemo {
                 let section = POINTS
                     .iter()
                     .position(|at| (*at - self.selected).abs() < 0.0001)
-                    .map_or("", |at| SECTIONS[at]);
-                format!(
-                    "{}:{:04.1} {section}",
-                    (self.selected / 60.).floor(),
-                    self.selected % 60.
-                )
+                    .map_or("Between sections", |at| SECTIONS[at]);
+                let seconds = NumberFormatOptions {
+                    minimum_integer_digits: Some(2),
+                    minimum_fraction_digits: Some(1),
+                    maximum_fraction_digits: Some(1),
+                    ..Default::default()
+                }
+                .format(Some(self.selected % 60.));
+                format!("{}:{seconds} {section}", (self.selected / 60.).floor())
             };
             let handle = self.focus.clone();
             shell = shell
@@ -330,16 +436,24 @@ impl Render for NumberDemo {
                         .id("number-track")
                         .role(gpui::Role::Slider)
                         .aria_label(if kind == Example::Scale {
-                            "Angle"
+                            "Rotation"
                         } else {
                             "Playhead"
                         })
+                        .aria_value(value.clone())
                         .track_focus(&handle)
                         .tab_stop(true)
                         .relative()
-                        .h(px(26.))
-                        .rounded_md()
-                        .bg(colors.surface_2)
+                        .h(px(if kind == Example::Scrub { 46. } else { 24. }))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(10.))
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_md()
+                                .bg(colors.line),
+                        )
                         .child(
                             canvas(move |bounds, _, _| geometry.set(bounds), |_, (), _, _| {})
                                 .absolute()
@@ -350,13 +464,40 @@ impl Render for NumberDemo {
                         .child(
                             div()
                                 .absolute()
-                                .top_0()
+                                .bottom(px(10.))
                                 .left_0()
-                                .h_full()
+                                .h(px(4.))
                                 .w(gpui::relative(position as f32))
                                 .rounded_md()
-                                .bg(colors.line),
+                                .bg(colors.ink),
                         )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(5.))
+                                .left(gpui::relative(position as f32))
+                                .ml(px(-7.))
+                                .size(px(14.))
+                                .rounded_full()
+                                .bg(colors.ink),
+                        )
+                        .when(kind == Example::Scrub, |track| {
+                            track.children(POINTS.into_iter().zip(SECTIONS).map(|(at, section)| {
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left(gpui::relative(
+                                        fraction_of(at, range(kind), self.scale()) as f32,
+                                    ))
+                                    .text_size(px(11.))
+                                    .text_color(if self.selected == at {
+                                        colors.ink
+                                    } else {
+                                        colors.muted
+                                    })
+                                    .child(section)
+                            }))
+                        })
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -393,26 +534,45 @@ impl Render for NumberDemo {
                         .aria_label(value.clone())
                         .child(value),
                 );
+            if kind == Example::Scrub {
+                shell = shell.child(styles::hint().child("Hold ⌘ or Ctrl to scrub freely."));
+            }
         }
         shell
     }
 }
 
 pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<impl Render> {
-    window.use_state(cx, |_, cx| NumberDemo {
-        kind,
-        selected: match kind {
-            Example::Steps => 2.5,
-            Example::Scale => 45.,
-            Example::Scrub => 17.,
-            _ => 0.,
-        },
-        input: (kind == Example::Parse).then(|| "1.234,5".into()),
-        locale: usize::from(kind == Example::Parse),
-        style: 0,
-        logarithmic: true,
-        focus: cx.focus_handle().tab_stop(true),
-        track: Rc::new(Cell::new(Bounds::default())),
-        dragging: false,
+    window.use_state(cx, |window, cx| {
+        let focus = cx.focus_handle().tab_stop(kind != Example::Steps);
+        let blur = (kind == Example::Steps).then(|| {
+            cx.on_focus_out(&focus, window, |this: &mut NumberDemo, _, _, cx| {
+                if this.input.is_some() {
+                    this.commit();
+                    cx.notify();
+                }
+            })
+        });
+        NumberDemo {
+            kind,
+            selected: match kind {
+                Example::Steps => 2.5,
+                Example::Scale => 45.,
+                Example::Scrub => 17.,
+                _ => 0.,
+            },
+            input: (kind == Example::Parse).then(|| "1.234,5".into()),
+            locale: if kind == Example::Parse {
+                "de-DE"
+            } else {
+                "en-US"
+            },
+            style: "Currency",
+            logarithmic: true,
+            focus,
+            _blur: blur,
+            track: Rc::new(Cell::new(Bounds::default())),
+            dragging: false,
+        }
     })
 }

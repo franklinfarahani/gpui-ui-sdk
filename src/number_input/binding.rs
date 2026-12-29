@@ -380,9 +380,7 @@ impl NumberInputBinding {
     /// Replaces the displayed number format while retaining the current value.
     #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number_input")))]
     fn set_format(&mut self, format: NumberFormatOptions, cx: &mut Context<Self>) {
-        self.format = format
-            .with_step_precision(self.step)
-            .with_step_precision(self.small_step);
+        self.format = format.with_step_precision(precise_step(self.step, self.small_step));
         self.refresh_display(cx);
     }
 
@@ -2752,7 +2750,7 @@ mod tests {
         });
         let (editor, shown) =
             view.read_with(cx, |view, _| (view.editor.clone(), view.displayed.clone()));
-        assert_eq!(shown, "1,5 японские иены");
+        assert_eq!(shown, "1,5 японской иены");
         editor.update(cx, |editor, cx| {
             editor.set_value(shown.replace("1,5", "2,5"), cx)
         });
@@ -2825,6 +2823,15 @@ fn number_key(key: &gpui::Keystroke) -> Option<NumberKey> {
     crate::number::read_key(&key.key)
 }
 
+fn precise_step(step: f64, small_step: f64) -> f64 {
+    use crate::number::decimals_of;
+    if decimals_of(small_step) > decimals_of(step) {
+        small_step
+    } else {
+        step
+    }
+}
+
 fn normalize(mut options: Settings) -> (Settings, NumberFormatOptions, f64, f64, f64) {
     options.min = options.min.filter(|n| n.is_finite());
     options.max = options
@@ -2857,8 +2864,7 @@ fn normalize(mut options: Settings) -> (Settings, NumberFormatOptions, f64, f64,
     let format = options
         .format
         .clone()
-        .with_step_precision(step)
-        .with_step_precision(small_step);
+        .with_step_precision(precise_step(step, small_step));
 
     (options, format, step, small_step, large_step)
 }

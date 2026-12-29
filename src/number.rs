@@ -6,11 +6,14 @@
 
 mod domain;
 mod locale;
+mod parse;
 mod parse_range;
 mod steps;
 
 pub(crate) use domain::NumberKey;
-pub use domain::{NumberScale, NumberScrub, NumberSnap, TrackDirection, wrap};
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "testing")))]
+pub(crate) use domain::TrackDirection;
+pub use domain::{NumberScale, NumberScrub, NumberSnap, wrap};
 pub use locale::{NumberFormatOptions, NumberNotation, NumberPart, NumberPartKind, NumberStyle};
 pub use parse_range::parse_range;
 pub use steps::*;
@@ -131,7 +134,7 @@ pub fn parse_number(
     locale: Option<&str>,
     format: Option<&NumberFormatOptions>,
 ) -> Option<f64> {
-    number_formatter(locale, format).parse_with_grouping(text, locale::Grouping::Strip)
+    parse::parse(&number_formatter(locale, format), text)
 }
 
 /// Checks whether text could still become a number in the locale's format.
@@ -143,11 +146,7 @@ pub fn is_partial_number(
     format: Option<&NumberFormatOptions>,
     allow_negative: bool,
 ) -> bool {
-    number_formatter(locale, format).is_partial_with_grouping(
-        text,
-        allow_negative,
-        locale::Grouping::Strip,
-    )
+    parse::partial(&number_formatter(locale, format), text, allow_negative)
 }
 
 /// Options for interpreting a numeric keystroke.

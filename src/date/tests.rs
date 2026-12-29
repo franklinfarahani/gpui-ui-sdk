@@ -642,10 +642,7 @@ fn reads_a_year_in_its_era_or_a_month_in_letters() {
     }
 }
 
-// ICU 78, which tools/date-intl.ts captured, writes Hawaiian short dates "5/1/26",
-// so there are no month letters to read.
 #[test]
-#[ignore = "ICU 78 dropped the month letters of Hawaiian short dates"]
 fn reads_a_month_in_letters() {
     for (text, date) in [("5/i/26", "2026-01-05"), ("16/x/26", "2026-10-16")] {
         assert_eq!(
@@ -860,4 +857,87 @@ fn explicit_era_width_uses_the_selected_calendar_and_date() {
         fields.era = Some(width);
         assert_eq!(format_date(date, Some(locale), Some(fields)), expected);
     }
+}
+
+#[test]
+fn localized_time_styles_use_midnight_utc_for_each_endpoint() {
+    let options = DateTimeFormatOptions {
+        date_style: Some(DateStyle::Long),
+        time_style: Some(DateStyle::Full),
+        ..Default::default()
+    };
+    let date = "2026-08-19";
+    let next = "2026-08-20";
+    let parts = format_date_to_parts(date, Some("en"), Some(options.clone()));
+    assert!(
+        parts
+            .iter()
+            .any(|p| p.r#type == DateTimeFormatPartTypes::TimeZoneName
+                && p.value == "Coordinated Universal Time")
+    );
+    assert_eq!(
+        format_date_range(date, next, Some("en"), Some(options.clone())),
+        "August 19, 2026 at 12:00:00 AM Coordinated Universal Time – August 20, 2026 at 12:00:00 AM Coordinated Universal Time"
+    );
+    assert_eq!(
+        format_date_range(date, next, Some("ja"), Some(options.clone())),
+        "2026/8/19 0時00分00秒 協定世界時～2026/8/20 0時00分00秒 協定世界時"
+    );
+    let time = DateTimeFormatOptions {
+        date_style: None,
+        ..options
+    };
+    assert_eq!(
+        format_date_range(date, next, Some("en"), Some(time.clone())),
+        "8/19/2026, 12:00:00 AM Coordinated Universal Time – 8/20/2026, 12:00:00 AM Coordinated Universal Time"
+    );
+    assert_eq!(
+        format_date(
+            date,
+            Some("de"),
+            Some(DateTimeFormatOptions {
+                time_style: Some(DateStyle::Short),
+                ..Default::default()
+            })
+        ),
+        "00:00"
+    );
+    assert_eq!(
+        date_formatter(Some("fa-IR"), &time)
+            .resolved_options()
+            .calendar,
+        "gregory"
+    );
+}
+
+#[test]
+fn a_sparse_midnight_range_supplies_the_distinguishing_calendar_fields() {
+    let options = DateTimeFormatOptions {
+        year: Some(NumericFormat::Numeric),
+        hour: Some(NumericFormat::Numeric),
+        ..Default::default()
+    };
+    for (end, label) in [
+        ("2026-08-20", "2026 (day: 3), 12 AM – 2026 (day: 20), 12 AM"),
+        ("2026-09-04", "8/3/2026, 12 AM – 9/4/2026, 12 AM"),
+        ("2027-09-04", "2026, 12 AM – 2027, 12 AM"),
+    ] {
+        assert_eq!(
+            format_date_range("2026-08-03", end, Some("en"), Some(options.clone())),
+            label
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "timeStyle")]
+fn time_style_and_individual_fields_are_exclusive() {
+    date_formatter(
+        Some("en"),
+        &DateTimeFormatOptions {
+            time_style: Some(DateStyle::Short),
+            hour: Some(NumericFormat::Numeric),
+            ..Default::default()
+        },
+    );
 }

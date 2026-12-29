@@ -4,8 +4,9 @@ use gpui::{App, Context, Div, Entity, Render, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     button::Button,
     calendar::{CalendarOptions, CalendarValue},
+    checkbox::{Checkbox, CheckboxIndicator},
     date::*,
-    field::{Field, FieldLabel},
+    field::{Field, FieldDescription, FieldLabel},
     input::Input,
     select::{Select, SelectContent, SelectItem, SelectTrigger},
 };
@@ -59,6 +60,21 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
 }
 
 impl Dates {
+    fn parsed_date(&self) -> Option<ISODate> {
+        let reference = &self.fields[1];
+        parse_date(
+            &self.fields[0],
+            Some(self.locale),
+            ParseDateOptions {
+                reference_date: Some(if is_iso_date(reference.as_str()) {
+                    reference.clone()
+                } else {
+                    DAY.into()
+                }),
+            },
+        )
+    }
+
     fn result(&self) -> String {
         let [a, b, c, picked] = &self.fields;
         match self.example {
@@ -88,19 +104,20 @@ impl Dates {
                     days_between(DAY, &check_in)
                 )
             }
-            Example::Parse => parse_date(
-                a,
-                Some(self.locale),
-                ParseDateOptions {
-                    reference_date: Some(if is_iso_date(b.as_str()) {
-                        b.clone()
-                    } else {
-                        DAY.into()
-                    }),
-                },
-            )
-            .unwrap_or_else(|| "No date".into()),
+            Example::Parse => self.parsed_date().map_or_else(
+                || "not a date".into(),
+                |date| format!("{date}, {}", format_date(&date, Some(self.locale), None)),
+            ),
             _ => String::new(),
+        }
+    }
+
+    fn log_change(&self) {
+        let result = self.result();
+        if self.example == Example::Parse {
+            log(format!("“{}”: {result}", self.fields[0]));
+        } else {
+            log(result);
         }
     }
 
@@ -111,6 +128,9 @@ impl Dates {
             .child(
                 Input::new()
                     .value(self.fields[index].clone())
+                    .when(self.example == Example::Parse && index == 0, |input| {
+                        input.placeholder(date_pattern(Some(self.locale)).placeholder)
+                    })
                     .border_1()
                     .border_color(styles::colors().line)
                     .rounded_md()
@@ -118,7 +138,7 @@ impl Dates {
                     .on_value_change(move |text, _, _, cx| {
                         let _ = owner.update(cx, |this, cx| {
                             this.fields[index] = text.to_string();
-                            log(this.result());
+                            this.log_change();
                             cx.notify();
                         });
                     }),
@@ -140,7 +160,7 @@ impl Dates {
                     let _ = owner.update(cx, |this, cx| {
                         this.locale = locale;
                         if this.example == Example::Parse {
-                            log(this.result());
+                            this.log_change();
                         }
                         cx.notify();
                     });
@@ -244,16 +264,30 @@ impl Render for Dates {
                         ..Default::default()
                     }))
             }
-            Example::Sizes => base
-                .child(
-                    styles::button(Button::new(), self.fixed)
-                        .child("Six weeks each")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fixed = !this.fixed;
-                            cx.notify();
-                        })),
+            Example::Sizes => {
+                let owner = cx.weak_entity();
+                base.child(
+                    styles::row()
+                        .child(
+                            Checkbox::new()
+                                .aria_label("Six weeks each")
+                                .checked(self.fixed)
+                                .map(styles::checkbox)
+                                .child(
+                                    CheckboxIndicator::new()
+                                        .map(styles::checkbox_indicator)
+                                        .child(styles::check_icon()),
+                                )
+                                .on_checked_change(move |checked, _, _, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.fixed = *checked == true.into();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                        .child("Six weeks each"),
                 )
-                .child(styles::row().items_start().children(
+                .child(styles::row().flex_wrap().items_start().children(
                     ["2026-02-01", "2026-03-01", "2026-08-01"].map(|month| {
                         let weeks = month_grid(
                             month,
@@ -265,57 +299,118 @@ impl Render for Dates {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .child(format!("{} · {}", &month[..7], weeks.len()))
+                            .gap_0()
+                            .child(format!(
+                                "{} · {}",
+                                format_date(
+                                    month,
+                                    Some("en-US"),
+                                    Some(DateTimeFormatOptions {
+                                        month: Some(MonthFormat::Long),
+                                        year: Some(NumericFormat::Numeric),
+                                        ..Default::default()
+                                    })
+                                ),
+                                weeks.len()
+                            ))
                             .children(weeks.into_iter().map(|week| {
                                 div().flex().gap_1().children(week.into_iter().map(|day| {
                                     div()
-                                        .size(px(9.))
+                                        .w(px(17.))
+                                        .whitespace_nowrap()
+                                        .text_size(px(11.))
+                                        .line_height(px(15.))
+                                        .text_center()
                                         .rounded_sm()
-                                        .when(is_same_month(&day, month), |d| {
-                                            d.bg(styles::colors().ink)
+                                        .when(!is_same_month(&day, month), |d| {
+                                            d.text_color(styles::colors().muted)
                                         })
+                                        .child(day[8..].trim_start_matches('0').to_owned())
                                 }))
                             }))
                     }),
-                )),
-            Example::Locale => base
-                .child(self.locale_picker(cx))
-                .child(format!("Long  {}", format_date(DAY, locale, None)))
-                .child(format!(
-                    "Range  {}",
-                    format_date_range(DAY, "2026-10-20", locale, None)
                 ))
-                .child(format!(
-                    "Week  {}",
-                    weekday_names(locale, WeekdayWidth::Short, first_day_of_week(locale)).join(" ")
-                ))
-                .child(format!(
-                    "Months  {}, …",
-                    month_names(locale, NameWidth::Short)[..4].join(", ")
-                ))
-                .child("Calendar  gregory"),
+            }
+            Example::Locale => {
+                let label = DateTimeFormatOptions {
+                    month: Some(MonthFormat::Long),
+                    day: Some(NumericFormat::Numeric),
+                    ..Default::default()
+                };
+                let calendar = date_formatter(locale, &label).resolved_options().calendar;
+                base.child(self.locale_picker(cx))
+                    .child(
+                        div().flex().text_xl().children(
+                            format_date_to_parts(DAY, locale, Some(label))
+                                .into_iter()
+                                .map(|part| div().child(part.value)),
+                        ),
+                    )
+                    .child(format!("Long  {}", format_date(DAY, locale, None)))
+                    .child(format!(
+                        "Range  {}",
+                        format_date_range(DAY, "2026-10-20", locale, None)
+                    ))
+                    .child(format!(
+                        "Week  {}",
+                        weekday_names(locale, WeekdayWidth::Short, first_day_of_week(locale))
+                            .join(" ")
+                    ))
+                    .child(format!(
+                        "Months  {}, …",
+                        month_names(locale, NameWidth::Short)[..4].join(", ")
+                    ))
+                    .child(format!("Calendar  {calendar}"))
+            }
             Example::Today => base.children(
                 [
-                    ("Here", None),
                     ("Auckland", Some("Pacific/Auckland")),
                     ("Tokyo", Some("Asia/Tokyo")),
                     ("London", Some("Europe/London")),
                     ("Los Angeles", Some("America/Los_Angeles")),
+                    ("Here", None),
                 ]
                 .map(|(city, zone)| {
                     styles::row()
                         .justify_between()
                         .child(city)
-                        .child(today_date(zone))
+                        .child(format_date(
+                            &today_date(zone),
+                            Some("en-US"),
+                            Some(DateTimeFormatOptions {
+                                date_style: Some(DateStyle::Medium),
+                                ..Default::default()
+                            }),
+                        ))
                 }),
             ),
-            Example::Parse => base
-                .child(self.locale_picker(cx))
-                .child(self.field("Reference date", 1, cx))
-                .child(self.field("Date", 0, cx))
-                .child(styles::hint().child(date_pattern(locale).placeholder))
-                .child(self.result()),
+            Example::Parse => {
+                let pattern = date_pattern(locale);
+                let description = pattern
+                    .fields
+                    .iter()
+                    .map(|field| match field {
+                        DateField::Year => "year",
+                        DateField::Month => "month",
+                        DateField::Day => "day",
+                    })
+                    .collect::<Vec<_>>()
+                    .join(&format!(" {} ", pattern.separator));
+                let result = self.result();
+                base.child(self.locale_picker(cx))
+                    .child(self.field("Reference date", 1, cx))
+                    .child(
+                        self.field("Date", 0, cx)
+                            .child(FieldDescription::new().child(description)),
+                    )
+                    .child(
+                        div()
+                            .id("date-parse-result")
+                            .role(gpui::Role::Status)
+                            .aria_label(result.clone())
+                            .child(result),
+                    )
+            }
         }
     }
 }
@@ -348,5 +443,19 @@ mod tests {
             focused["label"].as_str().is_some_and(|s| s.contains("23")),
             "{focused}"
         );
+    }
+
+    #[gpui::test]
+    fn changing_the_reference_date_changes_the_parsed_century(cx: &mut TestAppContext) {
+        let cx = mount("behaviors/date-parse", cx);
+        let parsed = |cx: &mut gpui::VisualTestContext| {
+            nodes("Status", cx)
+                .into_iter()
+                .find_map(|node| node["label"].as_str().map(str::to_owned))
+                .unwrap()
+        };
+        assert!(parsed(cx).starts_with("2026-10-16, "));
+        press("tab tab ctrl-a 2 1 0 6 - 1 0 - 1 6", cx);
+        assert!(parsed(cx).starts_with("2126-10-16, "));
     }
 }

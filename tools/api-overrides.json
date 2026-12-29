@@ -5814,6 +5814,11 @@
       "reason": "Command onValueChange receives cancelable details and originating source. Typed Rust listeners require these operations on the concrete details."
     },
     {
+      "path": "date::DateTimeFormatOptions::time_style",
+      "kind": "field",
+      "reason": "Intl.DateTimeFormatOptions accepts timeStyle. Rust represents it with the same four widths as dateStyle."
+    },
+    {
       "path": "date::DateTimeFormatOptions::era",
       "kind": "field",
       "reason": "The date formatter takes Intl.DateTimeFormatOptions. Rust names the ICU era, hour cycle and clock fields explicitly."
@@ -5997,6 +6002,36 @@
       "path": "menu::Menu::external_triggers",
       "kind": "method",
       "reason": "An independent MenuTrigger owns its placement and focus. This native mount option suppresses the built-in trigger to avoid an extra tab stop."
+    },
+    {
+      "path": "number::NumberFormatOptions::maximum_significant_digits",
+      "kind": "field",
+      "reason": "Intl.NumberFormatOptions and NumberFormatPart use significant digits, a numbering system and compact notation. Rust names these fields and union variants."
+    },
+    {
+      "path": "number::NumberFormatOptions::minimum_integer_digits",
+      "kind": "field",
+      "reason": "Intl.NumberFormatOptions uses minimumIntegerDigits to pad the playhead clock in the Number guide."
+    },
+    {
+      "path": "number::NumberFormatOptions::minimum_significant_digits",
+      "kind": "field",
+      "reason": "Intl.NumberFormatOptions and NumberFormatPart use significant digits, a numbering system and compact notation. Rust names these fields and union variants."
+    },
+    {
+      "path": "number::NumberFormatOptions::numbering_system",
+      "kind": "field",
+      "reason": "Intl.NumberFormatOptions and NumberFormatPart use significant digits, a numbering system and compact notation. Rust names these fields and union variants."
+    },
+    {
+      "path": "number::NumberNotation::Compact",
+      "kind": "variant",
+      "reason": "Intl.NumberFormatOptions and NumberFormatPart use significant digits, a numbering system and compact notation. Rust names these fields and union variants."
+    },
+    {
+      "path": "number::NumberPartKind::Compact",
+      "kind": "variant",
+      "reason": "Intl.NumberFormatOptions and NumberFormatPart use significant digits, a numbering system and compact notation. Rust names these fields and union variants."
     },
     {
       "path": "number::NumberFormatOptions::notation",

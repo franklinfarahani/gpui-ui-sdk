@@ -12,7 +12,7 @@
 //! - `Intl.DateTimeFormat` and locale data → [`DateTimeFormat`] and its option
 //!   types, on per-locale ICU patterns and names captured from Bun's `Intl`:
 //!   Rust has no `Intl`. Calendar dates use midnight UTC. The formatter
-//!   supports numeric time fields and localized era names.
+//!   supports numeric time fields, time styles and localized era names.
 //! - Intl's option unions → [`NameWidth`], [`WeekdayWidth`], [`NumericFormat`],
 //!   [`MonthFormat`], [`DateStyle`], [`DateTimeFormatPartTypes`].
 //! - Inline parameter types of `monthGrid` and `parseDate` → [`MonthGridOptions`],

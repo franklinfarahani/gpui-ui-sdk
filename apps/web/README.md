@@ -84,9 +84,11 @@ Set interface colors in the [SDK palette](../../src/theme.rs). The docs pass
 their resolved light or dark theme and primary color tokens to the running
 preview. GPUI’s WebAssembly text system resolves only the fonts loaded by
 the preview. The build converts local subsets of Geist, Geist Mono, Noto Serif,
-Caveat, Noto Sans Arabic, Noto Sans JP and Noto Sans Symbols 2. It includes
+Caveat, Noto Sans Arabic, Noto Sans Devanagari, Noto Sans JP and Noto Sans
+Symbols 2. It includes
 their licenses next to the generated module. The Japanese subsets cover the
-label `日本語` in the language picker. Use the family constants in the shared demo
+label `日本語`, weekday and date labels, and compact numbers. The Hindi examples
+use Devanagari for units and magnitudes. Use the family constants in the shared demo
 module for sans, serif, monospace and handwriting samples. Keep
 `public/wasm/` and `examples/fonts/` out of Git.
 

@@ -90,6 +90,7 @@ const NUMERIC_DATE: DateTimeFormatOptions = DateTimeFormatOptions {
     month: Some(MonthFormat::TwoDigit),
     day: Some(NumericFormat::TwoDigit),
     date_style: None,
+    time_style: None,
     calendar: None,
     numbering_system: None,
 };
@@ -695,6 +696,22 @@ fn month_lookup(locale: Option<&str>) -> MonthLookup {
             if let Some(name) = month_part(in_date.format_to_parts(utc(2026, index + 1, 16))) {
                 add(&name, i64::from(index) + 1);
             }
+        }
+    }
+    // Node's Intl writes Roman months for Hawaiian short dates, while
+    // the Bun display data uses digits. Accept both spellings on input.
+    if locale.is_some_and(|tag| {
+        tag.split('-')
+            .next()
+            .is_some_and(|language| language.eq_ignore_ascii_case("haw"))
+    }) {
+        for (index, name) in [
+            "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x", "xi", "xii",
+        ]
+        .iter()
+        .enumerate()
+        {
+            add(name, index as i64 + 1);
         }
     }
     // Some short dates write the month in letters, like Hawaiian "5/i/26".

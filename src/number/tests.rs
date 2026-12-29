@@ -268,6 +268,116 @@ fn public_number_parsing_strips_locale_grouping_before_validation() {
     assert!(!is_partial_number("-1,", Some("en-US"), None, false));
 
     let native = NumberFormatOptions::new("en-US");
-    assert_eq!(native.parse("1,"), None);
-    assert!(!native.is_partial("1,,2"));
+    assert_eq!(native.parse("1,"), Some(1.));
+    assert_eq!(native.parse("1,,2"), Some(12.));
+}
+
+#[test]
+fn number_edits_follow_the_locale_and_explicit_precision() {
+    assert_eq!(parse_number("(1)", Some("en-US"), None), Some(-1.));
+    assert!(!is_partial_number("(1)", Some("en-US"), None, false));
+    assert_eq!(parse_number("١٢٣", Some("en-US"), None), None);
+    assert_eq!(parse_number("๑๒๓", Some("th-u-nu-thai"), None), Some(123.));
+    let fixed = NumberFormatOptions {
+        maximum_fraction_digits: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(fixed.with_step_precision(0.001).format(Some(1.25)), "1.3");
+}
+
+#[test]
+fn localized_decimal_format_preserves_the_shortest_decimal_before_rounding() {
+    let fixed = NumberFormatOptions {
+        maximum_fraction_digits: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(fixed.format(Some(1.005)), "1.01");
+    assert_eq!(fixed.format(Some(1.005_f64.next_down())), "1");
+    assert_eq!(
+        fixed.format(Some(1000000000000000100.)),
+        "1,000,000,000,000,000,100"
+    );
+    assert_eq!(format_number(Some(1234.5), Some("es-ES"), None), "1234,5");
+}
+
+#[test]
+fn compact_parts_and_ranges_use_the_local_magnitude_and_separator() {
+    let options = NumberFormatOptions {
+        notation: NumberNotation::Compact,
+        ..Default::default()
+    };
+    let format = Some(NumberFormat::Options(&options));
+    for (locale, expected, range) in [
+        ("en-US", "1.2M", "1.2M – 9.8M"),
+        ("de-DE", "1,2 Mio.", "1,2–9,8 Mio."),
+        ("ja-JP", "123万", "123万 ～ 980万"),
+        ("zh-CN", "123万", "123万 - 980万"),
+        ("ar-EG", "١٫٢ مليون", "١٫٢–٩٫٨ مليون"),
+        ("hi-IN", "12 लाख", "12–98 लाख"),
+    ] {
+        let parts = format_number_to_parts(Some(1_234_567.), Some(locale), format);
+        assert!(parts.iter().any(|p| p.kind == NumberPartKind::Compact));
+        assert_eq!(
+            parts.into_iter().map(|p| p.value).collect::<String>(),
+            expected
+        );
+        assert_eq!(
+            format_number_range(1_234_567., 9_800_000., Some(locale), format),
+            range
+        );
+    }
+    assert_eq!(options.format(Some(999_999.)), "1M");
+}
+
+#[test]
+fn significant_precision_and_localized_units_survive_round_trip() {
+    let format = NumberFormatOptions {
+        minimum_significant_digits: Some(3),
+        maximum_significant_digits: Some(3),
+        ..Default::default()
+    };
+    for (n, label) in [(0.001235, "0.00124"), (9999., "10,000"), (1.2, "1.20")] {
+        assert_eq!(format.format(Some(n)), label);
+    }
+    for (locale, label) in [
+        ("hi-IN", "88 कि॰मी॰/घं॰"),
+        ("ar-EG", "٨٨ كم/س"),
+        ("ja-JP", "88 km/h"),
+    ] {
+        let options = NumberFormatOptions {
+            style: NumberStyle::Unit("kilometer-per-hour".into()),
+            ..NumberFormatOptions::new(locale)
+        };
+        assert_eq!(options.format(Some(88.)), label);
+        assert_eq!(parse_number(label, None, Some(&options)), Some(88.));
+    }
+}
+
+#[test]
+fn currency_separators_and_group_widths_follow_the_resolved_profile() {
+    let eur = NumberFormatOptions {
+        style: NumberStyle::Currency("EUR".into()),
+        ..Default::default()
+    };
+    for (locale, expected) in [
+        ("de-AT", "€ 1.234,50"),
+        ("fr-CH", "1'234.50 €"),
+        ("en-BE", "€1,234.50"),
+    ] {
+        let value = format_number(
+            Some(1234.5),
+            Some(locale),
+            Some(NumberFormat::Options(&eur)),
+        );
+        assert_eq!(value, expected, "{locale}");
+        assert_eq!(parse_number(&value, Some(locale), Some(&eur)), Some(1234.5));
+    }
+    for (locale, value, label) in [
+        ("tok", 123456.7, "12 34 56,7"),
+        ("ee", 12345., "12345"),
+        ("ee", 123456., "123,456"),
+    ] {
+        assert_eq!(format_number(Some(value), Some(locale), None), label);
+        assert_eq!(parse_number(label, Some(locale), None), Some(value));
+    }
 }

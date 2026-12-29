@@ -32,10 +32,16 @@ for (const [name, pkg, file] of [
   ["Caveat", "@fontsource/caveat", "caveat-latin-400-normal"],
   ["Symbols", "@fontsource/noto-sans-symbols-2", "noto-sans-symbols-2-symbols-400-normal"],
   ["Arabic", "@fontsource/noto-sans-arabic", "noto-sans-arabic-arabic-400-normal"],
-  // The three unicode ranges for 日本語 in Noto Sans JP's 400.css.
-  ["Japanese2", "@fontsource/noto-sans-jp", "noto-sans-jp-japanese-400-normal-2"],
-  ["Japanese3", "@fontsource/noto-sans-jp", "noto-sans-jp-japanese-400-normal-3"],
-  ["Japanese7", "@fontsource/noto-sans-jp", "noto-sans-jp-japanese-400-normal-7"],
+  ["Devanagari", "@fontsource/noto-sans-devanagari", "noto-sans-devanagari-devanagari-400-normal"],
+  // 日本語, weekdays, date fields, 万 and the range separator in Noto Sans JP's 400.css.
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 15].map(
+    (id) =>
+      [
+        `Japanese${id}`,
+        "@fontsource/noto-sans-jp",
+        `noto-sans-jp-japanese-400-normal-${id}`,
+      ] as const,
+  ),
 ] as const) {
   const dir = `node_modules/${pkg}`;
   const font = (

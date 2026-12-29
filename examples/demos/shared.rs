@@ -246,6 +246,7 @@ impl Render for Stage {
                 || id.starts_with("guides/")
                 || id.starts_with("accordion/")
                 || id == "core/rating-agent"
+                || id.starts_with("behaviors/number-")
                 || id.starts_with("behaviors/date-")
                 || id == "behaviors/month-sizes"
                 || id == "core/month-grid" =>

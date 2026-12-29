@@ -129,22 +129,46 @@ pub fn round_to(value: f64, decimals: usize) -> f64 {
         return 0.0;
     }
     let decimals = decimals.min(100);
-    let rounded = format!("{value:.decimals$}")
-        .parse::<f64>()
-        .unwrap_or(value);
     // JavaScript's toFixed resolves exact halfway values away from zero.
-    // Compare the fused residual to distinguish a real tie from a product
-    // that merely rounds to a halfway value.
-    if decimals <= 22 && value.abs() < 1e21 {
-        #[allow(clippy::cast_possible_truncation, reason = "decimals is bounded by 22")]
-        let scale = 10f64.powi(decimals as i32);
-        let absolute = value.abs();
-        let scaled = absolute * scale;
-        if scaled.fract() == 0.5 && absolute.mul_add(scale, -scaled) == 0.0 {
-            return (scaled.ceil() / scale).copysign(value);
+    // Scaling by a power of two is exact. The missing factor of 5^decimals
+    // is odd, so multiplying by it preserves whether the fraction is 1/2.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "decimals is bounded by 100"
+    )]
+    let scaled = value.abs() * 2f64.powi(decimals as i32);
+    if scaled.fract() == 0.5 {
+        return round_decimal_tie(value, decimals);
+    }
+    format!("{value:.decimals$}").parse().unwrap_or(value)
+}
+
+fn round_decimal_tie(value: f64, decimals: usize) -> f64 {
+    // One more decimal digit captures the tie exactly. Remove the final 5
+    // and increment the retained decimal digits before parsing back to f64.
+    let exact_places = decimals + 1;
+    let mut digits = format!("{:.exact_places$}", value.abs()).into_bytes();
+    digits.pop();
+    let mut carry = true;
+    for digit in digits.iter_mut().rev() {
+        match *digit {
+            b'.' => {}
+            b'9' => *digit = b'0',
+            _ => {
+                *digit += 1;
+                carry = false;
+                break;
+            }
         }
     }
-    rounded
+    if carry {
+        digits.insert(0, b'1');
+    }
+    std::str::from_utf8(&digits)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok())
+        .unwrap_or(value)
+        .copysign(value)
 }
 
 #[derive(Clone, Copy)]
@@ -442,5 +466,24 @@ fn scale_functions(scale: NumberScale) -> (ScaleFn, ScaleFn) {
         NumberScale::Linear => (|value| value, |value| value),
         NumberScale::Log => (f64::ln, f64::exp),
         NumberScale::Custom { to, from } => (to, from),
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
+mod tests {
+    use super::round_to;
+
+    #[test]
+    fn fixed_decimal_rounding_matches_javascript_on_exact_ties() {
+        let tie = 2f64.powi(-24);
+        // Number((2 ** -24).toFixed(23)) has the original f64 bits.
+        assert_eq!(round_to(tie, 23), tie);
+        assert_eq!(round_to(-tie, 23), -tie);
+        assert_eq!(
+            round_to(tie.next_down(), 23),
+            0.000_000_059_604_644_775_390_62
+        );
+        assert_eq!(round_to(99.5, 0), 100.0);
+        assert_eq!(round_to(1.15, 1), 1.1);
     }
 }
