@@ -363,7 +363,8 @@ impl History {
     pub fn position(&self) -> usize {
         self.position
     }
-    /// Stop recording.
+    /// Stop recording. Callers retain their own GPUI observation guards
+    /// until they drop them.
     pub fn destroy(&mut self) {
         self.subscription = None;
     }

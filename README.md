@@ -167,9 +167,13 @@ resizing, press and hold, preview and swipe behavior.
 
 ## In-process automation and undo
 
-Create one `agent::Agent` per window. It runs inside your app and opens no
-network listener. Register only the views you want to expose. The agent holds
-weak references, so your app must keep the views alive.
+For the Page API, call `page::create_agent` once per window. Register
+controls on `page.entity()` so the page policy covers their actions.
+Use `page::create_history` for its timeline. For a standalone host with
+a bounded native journal, create an `agent::Agent` as shown below.
+Both run inside your app and open no network listener. Register only
+the views you want to expose. The registry holds weak references, so
+your app must keep the views alive.
 
 After the first render, register the host binding and select Ada. Use
 `act` from outside the window update when the control can apply the change
@@ -277,8 +281,8 @@ Cancellation or timeout frees the queue.
 
 ### Observe changes and undo edits
 
-Subscribe to `agent::Live` for intermediate edits and `agent::Change` for
-committed ones. With `agent::observe`, choose `Observation::Live` for every
+Subscribe to `agent::Live` for intermediate values applied by the owner and
+`agent::Change` for committed ones. With `agent::observe`, choose `Observation::Live` for every
 slider update or `Observation::Committed` for the final value. Checkboxes
 and switches report requests before the owner updates the value.
 `Agent::subscribe` limits delivery to visible controls and disclosure changes.

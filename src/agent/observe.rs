@@ -70,13 +70,6 @@ impl Agent {
         let Some(entry) = self.entries.get(&registration) else {
             return;
         };
-        let redact = |value| {
-            if entry.access.private() {
-                Value::from("[redacted]")
-            } else {
-                value
-            }
-        };
         let restore = self
             .restoring_request
             .as_ref()
@@ -91,8 +84,8 @@ impl Agent {
                 component: entry.info.component.clone(),
                 label: entry.info.label.clone(),
                 key: request.key,
-                previous: redact(request.previous),
-                value: redact(request.value),
+                previous: entry.access.observed(request.previous),
+                value: entry.access.observed(request.value),
                 source: if restore.is_some() {
                     super::Source::History
                 } else if request.input == ChangeSource::Agent {

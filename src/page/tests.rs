@@ -1919,6 +1919,7 @@ async fn typed_queries_match_tool_words_rows_kinds_and_original_item_keys(cx: &m
             json!({"within":"Country","text":"Country 6","from":1}),
             vec!["Country"],
         ),
+        (json!({"within":"Country","from":0}), vec!["Country"]),
         (json!({"within":"Country","from":70}), vec!["Country"]),
     ] {
         let typed = cx
@@ -1947,6 +1948,10 @@ async fn typed_queries_match_tool_words_rows_kinds_and_original_item_keys(cx: &m
             if input.get("kind").is_some() {
                 assert_eq!(c.more, 70);
                 assert!(c.items.is_empty());
+            } else if input["from"] == 0 {
+                assert_eq!(c.items.len(), 50);
+                assert_eq!(c.items[0], (json!(0), "Country 1".into()));
+                assert_eq!(c.more, 20);
             } else if input["from"] == 1 {
                 assert_eq!(c.items.len(), 10);
                 assert_eq!(c.items[0], (json!(59), "Country 60".into()));
@@ -1959,6 +1964,7 @@ async fn typed_queries_match_tool_words_rows_kinds_and_original_item_keys(cx: &m
 
     for input in [
         json!({}),
+        json!({"text":"Country","from":0}),
         json!({"text":"Country","from":50}),
         json!({"within":"Unknown"}),
     ] {

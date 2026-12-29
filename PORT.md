@@ -17,6 +17,18 @@ The public geometry type for gestures is
 `focus::GridNavigation`. Persistent automation controls live in `agent` and
 use `forms::CheckedState` for the indeterminate checkbox value.
 
+For Page automation, use `page::create_agent` and register the GPUI entities
+on `PageAgent::entity()`. The page owns its policy and reports public records.
+Use `page::create_history` to record its changes. A standalone `agent::Agent`
+can instead retain an in-process journal for synchronous native setters.
+When migrating a query, use `from: Some(50)` with `within` to skip 50 items.
+Leave `from` at `None` for a page-wide search. Core rejects even an explicit
+zero offset without a list.
+
+Replace `AgentButton::set_pending` with `with_async_action`. Return the
+future for the work that blocks another press. `is_pending()` follows
+that future until it completes.
+
 A Menu or Trigger Menu controller resolves with
 `popups::PopupResultReason::Closed(reason)` or
 `popups::PopupResultReason::Unmount`. The enum keeps the unmount outcome

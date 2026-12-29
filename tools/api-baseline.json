@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2246
+  "extra": 2245
  },
  "present": [
   "accordion",
@@ -7723,7 +7723,6 @@
   "button::AgentButton::is_pending [method]",
   "button::AgentButton::new [method]",
   "button::AgentButton::set_disabled [method]",
-  "button::AgentButton::set_pending [method]",
   "button::AgentButton::with_action [method]",
   "button::AgentButton::with_action_debug [method]",
   "button::AgentButton::with_async_action [method]",

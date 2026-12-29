@@ -223,6 +223,31 @@ async fn pending_approval_cannot_follow_a_reused_reference(app: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn changing_the_registered_label_invalidates_a_pending_approval(app: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::mount(app, Access::Confirm("Save edits".into()));
+    let pending = fixture.prompt(cx, Some("Save edits"));
+    let target = fixture.saves.read_with(cx, |saves, _| saves.0[1].clone());
+    target.update(cx, |switch, cx| switch.set_label("Publish", cx));
+    assert_eq!(pending.answer(true, cx).await["ok"], false);
+    fixture.assert_untouched(cx);
+
+    fixture.agent.update(cx, |agent, cx| {
+        let rows = agent.snapshot(cx);
+        assert_eq!(rows[1].id, "@2");
+        assert_eq!(rows[1].label, "Publish");
+        let result = agent.call_with(
+            "act",
+            &check_request("Publish"),
+            |info, _| info.id == "@2" && info.label == "Publish",
+            cx,
+        );
+        assert_eq!(result["ok"], true, "{result}");
+    });
+    assert_eq!(fixture.writes.each_ref().map(|w| w.get()), [0, 1]);
+    assert_eq!(fixture.changes.borrow()[0].label, "Publish");
+}
+
+#[gpui::test]
 async fn disabling_the_target_while_approval_is_pending_prevents_the_write(
     app: &mut TestAppContext,
 ) {

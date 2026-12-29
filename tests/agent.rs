@@ -419,6 +419,24 @@ fn drafts_coalesce_and_query_pages_are_scoped(cx: &mut TestAppContext) {
         agent.place(&id, "Billing", false, cx);
         agent
     });
+    use gpui_ui_sdk::agent::{Live, Observation};
+    use std::{cell::RefCell, rc::Rc};
+
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let (_live, _visible) = cx.update(|cx| {
+        let seen = steps.clone();
+        let live = cx.subscribe(&registry, move |_, event: &Live, _| {
+            seen.borrow_mut()
+                .push((event.0.previous.clone(), event.0.value.clone()));
+        });
+        let visible = Agent::subscribe(
+            &registry,
+            Observation::Live,
+            |_, _| panic!("collapsed control reached a visible listener"),
+            cx,
+        );
+        (live, visible)
+    });
     for next in [(1, true), (3, true), (3, false)] {
         editor.update(cx, |v, cx| {
             *v = next;
@@ -426,6 +444,10 @@ fn drafts_coalesce_and_query_pages_are_scoped(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
     }
+    assert_eq!(
+        *steps.borrow(),
+        [(json!(0), json!(1)), (json!(1), json!(3))]
+    );
     registry.read_with(cx, |agent, cx| {
         assert!(agent.snapshot(cx).is_empty());
         let mut q = Query {
@@ -434,7 +456,7 @@ fn drafts_coalesce_and_query_pages_are_scoped(cx: &mut TestAppContext) {
             ..Query::default()
         };
         assert_eq!(agent.query(&q, cx)[0].more, 22);
-        q.from = 50;
+        q.from = Some(50);
         assert_eq!(agent.query(&q, cx)[0].state.items.len(), 22);
         let (history, n) = agent.history();
         assert_eq!(n, 1);

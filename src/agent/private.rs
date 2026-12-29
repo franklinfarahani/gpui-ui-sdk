@@ -10,6 +10,16 @@ impl Access {
         matches!(self, Self::Secret | Self::Redacted)
     }
 
+    // A snapshot can indicate whether a private field is filled. An observer
+    // gets the same placeholder on both sides of every transition.
+    pub(super) fn observed(&self, value: Value) -> Value {
+        if self.private() {
+            json!("[redacted]")
+        } else {
+            value
+        }
+    }
+
     pub(super) fn expose(&self, mut state: State) -> State {
         if *self == Self::Redacted {
             state.value = match &state.value {
@@ -45,7 +55,7 @@ impl Entry {
         let Some(next) = step.args.first().and_then(Value::as_array) else {
             return Ok(());
         };
-        let live = (self.read)(cx).ok_or("Control was removed")?;
+        let (live, _) = (self.read)(cx).ok_or("Control was removed")?;
         let disabled = live
             .properties
             .get("disabledItems")

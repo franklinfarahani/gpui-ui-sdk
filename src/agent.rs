@@ -272,8 +272,8 @@ pub struct Query {
     pub kind: Option<String>,
     /// Include controls in inactive sections.
     pub closed: bool,
-    /// Offset within each matching list.
-    pub from: usize,
+    /// Number of matching items to skip. Even zero requires `within` on a page query.
+    pub from: Option<usize>,
 }
 
 /// A failed step. Earlier successful steps remain committed.
@@ -340,7 +340,7 @@ pub struct Change {
 #[derive(Debug)]
 pub struct Live(pub Change);
 
-type Read = Box<dyn Fn(&App) -> Option<State>>;
+type Read = Box<dyn Fn(&App) -> Option<(State, Option<String>)>>;
 type Completion = gpui::Task<Result<(), String>>;
 
 struct Outcome {
@@ -472,7 +472,11 @@ impl Entry {
     fn current(&self, cx: &App) -> Option<Component> {
         let mut info = self.info.clone();
         if self.access != Access::Secret {
-            info.state = self.access.expose((self.read)(cx)?);
+            let (state, label) = (self.read)(cx)?;
+            info.state = self.access.expose(state);
+            if let Some(label) = label {
+                info.label = label;
+            }
             if let Some(Value::String(label)) = info.state.properties.remove("_agentLabel")
                 && info.label.is_empty()
             {
@@ -720,7 +724,7 @@ impl Agent {
             view,
             (name.0, name.1, ""),
             access,
-            read,
+            move |view| (read(view), None),
             move |view, write, cx| match write {
                 Write::Action(action, args) => apply(view, action, args, cx),
                 Write::InWindow(step, _, _) => apply(view, &step.action, &step.args, cx),
@@ -737,7 +741,7 @@ impl Agent {
         view: &Entity<T>,
         name: (&str, &str, &str),
         access: Access,
-        read: impl Fn(&T) -> State + 'static,
+        read: impl Fn(&T) -> (State, Option<&str>) + 'static,
         apply: impl Fn(&mut T, Write<'_>, &mut Context<T>) -> Result<(), String> + 'static,
         cx: &mut Context<Self>,
     ) -> String {
@@ -756,12 +760,15 @@ impl Agent {
         } else {
             access
         };
+        // Keep the explicit public label for private views. A live name on
+        // an ordinary tracked view is part of the target presented for approval.
+        let private = access.private();
         let read = move |view: &T| {
-            let mut state = read(view);
+            let (mut state, label) = read(view);
             if read_only {
                 state.actions.clear();
             }
-            state
+            (state, label.filter(|_| !private).map(str::to_owned))
         };
         self.next += 1;
         let key = self.next;
@@ -777,7 +784,7 @@ impl Agent {
                 ..State::default()
             }
         } else {
-            access.expose(read(view.read(cx)))
+            access.expose(read(view.read(cx)).0)
         };
         let info = Component {
             id: id.clone(),
@@ -931,7 +938,9 @@ impl Agent {
         cx.notify();
     }
 
-    /// Read active controls, reporting a count for lists longer than ten items.
+    /// Read active native controls, reporting a count for lists longer than ten items.
+    /// Use [`crate::page::PageAgent::snapshot`] for the page limit, retained fields
+    /// and summaries of closed sections.
     pub fn snapshot(&self, cx: &App) -> Vec<Component> {
         self.query(&Query::default(), cx)
     }
@@ -984,7 +993,12 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Option<Change> {
         let entry = self.entries.get_mut(&key)?;
-        let state = entry.current(cx)?.state;
+        let current = entry.current(cx)?;
+        if entry.info.label != current.label {
+            entry.info.label = current.label;
+            cx.notify();
+        }
+        let state = current.state;
         let pending = self
             .awaiting_owner
             .as_ref()
@@ -1047,8 +1061,8 @@ impl Agent {
             thumb: None,
             id: entry.info.id.clone(),
             label: entry.info.label.clone(),
-            previous,
-            value: state.value.clone(),
+            previous: entry.access.observed(previous),
+            value: entry.access.observed(state.value.clone()),
             source,
             reason: reason.into(),
             reverted: false,
@@ -1066,7 +1080,7 @@ impl Agent {
                 {
                     let mut detail = change(before.clone());
                     detail.key = field;
-                    detail.value = after.clone();
+                    detail.value = entry.access.observed(after.clone());
                     cx.emit(observe::Observed(None, detail));
                 }
             }
@@ -1548,7 +1562,7 @@ impl Agent {
                 && info.component == "number-input"
                 && request.args.is_empty()
                 && matches!(request.action.as_str(), "increment" | "decrement")
-                && let Some(live) = (self.entries[&key].read)(cx)
+                && let Some((live, _)) = (self.entries[&key].read)(cx)
                 && let Some(value) = live.value.as_f64()
                 && live
                     .properties
@@ -1788,7 +1802,8 @@ impl Agent {
 
 /// A native view that can expose its current state and validated actions.
 pub trait Control: Sized + 'static {
-    /// Component kind and accessible label.
+    /// Stable component kind and current accessible label. Notify the entity
+    /// when its label changes. Private registrations keep their initial public label.
     fn name(&self) -> (&str, &str);
     /// Return only values suitable for the host's agent.
     fn inspect(&self) -> State;
@@ -1925,7 +1940,7 @@ impl Agent {
             view,
             (&name.0, &name.1, row),
             access,
-            T::inspect,
+            |view| (view.inspect(), Some(view.name().1)),
             |view, write, cx| match write {
                 Write::Action(action, args) => view.apply(action, args, cx),
                 Write::InWindow(step, window, pending) => {

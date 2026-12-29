@@ -98,7 +98,7 @@ impl Component {
             .iter()
             .map(|(_, label)| label.clone())
             .collect();
-        if self.state.choice_labels.is_some() || !q.text.is_empty() || q.from > 0 {
+        if self.state.choice_labels.is_some() || !q.text.is_empty() || q.from.is_some() {
             self.state.choice_labels = Some(page.choices);
         }
         Some(self)
@@ -153,7 +153,7 @@ impl Component {
                         .is_some_and(|s| super::folded_button(s).contains(&needle)))
                 .then_some((index, key, label))
             })
-            .skip(query.from);
+            .skip(query.from.unwrap_or_default());
         let choices: Vec<_> = matches
             .by_ref()
             .take(50)
@@ -210,7 +210,7 @@ fn tool_row(info: AgentComponent, within: bool) -> Value {
 const FROM_ERROR: &str = r#"from goes with within and counts the items to skip, like { "within": "Country", "from": 50 }."#;
 
 impl Query {
-    fn validate(&self, has_from: bool) -> Result<(), &'static str> {
+    fn validate(&self) -> Result<(), &'static str> {
         if self.within.as_deref().is_none_or(str::is_empty) {
             if self.text.is_empty()
                 && self.kind.as_deref().is_none_or(str::is_empty)
@@ -220,7 +220,7 @@ impl Query {
                     "query takes text, within, kind or closed. snapshot lists what is on the page.",
                 );
             }
-            if has_from {
+            if self.from.is_some() {
                 return Err(FROM_ERROR);
             }
         }
@@ -235,9 +235,7 @@ fn parse_query(input: &Value) -> Result<Query, Value> {
     let Ok(mut query) = serde_json::from_value::<Query>(input.clone()) else {
         return Err(json!({"error":"Invalid query arguments"}));
     };
-    query
-        .validate(input.get("from").is_some())
-        .map_err(|error| json!({"error":error}))?;
+    query.validate().map_err(|error| json!({"error":error}))?;
     query.within = query.within.filter(|s| !s.is_empty());
     Ok(query)
 }

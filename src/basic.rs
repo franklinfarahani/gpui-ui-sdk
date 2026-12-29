@@ -895,7 +895,19 @@ mod tests {
 
     #[gpui::test]
     fn button_activates_once_and_pending_suppresses_activation(cx: &mut TestAppContext) {
-        let (button, cx) = cx.add_window_view(|_, cx| AgentButton::new("Run", cx));
+        let (finish, wait) = futures_channel::oneshot::channel();
+        let (button, cx) = cx.add_window_view(|_, cx| {
+            let first = RefCell::new(Some(wait));
+            AgentButton::new("Run", cx).with_async_action(move |_, _, _| {
+                let pending = first.take();
+                async move {
+                    if let Some(wait) = pending {
+                        wait.await.unwrap();
+                    }
+                    Ok(())
+                }
+            })
+        });
         let presses = Rc::new(RefCell::new(Vec::new()));
         let _subscription = cx.update(|_, cx| {
             cx.subscribe(&button, {
@@ -906,9 +918,10 @@ mod tests {
 
         cx.focus(&button);
         keys(cx, "enter");
-        button.update(cx, |button, cx| button.set_pending(true, cx));
         keys(cx, "space");
-        button.update(cx, |button, cx| button.set_pending(false, cx));
+        assert_eq!(presses.borrow().len(), 1);
+        finish.send(()).unwrap();
+        cx.run_until_parked();
         keys(cx, "space");
         assert_eq!(presses.borrow().len(), 2);
     }

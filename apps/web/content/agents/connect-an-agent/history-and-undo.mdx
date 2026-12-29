@@ -10,11 +10,13 @@ Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/hist
 
 ## Start Recording
 
-Retain the entity returned by `page::create_history` alongside the page. Use `HistoryOptions` to select a section and the properties to record. By default the history tracks `value`, `pressed` and `checked`.
+Retain the entity returned by `page::create_history` alongside the page. Use `HistoryOptions` to select a section and the properties to record. The page registry has no separate undo buffer. The capacity passed to `Agent::new` applies only to a standalone host journal. By default the page history tracks `value`, `pressed` and `checked`.
 
 ## Read the History
 
 Subscribe with `cx.observe(&history, …)` to refresh your controls. Read `entries()` for the ordered changes and `position()` for the number currently applied. `describe_entry` formats a change for display.
+
+Call `clear(cx)` to forget the timeline while keeping the current values. Call `destroy()` to stop recording. Drop your own GPUI observation guard when you stop displaying the timeline.
 
 ## Step Back and Forward
 

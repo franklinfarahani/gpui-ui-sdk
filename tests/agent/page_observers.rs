@@ -219,3 +219,64 @@ fn scoped_observation_follows_registered_sections_even_behind_a_closed_parent(
     assert_eq!(visible.borrow().len(), 2);
     cx.update(|cx| assert_eq!(history.read(cx).entries().len(), 2));
 }
+
+#[gpui::test]
+fn page_history_follows_the_original_registry_across_clones(cx: &mut TestAppContext) {
+    use gpui_ui_sdk::{agent::AgentSwitch, page::AgentActOptions};
+
+    let (page, control, history, step) = cx.update(|cx| {
+        let page = create_agent(Default::default(), cx);
+        let control = cx.new(|cx| AgentSwitch::new("Alerts", Default::default(), cx));
+        let id = page.entity().update(cx, |registry, cx| {
+            registry.track(&control, Access::Interactive, cx)
+        });
+        let history = create_history(&page.clone(), HistoryOptions::default(), cx);
+        let step = AgentStep {
+            r#ref: id,
+            action: "setChecked".into(),
+            args: vec![json!(true)],
+        };
+        let (abort, signal) = futures_channel::oneshot::channel();
+        abort.send(()).unwrap();
+        let failure = page
+            .act_with_options(
+                std::slice::from_ref(&step),
+                AgentActOptions {
+                    signal: Some(signal),
+                },
+                cx,
+            )
+            .unwrap_err();
+        assert_eq!(failure.step, 0);
+        assert!(failure.message.contains("cancelled"));
+        assert!(!control.read(cx).checked());
+        (page, control, history, step)
+    });
+
+    cx.update(|cx| {
+        assert!(history.read(cx).entries().is_empty());
+        let changes = page.act(std::slice::from_ref(&step), cx).unwrap();
+        assert_eq!(changes[0].key, "checked");
+        assert_eq!(changes[0].value, true);
+    });
+    cx.update(|cx| {
+        let history = history.read(cx);
+        assert_eq!(history.position(), 1);
+        let [entry] = history.entries() else {
+            panic!("expected one page history entry");
+        };
+        assert_eq!(entry.r#ref, step.r#ref);
+        assert_eq!(entry.previous, false);
+        assert_eq!(entry.value, true);
+        assert_eq!(entry.source, ChangeSource::Agent);
+        let (journal, cursor) = page.entity().read(cx).history();
+        assert!(journal.is_empty());
+        assert_eq!(cursor, 0);
+    });
+    history.update(cx, |history, cx| history.clear(cx));
+    cx.update(|cx| {
+        assert_eq!(history.read(cx).position(), 0);
+        assert!(history.read(cx).entries().is_empty());
+        assert!(control.read(cx).checked());
+    });
+}

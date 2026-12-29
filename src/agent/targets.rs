@@ -221,7 +221,7 @@ impl Agent {
         let mut best = None;
         let mut matched = Vec::new();
         let text = crate::fold(name);
-        for (&key, entry) in &self.entries {
+        for &key in self.entries.keys() {
             let Some(info) = self.current(key, cx) else {
                 continue;
             };
@@ -242,7 +242,7 @@ impl Agent {
                     .get("row")
                     .and_then(Value::as_str)
                     .is_some_and(has_term)
-                || crate::fold(&entry.info.label) == text;
+                || crate::fold(&info.label) == text;
             let tier = if literal {
                 5
             } else if label {

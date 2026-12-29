@@ -251,7 +251,7 @@ impl Agent {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Result<Vec<crate::page::AgentComponent>, String>> {
-        if let Err(error) = query.validate(query.from > 0) {
+        if let Err(error) = query.validate() {
             return gpui::Task::ready(Err(error.to_owned()));
         }
         query.within = query.within.filter(|s| !s.is_empty());

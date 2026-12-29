@@ -228,11 +228,28 @@ fn custom_credential_bindings_redact_mixed_case_kinds_and_keep_host_restrictions
             if !secret {
                 assert_eq!(events.borrow().len(), 1);
                 assert_eq!(events.borrow()[0].value, "[redacted]");
+                assert_eq!(events.borrow()[0].previous, "[redacted]");
+                assert_eq!(history.entries()[0].previous, "[redacted]");
                 assert_eq!(history.entries().len(), 1);
                 assert!(history.entries()[0].redacted);
             }
             assert!(!format!("{:?}{:?}", events.borrow(), history.entries()).contains(HELD));
         });
+        if !secret {
+            field.update(cx, |value, cx| {
+                *value = json!("");
+                cx.notify();
+            });
+            cx.update(|cx| {
+                assert_eq!(page.snapshot(cx)[0].state["value"], "");
+                assert_eq!(events.borrow()[1].previous, "[redacted]");
+                assert_eq!(events.borrow()[1].value, "[redacted]");
+            });
+            field.update(cx, |value, cx| {
+                *value = json!(HELD);
+                cx.notify();
+            });
+        }
         page.entity().update(cx, |a, cx| {
             assert!(a.act(&[step(&id, "expect", json!(HELD))], cx).is_err());
             let query = a.call("query", &json!({}), cx);

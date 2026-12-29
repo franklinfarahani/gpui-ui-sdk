@@ -653,6 +653,91 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switch_distinguishes_false_checked_and_default_from_omitted(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let controlled = cx.new(|cx| {
+                AgentSwitch::new(
+                    "Controlled",
+                    ToggleOptions {
+                        checked: Some(false),
+                        default_checked: Some(true),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            controlled.update(cx, |view, cx| {
+                assert!(!view.checked());
+                assert!(view.set_checked(true, cx));
+                assert!(!view.checked());
+            });
+            let uncontrolled = cx.new(|cx| {
+                AgentSwitch::new(
+                    "Uncontrolled",
+                    ToggleOptions {
+                        default_checked: Some(true),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            assert!(uncontrolled.read(cx).checked());
+
+            for default_checked in [None, Some(false)] {
+                controlled.update(cx, |view, cx| {
+                    view.set_options(
+                        ToggleOptions {
+                            checked: Some(true),
+                            default_checked,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    assert_eq!(view.reset(cx), default_checked.is_some());
+                    assert!(view.checked());
+                });
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn switch_owner_can_write_while_user_actions_are_blocked(cx: &mut TestAppContext) {
+        for (disabled, read_only) in [(true, false), (false, true)] {
+            let changes = Rc::new(RefCell::new(Vec::new()));
+            let recorded = changes.clone();
+            let switch = cx.new(|cx| {
+                AgentSwitch::new(
+                    "Notifications",
+                    ToggleOptions {
+                        disabled,
+                        read_only,
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .on_checked_change(move |change| {
+                    recorded.borrow_mut().push(change);
+                    true
+                })
+            });
+            switch.update(cx, |view, cx| {
+                assert!(!view.set_checked(true, cx));
+                assert!(!view.toggle(cx));
+                assert!(view.write_checked(true, cx));
+                assert!(view.checked());
+            });
+            assert_eq!(
+                changes.borrow().as_slice(),
+                [CheckedChange {
+                    previous: false,
+                    checked: true,
+                    reason: CheckboxCheckedChangeReason::Imperative,
+                }]
+            );
+        }
+    }
+
+    #[gpui::test]
     fn switch_veto_and_form_reset_report_distinct_reasons(cx: &mut TestAppContext) {
         let changes = Rc::new(RefCell::new(Vec::new()));
         let (switch, cx) = cx.add_window_view(|_, cx| {

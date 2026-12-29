@@ -92,7 +92,6 @@ pub struct AgentButton {
     fieldset_disabled: bool,
     focusable_when_disabled: bool,
     pending: bool,
-    running: bool,
     error: Option<SharedString>,
     action: Option<ButtonAction>,
     action_debug: Option<Box<dyn Fn(ButtonActionEvent)>>,
@@ -110,7 +109,6 @@ impl std::fmt::Debug for AgentButton {
             .field("disabled", &self.disabled)
             .field("focusable_when_disabled", &self.focusable_when_disabled)
             .field("pending", &self.pending)
-            .field("running", &self.running)
             .field("error", &self.error)
             .field("action", &self.action)
             .field("pending_announcement", &self.pending_announcement)
@@ -132,7 +130,6 @@ impl AgentButton {
             fieldset_disabled: false,
             focusable_when_disabled: false,
             pending: false,
-            running: false,
             error: None,
             action: None,
             action_debug: None,
@@ -228,10 +225,10 @@ impl AgentButton {
         self
     }
 
-    /// Reports externally supplied pending state or an action in flight.
+    /// Whether an asynchronous action is still running.
     #[must_use]
     pub fn is_pending(&self) -> bool {
-        self.pending || self.running
+        self.pending
     }
 
     /// Returns the last action error. A new activation clears it.
@@ -278,13 +275,13 @@ impl AgentButton {
             }
             Some(ButtonAction::Async(action)) => {
                 let future = action(event, window, cx);
-                self.running = true;
+                self.pending = true;
                 self.debug_action(ButtonActionEvent::Pending(true));
                 self.sync_pending_announcement(cx);
                 cx.spawn(async move |button, cx| {
                     let result = future.await;
                     let _ = button.update(cx, |button, cx| {
-                        button.running = false;
+                        button.pending = false;
                         button.debug_action(ButtonActionEvent::Pending(false));
                         button.record_action_result(&result);
                         button.sync_pending_announcement(cx);
@@ -315,13 +312,6 @@ impl AgentButton {
     pub fn set_disabled(&mut self, disabled: bool, keep_focusable: bool, cx: &mut Context<Self>) {
         self.disabled = disabled;
         self.focusable_when_disabled = keep_focusable;
-        cx.notify();
-    }
-
-    /// Suppresses further activation while the consumer's action is pending.
-    pub fn set_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
-        self.pending = pending;
-        self.sync_pending_announcement(cx);
         cx.notify();
     }
 

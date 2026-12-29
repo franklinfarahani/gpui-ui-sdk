@@ -18,7 +18,7 @@ Pass `AgentOptions` to set a policy for the entire registry. The `allow` callbac
 
 ## snapshot()
 
-`page.snapshot(cx)` returns visible `AgentComponent` records, each with a stable reference, kind, label, actions and published state.
+`page.snapshot(cx)` lists visible controls and retained public fields marked `off_page`. A long page keeps open controls and reports omissions in a `more` record. A trailing `closed` record names inactive sections. Use the page for these summaries. The underlying registry’s `snapshot` returns only active native registrations.
 
 ## act(\{ steps \})
 
@@ -44,7 +44,7 @@ Success returns the committed changes. On rejection, inspect the failed step and
 
 ## query(\{ text?, within?, kind?, closed?, from? \})
 
-Call `page.query(query, window, cx)` and await the task to search by text, scope and kind or to page through items. A refusal skips that section and its children. A timeout returns an error and leaves the visible page unchanged. Use `within` on a visible list to read its items.
+Call `page.query(query, window, cx)` and await the task to search by text, scope and kind or to page through items. A refusal skips that section and its children. A timeout returns an error and leaves the visible page unchanged. Use `within` on a visible list to read up to 50 matching items. Set `from: Some(50)` to skip the first 50 matches. Omit `from` for a page-wide search. Even `Some(0)` requires a list.
 
 <Snippet file="src/agent.rs" item="struct Query" />
 
