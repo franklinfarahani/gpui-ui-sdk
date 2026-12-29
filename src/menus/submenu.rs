@@ -334,9 +334,9 @@ impl Menu {
     // may come and go without losing the trigger or pending focus request.
     pub(super) fn content_attached(&self, panel: PanelId) -> bool {
         (self.is_open() || self.exit.is_some() || self.content_props.keep_mounted)
-            && self
-                .ancestors(panel)
-                .all(|id| self.child_open(id) || self.keeps_child(id))
+            && self.ancestors(panel).all(|id| {
+                self.child_open(id) || self.keeps_child(id) || self.exiting_panel(Child(id))
+            })
     }
 
     fn children_of(&self, parent: Option<usize>) -> &[PanelRow] {
@@ -425,9 +425,12 @@ impl Menu {
         self.node(id).pending_open.take();
         self.node(id).highlight.take();
         self.parent_closed(Some(id));
+        if !self.resolved_sheet && self.exit.is_some() {
+            self.remove_exit_branch(id);
+        }
         // A synchronous root close can still include a displayed popover
         // in its exit. Release its content when the surface leaves the tree.
-        if self.resolved_sheet || (!self.trail.contains(&id) && !self.exiting_panel(Child(id))) {
+        if self.resolved_sheet || !self.trail.contains(&id) {
             self.release_child_content(id);
         }
         if let Some(mut results) = self.results.remove(&Some(id)) {
@@ -487,8 +490,12 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> bool {
         let visible = self.trail.contains(&id) && self.in_branch(self.keyboard_panel(), Child(id));
+        let exiting = self.exiting_panel(Child(id));
         let accepted = self.propose_child_close(id, reason, event, return_value, restore_focus);
         self.prune_closed_panels(cx);
+        if exiting && !self.child_open(id) {
+            cx.notify();
+        }
         if visible && !self.child_open(id) && restore_focus == FocusReturn::Now {
             let previous = self.node(id).previous.take();
             if let Some(previous) = previous {

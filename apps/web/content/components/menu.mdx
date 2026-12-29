@@ -192,7 +192,9 @@ The menu mounts native panels in the same window as their anchor. A menu inside 
 
 ## Animation
 
-Set `exit_duration` in `MenuOptions` to fade the closing menu. Popovers fade separately. A sheet fades as one surface, including the rows of any submenu that stays open. The fading rows stop accepting input immediately.
+Set `exit_duration` in `MenuOptions` to fade the closing menu. Panels that close with the root keep their last placement. A sheet fades as one surface. The fading rows stop accepting input immediately.
+
+A popover submenu that stays open or opens during the fade continues to follow its anchor. Its bounds update as the content changes or the parent scrolls. If the submenu closes during the fade, its bounds disappear immediately.
 
 Reopening a sheet during the fade preserves the open child’s highlight and cancels the pending close completion. To preserve the highlight after `on_open_change_complete(false)`, keep the parent content mounted.
 
@@ -297,7 +299,7 @@ Choose mirrored artwork only when the callback’s icon state requests it and th
 
 ### MenuArrow [#data-attributes-menuarrow]
 
-Read `open` to style the arrow during exit. It keeps its last placement while the panel fades. With `keep_mounted`, the renderer also receives `open: false` while the panel is hidden.
+Read `open` to style the arrow during exit. A closed panel keeps its last arrow placement. An open submenu’s arrow follows the panel while its parent fades. With `keep_mounted`, the renderer also receives `open: false` while the panel is hidden.
 
 ## API Reference
 

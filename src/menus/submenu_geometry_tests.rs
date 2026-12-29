@@ -506,6 +506,119 @@ fn a_child_controller_can_open_in_an_exiting_sheet_without_moving_focus(cx: &mut
 }
 
 #[gpui::test]
+fn a_late_popover_follows_its_restored_opener_while_parent_exit_remains_inert(
+    cx: &mut TestAppContext,
+) {
+    use crate::menu::MenuParts;
+    use gpui::{Modifiers, prelude::FluentBuilder};
+    use std::{cell::Cell, rc::Rc};
+
+    let root = create_menu_controller();
+    let hide_opener = Rc::new(Cell::new(true));
+    let selections = Rc::new(Cell::new(0));
+    let mut view = mount(cx, |window, cx| {
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                controller: Some(root.clone()),
+                open: Some(true),
+                items: vec![
+                    MenuItem::submenu(
+                        "more",
+                        "More",
+                        vec![MenuItem::action("save", "Save").into()],
+                    )
+                    .into(),
+                ],
+                exit_duration: Duration::from_millis(500),
+                on_action: Some(Rc::new({
+                    let selections = selections.clone();
+                    move |value, _| {
+                        assert_eq!(value.as_ref(), "save");
+                        selections.set(selections.get() + 1);
+                        None
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .parts(MenuParts {
+            item: Rc::new({
+                let hide_opener = hide_opener.clone();
+                move |state| {
+                    div()
+                        .h(px(26.))
+                        .when(hide_opener.get() && state.item.value == "more", |row| {
+                            row.hidden()
+                        })
+                }
+            }),
+            ..Default::default()
+        })
+        .content(MenuContent::new(
+            MenuContentProps {
+                collision_padding: Some(px(0.)),
+                ..Default::default()
+            },
+            |state| {
+                div()
+                    .w(px(120.))
+                    .when(!state.nested, |root| root.min_h(px(60.)))
+            },
+        ))
+    });
+    view.context().update(|window, _| window.activate_window());
+    view.settle();
+    let menu = view.root().clone();
+    let path = &["File", "more"];
+    let child = view.read(|_, _, cx| root.submenu(path, cx).unwrap());
+    menu.update(view.context(), |menu, cx| {
+        menu.set_controlled_open(false, cx)
+    });
+    view.settle();
+    assert!(!root.is_open() && root.is_mounted());
+    menu.update(view.context(), |menu, cx| {
+        assert!(menu.set_controlled_submenu_open(path, true, cx));
+    });
+    view.settle();
+    assert!(child.is_open() && child.is_mounted());
+    assert_eq!(child.anchor(), None);
+    view.read(|_, _, cx| {
+        let surface = child.popup_element(cx).expect("late popover was placed");
+        assert_eq!(surface.bounds.origin, point(px(0.), px(0.)));
+        assert!(surface.bounds.size.height > px(0.));
+    });
+
+    hide_opener.set(false);
+    menu.update(view.context(), |_, cx| cx.notify());
+    view.settle();
+    let bounds = view.read(|_, _, cx| {
+        let anchor = child.trigger_element(cx).unwrap().bounds;
+        let bounds = child.popup_element(cx).unwrap().bounds;
+        assert_eq!(child.anchor(), Some(anchor));
+        assert_eq!(bounds.left(), anchor.right());
+        assert_eq!(bounds.top(), anchor.top());
+        bounds
+    });
+    view.click(bounds.center(), Modifiers::default());
+    view.settle();
+    assert_eq!(selections.get(), 0);
+    assert!(child.is_open());
+
+    menu.update(view.context(), |menu, cx| {
+        menu.set_controlled_open(true, cx)
+    });
+    view.settle();
+    let action = view.part("menu-item-0").expect("action after reversal");
+    assert!(bounds.contains(&action));
+    view.click(action, Modifiers::default());
+    view.settle();
+    assert_eq!(selections.get(), 1);
+}
+
+#[gpui::test]
 fn a_scrolled_sheet_keeps_the_held_child_in_place_during_exit(cx: &mut TestAppContext) {
     let root = create_menu_controller();
     let mut view = mount(cx, |window, cx| {
@@ -554,4 +667,194 @@ fn a_scrolled_sheet_keeps_the_held_child_in_place_during_exit(cx: &mut TestAppCo
     assert!(view.context().update(|_, cx| root.hide(cx)));
     view.settle();
     view.read(|_, _, cx| assert_eq!(child.popup_element(cx).unwrap().bounds, before));
+}
+
+#[gpui::test]
+fn held_popovers_follow_scroll_and_resize_until_their_branch_leaves(cx: &mut TestAppContext) {
+    use crate::menu::MenuParts;
+    use std::{cell::Cell, rc::Rc};
+
+    for keep in [false, true] {
+        let root = create_menu_controller();
+        let width = Rc::new(Cell::new(px(112.)));
+        let mut view = mount(cx, |window, cx| {
+            let next = MenuItem::submenu(
+                "next",
+                "Next",
+                vec![MenuItem::action("save", "Save").into()],
+            );
+            let more =
+                MenuItem::submenu("more", "More", vec![next.into()]).submenu_keep_mounted(keep);
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    items: vec![
+                        MenuItem::action("first", "First").into(),
+                        more.into(),
+                        MenuItem::action("last", "Last").into(),
+                    ],
+                    controller: Some(root.clone()),
+                    open: Some(true),
+                    exit_duration: Duration::from_millis(500),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .parts(MenuParts {
+                item: Rc::new(|_| div().h(px(30.))),
+                ..Default::default()
+            })
+            .content(MenuContent::new(Default::default(), {
+                let width = width.clone();
+                move |state| {
+                    if state.nested {
+                        div().w(width.get())
+                    } else {
+                        div().w(px(100.)).h(px(60.))
+                    }
+                }
+            }))
+        });
+        let more = &["File", "more"];
+        let next = &["File", "more", "next"];
+        let (child, grand) = view.read(|_, _, cx| {
+            (
+                root.submenu(more, cx).unwrap(),
+                root.submenu(next, cx).unwrap(),
+            )
+        });
+        let menu = view.root().clone();
+        let write = |view: &mut Mounted<Menu>, open| {
+            menu.update(view.context(), |menu, cx| {
+                assert!(menu.set_controlled_submenu_open(more, open, cx))
+            });
+            view.settle();
+        };
+        write(&mut view, true);
+        menu.update(view.context(), |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(next, true, cx));
+            menu.scroll[&menu.panel_anchor(super::Root)].set_offset(point(px(0.), px(-10.)));
+        });
+        view.settle();
+        let boxes = |view: &mut Mounted<Menu>| {
+            view.read(|_, _, cx| {
+                [&child, &grand].map(|controller| {
+                    let trigger = controller.trigger_element(cx).unwrap().bounds;
+                    let popup = controller.popup_element(cx).unwrap().bounds;
+                    assert_eq!(controller.anchor(), Some(trigger));
+                    assert_eq!(popup.left(), trigger.right());
+                    assert_eq!(popup.top(), trigger.top());
+                    popup
+                })
+            })
+        };
+        let before = boxes(&mut view);
+        menu.update(view.context(), |menu, cx| {
+            menu.set_controlled_open(false, cx)
+        });
+        view.settle();
+        assert_eq!(boxes(&mut view), before);
+        width.set(px(132.));
+        menu.update(view.context(), |menu, cx| {
+            menu.scroll[&menu.panel_anchor(super::Root)].set_offset(point(px(0.), px(-25.)));
+            cx.notify();
+        });
+        view.settle();
+        let moved = boxes(&mut view);
+        assert_eq!(moved[0].top(), before[0].top() - px(15.));
+        assert_eq!(moved[1].left(), before[1].left() + px(20.));
+        assert_eq!(view.context().debug_bounds("menu-exit-2"), Some(moved[1]));
+        write(&mut view, false);
+        assert!(!child.is_mounted());
+        assert_eq!(grand.is_open(), keep);
+        view.read(|_, _, cx| {
+            assert!(child.popup_element(cx).is_none());
+            assert!(grand.popup_element(cx).is_none());
+            assert!(grand.trigger_element(cx).is_none());
+            assert!(!root.tree_contains(moved[1].center(), cx));
+        });
+        write(&mut view, true);
+        assert_eq!(boxes(&mut view), moved);
+        view.context()
+            .executor()
+            .advance_clock(Duration::from_millis(550));
+        view.settle();
+        assert!(!root.is_mounted() && !child.is_mounted() && !grand.is_mounted());
+    }
+}
+
+#[gpui::test]
+fn a_grandchild_can_open_on_a_closed_fading_parent_until_its_anchor_leaves(
+    cx: &mut TestAppContext,
+) {
+    use crate::menu::MenuOpenChangeReason;
+    use std::{cell::RefCell, rc::Rc};
+
+    for keep in [false, true] {
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let root = create_menu_controller();
+        let mut view = mount(cx, |window, cx| {
+            let next = MenuItem::submenu(
+                "next",
+                "Next",
+                vec![MenuItem::action("save", "Save").into()],
+            )
+            .on_submenu_open_change({
+                let requests = requests.clone();
+                move |open, details| {
+                    assert!(!open);
+                    requests.borrow_mut().push(details.reason);
+                }
+            });
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    controller: Some(root.clone()),
+                    items: vec![
+                        MenuItem::submenu("more", "More", vec![next.into()])
+                            .submenu_keep_mounted(keep)
+                            .into(),
+                    ],
+                    exit_duration: Duration::from_millis(500),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .content(MenuContent::new(
+                MenuContentProps {
+                    keep_mounted: true,
+                    ..Default::default()
+                },
+                |_| div().w(px(100.)),
+            ))
+        });
+        open(&mut view, &root);
+        let path = &["File", "more", "next"];
+        let (child, grand) = view.read(|_, _, cx| {
+            (
+                root.submenu(&["File", "more"], cx).unwrap(),
+                root.submenu(path, cx).unwrap(),
+            )
+        });
+        open(&mut view, &child);
+        assert!(view.context().update(|_, cx| root.hide(cx)));
+        view.settle();
+        assert!(!child.is_open() && child.is_mounted());
+        view.root().clone().update(view.context(), |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(path, true, cx))
+        });
+        view.settle();
+        let at = view.part("menu-exit-2").unwrap();
+        view.read(|_, _, cx| assert!(grand.popup_element(cx).unwrap().bounds.contains(&at)));
+        assert!(requests.borrow().is_empty());
+        view.context()
+            .executor()
+            .advance_clock(Duration::from_millis(550));
+        view.settle();
+        assert_eq!(requests.take(), [MenuOpenChangeReason::AnchorHidden]);
+        assert_eq!(grand.is_open(), keep);
+        view.read(|_, _, cx| assert!(grand.popup_element(cx).is_none()));
+    }
 }

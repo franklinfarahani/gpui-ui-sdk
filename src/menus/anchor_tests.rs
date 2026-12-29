@@ -998,3 +998,108 @@ fn a_held_popover_follows_its_trigger_until_parent_exit_finishes(cx: &mut TestAp
         assert!(requests.take().is_empty());
     }
 }
+
+#[gpui::test]
+fn an_exiting_root_keeps_placing_a_late_virtual_popup_and_its_arrow(cx: &mut TestAppContext) {
+    use crate::platform::{PhysicalSide, VirtualAnchor};
+    let (mut view, root) = scene(
+        cx,
+        MenuOptions {
+            exit_duration: Duration::from_millis(500),
+            ..Default::default()
+        },
+    );
+    follow(&mut view, &root, 0);
+    let child = view.read(|_, _, cx| root.submenu(&["File", "more"], cx).unwrap());
+    assert!(view.context().update(|_, cx| root.hide(cx)));
+    view.settle();
+    let point_at = Rc::new(Cell::new(point(px(240.), px(120.))));
+    let anchor = VirtualAnchor::Rect(Rc::new({
+        let point_at = point_at.clone();
+        move || Bounds::new(point_at.get(), Default::default())
+    }));
+    view.context().update(|window, cx| {
+        drop(child.open(
+            MenuOpenOptions {
+                anchor: Some(anchor.into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ));
+    });
+    view.settle();
+    let width = view.read(|_, w, _| w.viewport_size().width);
+    for (x, side) in [
+        (px(240.), PhysicalSide::Right),
+        (width - px(20.), PhysicalSide::Left),
+    ] {
+        point_at.set(point(x, px(120.)));
+        change(&mut view, |_| {});
+        let popup = view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds);
+        assert_eq!(view.context().debug_bounds("menu-exit-1"), Some(popup));
+        let edge = if side == PhysicalSide::Right {
+            popup.left()
+        } else {
+            popup.right()
+        };
+        assert_eq!(edge, x);
+        let tip = view.read(|scene, _, cx| {
+            let menu = scene.menu.read(cx);
+            menu.state.arrows.borrow()[&Child(1)]
+        });
+        assert_eq!(tip.0, side);
+        assert_eq!(tip.1.center().x, edge);
+        view.read(|_, _, cx| assert!(child.tree_contains(tip.1.center(), cx)));
+    }
+    assert!(view.context().update(|_, cx| child.hide(cx)));
+    view.settle();
+    assert!(!child.is_mounted());
+    assert!(view.part("menu-exit-1").is_none());
+    assert!(root.is_mounted());
+}
+
+#[gpui::test]
+fn accepting_anchor_loss_removes_a_held_panel_during_exit(cx: &mut TestAppContext) {
+    use futures_util::FutureExt;
+    let (mut view, root) = scene(
+        cx,
+        MenuOptions {
+            exit_duration: Duration::from_millis(500),
+            open: Some(true),
+            ..Default::default()
+        },
+    );
+    let (menu, child) =
+        view.read(|s, _, cx| (s.menu.clone(), root.submenu(&["File", "more"], cx).unwrap()));
+    menu.update(view.context(), |menu, cx| {
+        menu.set_controlled_open(false, cx)
+    });
+    view.settle();
+    change(&mut view, |s| s.hidden[1] = false);
+    let anchor = view.read(|s, _, _| s.anchors[1].clone());
+    let result = view.context().update(|w, cx| {
+        child.open(
+            MenuOpenOptions {
+                anchor: Some(anchor.into()),
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    });
+    view.settle();
+    let at = view.part("menu-exit-1").unwrap();
+    view.read(|_, _, cx| assert!(root.tree_contains(at, cx)));
+    change(&mut view, |s| s.hidden[1] = true);
+    assert_eq!(
+        result.now_or_never().unwrap().reason,
+        PopupResultReason::Closed(MenuOpenChangeReason::AnchorHidden)
+    );
+    assert!(root.is_mounted() && !child.is_mounted());
+    view.read(|_, _, cx| {
+        assert!(child.popup_element(cx).is_none());
+        assert!(!root.tree_contains(at, cx));
+    });
+    assert!(view.part("menu-exit-1").is_none());
+}

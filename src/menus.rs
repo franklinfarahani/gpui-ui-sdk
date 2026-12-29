@@ -505,15 +505,9 @@ enum PanelId {
 use PanelId::{Child, Root};
 
 #[derive(Debug)]
-struct MenuExitPanel {
-    panel: PanelId,
-    bounds: Bounds<Pixels>,
-    rows: Vec<PanelRow>,
-}
-
-#[derive(Debug)]
 struct MenuExit {
-    panels: Vec<MenuExitPanel>,
+    // Paint order includes both closing snapshots and still-open popovers.
+    panels: Vec<PanelId>,
     _finish: Task<()>,
 }
 
@@ -532,11 +526,12 @@ fn clear_input(interactivity: &mut gpui::Interactivity) {
 
 // Arrow renderers can return a canvas or any other element. GPUI exposes
 // interactivity on divs, but has no subtree-wide equivalent of DOM inert.
-fn closed_arrow(
+fn inert_arrow(
     arrow: &crate::menu::MenuArrow,
+    open: bool,
     side: crate::platform::PhysicalSide,
 ) -> gpui::AnyElement {
-    let mut graphic = arrow.render(false, side);
+    let mut graphic = arrow.render(open, side);
     if let Some(div) = graphic.downcast_mut::<gpui::Stateful<gpui::Div>>() {
         clear_input(div.interactivity());
     } else if let Some(div) = graphic.downcast_mut::<gpui::Div>() {
@@ -2629,13 +2624,13 @@ impl Menu {
             if mode != FocusReturn::Skip {
                 self.restore_focus(mode, cx);
             }
+            self.state.open.set(false);
+            self.parent_closed(None);
             self.begin_exit(cx);
             self.positions.remove(&Root);
             if self.exit.is_none() {
                 self.state.measured.borrow_mut().clear();
             }
-            self.state.open.set(false);
-            self.parent_closed(None);
             self.root_highlight = None;
             // A controlled child can decline the close. Its rows still
             // share the exiting sheet until the root actually unmounts.
@@ -2759,13 +2754,40 @@ impl Menu {
     fn exiting_panel(&self, key: PanelId) -> bool {
         self.exit
             .as_ref()
-            .is_some_and(|exit| exit.panels.iter().any(|panel| panel.panel == key))
+            .is_some_and(|exit| exit.panels.contains(&key))
     }
 
-    fn end_exit(&mut self) {
+    // Only panels closing together with the root share its exit. A held
+    // popover that closes later leaves just as it would under an open root.
+    fn remove_exit_branch(&mut self, id: usize) {
+        let Some(mut exit) = self.exit.take() else {
+            return;
+        };
+        for key in exit
+            .panels
+            .extract_if(.., |key| self.in_branch(*key, Child(id)))
+            .collect::<Vec<_>>()
+        {
+            self.state.measured.borrow_mut().remove(&key);
+            self.state.arrows.borrow_mut().remove(&key);
+            if let Child(row) = key
+                && row != id
+            {
+                self.release_child_content(row);
+            }
+        }
+        self.exit = Some(exit);
+    }
+
+    fn end_exit(&mut self, completion: Option<&mut Context<Self>>) {
         if let Some(exit) = self.exit.take() {
+            // At completion, even a nested closing host loses its opener
+            // boxes before its children unbind. Reversal keeps those boxes.
+            if let Some(cx) = completion {
+                self.follow_held_popovers(cx);
+            }
             for panel in exit.panels {
-                if let Child(id) = panel.panel {
+                if let Child(id) = panel {
                     self.release_child_content(id);
                 }
             }
@@ -2779,15 +2801,7 @@ impl Menu {
         let panels = {
             let measured = self.state.measured.borrow();
             self.surfaces()
-                .filter_map(|panel| {
-                    // Inline children share the root's exit rectangle.
-                    let bounds = measured.get(&panel)?.bounds?;
-                    Some(MenuExitPanel {
-                        panel,
-                        bounds,
-                        rows: self.panel(panel).to_vec(),
-                    })
-                })
+                .filter(|panel| measured.get(panel).is_some_and(|p| p.bounds.is_some()))
                 .collect::<Vec<_>>()
         };
         if panels.is_empty() {
@@ -2797,10 +2811,7 @@ impl Menu {
         let finish = cx.spawn(async move |menu, cx| {
             timer.await;
             _ = menu.update(cx, |menu, cx| {
-                menu.end_exit();
-                // At the end of motion the openers lose their boxes before
-                // the exiting host unbinds its content, even without retention.
-                menu.follow_held_popovers(cx);
+                menu.end_exit(Some(cx));
                 if !menu.content_props.keep_mounted {
                     menu.release_children();
                 }
@@ -3021,7 +3032,7 @@ impl Menu {
         let changed = !was_open || self.root != index;
         if !was_open {
             self.prepare_presentation();
-            self.end_exit();
+            self.end_exit(None);
             self.state.arrows.borrow_mut().clear();
         }
         if changed {
@@ -4227,10 +4238,10 @@ impl Menu {
                 if (!inert || exiting)
                     && let Some(&bounds) = children.first()
                 {
-                    let changed = !inert && {
+                    if !inert {
                         state.measure_release(ReleaseTarget::Item(id), bounds, window);
-                        state.geometry.borrow_mut().insert(id, bounds) != Some(bounds)
-                    };
+                    }
+                    let changed = state.geometry.borrow_mut().insert(id, bounds) != Some(bounds);
                     let rendered = (!hidden).then_some(bounds);
                     let box_changed = opener
                         .as_ref()
@@ -4515,77 +4526,124 @@ impl Menu {
         hidden
     }
 
-    fn exit_content(&self, key: PanelId, rows: &[PanelRow], cx: &mut Context<Self>) -> gpui::Div {
+    fn exit_content(&self, key: PanelId, cx: &mut Context<Self>) -> gpui::Div {
         let content = self
             .parts
             .as_ref()
             .map_or_else(div, |parts| (parts.content)(self.content_state(key)));
         let inline = self.inline_content(key, |child| {
-            self.exit_content(child, self.panel(child), cx)
+            self.exit_content(child, cx)
                 .id(("menu-exiting-child", self.panel_anchor(child)))
         });
-        visual_only(content).children(self.render_rows(rows, key, true, inline, cx))
+        visual_only(content).children(self.render_rows(self.panel(key), key, true, inline, cx))
     }
 
-    fn render_exit_panel(&self, panel: &MenuExitPanel, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let key = panel.panel;
+    fn exit_snapshot(&self, key: PanelId, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let bounds = self.state.measured.borrow()[&key]
+            .bounds
+            .expect("measured exit");
         let depth = self.ancestors(key).count();
-        let surface = self.exit_content(key, &panel.rows, cx);
-        let id = format!(
-            "menu-exiting-{}-{}",
-            self.open_session,
-            self.panel_anchor(key)
-        );
-        let surface = surface
-            .w(panel.bounds.size.width)
-            .h(panel.bounds.size.height)
+        let surface = self
+            .exit_content(key, cx)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
             .overflow_hidden()
             .debug_selector(move || format!("menu-exit-{depth}"));
-        let surface = if self.resolved_sheet {
+        if self.resolved_sheet {
             // Keep the last measured position, even partway through a swipe.
-            visual_only(self.sheet_viewport()).size_full().child(
-                surface
-                    .id("menu-exiting-sheet")
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll[&self.panel_anchor(Root)])
-                    .absolute()
-                    .top(panel.bounds.origin.y)
-                    .left(panel.bounds.origin.x),
-            )
-        } else if let Some(arrow) = &self.content_arrow
-            && let Some(&(side, bounds)) = self.state.arrows.borrow().get(&key)
+            return visual_only(self.sheet_viewport())
+                .size_full()
+                .child(
+                    surface
+                        .id("menu-exiting-sheet")
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll[&self.panel_anchor(Root)])
+                        .absolute()
+                        .top(bounds.origin.y)
+                        .left(bounds.origin.x),
+                )
+                .into_any_element();
+        }
+        let content = surface
+            .id(("menu-exiting-content", self.panel_anchor(key)))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll[&self.panel_anchor(key)]);
+        let mut panel = div().child(content);
+        if let Some(arrow) = &self.content_arrow
+            && let Some(&(side, arrow_bounds)) = self.state.arrows.borrow().get(&key)
         {
-            // The arrow projects beyond the scrolled panel. Fade both under
-            // one input mask without clipping the decoration to the rows.
-            let origin = bounds.origin - panel.bounds.origin;
-            div().child(surface).child(
+            let origin = arrow_bounds.origin - bounds.origin;
+            panel = panel.child(
                 div()
                     .absolute()
                     .left(origin.x)
                     .top(origin.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
-                    .child(closed_arrow(arrow, side)),
-            )
-        } else {
-            surface
-        };
+                    .w(arrow_bounds.size.width)
+                    .h(arrow_bounds.size.height)
+                    .child(inert_arrow(arrow, false, side)),
+            );
+        }
+        anchored()
+            .position(bounds.origin)
+            .child(panel)
+            .into_any_element()
+    }
+
+    fn render_exit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let exit = self.exit.as_mut()?;
+        if !self.resolved_sheet {
+            // The layer list puts ancestors before descendants. A retained
+            // closed parent has no box unless it is itself still fading.
+            for &id in &self.child_layers {
+                let parent = self.rows[id].parent.map_or(Root, Child);
+                if exit.panels.contains(&parent) && !exit.panels.contains(&Child(id)) {
+                    exit.panels.push(Child(id));
+                }
+            }
+        }
+        let panels = exit.panels.clone();
+        let mut surface = div().id(("menu-exiting", cx.entity_id()));
+        for key in panels {
+            if let Child(id) = key
+                && self.child_open(id)
+            {
+                self.positions.entry(key).or_default();
+                self.scroll.entry(id).or_default();
+                self.state
+                    .measured
+                    .borrow_mut()
+                    .entry(key)
+                    .or_insert(MeasuredPanel {
+                        owner: id,
+                        bounds: None,
+                        rows: SheetRows::All,
+                    });
+                surface = surface.child(self.render_panel(key, None, window, cx));
+            } else {
+                surface = surface.child(self.exit_snapshot(key, cx));
+            }
+        }
+        // The entire tree shares the root's remaining fade, even if a
+        // popover first opens partway through it. Mask authored children too.
         let surface = surface
-            .id(SharedString::from(id.clone()))
+            .when(self.resolved_sheet, |s| s.size_full())
             .role(Role::Group)
             .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
             .with_animation(
-                SharedString::from(id),
+                SharedString::from(format!("menu-exiting-{}", self.open_session)),
                 Animation::new(self.exit_duration),
                 |panel, progress| panel.opacity(1. - progress),
             );
-        // App renderers can add interactive children below the inert root.
         let exit = crate::popups::ExitingPanel(surface.into_any_element());
-        if self.resolved_sheet {
+        Some(if self.resolved_sheet {
             crate::popups::window_surface(exit)
         } else {
-            deferred(anchored().position(panel.bounds.origin).child(exit)).into_any_element()
-        }
+            deferred(exit).into_any_element()
+        })
     }
 
     // Popovers have independent surfaces. Inline submenus share the
@@ -4733,22 +4791,31 @@ impl Menu {
     ) -> Option<crate::menu::RenderPanelArrow> {
         let arrow = self.content_arrow.clone()?;
         let state = self.state.clone();
-        let release = state.clone();
-        let shell = crate::popups::hidden_surface(div().id(("menu-arrow", self.panel_anchor(key))))
-            .map(|el| Self::bind_panel_input(el, key, cx))
-            .occlude()
-            .capture_any_mouse_up(move |event, _, _| release.hit(event, ReleaseTarget::Panel));
+        let shell = self.is_open().then(|| {
+            let release = state.clone();
+            crate::popups::hidden_surface(div().id(("menu-arrow", self.panel_anchor(key))))
+                .map(|el| Self::bind_panel_input(el, key, cx))
+                .occlude()
+                .capture_any_mouse_up(move |event, _, _| release.hit(event, ReleaseTarget::Panel))
+        });
+        let inert = shell.is_none();
         Some(Box::new(move |side| {
             div()
                 .on_children_prepainted(move |children, window, cx| {
                     if let Some(&bounds) = children.first() {
-                        // The dialog's wheel guard also needs the overhang.
-                        crate::overlays::register_panel(owner, bounds, None, window, cx);
+                        if !inert {
+                            // The dialog's wheel guard also needs the overhang.
+                            crate::overlays::register_panel(owner, bounds, None, window, cx);
+                            state.measure_release(ReleaseTarget::Panel, bounds, window);
+                        }
                         state.arrows.borrow_mut().insert(key, (side, bounds));
-                        state.measure_release(ReleaseTarget::Panel, bounds, window);
                     }
                 })
-                .child(shell.child(arrow.render(true, side)))
+                .child(if let Some(shell) = shell {
+                    shell.child(arrow.render(true, side)).into_any_element()
+                } else {
+                    inert_arrow(&arrow, true, side)
+                })
                 .into_any_element()
         }))
     }
@@ -4819,7 +4886,10 @@ impl Menu {
         let layers = self.child_layers.clone();
         for &id in &layers {
             let key = Child(id);
-            if !self.child_open(id) || (self.is_open() && self.panel_input.contains_key(&key)) {
+            if !self.child_open(id)
+                || self.exiting_panel(key)
+                || (self.is_open() && self.panel_input.contains_key(&key))
+            {
                 continue;
             }
             // A retained row has no layout. An exiting row is inert but
@@ -4861,7 +4931,18 @@ impl Menu {
         let state = self.state.clone();
         let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
         let bar_panel = (key == Root).then(|| self.menubar_panel.clone());
-        let mut content = self.render_content(key, window, cx);
+        let inert = !self.is_open();
+        let mut content = if inert {
+            let depth = self.ancestors(key).count();
+            self.exit_content(key, cx)
+                .id(("menu-panel", bounds_id))
+                .debug_selector(move || format!("menu-exit-{depth}"))
+                .max_h(window.viewport_size().height - px(12.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll[&bounds_id])
+        } else {
+            self.render_content(key, window, cx)
+        };
         let submenu_inset = (key != Root && self.content_props.align_offset.is_none()).then(|| {
             let style = content.style();
             (
@@ -4894,8 +4975,10 @@ impl Menu {
         let panel = div()
             .on_children_prepainted(move |children, window, cx| {
                 if let Some(&bounds) = children.first() {
-                    crate::overlays::register_panel(owner, bounds, None, window, cx);
-                    state.measure_release(ReleaseTarget::Panel, bounds, window);
+                    if !inert {
+                        crate::overlays::register_panel(owner, bounds, None, window, cx);
+                        state.measure_release(ReleaseTarget::Panel, bounds, window);
+                    }
                     state.measure_panel(key, bounds_id, bounds);
                     if let Some(panel) = &bar_panel {
                         panel.set(Some(bounds));
@@ -5178,12 +5261,7 @@ impl Render for Menu {
                 _ = menu.update(cx, |menu, cx| menu.follow_held_popovers(cx));
             });
         }
-        let exiting = self.exit.as_ref().map(|exit| {
-            exit.panels
-                .iter()
-                .map(|panel| self.render_exit_panel(panel, cx))
-                .collect::<Vec<_>>()
-        });
+        let exiting = self.render_exit(window, cx);
         let dialog = if self.is_open() {
             DialogPanels::current(window, cx)
         } else {
@@ -5408,7 +5486,7 @@ impl Render for Menu {
                             )
                     }),
             )
-            .children(exiting.into_iter().flatten())
+            .children(exiting)
     }
 }
 
