@@ -5,15 +5,14 @@
 //! events. GPUI delivers events through the focused element tree, so the root
 //! supplies input and layer context using [`ShortcutContext`].
 
-use crate::platform::canonical_key;
-use crate::platform::{
-    ShortcutPlatform, aria_keyshortcuts, format_shortcut, is_apple, matches_shortcut,
-};
+use crate::platform::ShortcutPlatform;
+pub use crate::platform::{aria_keyshortcuts, format_shortcut, matches_shortcut};
 use gpui::{
     App, AppContext, Div, Entity, Global, InteractiveElement, KeyDownEvent, Subscription, Window,
     WindowId,
 };
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -53,7 +52,7 @@ impl ShortcutKeys {
             Self::Fixed(keys) => Some(keys.clone()),
             Self::Dynamic(keys) => keys(),
         }
-        .filter(|keys| !keys.trim().is_empty())
+        .filter(|keys| !keys.is_empty())
     }
 }
 
@@ -166,7 +165,7 @@ impl std::fmt::Debug for Entry {
 /// A window or page's keyboard shortcut registry.
 #[derive(Debug, Default)]
 pub struct Shortcuts {
-    platform: ShortcutPlatform,
+    platform: Rc<Cell<ShortcutPlatform>>,
     entries: Vec<Entry>,
     scopes: HashSet<String>,
     next: u64,
@@ -182,10 +181,10 @@ impl Shortcuts {
     }
 
     /// Creates a registry using explicit platform conventions.
-    #[must_use]
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "shortcuts")))]
     fn new(platform: ShortcutPlatform) -> Self {
         Self {
-            platform,
+            platform: Rc::new(Cell::new(platform)),
             ..Self::default()
         }
     }
@@ -225,15 +224,12 @@ impl Shortcuts {
             return false;
         }
 
+        // Core normalizes mod to Meta for duplicate diagnostics on every OS.
         let normalize = |chord: &str| {
-            let mut keys: Vec<_> = chord
-                .split('+')
-                .map(|key| canonical_key(key, self.platform))
-                .collect();
-            // The final key remains distinct from the modifier keys.
-            let modifiers = keys.len().saturating_sub(1);
-            keys[..modifiers].sort_unstable();
-            keys
+            let aria = aria_keyshortcuts(chord, ShortcutPlatform::Apple);
+            let mut keys: Vec<_> = aria.split('+').collect();
+            keys.sort_unstable();
+            keys.join("+")
         };
         let chords: HashSet<_> = keys.split_whitespace().map(normalize).collect();
         self.entries.iter().any(|entry| {
@@ -308,14 +304,15 @@ impl Shortcuts {
     /// Lists enabled shortcuts in registration order.
     #[must_use]
     pub fn list(&self, context: ShortcutContext) -> Vec<ShortcutInfo> {
+        let platform = self.platform.get();
         self.entries
             .iter()
             .filter_map(|entry| {
                 let keys = entry.keys.current()?;
                 self.order(entry, context.blocking_layer)?;
                 Some(ShortcutInfo {
-                    hint: format_shortcut(&keys, self.platform),
-                    aria_keyshortcuts: aria_keyshortcuts(&keys, self.platform),
+                    hint: format_shortcut(&keys, platform),
+                    aria_keyshortcuts: aria_keyshortcuts(&keys, platform),
                     description: entry.options.description.clone(),
                     scope: entry.options.scope.clone(),
                     keys,
@@ -338,7 +335,11 @@ impl Shortcuts {
             .entries
             .iter()
             .filter_map(|entry| {
-                if !matches_shortcut(&event.keystroke, &entry.keys.current()?, self.platform) {
+                if !matches_shortcut(
+                    &event.keystroke,
+                    &entry.keys.current()?,
+                    self.platform.get(),
+                ) {
                     return None;
                 }
                 if context.typing
@@ -365,6 +366,8 @@ impl Shortcuts {
     }
 
     /// Dispatches a key if it wins scope, focus, layer and repeat arbitration.
+    /// For a live key event, check `window.default_prevented()` first, as
+    /// [`bind_shortcuts`] does. Explicit dispatch also supports replaying a key.
     pub fn dispatch(
         registry: &Entity<Self>,
         event: &KeyDownEvent,
@@ -453,12 +456,11 @@ where
 
 /// Creates a shortcut registry for a native root.
 pub(crate) fn create_shortcuts(cx: &mut App) -> Entity<Shortcuts> {
-    let platform = if is_apple(cx) {
-        ShortcutPlatform::Apple
-    } else {
-        ShortcutPlatform::Other
-    };
-    cx.new(|_| Shortcuts::new(platform))
+    let platform = ShortcutPlatform::shared(cx);
+    cx.new(|_| Shortcuts {
+        platform,
+        ..Default::default()
+    })
 }
 
 /// Binds a root to a shortcut registry after its descendants handle the key.
@@ -495,7 +497,6 @@ mod tests {
         Context, FocusHandle, Focusable, IntoElement, Keystroke, ParentElement, Render,
         TestAppContext, VisualContext, div,
     };
-    use std::cell::Cell;
 
     struct Page {
         focus: FocusHandle,
@@ -555,6 +556,118 @@ mod tests {
         cx.update(|_, cx| unregister(cx));
         cx.simulate_keystrokes("f2");
         assert_eq!(invoked.get(), 1);
+    }
+
+    #[gpui::test]
+    fn held_keys_follow_the_winning_registration_without_falling_through(cx: &mut TestAppContext) {
+        let (page, cx) = cx.add_window_view(|window, cx| Page {
+            focus: cx.focus_handle(),
+            shortcuts: SHORTCUTS(window, cx),
+            blocking_layer: Rc::default(),
+        });
+        cx.focus(&page);
+        let calls = Rc::new(Cell::new(Vec::new()));
+        cx.update(|window, cx| {
+            let press = |held, window: &mut Window, cx: &mut App| {
+                window
+                    .dispatch_event(
+                        gpui::PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: Keystroke::parse("j").unwrap(),
+                            is_held: held,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    )
+                    .default_prevented
+            };
+            let register = |name, options, window: &Window, cx: &mut App| {
+                let calls = calls.clone();
+                register_shortcut(
+                    "j",
+                    move |_, _, _| {
+                        let mut log = calls.take();
+                        log.push(name);
+                        calls.set(log);
+                    },
+                    options,
+                    window,
+                    cx,
+                )
+            };
+            let once = register("once", ShortcutOptions::default(), window, cx);
+            assert!(press(false, window, cx));
+            assert!(!press(true, window, cx));
+            assert_eq!(calls.take(), ["once"]);
+            once(cx);
+            let held = register(
+                "held",
+                ShortcutOptions {
+                    repeat: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            assert!(press(false, window, cx));
+            assert!(press(true, window, cx));
+            assert_eq!(calls.take(), ["held", "held"]);
+            let newer = register(
+                "new",
+                ShortcutOptions {
+                    when: Some(Rc::new(|| true)),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            assert!(press(false, window, cx));
+            assert!(!press(true, window, cx));
+            assert!(!press(true, window, cx));
+            assert_eq!(calls.take(), ["new"]);
+            newer(cx);
+            held(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn window_shortcuts_follow_live_platform_overrides(cx: &mut TestAppContext) {
+        use crate::platform::set_platform;
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            set_platform(cx, ShortcutPlatform::Other);
+            Page {
+                focus: cx.focus_handle(),
+                shortcuts: SHORTCUTS(window, cx),
+                blocking_layer: Rc::default(),
+            }
+        });
+        let invoked = Rc::new(Cell::new(0));
+        let count = invoked.clone();
+        let unregister = cx.update(|window, cx| {
+            register_shortcut(
+                "mod+k",
+                move |_, _, _| count.set(count.get() + 1),
+                Default::default(),
+                window,
+                cx,
+            )
+        });
+        cx.focus(&page);
+        for (platform, aria, hint, count) in [
+            (ShortcutPlatform::Apple, "Meta+K", "⌘K", 1),
+            (ShortcutPlatform::Other, "Control+K", "Ctrl+K", 2),
+        ] {
+            cx.update(|window, cx| {
+                set_platform(cx, platform);
+                let list = SHORTCUTS(window, cx).read(cx).list(Default::default());
+                assert_eq!(list[0].aria_keyshortcuts, aria);
+                assert_eq!(list[0].hint, format!("\u{2066}{hint}\u{2069}"));
+            });
+            cx.simulate_keystrokes("cmd-k");
+            assert_eq!(invoked.get(), 1);
+            cx.simulate_keystrokes("ctrl-k");
+            assert_eq!(invoked.get(), count);
+        }
+        cx.update(|_, cx| unregister(cx));
     }
 
     #[gpui::test]
@@ -754,7 +867,8 @@ mod tests {
         shortcuts.register("delete Backspace", |_, _, _| {}, Default::default());
         shortcuts.register("mod+d", |_, _, _| {}, Default::default());
         assert!(shortcuts.has_duplicate(&"backspace".into(), &unconditional));
-        assert!(shortcuts.has_duplicate(&"ctrl+d".into(), &unconditional));
+        assert!(shortcuts.has_duplicate(&"cmd+d".into(), &unconditional));
+        assert!(!shortcuts.has_duplicate(&"ctrl+d".into(), &unconditional));
         assert!(!shortcuts.has_duplicate(
             &"backspace".into(),
             &ShortcutOptions {
@@ -882,6 +996,16 @@ mod tests {
         assert_eq!(shortcuts.list(context)[0].keys, "f7");
         assert!(shortcuts.handler(&event, context).is_some());
         assert_eq!(evaluated.get(), 2);
+
+        keys.set(Some(""));
+        assert!(shortcuts.list(context).is_empty());
+        keys.set(Some("  "));
+        let list = shortcuts.list(context);
+        assert_eq!(list[0].keys, "  ");
+        assert!(list[0].hint.is_empty());
+        assert!(list[0].aria_keyshortcuts.is_empty());
+        assert!(shortcuts.handler(&event, context).is_none());
+        assert_eq!(evaluated.get(), 3);
     }
 
     #[test]

@@ -38,6 +38,7 @@ pub type Contains = Rc<dyn Fn(Point<Pixels>) -> bool>;
 #[derive(Clone)]
 pub struct BindLayerOptions {
     /// Runs when Escape, a press outside or the window losing focus asks the layer to close.
+    #[doc(alias = "onDismiss")]
     pub on_dismiss: OnDismiss,
     /// Other places that count as inside, like the trigger that opened it.
     pub contains: Option<Contains>,
@@ -45,8 +46,10 @@ pub struct BindLayerOptions {
     /// beneath. Defaults to `false`.
     pub modal: bool,
     /// Whether it draws above everything else. Defaults to `false`.
+    #[doc(alias = "topLayer")]
     pub top_layer: bool,
     /// Whether the window losing focus closes it. Defaults to `false`.
+    #[doc(alias = "closeOnBlur")]
     pub close_on_blur: bool,
 }
 

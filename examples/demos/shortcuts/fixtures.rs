@@ -6,6 +6,7 @@ use gpui_ui_sdk::{
     input::{Input, InputController, Textarea, create_input_controller},
     shortcuts::{AllowInInput, ShortcutContext, ShortcutOptions, Shortcuts},
 };
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
@@ -98,6 +99,7 @@ struct Fixture {
     tasks: Vec<SharedString>,
     undone: Vec<SharedString>,
     mail: Vec<usize>,
+    has_mail: Rc<Cell<bool>>,
     starred: Vec<usize>,
     active: usize,
     showing_help: bool,
@@ -136,6 +138,7 @@ impl Fixture {
                 if self.active < self.mail.len() {
                     self.mail.remove(self.active);
                     self.active = self.active.min(self.mail.len().saturating_sub(1));
+                    self.has_mail.set(!self.mail.is_empty());
                 }
             }
             Command::Help => self.showing_help = !self.showing_help,
@@ -229,7 +232,7 @@ impl Render for Fixture {
                     cx,
                 );
             }))
-            .child(kind.label());
+            .when(kind != Example::Inbox, |view| view.child(kind.label()));
         if kind == Example::Scope {
             view = view.child(
                 Field::new().child(FieldLabel::new().child("Note")).child(
@@ -268,24 +271,46 @@ impl Render for Fixture {
                 );
             }
             Example::Inbox => {
+                view = view.gap_0().min_h(gpui::px(196.)).bg(colors.surface_1);
                 for (index, id) in self.mail.iter().copied().enumerate() {
                     let (from, subject) = MAIL[id];
+                    let starred = self.starred.contains(&id);
+                    let label = if starred {
+                        format!("{from}: {subject}, Starred")
+                    } else {
+                        format!("{from}: {subject}")
+                    };
                     view = view.child(
                         div()
-                            .id(("message", index))
+                            .id(("message", id))
                             .role(gpui::Role::ListBoxOption)
-                            .aria_label(format!("{from}: {subject}"))
+                            .aria_label(label)
                             .aria_selected(index == self.active)
-                            .p_1()
-                            .when(index == self.active, |row| row.bg(colors.surface_2))
-                            .child(format!(
-                                "{from} · {subject}{}",
-                                if self.starred.contains(&id) {
-                                    " ★"
-                                } else {
-                                    ""
-                                }
-                            ))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .when(index > 0, |row| {
+                                row.border_t_1().border_color(colors.line_faint)
+                            })
+                            .when(index == self.active, |row| {
+                                row.aria_active_descendant()
+                                    .bg(colors.tint)
+                                    .border_l_2()
+                                    .border_color(colors.ink)
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child(from))
+                                    .child(
+                                        div().truncate().text_color(colors.muted).child(subject),
+                                    ),
+                            )
+                            .when(starred, |row| row.child("★"))
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
@@ -294,6 +319,17 @@ impl Render for Fixture {
                                     cx.notify();
                                 }),
                             ),
+                    );
+                }
+                if self.mail.is_empty() {
+                    view = view.child("You're all caught up.");
+                }
+                if !self.showing_help {
+                    view = view.child(
+                        div()
+                            .text_sm()
+                            .text_color(colors.muted)
+                            .child("Click the inbox, then press ? for shortcuts."),
                     );
                 }
             }
@@ -374,6 +410,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         let focus = cx.focus_handle().tab_stop(true);
         let view: gpui::WeakEntity<Fixture> = cx.weak_entity();
         let shortcuts = cx.new(|_| Shortcuts::default());
+        let has_mail = Rc::new(Cell::new(true));
         shortcuts.update(cx, |registry, _| {
             registry.set_scope(kind.label(), true);
             for &(keys, description, command) in kind.bindings() {
@@ -404,6 +441,12 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                         });
                     },
                     ShortcutOptions {
+                        when: if matches!(command, Command::Star | Command::Archive) {
+                            let has_mail = has_mail.clone();
+                            Some(Rc::new(move || has_mail.get()))
+                        } else {
+                            None
+                        },
                         scope: Some(scope.into()),
                         description: Some(description.into()),
                         repeat: matches!(
@@ -434,6 +477,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             tasks: Vec::new(),
             undone: Vec::new(),
             mail: (0..MAIL.len()).collect(),
+            has_mail,
             starred: Vec::new(),
             active: 0,
             showing_help: false,

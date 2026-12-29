@@ -217,7 +217,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         options.disabled = Some(Rc::new(|item| item.props.taken));
         // Unroll the curved rows for navigation. A horizontal arrow crosses
         // the aisle without landing in the row behind it.
-        let nearest = spatial_move::<Seat>(Some(Rc::new(|handle| {
+        let nearest = spatial_move::<Seat>(Some(Rc::new(|handle, _| {
             let seat = handle.props::<Seat>()?;
             let x = seat.angle.to_degrees();
             let y = seat.row as f64 * 20.;

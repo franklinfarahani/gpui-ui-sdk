@@ -58,8 +58,8 @@ pub fn nearest_in_direction<K>(
     best.map(|(key, _)| key)
 }
 
-/// Supplies bounds for a part in a spatial group.
-pub type SpatialRectReader = Rc<dyn Fn(&PartHandle) -> Option<SpatialRect>>;
+/// Supplies bounds for a part and its key in the spatial group.
+pub type SpatialRectReader = Rc<dyn Fn(&PartHandle, &str) -> Option<SpatialRect>>;
 
 /// Creates an arrow movement handler that uses physical part bounds.
 /// Home and End use traversal order. Modifier combinations are unhandled.
@@ -69,17 +69,21 @@ pub fn spatial_move<P>(
     rect: Option<SpatialRectReader>,
 ) -> impl Fn(&KeyDownEvent, RovingFocusMoveContext<P>) -> Option<SharedString> {
     move |event, context| {
-        let rect = |el: &PartHandle| {
+        let rect = |el: &PartHandle, key: &str| {
             rect.as_ref()
-                .map_or_else(|| el.bounds().map(SpatialRect::from), |read| read(el))
+                .map_or_else(|| el.bounds().map(SpatialRect::from), |read| read(el, key))
         };
         let from = &context.from;
         spatial_target(
             &event.keystroke,
             &context.items,
             |item| &item.key,
-            || rect(&from.el),
-            |item| (item.key != from.key).then(|| rect(&item.el)).flatten(),
+            || rect(&from.el, &from.key),
+            |item| {
+                (item.key != from.key)
+                    .then(|| rect(&item.el, &item.key))
+                    .flatten()
+            },
         )
         .cloned()
     }
@@ -161,7 +165,7 @@ mod tests {
             let mut item = |name: &str| {
                 let key: SharedString = name.to_owned().into();
                 RovingFocusItem {
-                    el: parts.ensure("item", &key, cx),
+                    el: parts.ensure("item", &format!("part-{name}").into(), cx),
                     key,
                     props: Rc::new(()),
                 }
@@ -170,9 +174,12 @@ mod tests {
         });
         let reads = Rc::new(RefCell::new(Vec::new()));
         let read_log = reads.clone();
-        let movement = spatial_move(Some(Rc::new(move |el| {
-            read_log.borrow_mut().push(el.key().clone());
-            let left = match el.key().as_str() {
+        let movement = spatial_move(Some(Rc::new(move |el, key| {
+            assert_eq!(el.key().as_str(), format!("part-{key}"));
+            read_log
+                .borrow_mut()
+                .push(SharedString::from(key.to_owned()));
+            let left = match key {
                 "origin" => 100.,
                 "farther" => 180.,
                 "nearer" => 130.,

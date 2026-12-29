@@ -270,6 +270,43 @@ fn a_write_tells_listeners_what_another_process_changed(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_reentrant_write_supersedes_an_external_value_imported_during_save(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _guard) = file(cx);
+        let density = create_local_storage("density");
+        let scheme = create_local_storage("color-scheme");
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let _observe = scheme.subscribe(
+            {
+                let heard = heard.clone();
+                move |value, _| heard.borrow_mut().push(value)
+            },
+            cx,
+        );
+        let _correct = density.subscribe(
+            {
+                let scheme = scheme.clone();
+                move |_, cx| {
+                    assert_eq!(scheme.get(cx).as_deref(), Some("external"));
+                    assert!(scheme.set("corrected", cx));
+                }
+            },
+            cx,
+        );
+        fs::write(&path, br#"{"local":{"color-scheme":"external"}}"#).unwrap();
+        assert!(density.set("compact", cx));
+        assert_eq!(scheme.get(cx).as_deref(), Some("corrected"));
+        assert_eq!(
+            read_values(&path)
+                .unwrap()
+                .lookup(scheme.kind(), &scheme.id),
+            Some("corrected".into())
+        );
+        assert_eq!(*heard.borrow(), [Some("corrected".into())]);
+    });
+}
+
+#[gpui::test]
 fn local_subscription_hears_an_external_file_write_and_removal(cx: &mut TestAppContext) {
     let wanted = create_local_storage("color-scheme");
     let heard = Rc::new(RefCell::new(Vec::new()));

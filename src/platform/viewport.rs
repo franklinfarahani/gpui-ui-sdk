@@ -104,7 +104,7 @@ pub struct VisualViewportSample {
     pub fine_pointer: bool,
     /// Whether an editable field has focus or focus is moving between fields.
     pub editing: bool,
-    /// Safe area measured by the host for this window.
+    /// Safe area measured by the host for this window, before rounding.
     pub safe_area: Edges<Pixels>,
 }
 
@@ -204,7 +204,12 @@ impl VisualViewport {
             offset_top: rounded(visible.origin.y),
             offset_left: rounded(visible.origin.x),
             scale,
-            safe_area,
+            safe_area: Edges {
+                top: rounded(safe_area.top),
+                right: rounded(safe_area.right),
+                bottom: rounded(safe_area.bottom),
+                left: rounded(safe_area.left),
+            },
         };
         if self.state == Some(next) {
             return None;

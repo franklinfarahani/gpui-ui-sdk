@@ -71,6 +71,30 @@ fn visual_viewport_reports_pan_occlusion_and_pinch_zoom_once() {
 }
 
 #[test]
+fn visual_viewport_rounds_host_safe_area_before_reporting_changes() {
+    let mut viewport = VisualViewport::default();
+    let mut sample = phone();
+    sample.safe_area = Edges {
+        top: px(47.5),
+        right: px(0.25),
+        bottom: px(33.75),
+        left: px(1.49),
+    };
+    let state = viewport.update(sample, ViewportEvent::Geometry).unwrap();
+    assert_eq!(state.safe_area.top, px(48.));
+    assert_eq!(state.safe_area.right, px(0.));
+    assert_eq!(state.safe_area.bottom, px(34.));
+    assert_eq!(state.safe_area.left, px(1.));
+    assert_eq!(viewport.state(), Some(state));
+
+    sample.safe_area.left = px(1.25);
+    assert_eq!(viewport.update(sample, ViewportEvent::Geometry), None);
+    sample.safe_area.left = px(1.5);
+    let state = viewport.update(sample, ViewportEvent::Geometry).unwrap();
+    assert_eq!(state.safe_area.left, px(2.));
+}
+
+#[test]
 fn keyboard_survives_zoom_layout_resize_and_rotation() {
     let mut viewport = VisualViewport::default();
     let initial = phone();

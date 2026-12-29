@@ -1,4 +1,5 @@
 use gpui::{App, Global, Keystroke, OperatingSystem};
+use std::{cell::Cell, rc::Rc};
 
 impl ShortcutPlatform {
     pub(crate) fn current(cx: &App) -> Self {
@@ -8,16 +9,33 @@ impl ShortcutPlatform {
             Self::Other
         }
     }
+
+    // Window registries can list their commands without borrowing the App.
+    pub(crate) fn shared(cx: &mut App) -> Rc<Cell<Self>> {
+        if let Some(setting) = cx.try_global::<PlatformSetting>() {
+            return setting.current.clone();
+        }
+        let current = Rc::new(Cell::new(Self::current(cx)));
+        cx.set_global(PlatformSetting {
+            current: current.clone(),
+            overridden: false,
+        });
+        current
+    }
 }
 
-struct PlatformOverride(ShortcutPlatform);
+struct PlatformSetting {
+    current: Rc<Cell<ShortcutPlatform>>,
+    overridden: bool,
+}
 
-impl Global for PlatformOverride {}
+impl Global for PlatformSetting {}
 
 /// Overrides platform detection for shortcuts and their labels, like in tests.
 #[doc(alias = "setPlatform")]
 pub fn set_platform(cx: &mut App, platform: ShortcutPlatform) {
-    cx.set_global(PlatformOverride(platform));
+    ShortcutPlatform::shared(cx).set(platform);
+    cx.global_mut::<PlatformSetting>().overridden = true;
 }
 
 /// Whether shortcuts follow Apple's conventions: the override from
@@ -25,8 +43,8 @@ pub fn set_platform(cx: &mut App, platform: ShortcutPlatform) {
 #[must_use]
 #[doc(alias = "isApple")]
 pub fn is_apple(cx: &App) -> bool {
-    match cx.try_global::<PlatformOverride>() {
-        Some(PlatformOverride(platform)) => *platform == ShortcutPlatform::Apple,
+    match cx.try_global::<PlatformSetting>() {
+        Some(setting) => setting.current.get() == ShortcutPlatform::Apple,
         None => matches!(
             cx.platform_info().os,
             OperatingSystem::Mac | OperatingSystem::Ios
@@ -39,8 +57,9 @@ pub fn is_apple(cx: &App) -> bool {
 #[must_use]
 #[doc(alias = "initialApple")]
 pub fn initial_apple(cx: &App) -> bool {
-    cx.try_global::<PlatformOverride>()
-        .is_some_and(|PlatformOverride(platform)| *platform == ShortcutPlatform::Apple)
+    cx.try_global::<PlatformSetting>().is_some_and(|setting| {
+        setting.overridden && setting.current.get() == ShortcutPlatform::Apple
+    })
 }
 
 /// Whether popups can draw above everything else without moving elsewhere in
@@ -175,7 +194,7 @@ pub fn format_shortcut(keys: &str, platform: ShortcutPlatform) -> String {
     format!("\u{2066}{label}\u{2069}")
 }
 
-pub(crate) fn canonical_key(key: &str, platform: ShortcutPlatform) -> String {
+fn canonical_key(key: &str, platform: ShortcutPlatform) -> String {
     if key == " " {
         return "space".into();
     }

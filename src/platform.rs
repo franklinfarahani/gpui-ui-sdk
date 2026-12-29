@@ -51,6 +51,5 @@ mod viewport;
 pub use announce::*;
 pub use layers::*;
 pub use position::*;
-pub(crate) use shortcuts::canonical_key;
 pub use shortcuts::*;
 pub use viewport::*;

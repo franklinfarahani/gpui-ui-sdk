@@ -92,7 +92,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut options = spatial_examples::options::<usize>("note");
         // A raw GPUI div has no SDK part renderer. Give spatial_move the
         // resulting layout, including the text width and the current board size.
-        options.r#move = Some(Rc::new(spatial_move(Some(Rc::new(move |part| {
+        options.r#move = Some(Rc::new(spatial_move(Some(Rc::new(move |part, _| {
             let index = *part.props::<usize>()?;
             measured.borrow().get(index).copied().map(Into::into)
         })))));

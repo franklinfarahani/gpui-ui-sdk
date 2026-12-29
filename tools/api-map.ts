@@ -59,6 +59,7 @@ const map = {
   file_input: reexports("file-input"),
   input: reexports("input"),
   password_input: reexports("password-input"),
+  shortcuts: reexports("shortcuts"),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

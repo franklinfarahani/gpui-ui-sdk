@@ -238,6 +238,12 @@ impl<P: 'static> RovingFocus<P> {
     /// Focusable items in native part traversal order.
     #[must_use]
     pub fn items(&self) -> Vec<RovingFocusItem<P>> {
+        self.registered_items()
+            .filter(|item| self.rules(item).1)
+            .collect()
+    }
+
+    fn registered_items(&self) -> impl Iterator<Item = RovingFocusItem<P>> + '_ {
         let (mut parts, mixed_registries) = {
             let membership = self.members.borrow();
             (membership.parts.clone(), !membership.foreign.is_empty())
@@ -250,11 +256,7 @@ impl<P: 'static> RovingFocus<P> {
         } else {
             in_document_order(&mut parts);
         }
-        parts
-            .into_iter()
-            .filter_map(|el| self.item(el))
-            .filter(|item| self.rules(item).1)
-            .collect()
+        parts.into_iter().filter_map(|el| self.item(el))
     }
 
     fn choose_stop(
@@ -294,11 +296,15 @@ impl<P: 'static> RovingFocus<P> {
         &self,
         preferred: impl Fn(&RovingFocusItem<P>) -> bool,
     ) -> Option<SharedString> {
-        let items = self.items();
+        let mut items: Vec<_> = self.registered_items().collect();
         if !items.iter().any(&preferred) {
             return None;
         }
+        items.retain(|item| self.rules(item).1);
+        // A pending move reserves the stored stop, but bound items cannot
+        // predict a destination that has yet to become focusable.
         self.choose_stop(&items, preferred)
+            .filter(|key| items.iter().any(|item| &item.key == key))
     }
 
     fn set_stop(&self, stop: Option<SharedString>) {
@@ -1065,6 +1071,14 @@ mod tests {
         });
         crate::testing::settle(cx);
         assert_eq!(changes.get(), 1);
+        cx.update(|_, cx| {
+            let group = &view.read(cx).group;
+            assert_eq!(
+                group.stop_for(|item| item.key == "two"),
+                Some("three".into())
+            );
+            assert_eq!(group.stop_for(|item| item.key == "missing"), None);
+        });
         cx.update(|window, cx| {
             view.read(cx)
                 .group
@@ -1298,6 +1312,9 @@ mod tests {
                     Some("late")
                 );
                 assert_eq!((view.group.options.key.get)().as_deref(), Some("late"));
+                assert_eq!(view.group.stop_for(|item| item.key == "three"), None);
+                view.group.check();
+                assert_eq!((view.group.options.key.get)().as_deref(), Some("late"));
                 assert!(view.stops().is_empty());
                 assert!(view.items[2].focus().is_focused(window));
             });
@@ -1305,6 +1322,10 @@ mod tests {
             let view = view.read(cx);
             assert_eq!((view.group.options.key.get)().as_deref(), Some("three"));
             assert_eq!(view.stops(), ["three"]);
+            assert_eq!(
+                view.group.stop_for(|item| item.key == "three"),
+                Some("three".into())
+            );
             assert!(view.items[2].focus().is_focused(window));
         });
         cx.update(|window, cx| {

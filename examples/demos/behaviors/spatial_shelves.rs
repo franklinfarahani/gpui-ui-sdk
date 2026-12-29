@@ -196,7 +196,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, |window, cx| {
         let mut options = spatial_examples::options::<Poster>("poster");
         // GPUI reports child bounds before the shelf's scroll translation.
-        let nearest = spatial_move::<Poster>(Some(Rc::new(|handle| {
+        let nearest = spatial_move::<Poster>(Some(Rc::new(|handle, _| {
             let poster = handle.props::<Poster>()?;
             let mut bounds = poster.scroll.bounds_for_item(poster.column)?;
             bounds.origin += poster.scroll.offset();

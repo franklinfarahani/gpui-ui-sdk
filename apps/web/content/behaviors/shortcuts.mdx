@@ -21,7 +21,9 @@ A `Shortcuts` registry matches native key events to application commands and car
 
 ## Use It
 
-Create a registry with a platform value. Register the chord, handler and options, retain the ID for removal, and dispatch native key events from the owning view.
+Get the window’s registry with `SHORTCUTS(window, cx)` and connect it to the root with `bind_shortcuts`. Call `register_shortcut` with the chord, handler and options. Keep the returned function and call it with `cx` when the action goes away.
+
+For a view with its own registry, `Shortcuts::register` returns an ID. Pass that ID to `unregister` to remove just that registration. If you call `Shortcuts::dispatch` directly from a key handler, first check that `window.default_prevented()` is false.
 
 <Demo
   name="shortcuts/basic"
@@ -31,7 +33,7 @@ Create a registry with a platform value. Register the chord, handler and options
 
 ## Show the Keys
 
-Use the hint from `Shortcuts::list` for visible text and its accessibility representation for the corresponding control.
+Use `hint` from `Shortcuts::list` for visible text and `aria_keyshortcuts` for the corresponding control. The `shortcuts` module also exports `format_shortcut`, `aria_keyshortcuts` and `matches_shortcut` for working with a chord directly. Pass the same `ShortcutPlatform` to all three.
 
 ## Several Keys for One Action
 

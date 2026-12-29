@@ -91,11 +91,7 @@ fn mounted_trigger_and_visible_shortcut_share_keys_and_release_together(cx: &mut
     assert!(visual.debug_bounds("shortcut-visible-text").is_some());
     assert_eq!(crate::popups::LAST_HINT_HIDDEN.take(), Some(true));
     visual.update(|window, cx| {
-        let platform = if is_apple(cx) {
-            ShortcutPlatform::Apple
-        } else {
-            ShortcutPlatform::Other
-        };
+        let platform = ShortcutPlatform::current(cx);
         assert_eq!(
             rendered_text.borrow().as_deref(),
             Some(format_shortcut("mod+k", platform).as_str()),

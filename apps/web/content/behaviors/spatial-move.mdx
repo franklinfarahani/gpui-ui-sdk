@@ -58,7 +58,7 @@ Keep the subscription from `bind` alive while the item is mounted. Track the par
 
 Pass a `SpatialRectReader` when the best route differs from the visual layout. The seat map draws curved rows. For navigation, it gives each seat a point whose horizontal coordinate is its angle in degrees. Its vertical coordinate is the row number times 20. Down from A1 therefore reaches B1 even though B2 sits closer to the same vertical line on screen.
 
-A reader can use `part.key()` or typed props. Return `None` for a missing measurement. A missing destination drops out of the search. A missing starting rectangle leaves the arrow unhandled.
+The reader receives the part and its key in the focus group. Use the second argument to look up a position by group key. It can differ from `part.key()` when another control registers the part. Return `None` for a missing measurement. A missing destination drops out of the search. A missing starting rectangle leaves the arrow unhandled.
 
 ## Add a Rule of Your Own
 
@@ -160,7 +160,7 @@ The helpers support both roving groups and selection with a stationary focus han
 
 `spatial_move::<P>(rect)` returns a function that takes a borrowed `KeyDownEvent` and a `RovingFocusMoveContext<P>`. The context contains `from`, the candidate `items` and `rtl`. It returns `Some(key)` to handle the press or `None` to leave it available.
 
-`rect` accepts `None` for the default bounds or `Some(reader)` for an `Rc` callback that takes a `&PartHandle` and returns an `Option<SpatialRect>`.
+`rect` accepts `None` for the default bounds or `Some(reader)` for an `Rc` callback with the signature `Fn(&PartHandle, &str) -> Option<SpatialRect>`.
 
 ### nearestInDirection
 

@@ -3797,8 +3797,17 @@ fn shortcut_demo_moves_and_archives_inbox_messages(cx: &mut TestAppContext) {
         .find(|node| node["selected"] == true)
         .expect("selected message");
     assert_eq!(selected["label"], "Billing: Your March invoice is ready");
+    press("s", view);
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .any(|node| node["selected"] == true
+                && node["label"] == "Billing: Your March invoice is ready, Starred")
+    );
     press("e", view);
     assert_eq!(nodes("ListBoxOption", view).len(), 3);
+    press("e e e", view);
+    assert!(nodes("ListBoxOption", view).is_empty());
 }
 
 #[gpui::test]

@@ -255,11 +255,12 @@ impl ValueStorage {
                 };
                 // The write took in what another process saved: tell its listeners too.
                 let others = before.changed(&after);
+                let path = file.path.clone();
                 cx.global_mut::<StorageFile>().replace_values(after);
                 notify(self.kind, &self.id, value, cx);
                 for (kind, id, value) in others {
                     if kind != self.kind || id != self.id {
-                        notify(kind, &id, value, cx);
+                        notify_file_value(&path, kind, &id, value, cx);
                     }
                 }
                 return true;
@@ -274,6 +275,26 @@ impl ValueStorage {
 
 fn notify(kind: StorageKind, id: &SharedString, value: Option<SharedString>, cx: &mut App) {
     notify_while(kind, id, value, |_| true, cx);
+}
+
+fn notify_file_value(
+    path: &Path,
+    kind: StorageKind,
+    id: &SharedString,
+    value: Option<SharedString>,
+    cx: &mut App,
+) {
+    notify_while(
+        kind,
+        id,
+        value.clone(),
+        |cx| {
+            cx.try_global::<StorageFile>().is_some_and(|file| {
+                file.path.as_path() == path && file.values.lookup(kind, id) == value
+            })
+        },
+        cx,
+    );
 }
 
 fn notify_while(
@@ -490,17 +511,7 @@ fn apply_external_values(revision: &Rc<()>, values: SavedValues, cx: &mut App) {
     file.values.local = values.local;
     file.revision = Rc::new(());
     for (id, value) in changes {
-        notify_while(
-            StorageKind::Local,
-            &id,
-            value.clone(),
-            |cx| {
-                cx.try_global::<StorageFile>().is_some_and(|file| {
-                    file.path == path && file.values.lookup(StorageKind::Local, &id) == value
-                })
-            },
-            cx,
-        );
+        notify_file_value(&path, StorageKind::Local, &id, value, cx);
     }
 }
 

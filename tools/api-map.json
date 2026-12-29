@@ -404,6 +404,11 @@
  "password_input": [
   "forms::InputValueChangeReason"
  ],
+ "shortcuts": [
+  "platform::ariaKeyshortcuts",
+  "platform::formatShortcut",
+  "platform::matchesShortcut"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",

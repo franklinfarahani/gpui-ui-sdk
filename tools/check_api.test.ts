@@ -197,6 +197,15 @@ test("the Drawer entry requires its own re-export of the sheet physics definitio
   expect(entryExports("drawer", [source, drawer], [source], mapped).keys).toEqual(new Set([surfaceKey(drawer)]))
 })
 
+test("Shortcuts exposes the same three Platform functions", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  expect(api.shortcuts).toEqual(["platform::ariaKeyshortcuts", "platform::formatShortcut", "platform::matchesShortcut"])
+  const source: RustItem = { id: 1, name: "format_shortcut", kind: "function", path: "platform::format_shortcut", aliases: [] }
+  const route = { ...source, path: "shortcuts::format_shortcut" }
+  expect(entryExports("shortcuts", [{ ...route, id: 2 }], [source], new Set()).missing).toEqual([source.path])
+  expect(entryExports("shortcuts", [route], [source], new Set()).keys).toEqual(new Set([surfaceKey(route)]))
+})
+
 test("control entries re-export the shared Forms definitions and their variants", () => {
   const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
   expect(api.checkbox).toEqual(["forms::CheckboxChangeOptions", "forms::CheckboxCheckedChangeReason", "forms::CheckboxState", "forms::CheckedState"])
