@@ -153,6 +153,7 @@ pub enum MenuItemKind {
 #[derive(Clone, Default)]
 pub(crate) struct MenuItemHandlers {
     pub(crate) controlled: bool,
+    submenu_keep_mounted: bool,
     pub(crate) select: Option<Rc<crate::menu::OnMenuItemSelect>>,
     pub(crate) checked: Option<Rc<OnMenuCheckedChange>>,
     pub(crate) radio: Option<Rc<OnMenuValueChange>>,
@@ -164,6 +165,7 @@ impl std::fmt::Debug for MenuItemHandlers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MenuItemHandlers")
             .field("controlled", &self.controlled)
+            .field("submenu_keep_mounted", &self.submenu_keep_mounted)
             .finish_non_exhaustive()
     }
 }
@@ -178,6 +180,7 @@ impl PartialEq for MenuItemHandlers {
             }
         }
         self.controlled == other.controlled
+            && self.submenu_keep_mounted == other.submenu_keep_mounted
             && same(&self.select, &other.select)
             && same(&self.checked, &other.checked)
             && same(&self.radio, &other.radio)
@@ -301,6 +304,16 @@ impl MenuItem {
             kind: MenuItemKind::Submenu(items),
             ..Self::action(value, label)
         }
+    }
+
+    /// Keeps this submenu's content hidden while closed. Defaults to false.
+    /// The trigger belongs to its parent, so unmounting the parent removes
+    /// this content too. Applies to both [`Self::submenu`] and [`Self::sub_trigger`].
+    #[must_use]
+    #[doc(alias = "keepMounted")]
+    pub fn submenu_keep_mounted(mut self, keep_mounted: bool) -> Self {
+        self.handlers.submenu_keep_mounted = keep_mounted;
+        self
     }
 
     /// Receives cancelable open and close proposals for this row's submenu.
@@ -1779,7 +1792,7 @@ impl Menu {
                 pending.map_or(MenuInitialFocus::None, |p| p.focus),
                 cx,
             );
-        } else if covered || self.content_props.keep_mounted {
+        } else if covered || self.content_attached(parent) {
             // If a direct owner write hid the focused row and no other
             // panel took focus, the covered child can still return it.
             if covered
@@ -2709,7 +2722,7 @@ impl Menu {
     }
 
     fn release_children(&mut self) {
-        if !self.content_props.keep_mounted {
+        if !self.content_attached(Root) {
             self.clear_descendant_highlights(None);
         }
         self.trail.clear();
@@ -2742,10 +2755,10 @@ impl Menu {
         let finish = cx.spawn(async move |menu, cx| {
             timer.await;
             _ = menu.update(cx, |menu, cx| {
-                if menu.exiting_sheet() && !menu.content_props.keep_mounted {
+                menu.exit.take();
+                if !menu.content_props.keep_mounted {
                     menu.release_children();
                 }
-                menu.exit.take();
                 menu.state.measured.borrow_mut().clear();
                 if let Some(complete) = &menu.on_open_change_complete {
                     complete(false);
@@ -3093,11 +3106,21 @@ impl Menu {
 
     fn content_state(&self, key: PanelId) -> MenuContentState {
         let open = match key {
-            Child(id) if self.resolved_sheet => self.child_open(id),
-            _ => self.is_open(),
+            Child(id) => self.child_open(id),
+            Root => self.is_open(),
         };
         MenuContentState {
-            modality: open.then(|| self.panel_input[&key].name()),
+            modality: open.then(|| {
+                self.panel_input
+                    .get(&key)
+                    .copied()
+                    .or_else(|| match key {
+                        Child(id) => self.node(id).covered_input.get(),
+                        Root => None,
+                    })
+                    .unwrap_or_default()
+                    .name()
+            }),
             depth: self.ancestors(key).count(),
             open,
             nested: key != Root,
@@ -4016,7 +4039,10 @@ impl Menu {
         mut inline: Option<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
-        let opener = inline.as_ref().and_then(|_| self.open_panel_child(key));
+        let opener = self
+            .resolved_sheet
+            .then(|| self.mounted_child(key))
+            .flatten();
         let visible = opener.map_or(SheetRows::All, |id| self.inline_rows(id));
         let mut groups = vec![(0, None, Vec::new())];
         for (index, row) in rows.iter().enumerate() {
@@ -4064,7 +4090,7 @@ impl Menu {
                     if item.map_or(!visible.isolated(), |id| visible.shows(id)) {
                         children.push(self.render_row(row, index, inert, cx));
                     }
-                    if item == opener && opener.is_some_and(|id| self.panel_visible(Child(id))) {
+                    if item.is_some() && item == opener {
                         children.extend(inline.take());
                     }
                 }
@@ -4392,6 +4418,77 @@ impl Menu {
             .map_or_else(div, |viewport| (viewport.0)(self.content_state(Root)))
     }
 
+    // Closed retained content and covered sheets still supply part state.
+    // Keep them outside the live scroll, measurement and input trees.
+    fn hidden_panels(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut hidden = Vec::new();
+        let Some(parts) = &self.parts else {
+            return hidden;
+        };
+        if !self.content_attached(Root) {
+            return hidden;
+        }
+        let mut pending = vec![Root];
+        while let Some(key) = pending.pop() {
+            let rows = self.panel(key);
+            pending.extend(
+                items(rows)
+                    .rev()
+                    .filter(|&id| self.child_open(id) || self.keeps_child(id))
+                    .map(Child),
+            );
+            let shown = if self.is_open() || self.exiting_sheet() {
+                self.panel_input.contains_key(&key) && self.panel_visible(key)
+            } else {
+                self.exit
+                    .as_ref()
+                    .is_some_and(|exit| exit.panels.iter().any(|panel| panel.panel == key))
+            };
+            if shown {
+                continue;
+            }
+            let state = self.content_state(key);
+            let open = state.open;
+            let mut content = (parts.content)(state)
+                .id(("menu-kept-content", self.panel_anchor(key)))
+                .children(self.render_rows(rows, key, true, None, cx));
+            if !self.resolved_sheet
+                && let Some(arrow) = &self.content_arrow
+            {
+                let side = self
+                    .state
+                    .arrows
+                    .borrow()
+                    .get(&key)
+                    .map(|&(side, _)| side)
+                    .unwrap_or_else(|| {
+                        let (vertical, rtl) = self.panel_axes(key);
+                        self.content_props
+                            .position_options(vertical, rtl)
+                            .side
+                            .physical(rtl)
+                    });
+                content = content.child(arrow.render(open, side));
+            }
+            let container = if key == Root && self.resolved_sheet && self.viewport.is_some() {
+                self.sheet_viewport().child(content)
+            } else {
+                div().child(content)
+            };
+            // Visibility skips paint, but GPUI still prepaints hitboxes.
+            hidden.push(
+                div()
+                    .absolute()
+                    .size_0()
+                    .overflow_hidden()
+                    .hidden()
+                    .child(container)
+                    .into_any_element(),
+            );
+        }
+        hidden
+    }
+
     fn exit_content(&self, key: PanelId, rows: &[PanelRow], cx: &mut Context<Self>) -> gpui::Div {
         let content = self
             .parts
@@ -4578,6 +4675,7 @@ impl Menu {
         self.resolved_sheet
             .then(|| self.mounted_child(key))
             .flatten()
+            .filter(|&trigger| self.panel_visible(Child(trigger)))
             .map(|trigger| {
                 let state = self.state.clone();
                 div()
@@ -5054,63 +5152,11 @@ impl Render for Menu {
                 .map(|key| self.render_panel(key, dialog.as_deref(), window, cx))
                 .collect::<Vec<_>>()
         } else {
-            if self.exit.is_none()
-                && self.content_props.keep_mounted
-                && let Some(parts) = &self.parts
-            {
-                let mut content = (parts.content)(self.content_state(Root)).id("menu-kept-content");
-                // Kept rows still supply part state. They have no live input,
-                // measurements or virtual focus while their parent is hidden.
-                let mut kept = vec![Root];
-                while let Some(key) = kept.pop() {
-                    let rows = self.panel(key);
-                    content = content.child(
-                        div()
-                            .id(("menu-kept-rows", self.panel_anchor(key)))
-                            .children(self.render_rows(rows, key, true, None, cx)),
-                    );
-                    kept.extend(
-                        items(rows)
-                            .rev()
-                            .filter(|&id| self.child_open(id))
-                            .map(Child),
-                    );
-                }
-                if !self.resolved_sheet
-                    && let Some(arrow) = &self.content_arrow
-                {
-                    let side = self
-                        .state
-                        .arrows
-                        .borrow()
-                        .get(&Root)
-                        .map(|&(side, _)| side)
-                        .unwrap_or_else(|| {
-                            let (vertical, rtl) = self.panel_axes(Root);
-                            self.content_props
-                                .position_options(vertical, rtl)
-                                .side
-                                .physical(rtl)
-                        });
-                    content = content.child(closed_arrow(arrow, side));
-                }
-                let hidden = if self.resolved_sheet && self.viewport.is_some() {
-                    self.sheet_viewport()
-                        .child(content)
-                        .hidden()
-                        .absolute()
-                        .into_any_element()
-                } else {
-                    content.hidden().absolute().into_any_element()
-                };
-                vec![hidden]
-            } else {
-                Vec::new()
-            }
+            Vec::new()
         };
         // The panel group owns virtual row focus, even when a dialog
         // renders it elsewhere. Only the actual button is a tab stop.
-        let mut trigger = div().id("menus");
+        let mut trigger = div().id("menus").children(self.hidden_panels(cx));
         if self.is_open() {
             let group = div()
                 .id(("menu-panels", entity))
@@ -5131,16 +5177,13 @@ impl Render for Menu {
                 // accessibility ancestry in the same paint pass.
                 trigger = trigger.child(deferred(group));
             }
-        } else {
-            trigger = trigger.children(panels);
-            if self.sheet_attached() && self.open_panel_child(Root).is_some() {
-                let menu = cx.weak_entity();
-                trigger = trigger.child(crate::platform::bind_outside_press(
-                    move |event, window, cx| {
-                        _ = menu.update(cx, |menu, cx| menu.press_closed_sheet(event, window, cx));
-                    },
-                ));
-            }
+        } else if self.sheet_attached() && self.open_panel_child(Root).is_some() {
+            let menu = cx.weak_entity();
+            trigger = trigger.child(crate::platform::bind_outside_press(
+                move |event, window, cx| {
+                    _ = menu.update(cx, |menu, cx| menu.press_closed_sheet(event, window, cx));
+                },
+            ));
         }
         if !self.external_triggers && self.context_area.is_none() {
             self.state
@@ -5493,6 +5536,9 @@ mod submenu_wait_tests;
 mod anchor_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod submenu_geometry_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod submenu_retention_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[path = "menus/alignment_tests.rs"]

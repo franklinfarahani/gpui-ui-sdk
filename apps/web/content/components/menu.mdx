@@ -56,7 +56,7 @@ Moving the pointer over an item in either popover sends the next arrow key to th
 
 Pressing an item in the older popover asks the newer one to close. To let the same press activate the item, set `MenuOptions::modal` to `Some(MenubarModal::None)`.
 
-In a sheet, close the first controlled submenu before opening its sibling to keep the new trigger visible. If both stay open, the second hides the first. With `keep_mounted`, both panels can be hidden until one closes.
+In a sheet, close the first controlled submenu before opening its sibling to keep the new trigger visible. If both stay open, the second hides the first. If the second submenu already had its content mounted, both panels stay hidden until one closes.
 
 If the second closes first, the first panel reappears. Focus can return to the item or panel that held it. A direct owner update alone doesn’t request item focus.
 
@@ -347,7 +347,9 @@ Build a submenu with `MenuItem::submenu`. Its nested entries are part of the roo
 
 ### MenuSubContent
 
-The native menu creates the submenu surface when the parent entry opens.
+Call `submenu_keep_mounted(true)` on a `MenuItem::submenu` or `MenuItem::sub_trigger` to keep its content hidden after it closes. Each submenu defaults to `false`, even when the root sets `MenuContentProps::keep_mounted`.
+
+Unmounting a parent removes all content inside it. While a panel is hidden, its renderers still receive state, and `popup_element(cx)` returns `None` because the panel has no visible bounds.
 
 ### MenuGroup, MenuGroupLabel and MenuSeparator
 

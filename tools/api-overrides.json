@@ -5899,6 +5899,11 @@
       "reason": "popup-payload.test.ts:251 binds onPayloadChange on a separate child Menu primitive. GPUI builds the whole tree from MenuItem rows in one entity, so each submenu row needs its own listener, independent of MenuOptions.on_payload_change."
     },
     {
+      "path": "menu::MenuItem::submenu_keep_mounted",
+      "kind": "method",
+      "reason": "components/menu/menu-parts.ts:529 reads keepMounted from each content part. GPUI uses one MenuParts renderer for a tree of MenuItem rows, so the submenu row supplies that panel's setting independently of the root MenuContentProps."
+    },
+    {
       "path": "menu::MenuOpenOptions::anchor",
       "kind": "field",
       "reason": "Menu controller open and close accept inline options, including anchor, abort signal and close result. Rust names those object types and fields."

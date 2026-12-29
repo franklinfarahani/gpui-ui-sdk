@@ -895,7 +895,8 @@ pub struct MenuContentProps {
     /// out, or deactivating the window skips the return.
     #[doc(alias = "finalFocus")]
     pub final_focus: Option<MenuFinalFocus>,
-    /// Retains content while closed, hidden from interaction.
+    /// Retains root content while closed, hidden from interaction.
+    /// Set [`MenuItem::submenu_keep_mounted`] separately for each submenu.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: bool,
 }

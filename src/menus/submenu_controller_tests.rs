@@ -1029,7 +1029,12 @@ fn a_retained_popover_preserves_each_open_descendants_last_highlight(cx: &mut Te
         "More",
         vec![nested.into(), MenuItem::action("save", "Save").into()],
     );
-    let mut m = Highlights::new(cx, Presentation::Popover, true, more);
+    let mut m = Highlights::new(
+        cx,
+        Presentation::Popover,
+        true,
+        more.submenu_keep_mounted(true),
+    );
     let path = &["File", "more", "nested"];
     let grand = m.view.read(|_, _, cx| m.root.submenu(path, cx).unwrap());
     let owner = |view: &mut Mounted<Menu>, open| {
@@ -1171,12 +1176,13 @@ impl Siblings {
         reverse: bool,
         presentation: Presentation,
     ) -> Self {
-        Self::configured(cx, keep, reverse, presentation, None)
+        Self::configured(cx, keep, [keep; 2], reverse, presentation, None)
     }
 
     fn configured(
         cx: &mut TestAppContext,
         keep: bool,
+        children: [bool; 2],
         reverse: bool,
         presentation: Presentation,
         modal: Option<MenubarModal>,
@@ -1202,6 +1208,7 @@ impl Siblings {
                     MenuItem::action(last, last).into(),
                 ],
             )
+            .submenu_keep_mounted(children[usize::from(key == "b")])
             .on_submenu_open_change(move |open, details| {
                 events.borrow_mut().push((key, open, details.reason));
                 if modal.is_some() && details.reason != Reason::Imperative {
@@ -1475,6 +1482,41 @@ fn concurrent_popover_siblings_keep_their_own_layout_and_focus(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn sheet_cover_depends_on_the_new_siblings_own_retention(cx: &mut TestAppContext) {
+    for root in [false, true] {
+        for children in [[false, true], [true, false]] {
+            for reverse in [false, true] {
+                let mut t =
+                    Siblings::configured(cx, root, children, false, Presentation::Sheet, None);
+                let (first, second, older, newer, saved, next) = if reverse {
+                    ("b", "a", &t.second, &t.first, "Send", "Save")
+                } else {
+                    ("a", "b", &t.first, &t.second, "Save", "Send")
+                };
+                let newer = newer.clone();
+                request(&mut t.view, older, MenuInitialFocus::Last);
+                t.write(first, true);
+                let old = [!reverse, reverse];
+                t.check(old, old, Some(saved));
+                request(&mut t.view, &newer, MenuInitialFocus::Last);
+                t.write(second, true);
+                let visible = !children[usize::from(!reverse)];
+                t.check(
+                    [false; 2],
+                    [reverse && visible, !reverse && visible],
+                    visible.then_some(next),
+                );
+                t.check_highlights([Some("Root"), Some("Save"), Some("Send")]);
+                t.write(second, false);
+                t.check(old, old, Some(saved));
+                t.view.keys("down");
+                t.check(old, old, Some(if reverse { "Print" } else { "Archive" }));
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn sheet_siblings_restore_the_covered_item_or_popup_and_route_the_next_key(
     cx: &mut TestAppContext,
 ) {
@@ -1674,7 +1716,14 @@ fn agent_selects_in_the_focused_branch_and_reports_only_its_ancestors(cx: &mut T
 
 impl Siblings {
     fn popovers(cx: &mut TestAppContext, modal: MenubarModal, earlier: &str, keep: bool) -> Self {
-        let mut t = Self::configured(cx, keep, false, Presentation::Popover, Some(modal));
+        let mut t = Self::configured(
+            cx,
+            keep,
+            [keep; 2],
+            false,
+            Presentation::Popover,
+            Some(modal),
+        );
         let (first, later) = if earlier == "a" {
             (&t.first, "b")
         } else {
@@ -1903,6 +1952,7 @@ fn a_closed_trigger_checks_siblings_again_on_press_and_after_the_delay(cx: &mut 
                 let mut t = Siblings::configured(
                     cx,
                     false,
+                    [false; 2],
                     false,
                     Presentation::Popover,
                     Some(MenubarModal::None),
@@ -1964,6 +2014,7 @@ fn a_brief_owner_open_cancels_the_pending_sibling_hover(cx: &mut TestAppContext)
     let mut t = Siblings::configured(
         cx,
         false,
+        [false; 2],
         false,
         Presentation::Popover,
         Some(MenubarModal::None),
@@ -2034,6 +2085,97 @@ fn held_sheet_siblings_keep_press_order_and_isolate_each_other_on_remount(cx: &m
                 tree.check([false, false], [false, false], None);
                 tree.write(second, false);
                 tree.check([!reverse, reverse], [!reverse, reverse], None);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn hidden_grandchild_requires_every_ancestor_content_to_stay_attached(cx: &mut TestAppContext) {
+    for presentation in [Presentation::Popover, Presentation::Sheet] {
+        for root in [false, true] {
+            for keep in [false, true] {
+                let nested = MenuItem::submenu(
+                    "nested",
+                    "Nested",
+                    vec![
+                        MenuItem::action("one", "One").into(),
+                        MenuItem::action("two", "Two").into(),
+                    ],
+                )
+                .submenu_keep_mounted(true);
+                let more = MenuItem::submenu("more", "More", vec![nested.into()])
+                    .submenu_keep_mounted(keep);
+                let mut m = Highlights::new(cx, presentation, root, more);
+                let path = &["File", "more", "nested"];
+                let grand = m.view.read(|_, _, cx| m.root.submenu(path, cx).unwrap());
+                let owner = |view: &mut Mounted<Menu>, open| {
+                    view.root().clone().update(view.context(), |menu, cx| {
+                        assert!(menu.set_controlled_submenu_open(path, open, cx))
+                    });
+                    view.settle();
+                };
+                owner(&mut m.view, false);
+                request(&mut m.view, &m.root, MenuInitialFocus::None);
+                control(&mut m.view, true);
+                request(&mut m.view, &grand, MenuInitialFocus::Last);
+                owner(&mut m.view, true);
+                m.check(&["two"], Some("Two"));
+                control(&mut m.view, false);
+                m.check(if keep { &["two"] } else { &[] }, None);
+                m.view.read(|_, _, cx| {
+                    assert!(grand.popup_element(cx).is_none());
+                    assert!(grand.trigger_element(cx).is_none());
+                });
+                request(&mut m.view, &grand, MenuInitialFocus::First);
+                control(&mut m.view, true);
+                m.check(if keep { &["one"] } else { &[] }, None);
+                control(&mut m.view, false);
+                assert!(m.view.context().update(|_, cx| m.root.hide(cx)));
+                m.view.settle();
+                request(&mut m.view, &m.root, MenuInitialFocus::None);
+                control(&mut m.view, true);
+                m.check(if root && keep { &["one"] } else { &[] }, None);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn unmount_discards_child_focus_requests_made_during_exit(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    for presentation in [Presentation::Popover, Presentation::Sheet] {
+        for keep in [false, true] {
+            for finish in [false, true] {
+                let mut m = Highlights::new(
+                    cx,
+                    presentation,
+                    keep,
+                    two_actions().submenu_keep_mounted(true),
+                );
+                m.view.root().clone().update(m.view.context(), |menu, _| {
+                    menu.exit_duration = Duration::from_millis(500);
+                });
+                request(&mut m.view, &m.root, MenuInitialFocus::None);
+                assert!(m.view.context().update(|_, cx| m.root.hide(cx)));
+                m.view.settle();
+                assert!(m.root.is_mounted());
+                request(&mut m.view, &m.child, MenuInitialFocus::Last);
+                if finish {
+                    m.view
+                        .context()
+                        .executor()
+                        .advance_clock(Duration::from_millis(550));
+                    m.view.settle();
+                    assert!(!m.root.is_mounted());
+                }
+                request(&mut m.view, &m.root, MenuInitialFocus::None);
+                control(&mut m.view, true);
+                if keep || !finish {
+                    m.check(&["save"], Some("Save"));
+                } else {
+                    m.check(&[], None);
+                }
             }
         }
     }

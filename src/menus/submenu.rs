@@ -258,7 +258,7 @@ impl Menu {
             owner: id,
             covered,
             released: false,
-            hides_content: self.content_props.keep_mounted,
+            hides_content: self.keeps_child(id),
         });
         // The sibling is still open. Keep its own return target intact and
         // remember the actual focus (which can differ from its highlight).
@@ -314,6 +314,19 @@ impl Menu {
             .submenu
             .as_ref()
             .is_some_and(|node| node.open.get())
+    }
+
+    pub(super) fn keeps_child(&self, id: usize) -> bool {
+        self.rows[id].submenu.is_some() && self.rows[id].item.handlers.submenu_keep_mounted
+    }
+
+    // A submenu is declared inside its parent's content. Its own content
+    // may come and go without losing the trigger or pending focus request.
+    pub(super) fn content_attached(&self, panel: PanelId) -> bool {
+        (self.is_open() || self.exit.is_some() || self.content_props.keep_mounted)
+            && self
+                .ancestors(panel)
+                .all(|id| self.child_open(id) || self.keeps_child(id))
     }
 
     fn children_of(&self, parent: Option<usize>) -> &[PanelRow] {
@@ -401,7 +414,7 @@ impl Menu {
         self.node(id).pending_open.take();
         self.node(id).highlight.take();
         self.parent_closed(Some(id));
-        if !self.content_props.keep_mounted {
+        if !self.keeps_child(id) {
             self.clear_descendant_highlights(Some(id));
         }
         if let Some(mut results) = self.results.remove(&Some(id)) {
@@ -551,11 +564,7 @@ impl Menu {
         // Siblings have agreed to switch. Like the root, keep this request
         // even if onOpenChange cancels it and the owner opens later.
         if self.rows[id].controlled_open == Some(false)
-            && (self.content_props.keep_mounted
-                || (self.is_open() || self.exiting_sheet())
-                    && self.rows[id]
-                        .parent
-                        .is_none_or(|parent| self.trail.contains(&parent)))
+            && self.content_attached(self.parent_panel(id))
         {
             node.pending_open.set(Some(PendingOpen {
                 focus: initial_focus(&options),
@@ -744,7 +753,7 @@ impl Menu {
         focus: MenuInitialFocus,
         cx: &mut Context<Self>,
     ) {
-        if !self.content_props.keep_mounted && !self.exiting_sheet() {
+        if !self.content_attached(Child(id)) {
             return;
         }
         self.highlight_child(id, focus);
@@ -773,7 +782,7 @@ impl Menu {
                 node.previous.take();
                 node.skip_return.set(false);
                 node.pending_open.take();
-                if node.open.get() {
+                if node.open.get() || self.keeps_child(id) {
                     self.clear_descendant_highlights(Some(id));
                 }
             }
