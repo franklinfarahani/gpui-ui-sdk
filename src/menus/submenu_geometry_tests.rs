@@ -412,3 +412,69 @@ fn an_unmeasurable_replacement_anchor_keeps_the_placed_panel(cx: &mut TestAppCon
     view.settle();
     assert!(!root.is_mounted());
 }
+
+#[gpui::test]
+fn concurrent_subtrees_keep_separate_hit_regions_and_exit_together(cx: &mut TestAppContext) {
+    let Tree {
+        mut view,
+        root,
+        child,
+        grandchild,
+        sibling,
+    } = fixture(cx, Presentation::Popover, 300, false);
+    open(&mut view, &root);
+    open(&mut view, &child);
+    open(&mut view, &grandchild);
+    let before = view.read(|_, _, cx| grandchild.popup_element(cx).unwrap().bounds);
+    view.root().clone().update(view.context(), |menu, cx| {
+        assert!(menu.set_controlled_submenu_open(&["File", "other"], true, cx));
+    });
+    view.settle();
+    let check = |view: &mut Mounted<Menu>| {
+        view.read(|_, _, cx| {
+            let other = sibling.popup_element(cx).unwrap().bounds.center();
+            assert_eq!(grandchild.popup_element(cx).unwrap().bounds, before);
+            assert!(root.tree_contains(other, cx) && root.tree_contains(before.center(), cx));
+            assert!(child.tree_contains(before.center(), cx));
+            assert!(!child.tree_contains(other, cx));
+            assert!(!grandchild.tree_contains(other, cx));
+            assert!(!sibling.tree_contains(before.center(), cx));
+        });
+    };
+    check(&mut view);
+    assert!(view.context().update(|_, cx| root.hide(cx)));
+    view.settle();
+    check(&mut view);
+    view.context()
+        .executor()
+        .advance_clock(Duration::from_millis(300));
+    view.settle();
+    view.read(|_, _, cx| {
+        for controller in [&root, &child, &grandchild, &sibling] {
+            assert!(controller.popup_element(cx).is_none());
+        }
+    });
+}
+
+#[gpui::test]
+fn taking_control_of_an_open_popover_keeps_its_existing_subtree(cx: &mut TestAppContext) {
+    let Tree {
+        mut view,
+        root,
+        child,
+        grandchild,
+        ..
+    } = fixture(cx, Presentation::Popover, 0, false);
+    open(&mut view, &root);
+    open(&mut view, &child);
+    open(&mut view, &grandchild);
+    view.root().clone().update(view.context(), |menu, cx| {
+        assert!(menu.set_controlled_submenu_open(&["File", "more"], true, cx));
+        assert_eq!(menu.trail.len(), 2);
+    });
+    view.settle();
+    view.read(|menu, _, cx| {
+        assert!(grandchild.popup_element(cx).is_some());
+        assert_eq!(menu.highlighted().unwrap().label.as_ref(), "Save");
+    });
+}

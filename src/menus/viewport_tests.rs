@@ -264,7 +264,7 @@ fn sheet_ancestor_press_closes_the_child_and_restores_opener_focus(cx: &mut Test
             cx.update(|window, cx| controller.focus(window, cx));
             menu.update_in(cx, |menu, window, cx| {
                 let opener = menu.action_row(&["File", "more"]).unwrap();
-                menu.press_row(0, opener, None, window, cx);
+                menu.press_row(opener, None, window, cx);
                 assert!(menu.focus.is_focused(window));
             });
             settle(cx);

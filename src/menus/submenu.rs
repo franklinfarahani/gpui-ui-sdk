@@ -1,5 +1,5 @@
 //! Scoped Menus share an entity and a focus handle. Their logical popup
-//! lifetimes are independent of the currently displayed chain of panels.
+//! lifetimes are independent of the currently displayed panels.
 
 use super::*;
 use crate::menu::{MenuChangeOptions, MenuCloseOptions, MenuOpenOptions};
@@ -17,6 +17,7 @@ pub(super) struct Node {
     pub(super) previous: RefCell<Option<PreviousFocus>>,
     highlight: Cell<Option<usize>>,
     pub(super) covered_input: Cell<Option<PanelInput>>,
+    pub(super) escape_requested: Cell<bool>,
     skip_return: Cell<bool>,
     pub(super) session: Cell<u64>,
 }
@@ -91,20 +92,17 @@ impl MenuState {
     }
 
     pub(crate) fn scoped_mounted(&self, path: &[SharedString]) -> bool {
-        self.scoped_open(path) || (!self.open.get() && self.panel_depth(path).is_some())
+        self.scoped_open(path) || (!self.open.get() && self.measured_panel(path).is_some())
     }
 
-    // A depth is reused by siblings. A measurement belongs to the trigger
-    // that opened that particular panel, including during a retained exit.
-    pub(super) fn panel_depth(&self, path: &[SharedString]) -> Option<usize> {
-        let (depth, owner) = if path.is_empty() {
-            (0, self.trigger_id.get())
+    pub(super) fn measured_panel(&self, path: &[SharedString]) -> Option<PanelId> {
+        let key = if path.is_empty() {
+            Root
         } else {
-            (path.len() - 1, self.submenus.get(path)?.id)
+            Child(self.submenus.get(path)?.id)
         };
-        let measured = self.measured.borrow();
-        let panel = measured.get(depth)?;
-        (panel.owner == owner && panel.bounds.is_some()).then_some(depth)
+        self.measured.borrow().get(&key)?.bounds?;
+        Some(key)
     }
 
     pub(super) fn submenu_trigger(&self, path: &[SharedString]) -> Option<Bounds<Pixels>> {
@@ -114,8 +112,8 @@ impl MenuState {
         } else {
             &path[..path.len() - 1]
         };
-        let depth = self.panel_depth(parent)?;
-        if !self.measured.borrow()[depth].rows.shows(node.id) {
+        let key = self.measured_panel(parent)?;
+        if !self.measured.borrow()[&key].rows.shows(node.id) {
             return None;
         }
         self.geometry.borrow().get(&node.id).copied()
@@ -165,25 +163,34 @@ impl Menu {
         }
     }
 
-    pub(super) fn panel_visible(&self, depth: usize) -> bool {
+    pub(super) fn panel_visible(&self, key: PanelId) -> bool {
         !self.resolved_sheet
             || !self.content_props.keep_mounted
-            || self.trail[..depth]
-                .iter()
-                .all(|&id| !matches!(self.inline_rows(id), SheetRows::Hidden))
+            || self
+                .ancestors(key)
+                .all(|id| !matches!(self.inline_rows(id), SheetRows::Hidden))
     }
 
-    pub(super) fn panel_rows(&self, depth: usize) -> SheetRows {
-        if !self.panel_visible(depth) {
+    pub(super) fn panel_rows(&self, key: PanelId) -> SheetRows {
+        if !self.resolved_sheet {
+            return SheetRows::All;
+        }
+        if !self.panel_visible(key) {
             return SheetRows::Hidden;
         }
-        self.trail
-            .get(depth)
-            .map_or(SheetRows::All, |&id| self.inline_rows(id))
+        self.mounted_child(key)
+            .map_or(SheetRows::All, |id| self.inline_rows(id))
     }
 
-    pub(super) fn open_panel_child(&self, depth: usize) -> Option<usize> {
-        let panel = self.panel(depth);
+    pub(super) fn mounted_child(&self, key: PanelId) -> Option<usize> {
+        self.trail
+            .iter()
+            .copied()
+            .find(|&id| self.parent_panel(id) == key)
+    }
+
+    pub(super) fn open_panel_child(&self, key: PanelId) -> Option<usize> {
+        let panel = self.panel(key);
         if self.resolved_sheet
             && let Some(cover) = self
                 .sheet_covers
@@ -196,17 +203,17 @@ impl Menu {
         items(panel).find(|&id| self.child_open(id))
     }
 
-    pub(super) fn cover_sheet_sibling(&mut self, depth: usize, id: usize) -> bool {
-        let Some(&covered) = self.trail.get(depth) else {
-            return false;
-        };
-        if !self.resolved_sheet || id == covered {
-            return false;
+    pub(super) fn cover_sheet_sibling(&mut self, parent: PanelId, id: usize) -> Option<usize> {
+        if !self.resolved_sheet {
+            return None;
         }
-        for (index, &row) in self.trail.iter().enumerate().skip(depth) {
-            self.node(row)
-                .covered_input
-                .set(Some(self.panel_input[index + 1]));
+        let covered = self.mounted_child(parent).filter(|&row| row != id)?;
+        for &row in &self.trail {
+            if self.in_branch(Child(row), Child(covered)) {
+                self.node(row)
+                    .covered_input
+                    .set(Some(self.panel_input[&Child(row)]));
+            }
         }
         self.sheet_covers.push(SheetCover {
             owner: id,
@@ -215,19 +222,23 @@ impl Menu {
         });
         // The sibling is still open. Keep its own return target intact and
         // remember the actual focus (which can differ from its highlight).
-        let previous = if self.keyboard_depth() > depth || self.active == Some(covered) {
+        let previous = if self.in_branch(self.keyboard_panel(), Child(covered))
+            || self.active == Some(covered)
+        {
             let previous = self.active.take().map(PreviousFocus::Row).or_else(|| {
-                let index = self.popup_depth?.checked_sub(1)?;
-                Some(PreviousFocus::Panel(self.trail[index]))
+                let Child(row) = self.focused_popup? else {
+                    return None;
+                };
+                Some(PreviousFocus::Panel(row))
             });
-            self.popup_depth = None;
+            self.focused_popup = None;
             previous
         } else {
             None
         };
         self.node(id).previous.replace(previous);
         self.search.reset();
-        true
+        Some(covered)
     }
 
     pub(super) fn covered_in_sheet(&self, id: usize) -> bool {
@@ -236,19 +247,19 @@ impl Menu {
             .any(|cover| cover.covered == id && !cover.released)
     }
 
-    pub(super) fn return_from_child(&mut self, depth: usize, id: usize, cx: &mut Context<Self>) {
+    pub(super) fn return_from_child(&mut self, parent: PanelId, id: usize, cx: &mut Context<Self>) {
         let previous = self.node(id).previous.take();
         // A hidden sheet can lose focus altogether. A hover preview
         // instead leaves the keyboard on the parent popup.
         if self.resolved_sheet
             && self.active.is_none()
-            && self.popup_depth.is_none()
+            && self.focused_popup.is_none()
             && previous.is_none()
         {
             return;
         }
         self.active = None;
-        self.popup_depth = Some(depth);
+        self.focused_popup = Some(parent);
         if let Some(previous) = previous {
             self.restore_parent(previous, cx);
         }
@@ -307,6 +318,23 @@ impl Menu {
     pub(super) fn commit_child_close(&mut self, id: usize) {
         if !self.node(id).open.replace(false) {
             return;
+        }
+        if !self.resolved_sheet {
+            // A later popup can return through a sibling that closes first.
+            for &other in &self.trail {
+                if other == id {
+                    continue;
+                }
+                let mut previous = self.node(other).previous.borrow_mut();
+                let target = match *previous {
+                    Some(PreviousFocus::Row(row)) => self.parent_panel(row),
+                    Some(PreviousFocus::Panel(row)) => Child(row),
+                    _ => continue,
+                };
+                if self.in_branch(target, Child(id)) {
+                    *previous = self.node(id).previous.borrow().clone();
+                }
+            }
         }
         self.node(id).covered_input.take();
         self.sheet_covers.retain(|cover| cover.owner != id);
@@ -392,7 +420,7 @@ impl Menu {
         restore_focus: FocusReturn,
         cx: &mut Context<Self>,
     ) -> bool {
-        let visible = self.trail.contains(&id);
+        let visible = self.trail.contains(&id) && self.in_branch(self.keyboard_panel(), Child(id));
         let accepted = self.propose_child_close(id, reason, event, return_value, restore_focus);
         self.prune_closed_panels(cx);
         if visible && !self.child_open(id) && restore_focus == FocusReturn::Now {
@@ -548,9 +576,7 @@ impl Menu {
             if self.rows[id].controlled_open == Some(false) {
                 return true;
             }
-            let node = self.node(id);
-            self.remember_parent_row(id);
-            node.open.set(true);
+            self.node(id).open.set(true);
         } else if let Some(payload) = options.payload
             && Self::change_payload(
                 &self.node(id).payload,
@@ -564,30 +590,20 @@ impl Menu {
         {
             self.node(id).anchor.replace(options.anchor);
         }
-        if !self.is_open() {
+        if !self.is_open() || parent.is_some_and(|row| !self.trail.contains(&row)) {
             self.highlight_retained_child(id, focus, cx);
             return true;
         }
-        let depth = if let Some(parent) = parent {
-            let Some(index) = self.trail.iter().position(|&row| row == parent) else {
-                self.highlight_retained_child(id, focus, cx);
-                return true;
-            };
-            index + 1
-        } else {
-            0
-        };
         if opening {
             self.submenu_hover = None;
-            self.cover_sheet_sibling(depth, id);
-            self.truncate_trail(depth);
+            self.prepare_child(id);
             self.push_submenu(id, false);
-            self.show_open_children();
+            self.show_open_children(Child(id));
         }
-        let shown = self.trail.get(depth) == Some(&id) && self.panel_visible(depth + 1);
+        let shown = self.trail.contains(&id) && self.panel_visible(Child(id));
         if self.resolved_sheet && !shown {
             self.highlight_child(id, focus);
-        } else if shown && self.focus_panel(depth + 1, focus, cx) {
+        } else if shown && self.focus_panel(Child(id), focus, cx) {
             self.focus.focus(window, cx);
         }
         cx.notify();
@@ -597,16 +613,21 @@ impl Menu {
     pub(super) fn remember_parent_row(&self, id: usize) {
         let previous = self
             .active
-            .filter(|&row| self.rows[row].parent == self.rows[id].parent)
-            .map(PreviousFocus::Row);
+            .filter(|&row| !self.resolved_sheet || self.rows[row].parent == self.rows[id].parent)
+            .map(PreviousFocus::Row)
+            .or_else(|| match self.focused_popup {
+                Some(Child(row)) if !self.resolved_sheet => Some(PreviousFocus::Panel(row)),
+                _ => None,
+            });
         self.node(id).previous.replace(previous);
     }
 
     pub(super) fn restore_parent(&mut self, previous: PreviousFocus, cx: &mut Context<Self>) {
         match previous {
             PreviousFocus::Panel(id) => {
-                if let Some(depth) = self.trail.iter().position(|&row| row == id) {
-                    self.popup_depth = Some(depth + 1);
+                if self.trail.contains(&id) {
+                    self.active = None;
+                    self.focused_popup = Some(Child(id));
                 }
             }
             PreviousFocus::Row(row) => {
@@ -621,7 +642,7 @@ impl Menu {
             }
             PreviousFocus::Trigger(trigger) => {
                 self.active = None;
-                self.popup_depth = Some(0);
+                self.focused_popup = Some(Root);
                 let menu = cx.weak_entity();
                 let session = self.open_session;
                 let window = self.window;
@@ -710,37 +731,55 @@ impl Menu {
     // item focus within that handle, including for disabled menu items.
     pub(super) fn focus_panel(
         &mut self,
-        depth: usize,
+        panel: PanelId,
         focus: MenuInitialFocus,
         cx: &mut Context<Self>,
     ) -> bool {
         let item = match focus {
-            MenuInitialFocus::First => self.visible_items(depth).next(),
-            MenuInitialFocus::Last => self.visible_items(depth).next_back(),
+            MenuInitialFocus::First => self.visible_items(panel).next(),
+            MenuInitialFocus::Last => self.visible_items(panel).next_back(),
             MenuInitialFocus::None => return false,
             MenuInitialFocus::Popup => {
                 self.active = None;
-                self.popup_depth = Some(depth);
+                self.focused_popup = Some(panel);
                 return true;
             }
         };
         let Some(item) = item else {
             return false;
         };
-        if !self.focus_item(depth, item, cx) {
+        if !self.focus_item(panel, item, cx) {
             return false;
         }
         self.reveal_row = Some(item);
         true
     }
 
-    pub(super) fn focus_item(&mut self, depth: usize, item: usize, cx: &mut Context<Self>) -> bool {
-        if self.trail.get(depth).is_some_and(|&id| id != item)
-            && self.refuses_submenu_close(depth, ChangeReason::SubmenuSwitch, None, cx)
+    pub(super) fn focus_item(
+        &mut self,
+        panel: PanelId,
+        item: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let child = items(self.panel(panel)).find(|&id| self.child_open(id));
+        if let Some(id) = child
+            && id != item
+            && !self.close_child(
+                id,
+                ChangeReason::SubmenuSwitch,
+                None,
+                None,
+                FocusReturn::Skip,
+                cx,
+            )
         {
             return false;
         }
-        self.set_active(item);
+        if self.panel_rows(panel).shows(item) {
+            self.set_active(item);
+        } else {
+            self.set_highlight(item);
+        }
         true
     }
 }

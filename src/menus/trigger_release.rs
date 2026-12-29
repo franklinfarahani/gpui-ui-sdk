@@ -9,10 +9,7 @@ pub(super) enum Target {
     #[default]
     Outside,
     Panel,
-    Item {
-        depth: usize,
-        id: usize,
-    },
+    Item(usize),
 }
 
 pub(super) struct TriggerPress {
@@ -225,10 +222,9 @@ impl Menu {
             return;
         }
         match press.target.get() {
-            Target::Item { depth, id } => {
+            Target::Item(id) => {
                 if !matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_)) {
                     self.activate(
-                        depth,
                         id,
                         MenuSource::Pointer,
                         Some(InputEvent::MouseUp(event)),

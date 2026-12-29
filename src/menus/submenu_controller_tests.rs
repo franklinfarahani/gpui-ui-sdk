@@ -1142,15 +1142,29 @@ struct Siblings {
     first: MenuController,
     second: MenuController,
     events: Rc<RefCell<Vec<SiblingEvent>>>,
+    veto: Rc<Cell<Option<(&'static str, bool)>>>,
 }
 
 impl Siblings {
     fn new(cx: &mut TestAppContext, keep: bool, reverse: bool) -> Self {
+        let tree = Self::with_presentation(cx, keep, reverse, Presentation::Sheet);
+        tree.veto.set(Some(("a", true)));
+        tree
+    }
+
+    fn with_presentation(
+        cx: &mut TestAppContext,
+        keep: bool,
+        reverse: bool,
+        presentation: Presentation,
+    ) -> Self {
         use crate::menu::{MenuContent, MenuContentProps};
         use gpui::{Styled, div, px};
         let events = Rc::new(RefCell::new(Vec::new()));
+        let veto = Rc::new(Cell::new(None));
         let sub = |key: &'static str, first, last| {
             let events = events.clone();
+            let veto = veto.clone();
             MenuItem::submenu(
                 key,
                 key,
@@ -1161,7 +1175,7 @@ impl Siblings {
             )
             .on_submenu_open_change(move |open, details| {
                 events.borrow_mut().push((key, open, details.reason));
-                if key == "a" && open {
+                if veto.get() == Some((key, open)) {
                     details.cancel();
                 }
             })
@@ -1176,7 +1190,7 @@ impl Siblings {
             Menu::from_options(
                 "File",
                 MenuOptions {
-                    presentation: Presentation::Sheet,
+                    presentation,
                     controller: Some(root.clone()),
                     items: std::iter::once(MenuItem::action("Root", "Root").into())
                         .chain(entries)
@@ -1203,6 +1217,7 @@ impl Siblings {
             first,
             second,
             events,
+            veto,
         };
         tree.write("a", false);
         tree.write("b", false);
@@ -1237,6 +1252,150 @@ impl Siblings {
             .as_str()
             .and_then(|row| tree["nodes"][row]["aria"]["label"].as_str());
         assert_eq!(label, focused);
+    }
+
+    fn check_highlights(&mut self, expected: [Option<&str>; 3]) {
+        self.view.read(|menu, _, _| {
+            let panels = [
+                None,
+                menu.action_row(&["File", "a"]),
+                menu.action_row(&["File", "b"]),
+            ];
+            let labels = panels.map(|parent| {
+                menu.panel_highlight(parent)
+                    .map(|row| menu.rows[row].item.label.as_ref())
+            });
+            assert_eq!(labels, expected);
+        });
+    }
+}
+
+#[gpui::test]
+fn concurrent_popover_siblings_keep_their_own_layout_and_focus(cx: &mut TestAppContext) {
+    use MenuInitialFocus::{Last, Popup};
+    for keep in [false, true] {
+        for reverse in [false, true] {
+            for first_is_a in [false, true] {
+                for close_earlier in [false, true] {
+                    for mode in ["direct", "request", "veto"] {
+                        let mut t =
+                            Siblings::with_presentation(cx, keep, reverse, Presentation::Popover);
+                        let branches = [
+                            ("a", t.first.clone(), "Archive", "Save"),
+                            ("b", t.second.clone(), "Print", "Send"),
+                        ];
+                        let earlier_index = usize::from(!first_is_a);
+                        let (earlier, ref earlier_controller, earlier_first, earlier_last) =
+                            branches[earlier_index];
+                        let (later, ref later_controller, later_first, _) =
+                            branches[1 - earlier_index];
+
+                        request(&mut t.view, earlier_controller, Last);
+                        assert!(!earlier_controller.is_open());
+                        assert_eq!(t.events.take(), [(earlier, true, Reason::Imperative)]);
+                        t.write(earlier, true);
+
+                        if mode == "veto" {
+                            t.veto.set(Some((later, true)));
+                        }
+                        let direct = mode == "direct";
+                        if !direct {
+                            request(&mut t.view, later_controller, Popup);
+                            assert!(!later_controller.is_open());
+                            assert_eq!(
+                                t.events.take(),
+                                [
+                                    (earlier, false, Reason::SubmenuSwitch),
+                                    (later, true, Reason::Imperative),
+                                ]
+                            );
+                        }
+                        t.write(later, true);
+                        assert!(t.first.is_open() && t.second.is_open());
+                        t.check([true; 2], [true; 2], direct.then_some(earlier_last));
+                        t.view.read(|_, _, cx| {
+                            let a = t.first.popup_element(cx).unwrap().bounds;
+                            let b = t.second.popup_element(cx).unwrap().bounds;
+                            assert_ne!(a.origin.y, b.origin.y);
+                            assert_eq!(a.origin.y > b.origin.y, reverse);
+                        });
+                        let mut highlights = [Some("Root"), None, None];
+                        highlights[earlier_index + 1] = Some(earlier_last);
+                        t.check_highlights(highlights);
+
+                        t.view.keys("down");
+                        let focused = if direct { earlier_first } else { later_first };
+                        t.check([true; 2], [true; 2], Some(focused));
+                        highlights[if direct {
+                            earlier_index + 1
+                        } else {
+                            2 - earlier_index
+                        }] = Some(focused);
+                        t.check_highlights(highlights);
+
+                        let closed_index = if close_earlier {
+                            earlier_index
+                        } else {
+                            1 - earlier_index
+                        };
+                        let surviving_index = 1 - closed_index;
+                        let (survivor, ref survivor_controller, survivor_first, survivor_last) =
+                            branches[surviving_index];
+                        t.write(branches[closed_index].0, false);
+                        let panels = [closed_index != 0, closed_index != 1];
+                        assert_eq!([t.first.is_open(), t.second.is_open()], panels);
+                        let root_fallback = direct && close_earlier;
+                        let restored = if root_fallback {
+                            "Root"
+                        } else if !direct && !close_earlier {
+                            earlier_last
+                        } else {
+                            focused
+                        };
+                        t.check([true; 2], panels, Some(restored));
+                        assert!(t.events.borrow().is_empty());
+
+                        let last_trigger = if reverse { "a" } else { "b" };
+                        t.view.keys("up");
+                        let after_up = if root_fallback {
+                            last_trigger
+                        } else if restored == earlier_last {
+                            survivor_first
+                        } else {
+                            survivor_last
+                        };
+                        t.check([true; 2], panels, Some(after_up));
+                        if root_fallback && survivor != last_trigger {
+                            assert_eq!(t.events.take(), [(survivor, false, Reason::SubmenuSwitch)]);
+                        } else {
+                            assert!(t.events.borrow().is_empty());
+                        }
+
+                        t.veto.set(Some((survivor, false)));
+                        t.view.keys("left");
+                        let back = if root_fallback {
+                            last_trigger
+                        } else {
+                            survivor
+                        };
+                        assert!(survivor_controller.is_open());
+                        t.check([true; 2], panels, Some(back));
+                        if root_fallback {
+                            assert!(t.events.borrow().is_empty());
+                        } else {
+                            assert_eq!(t.events.take(), [(survivor, false, Reason::EscapeKey)]);
+                        }
+                        t.veto.set(None);
+                        t.view.keys("left");
+                        t.check([true; 2], panels, Some(back));
+                        assert!(t.events.borrow().is_empty());
+                        t.write(survivor, false);
+                        t.check([true; 2], [false; 2], Some(back));
+                        assert!(t.events.borrow().is_empty());
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1380,4 +1539,60 @@ fn sheet_back_cannot_focus_a_hidden_trigger_and_asks_the_first_open_child(cx: &m
             t.check([true, false], [true, false], Some("a"));
         }
     }
+}
+
+#[gpui::test]
+fn escape_visits_the_top_popover_then_the_first_registered_child(cx: &mut TestAppContext) {
+    use Reason::{EscapeKey, SubmenuSwitch};
+    for reverse in [false, true] {
+        for direct in [false, true] {
+            let mut t = Siblings::with_presentation(cx, false, reverse, Presentation::Popover);
+            request(&mut t.view, &t.first, MenuInitialFocus::Last);
+            t.write("a", true);
+            if !direct {
+                request(&mut t.view, &t.second, MenuInitialFocus::Popup);
+            }
+            t.write("b", true);
+            t.events.take();
+            t.view.keys("escape");
+            t.check([true; 2], [true; 2], Some("b"));
+            if reverse {
+                assert_eq!(t.events.take(), [("b", false, EscapeKey)]);
+            } else {
+                assert_eq!(
+                    t.events.take(),
+                    [("b", false, EscapeKey), ("a", false, SubmenuSwitch)]
+                );
+                t.view.keys("escape");
+                t.check([true; 2], [true; 2], Some("b"));
+                assert_eq!(t.events.take(), [("a", false, EscapeKey)]);
+            }
+            t.view.keys("escape");
+            t.view.read(|menu, _, _| assert!(!menu.is_open()));
+        }
+    }
+}
+
+#[gpui::test]
+fn agent_selects_in_the_focused_branch_and_reports_only_its_ancestors(cx: &mut TestAppContext) {
+    use crate::agent::Control;
+    let mut t = Siblings::with_presentation(cx, false, false, Presentation::Popover);
+    request(&mut t.view, &t.first, MenuInitialFocus::Last);
+    t.write("a", true);
+    t.write("b", true);
+    let menu = t.view.root().clone();
+    let path = Rc::new(RefCell::new(Vec::new()));
+    t.view.context().update(|_, cx| {
+        let path = path.clone();
+        cx.subscribe(&menu, move |_, selection: &super::MenuSelection, _| {
+            *path.borrow_mut() = selection.path.iter().map(ToString::to_string).collect();
+        })
+        .detach();
+    });
+    menu.update(t.view.context(), |menu, cx| {
+        assert_eq!(menu.inspect().items, ["Archive", "Save"]);
+        menu.apply("select", &[serde_json::json!("Save")], cx)
+            .unwrap();
+    });
+    assert_eq!(path.take(), ["File", "a", "Save"]);
 }

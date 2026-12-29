@@ -336,7 +336,7 @@ fn opening_and_refocusing_reveal_grouped_rows_in_a_scrolling_panel(cx: &mut Test
         request_focus(&mut view, &controller, focus);
         check(&mut view, true, Some(expected));
         view.read(|menu, _, cx| {
-            let scroll = &menu.scroll[&menu.panel_anchor(0)];
+            let scroll = &menu.scroll[&menu.panel_anchor(Root)];
             assert!(scroll.max_offset().y > px(0.));
             let panel = controller.popup_element(cx).unwrap().bounds;
             let row = menu.state.geometry.borrow()[&menu.active.unwrap()];
