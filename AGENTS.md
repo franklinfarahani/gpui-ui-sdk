@@ -3,26 +3,40 @@
 The commands below use the optional `rtk` output filter. If it is unavailable,
 omit `rtk` or `rtk proxy` and run the underlying command directly.
 
-### Structural parity workflow
+### Developer preview and release readiness
 
-- Keep the full upstream parity goal. Plan one component or a substantial
-  shared subsystem at a time. Compare pinned source, assertions and current
-  behavior together. Group related fixes, regressions, guide and demo updates.
-  Investigate additional cases when source, tests or failures warrant them.
+- Prioritize a usable native library. Start with a failing release check,
+  an adopter-visible defect or a representative consumer. Define the expected
+  behavior, affected consumers and completion checks before editing. Compare
+  the pinned implementation and assertions for that behavior. Group fixes
+  with their regressions and affected guides or examples.
+- Keep structural parity as a separate backlog. Defer unrelated API inventory,
+  removal of useful Rust conveniences, cosmetic demo differences and exhaustive
+  assertion bookkeeping. Promote a finding when it affects correctness,
+  compatibility, accessibility, safety or a release check. Record known gaps
+  honestly. A passing name map alone cannot establish behavioral parity.
 - Give independent components or disjoint files to lower-cost Codex routine
   workers. The lead owns architecture, integration, Cargo, substantive review
   and local commits. Preserve concurrent edits. Review and verify each
   coherent group before staging it. Recheck fixes against the reviewed tree.
-- During iteration run focused Rust tests and relevant upstream comparisons.
-  Per component run affected browser tests, type checks and formatting, and
-  review the combined diff. At batch boundaries run ordinary full Rust tests,
-  Clippy, API maps, the behavior ledger and affected site and browser checks.
-  Run the full README and release checks, historical browser regressions,
-  package verification and cumulative review on the final integrated tree.
-  Pull any checks forward when a change creates a specific risk.
-- Track completed components, observed differences, API and assertion gaps,
-  platform limits, evidence and next work concisely. Carry unresolved items
-  forward. Keep local verification records under `.scratch/`.
+- Get fast feedback first. Run focused Rust tests, relevant pin comparisons
+  and affected consumer checks. For visual changes, check mounted geometry
+  and inspect the affected browser case at narrow and wide widths early.
+  Review the combined patch, including docs and generated outputs, before the
+  expensive run. Fix findings and repeat the affected checks.
+- Verify one stable candidate. Keep source, built assets and expected example
+  snippets in sync during browser checks. Overlap independent work when safe.
+  Reuse evidence only when the relevant sources, features, toolchain, pin
+  and artifacts still match. Rebuild uncertain inputs. Preserve required
+  checks, failure propagation, performance budgets and coverage baselines.
+- Run the full README and release checks on the integrated candidate. Include
+  ordinary Rust tests, Clippy, formatting, docs, API maps, fixtures, behavior
+  ledger, native production diagnostics, representative downstream usage,
+  site and browser regressions, native smoke and package verification. Check
+  revision-dependent links and package contents against the committed tree.
+  Record tested revisions, timings, retries, CI status and unresolved host
+  limits under `.scratch/`. Stop at the agreed outcome and report blockers.
+  Release preparation does not authorize publication or pushing.
 
 ### Builds and parallel work
 
@@ -47,9 +61,10 @@ omit `rtk` or `rtk proxy` and run the underlying command directly.
 - Keep worker notes, evidence and temporary source under `.scratch/`. Don't
   clone the source into `target/`, replay captured rustc arguments, or create a
   second verification target. Keep Cargo's incremental cache across edits.
-- Run the full README checks once on the integrated tree. For a behavior audit,
-  save unfiltered test stdout from that same successful run with `rtk proxy`.
-  Rerun tests after edits. Cargo will reuse fresh build artifacts.
+- Save unfiltered test stdout with `rtk proxy` for the behavior ledger from
+  the same successful full run. Use fresh Cargo artifact paths for compile
+  probes and consume them before changing build configurations. Metadata
+  checks cover types. Use linked builds for executable and package checks.
 
 ### Port decisions
 

@@ -6,7 +6,20 @@ into native Rust applications. The host supplies platform services such as
 camera capture. The [port inventory](PORT.md) explains where to start and
 which responsibilities belong to the host.
 
-## Where the preview stands
+## Developer preview priorities
+
+The next release focuses on applications that use the library today. We
+prioritize failed builds, lost edits, actions on the wrong control, focus
+and accessibility problems, and regressions in large lists. A candidate
+should pass the [verification checks](README.md#coverage-and-verification)
+and work in an application using the packaged crate. We document remaining
+platform limits so adopters can evaluate them for their own users.
+
+We track complete upstream parity separately. A difference in naming, an
+extra Rust helper or a gap in the scenario index calls for investigation
+when it affects an application or a compatibility claim.
+
+## Original parity baseline
 
 The initial inventory maps 55 components, 41 behaviors and 13 utilities.
 The [scenario index](tests/behavior.tsv) links passing Rust assertions to
@@ -19,7 +32,7 @@ It identified 111 that need evidence, 69 possible native differences to
 reproduce and 87 browser-specific cases. The remaining 1,454 still need
 classification. These are baseline evidence counts, not a feature percentage.
 
-## What comes next
+## Longer-term parity work
 
 1. **Check each outcome.** Review the remaining declarations, partial links
    and parameter variants alongside public options and events. Record the
