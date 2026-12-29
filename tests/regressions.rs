@@ -157,13 +157,13 @@ fn span_drag_keeps_the_latest_owner_data() {
     assert!(spans.span_pointerdown(&tracks, "a", None, point(px(20.), px(10.))));
     span.data = "before threshold";
     spans.set_value(vec![span.clone()]);
-    assert!(spans.pointer_move(&tracks, point(px(20.), px(20.))));
+    assert!(spans.pointer_move(&tracks, point(px(20.), px(20.)), None));
     assert_eq!(spans.spans()[0].data, "before threshold");
     span.data = "updated";
     spans.set_value(vec![span]);
     assert_eq!(spans.spans()[0].data, "updated");
-    spans.pointer_move(&tracks, point(px(20.), px(25.)));
-    assert!(spans.pointer_up());
+    spans.pointer_move(&tracks, point(px(20.), px(25.)), None);
+    assert!(spans.pointer_up(None));
     assert_eq!(spans.spans()[0].data, "updated");
 }
 

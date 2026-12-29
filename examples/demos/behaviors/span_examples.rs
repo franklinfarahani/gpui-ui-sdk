@@ -11,6 +11,7 @@ use gpui_ui_sdk::{
         Span, SpanAction, SpanAxis, SpanCommit, SpanEdge, SpanLane, SpanPatch, SpanTrack, Spans,
         SpansMessageKind, SpansOptions, create_spans, is_span_free, spans_message, stack_spans,
     },
+    kernel::InputEvent,
     platform::{AnnounceOptions, announce},
 };
 
@@ -319,7 +320,12 @@ impl Track {
             self.spans
                 .span_pointerdown(&tracks, &id, edge, event.position);
         } else {
-            self.spans.track_pointerdown(&tracks, track, event.position);
+            self.spans.track_pointerdown(
+                &tracks,
+                track,
+                event.position,
+                InputEvent::MouseDown(event.clone()),
+            );
             if self.spans.pointer_held() {
                 self.board_focus.focus(window, cx);
             }
@@ -362,7 +368,7 @@ impl Track {
                 for track in &mut tracks {
                     track.bounds.origin.y += next - previous;
                 }
-                self.spans.pointer_move(&tracks, pointer);
+                self.spans.pointer_move(&tracks, pointer, None);
                 cx.notify();
             }
         }
@@ -382,10 +388,10 @@ impl Track {
         true
     }
 
-    fn finish(&mut self, cx: &mut Context<Self>) {
+    fn finish(&mut self, event: InputEvent, cx: &mut Context<Self>) {
         self.pointer = None;
         self.scroll_task = None;
-        self.spans.pointer_up();
+        self.spans.pointer_up(event);
         if let Some(message) = self.spans.take_announcement() {
             announce(message, AnnounceOptions::default(), cx);
         }
@@ -606,7 +612,7 @@ impl Track {
                             .into_iter()
                             .map(|track| track.id)
                             .collect::<Vec<_>>();
-                        if view.spans.keydown(&id, &tracks, &event.keystroke) {
+                        if view.spans.keydown(&id, &tracks, event) {
                             window.prevent_default();
                             if let Some(message) = view.spans.take_announcement() {
                                 announce(message, AnnounceOptions::default(), cx);
@@ -802,9 +808,11 @@ impl Render for Track {
             )
         };
         let release = |view: &mut Self,
-                       _: &gpui::MouseUpEvent,
+                       event: &gpui::MouseUpEvent,
                        _: &mut Window,
-                       cx: &mut Context<Self>| view.finish(cx);
+                       cx: &mut Context<Self>| {
+            view.finish(InputEvent::MouseUp(event.clone()), cx)
+        };
         let tracks = div()
             .id("spans-board")
             .role(Role::Group)
@@ -839,10 +847,14 @@ impl Render for Track {
                 }
                 if event.pressed_button == Some(MouseButton::Left) && view.spans.pointer_held() {
                     view.pointer = Some(event.position);
-                    view.spans.pointer_move(&tracks, event.position);
+                    view.spans.pointer_move(
+                        &tracks,
+                        event.position,
+                        InputEvent::MouseMove(event.clone()),
+                    );
                     cx.notify();
                 } else if view.spans.pointer_held() {
-                    view.finish(cx);
+                    view.finish(InputEvent::MouseMove(event.clone()), cx);
                 }
             }))
             .on_hover(cx.listener(|view, hovered: &bool, _, _| {

@@ -567,7 +567,7 @@ impl TrackRepeat {
             on_move: Some(Box::new(move |sample, window, cx| match moved.get() {
                 Some(TrackAction::Page { direction, .. }) => {
                     moved.set(Some(TrackAction::Page {
-                        pointer: along(axis, sample.event.position),
+                        pointer: along(axis, gpui::point(sample.x, sample.y)),
                         direction,
                     }));
                 }
@@ -580,7 +580,7 @@ impl TrackRepeat {
                     };
                     let travel = length(axis, bounds) - size;
                     if travel > px(0.) {
-                        let delta = along(axis, sample.event.position - sample.origin);
+                        let delta = along(axis, gpui::point(sample.x, sample.y) - sample.origin);
                         api.set_axis_offset(
                             axis,
                             offset - along(axis, handle.max_offset()) * (delta / travel),
@@ -753,7 +753,8 @@ impl PartSpec for ThumbPart {
                         };
                         let travel = length(axis, bounds) - size;
                         if travel > px(0.) {
-                            let displacement = along(axis, sample.event.position - sample.origin);
+                            let displacement =
+                                along(axis, gpui::point(sample.x, sample.y) - sample.origin);
                             let extent = along(axis, handle.max_offset());
                             api.set_axis_offset(
                                 axis,

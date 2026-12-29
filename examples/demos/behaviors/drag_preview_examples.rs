@@ -669,7 +669,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     preview.count = count;
                     this.preview = Some(preview);
                 }
-                let point = sample.event.position;
+                let point = gpui::point(sample.x, sample.y);
                 if let Some(preview) = &mut this.preview {
                     preview.r#move(point);
                 }
@@ -681,7 +681,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 let photos = this.photo_pickup.take();
                 if let Some(source) = this.source.take()
                     && is_drag
-                    && let DragEnd::Released(_) = end
+                    && let DragEnd::Released(..) = end
                     && let Some(target) = this.over
                 {
                     if let Some(photos) = photos {

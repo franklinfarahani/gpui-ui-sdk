@@ -1,7 +1,7 @@
 //! Frame-scoped hit testing and drag ownership for the three draft models.
 
 use super::*;
-use crate::kernel::{PartHandle, Subscription};
+use crate::kernel::{InputEvent, PartHandle, Subscription};
 use gpui::{App, Bounds, MouseDownEvent, Pixels, Point, Window};
 use std::{
     cell::{Cell, RefCell},
@@ -35,7 +35,7 @@ impl std::fmt::Debug for DragScroll {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Targets<K>(Rc<TargetsList<K>>);
 impl<K> Default for Targets<K> {
     fn default() -> Self {
@@ -43,6 +43,18 @@ impl<K> Default for Targets<K> {
     }
 }
 impl<K: Clone + Eq + Hash + 'static> Targets<K> {
+    pub(super) fn label(&self, key: &K) -> Option<String> {
+        let part = self.get(key)?;
+        let text = part.rendered_text.borrow();
+        let explicit = part.explicit_label.borrow();
+        let attrs = crate::kernel::Attrs {
+            label: explicit.clone(),
+            ..Default::default()
+        };
+        (text.is_some() || explicit.is_some())
+            .then(|| crate::text::label_of(text.as_deref().unwrap_or_default(), &attrs))
+    }
+
     pub(crate) fn bind(&self, key: K, part: Rc<PartHandle>) -> Subscription {
         let entries = self.0.clone();
         entries.borrow_mut().push((key.clone(), part.clone()));
@@ -96,17 +108,24 @@ impl<K: Clone + Eq + Hash + 'static> Targets<K> {
     }
 
     pub(super) fn in_render_order(&self) -> Vec<Rc<PartHandle>> {
+        self.map_render_order(|(_, part)| part.clone())
+    }
+
+    pub(crate) fn keys_in_render_order(&self) -> Vec<K> {
+        self.map_render_order(|(key, _)| key.clone())
+    }
+
+    fn map_render_order<R>(&self, map: impl FnMut(&(K, Rc<PartHandle>)) -> R) -> Vec<R> {
         let entries = self.0.borrow();
         let mut seen = HashSet::new();
         let mut parts: Vec<_> = entries
             .iter()
             .rev()
             .filter(|(key, _)| seen.insert(key))
-            .map(|(_, part)| part.clone())
             .collect();
         parts.reverse();
-        crate::kernel::in_document_order(&mut parts);
-        parts
+        crate::kernel::in_document_order_by(&mut parts, |(_, part)| part);
+        parts.into_iter().map(map).collect()
     }
 
     pub(crate) fn measured(&self) -> Vec<(K, Bounds<Pixels>)> {
@@ -238,7 +257,7 @@ pub(crate) fn begin<T: 'static>(
     targets: impl Fn(&T) -> Vec<ScrollTarget> + 'static,
     start: impl Fn(&mut T) -> Option<usize> + 'static,
     track: impl Fn(&mut T, Point<Pixels>, &super::scroll::FrameDelta) + 'static,
-    finish: impl Fn(&mut T, bool, Option<(&mut Window, &mut App)>) + 'static,
+    finish: impl Fn(&mut T, Option<InputEvent>, Option<(&mut Window, &mut App)>) + 'static,
 ) -> Option<DragBinding> {
     if !is_drag_press(event) {
         return None;
@@ -295,6 +314,8 @@ pub(crate) fn begin<T: 'static>(
     let finish = Rc::new(finish);
     let rollback = finish.clone();
     let weak = Rc::downgrade(owner);
+    let last_move = Rc::new(RefCell::new(None));
+    let sample_event = last_move.clone();
     let mut binding = bind_drag(BindDragOptions {
         threshold: DRAG_THRESHOLD,
         cancel_on_escape: true,
@@ -317,7 +338,8 @@ pub(crate) fn begin<T: 'static>(
             let Some(owner) = moved.upgrade() else {
                 return;
             };
-            let point = sample.event.position;
+            let point = gpui::point(sample.x, sample.y);
+            sample_event.replace(Some(sample.event));
             current.set(point);
             if let Some(mut preview) = draw.get() {
                 preview.r#move(point);
@@ -337,9 +359,13 @@ pub(crate) fn begin<T: 'static>(
             if released.replace(false)
                 && let Some(owner) = ended.upgrade()
             {
+                let last = last_move.take();
                 finish(
                     &mut owner.borrow_mut(),
-                    matches!(end, DragEnd::Canceled(_)),
+                    match end {
+                        DragEnd::Canceled(..) => None,
+                        DragEnd::Released(_, event) => last.or(event),
+                    },
                     Some((window, cx)),
                 );
             }
@@ -357,7 +383,7 @@ pub(crate) fn begin<T: 'static>(
             && let Some(owner) = weak.upgrade()
             && let Ok(mut owner) = owner.try_borrow_mut()
         {
-            rollback(&mut owner, true, None);
+            rollback(&mut owner, None, None);
         }
     }));
     binding.press(event).then_some(binding)

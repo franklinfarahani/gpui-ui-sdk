@@ -112,7 +112,7 @@ Use `step` to wrap a synchronous draft update. Capture the positions keyed by it
 
 ## Keep an Item from Being Picked Up
 
-Return `true` from `disabled(key)` to exclude the row from pickup and moving groups. Keep rendering and binding it so the remaining rows can move past it.
+Return `true` from `disabled(item)` to exclude the row from pickup and moving groups. The predicate runs for registered rows. Read `item.key` and use `item.props::<RowProps>()` with your part’s props type. Keep the row bound so other rows can move past it.
 
 ## Move from Code
 
@@ -126,15 +126,15 @@ Pass the item key and destination index to `reorder.r#move(key, index, window, c
 
 ## Respond to a Move
 
-Set `set(order, reason)` to write the proposed keys back to the owner and return `true` on acceptance. `ReorderReason` distinguishes pointer, keyboard and programmatic moves. Return `false` to retain the previous order.
+Use `set(order, change)` to write the proposed keys back to the owner and return `true` on acceptance. `change.reason` distinguishes pointer, keyboard and programmatic moves. `change.event` carries the last pointer move or the key that dropped the row. An imperative move has no event. Return `false` to retain the previous order.
 
 ## Keep the Draft Until the Value Arrives
 
-For a controlled list, supply `ReorderOptions::key` to read the owner’s order. Return `false` from `set` to reject a proposal. When you accept a drop and the owner updates later, the draft stays visible. A second pickup starts from the displayed order.
+For a controlled list, supply `ReorderOptions::key` to read the owner’s order. Return `false` from `set` to reject a proposal. When you accept a drop and the owner updates later, the draft stays visible. A second pickup starts from the displayed order. Write the owner value directly in the callback. Borrow the controller again only after the callback returns.
 
 ## What's Read Out
 
-The controller stores English feedback for pickup, movement, drop and cancellation. Set `label(key)` to supply display text for a key and `message` to format the announcement. The demo uses the `announce` callback to mark pending feedback, then forwards `announcement()` to the window through `gpui_ui_sdk::platform::announce`.
+The controller stores English feedback for pickup, movement, drop and cancellation. The default name uses the bound part’s plain text or accessible label. Set `label(key)` for custom content and `message` to format the announcement. The demo uses the `announce` callback to mark pending feedback, then forwards `announcement()` to the window through `gpui_ui_sdk::platform::announce`.
 
 <Demo
   name="behaviors/reorder-messages"
@@ -189,13 +189,13 @@ Default orientation is vertical, preview is off, and edge scrolling is automatic
 
 ### Methods
 
-| Method                                                     | Result                                                                                |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `order()`, `committed()`, `draft()`                        | Read the displayed order, owner order, or active draft.                               |
-| `moving(key)`, `dragging(key)`                             | Check pickup membership and whether it is a pointer drag.                             |
-| `grab(key)`, `move_to(index)`, `drop()`, `cancel()`        | Drive the draft explicitly. Insertion indexes start at zero among the remaining rows. |
-| `r#move(key, index, window, cx)`                           | Propose and commit a move from a toolbar or other control.                            |
-| `bind(slot, part)`, `pointerdown(shared, event, key, rtl)` | Register measured rows and start tracking pointer input.                              |
+| Method                                                     | Result                                                                                          |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `order()`, `committed()`, `draft()`                        | Read the displayed order, owner order, or active draft.                                         |
+| `moving(key)`, `dragging(key)`                             | Check pickup membership and whether it is a pointer drag.                                       |
+| `grab(key)`, `move_to(index)`, `drop(event)`, `cancel()`   | Pass `None` to drop without an event. Insertion indexes start at zero among the remaining rows. |
+| `r#move(key, index, window, cx)`                           | Propose and commit a move from a toolbar or other control.                                      |
+| `bind(slot, part)`, `pointerdown(shared, event, key, rtl)` | Register measured rows and start tracking pointer input.                                        |
 
 ### The Draft
 

@@ -32,7 +32,7 @@ Store rows in depth-first order. Use unique, stable keys and start at depth zero
 
 ### Add the Behavior
 
-Pass initial rows and `TreeReorderOptions` to `create_tree_reorder`. In a controlled outline, `key` reads the current rows, `set` decides whether to commit a proposed change, and `draft` reports a provisional move or `None` when it ends. Keep the draft separate from the rows you save. While the owner processes a drop, the draft keeps the proposed rows visible with an empty `keys` list. An imperative move waits for the owner to supply the new rows.
+Pass initial rows and `TreeReorderOptions` to `create_tree_reorder`. In a controlled outline, `key` reads the current rows, `set` decides whether to commit a proposed change, and `draft` reports a provisional move or `None` when it ends. Keep the draft separate from the rows you save. While the owner processes a drop, the draft keeps the proposed rows visible with an empty `keys` list. A bound tree restores the confirmed rows after one second without an answer. An imperative move waits for the owner to supply the new rows.
 
 ### Render the Rows
 
@@ -90,13 +90,13 @@ An accepted move tries to [keep focus](/behaviors/keep-focus/) on the same contr
 
 ## Respond to a Move
 
-The setter receives the proposed rows and `TreeReordered`. Its `index` counts siblings from zero. `parent` is `None` at the root. Use `reason` to distinguish `Drag`, `MoveKey` and `Imperative`. Return `false` to reject the change.
+The setter receives the proposed rows and `TreeReordered`. Its `index` counts siblings from zero. `parent` is `None` at the root. Use `reason` to distinguish `Drag`, `MoveKey` and `Imperative`. The optional `event` carries the last pointer move or the activating key. Imperative moves omit it. Return `false` to reject the change.
 
 <Snippet file="src/drag_and_drop/tree.rs" item="struct TreeReordered" />
 
 ## What's Read Out
 
-Give `label` a human-readable name for each key. Publish `announcement()` through a live status region when the controller reports a change. A custom `message` can describe the final placement and defer to `tree_reorder_message` for pickup, movement and cancellation.
+The controller reads plain text or an accessible label from the bound row. Supply `label` for custom content. Publish `announcement()` through a live status region when the controller reports a change. A custom `message` can describe the final placement and defer to `tree_reorder_message` for pickup, movement and cancellation.
 
 <Snippet file="examples/demos/behaviors/tree_reorder_layers.rs" item="fn message" />
 
@@ -149,7 +149,7 @@ The tree reorder controller belongs to `gpui_ui_sdk::drag_and_drop`.
 
 ### Methods
 
-Use `bind`, `pointerdown` and `keydown` for input. Read `rows`, `moving` and `dragging` to render. For a staged move, call `grab(key)`, then `place(slot, depth)` and `drop()` or `cancel()`. The slot counts visible, measured rows with the moving block removed. Use `r#move` for a single proposal.
+Use `bind`, `pointerdown` and `keydown` for input. Read `rows`, `moving` and `dragging` to render. For a staged move, call `grab(key)`, then `place(slot, depth)` and `drop(event)` or `cancel()`. Pass `None` for a drop without an event. The slot counts visible, measured rows with the moving block removed. Use `r#move` for a single proposal.
 
 ### Helpers
 

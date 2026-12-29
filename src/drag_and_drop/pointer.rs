@@ -1,3 +1,4 @@
+use crate::kernel::InputEvent;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -29,8 +30,9 @@ pub(crate) fn is_drag(displacement: Point<Pixels>) -> bool {
 pub struct PointerSample {
     /// The original press position in window coordinates.
     pub origin: Point<Pixels>,
-    /// The latest move in window coordinates. Touch moves have no pressed mouse button.
-    pub event: MouseMoveEvent,
+    /// The host input, preserving touch and long-press events. The lock
+    /// bridge supplies virtual mouse coordinates and the host modifiers.
+    pub event: InputEvent,
     /// Latest window x coordinate.
     pub x: Pixels,
     /// Latest window y coordinate.
@@ -46,12 +48,14 @@ pub struct PointerSample {
 }
 
 /// Why a pointer binding ended.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum DragEnd {
     /// The left button was released or the finger lifted.
-    Released(Point<Pixels>),
+    /// The host lock bridge can report a release without a native event.
+    Released(Point<Pixels>, Option<InputEvent>),
     /// Escape, window deactivation, or touch cancellation ended the capture.
-    Canceled(Point<Pixels>),
+    /// Carries a touch cancellation or the last known pointer input.
+    Canceled(Point<Pixels>, InputEvent),
 }
 
 /// Settings for a pointer binding.
@@ -99,18 +103,19 @@ struct Gesture {
     origin: Point<Pixels>,
     press_before_pickup: Option<Point<Pixels>>,
     last: Point<Pixels>,
+    last_input: InputEvent,
     started: bool,
     dragged: bool,
     pending: Option<PointerSample>,
     pointer_lock: Option<PointerLockLease>,
 }
 
-type Start = dyn Fn(&MouseMoveEvent, &mut Window, &mut App) -> bool;
+type Start = dyn Fn(&InputEvent, &mut Window, &mut App) -> bool;
 type Move = dyn Fn(PointerSample, &mut Window, &mut App);
 type End = dyn Fn(DragEnd, &mut Window, &mut App);
 
-type Pick = dyn Fn(&MouseMoveEvent) -> Option<bool>;
-type Tap = dyn Fn(Point<Pixels>, &mut Window, &mut App);
+type Pick = dyn Fn(&MouseMoveEvent, &mut Window, &mut App) -> Option<bool>;
+type Tap = dyn Fn(InputEvent, &mut Window, &mut App);
 
 struct Waiting {
     pick: Box<Pick>,
@@ -179,7 +184,7 @@ pub fn bind_drag(mut options: BindDragOptions) -> DragBinding {
 #[cfg(test)]
 pub(crate) fn test_drag(
     options: BindDragOptions,
-    on_start: impl Fn(&MouseMoveEvent, &mut Window, &mut App) -> bool + 'static,
+    on_start: impl Fn(&InputEvent, &mut Window, &mut App) -> bool + 'static,
     on_move: impl Fn(PointerSample, &mut Window, &mut App) + 'static,
     on_end: impl Fn(DragEnd, &mut Window, &mut App) + 'static,
 ) -> DragBinding {
@@ -307,11 +312,12 @@ impl PointerLockInput {
         });
         if let Some(position) = position {
             DragBinding(binding).sample(
-                &MouseMoveEvent {
+                position,
+                InputEvent::MouseMove(MouseMoveEvent {
                     position,
                     pressed_button: Some(MouseButton::Left),
                     modifiers,
-                },
+                }),
                 window,
                 cx,
             );
@@ -332,15 +338,16 @@ impl PointerLockInput {
         let Some(binding) = self.binding.upgrade() else {
             return;
         };
-        let position = binding.gesture.borrow().as_ref().and_then(|gesture| {
-            (gesture.id == self.gesture && gesture.pointer_lock.is_some()).then_some(gesture.last)
+        let last = binding.gesture.borrow().as_ref().and_then(|gesture| {
+            (gesture.id == self.gesture && gesture.pointer_lock.is_some())
+                .then(|| (gesture.last, gesture.last_input.clone()))
         });
-        if let Some(position) = position {
+        if let Some((position, input)) = last {
             binding.swallow_release.set(true);
             let end = if canceled {
-                DragEnd::Canceled(position)
+                DragEnd::Canceled(position, input)
             } else {
-                DragEnd::Released(position)
+                DragEnd::Released(position, None)
             };
             DragBinding(binding).finish(end, window, cx);
         }
@@ -354,7 +361,7 @@ impl DragBinding {
         options: BindDragOptions,
         window: &mut Window,
         cx: &Context<T>,
-        on_start: impl Fn(&mut T, &MouseMoveEvent, &mut Window, &mut Context<T>) -> bool + 'static,
+        on_start: impl Fn(&mut T, &InputEvent, &mut Window, &mut Context<T>) -> bool + 'static,
         on_move: impl Fn(&mut T, PointerSample, &mut Window, &mut Context<T>) + 'static,
         on_end: impl Fn(&mut T, DragEnd, &mut Window, &mut Context<T>) + 'static,
     ) -> (Self, Subscription) {
@@ -414,7 +421,12 @@ impl DragBinding {
     /// when its callback must select the item being dragged.
     #[must_use]
     pub fn press(&self, event: &MouseDownEvent) -> bool {
-        is_drag_press(event) && self.begin(DragSource::Mouse, event.position)
+        is_drag_press(event)
+            && self.begin(
+                DragSource::Mouse,
+                event.position,
+                InputEvent::MouseDown(event.clone()),
+            )
     }
 
     /// Waits for a move to choose between a drag and ordinary scrolling.
@@ -425,8 +437,8 @@ impl DragBinding {
     pub fn start_on_move(
         &self,
         event: &MouseDownEvent,
-        pick: impl Fn(&MouseMoveEvent) -> Option<bool> + 'static,
-        on_tap: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+        pick: impl Fn(&MouseMoveEvent, &mut Window, &mut App) -> Option<bool> + 'static,
+        on_tap: impl Fn(InputEvent, &mut Window, &mut App) + 'static,
     ) -> bool {
         if !self.press(event) {
             return false;
@@ -441,7 +453,87 @@ impl DragBinding {
         true
     }
 
-    fn begin(&self, source: DragSource, position: Point<Pixels>) -> bool {
+    // Both Swipe Actions and Toast attach the binding to the active press.
+    // Keep entity access outside gesture borrows, including the final flush.
+    pub(crate) fn swipe<T: 'static>(
+        down: &MouseDownEvent,
+        cx: &Context<T>,
+        pick: impl Fn(&mut T, Point<Pixels>, &mut Context<T>) -> Option<bool> + 'static,
+        moved: impl Fn(&mut T, Point<Pixels>, &mut Context<T>) + 'static,
+        release: impl Fn(&mut T, Point<Pixels>, InputEvent, &mut Window, &mut Context<T>) + 'static,
+        tap: impl Fn(&mut T, InputEvent, &mut Context<T>) + 'static,
+    ) -> Option<Self> {
+        let moving = cx.weak_entity();
+        let ending = moving.clone();
+        let picking = moving.clone();
+        let tapping = moving.clone();
+        let binding = bind_drag(BindDragOptions {
+            on_move: Some(Box::new(move |sample, _, cx| {
+                let _ = moving.update(cx, |this, cx| {
+                    moved(this, gpui::point(sample.x, sample.y), cx)
+                });
+            })),
+            on_end: Some(Box::new(move |end, window, cx| {
+                if let DragEnd::Released(position, Some(event)) = end {
+                    let _ =
+                        ending.update(cx, |this, cx| release(this, position, event, window, cx));
+                }
+            })),
+            ..Default::default()
+        });
+        binding
+            .start_on_move(
+                down,
+                move |event, _, cx| {
+                    picking
+                        .update(cx, |this, cx| pick(this, event.position, cx))
+                        .unwrap_or(Some(false))
+                },
+                move |event, _, cx| {
+                    let _ = tapping.update(cx, |this, cx| tap(this, event, cx));
+                },
+            )
+            .then_some(binding)
+    }
+
+    pub(crate) fn take_pending(&self) -> Option<PointerSample> {
+        self.0.gesture.borrow_mut().as_mut()?.pending.take()
+    }
+
+    // Rows can appear or disappear between the press and the release. Look
+    // up the current gesture at dispatch, without retaining its owner.
+    pub(crate) fn listen_for_swipe(
+        window: &mut Window,
+        current: impl Fn(&mut App) -> Option<Self> + 'static,
+    ) {
+        let current = Rc::new(current);
+        let moving = current.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.capture()
+                && !window.last_input_was_touch()
+                && let Some(binding) = moving(cx)
+            {
+                binding.motion(event, window, cx);
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase.capture()
+                && event.button == MouseButton::Left
+                && !window.last_input_was_touch()
+                && let Some(binding) = current(cx)
+                && binding.finish(
+                    DragEnd::Released(event.position, Some(InputEvent::MouseUp(event.clone()))),
+                    window,
+                    cx,
+                )
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        });
+    }
+
+    fn begin(&self, source: DragSource, position: Point<Pixels>, input: InputEvent) -> bool {
         let mut slot = self.0.gesture.borrow_mut();
         if slot.is_some() {
             return false;
@@ -457,6 +549,7 @@ impl DragBinding {
             origin: position,
             press_before_pickup: None,
             last: position,
+            last_input: input,
             started: self.0.options.threshold == px(0.) && self.0.start.is_none(),
             dragged: false,
             pending: None,
@@ -514,7 +607,11 @@ impl DragBinding {
                         && let Some(binding) = weak.upgrade()
                         && DragBinding(binding.clone()).source().is_none()
                         && on_press(event, window, cx)
-                        && DragBinding(binding).begin(DragSource::Touch, event.start_position)
+                        && DragBinding(binding).begin(
+                            DragSource::Touch,
+                            event.start_position,
+                            InputEvent::TouchDrag(event.clone()),
+                        )
                     {
                         window.prevent_default();
                     }
@@ -574,14 +671,10 @@ impl DragBinding {
                         return;
                     }
                     let binding = DragBinding(binding);
-                    if binding.begin(DragSource::TouchHold, event.start_position) {
+                    let input = InputEvent::LongPress(event.clone());
+                    if binding.begin(DragSource::TouchHold, event.start_position, input.clone()) {
                         let id = binding.0.next_id.get();
-                        let sample = MouseMoveEvent {
-                            position: event.position,
-                            pressed_button: None,
-                            modifiers: window.modifiers(),
-                        };
-                        if binding.start_gesture(id, &sample, window, cx) {
+                        if binding.start_gesture(id, event.position, &input, window, cx) {
                             window.prevent_default();
                         }
                     }
@@ -620,6 +713,7 @@ impl DragBinding {
                         }
                         DragBinding(binding).touch(
                             DragSource::Touch,
+                            InputEvent::TouchDrag(event.clone()),
                             event.phase,
                             event.position,
                             window,
@@ -634,6 +728,7 @@ impl DragBinding {
                     {
                         DragBinding(binding).touch(
                             DragSource::TouchHold,
+                            InputEvent::LongPress(event.clone()),
                             event.phase,
                             event.position,
                             window,
@@ -667,6 +762,7 @@ impl DragBinding {
                                 && DragBinding(binding.clone()).finish(
                                     DragEnd::Released(
                                         lock_position(&binding).unwrap_or(event.position),
+                                        Some(InputEvent::MouseUp(event.clone())),
                                     ),
                                     window,
                                     cx,
@@ -715,9 +811,14 @@ impl DragBinding {
     /// Call this on window deactivation.
     pub fn cancel(&self, window: &mut Window, cx: &mut App) {
         self.0.touch_hold_origin.set(None);
-        let last = self.0.gesture.borrow().as_ref().map(|g| g.last);
-        if let Some(last) = last {
-            self.finish(DragEnd::Canceled(last), window, cx);
+        let last = self
+            .0
+            .gesture
+            .borrow()
+            .as_ref()
+            .map(|g| (g.last, g.last_input.clone()));
+        if let Some((last, input)) = last {
+            self.finish(DragEnd::Canceled(last, input), window, cx);
         }
     }
 
@@ -743,6 +844,7 @@ impl DragBinding {
     fn touch(
         &self,
         source: DragSource,
+        input: InputEvent,
         phase: TouchPhase,
         position: Point<Pixels>,
         window: &mut Window,
@@ -753,20 +855,12 @@ impl DragBinding {
         }
         match phase {
             TouchPhase::Started => {}
-            TouchPhase::Moved => self.sample(
-                &MouseMoveEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers: window.modifiers(),
-                },
-                window,
-                cx,
-            ),
+            TouchPhase::Moved => self.sample(position, input, window, cx),
             TouchPhase::Ended => {
-                self.finish(DragEnd::Released(position), window, cx);
+                self.finish(DragEnd::Released(position, Some(input)), window, cx);
             }
             TouchPhase::Cancelled => {
-                self.finish(DragEnd::Canceled(position), window, cx);
+                self.finish(DragEnd::Canceled(position, input), window, cx);
             }
         }
     }
@@ -776,13 +870,28 @@ impl DragBinding {
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
-            self.finish(DragEnd::Released(event.position), window, cx);
+            self.finish(
+                DragEnd::Released(event.position, Some(InputEvent::MouseMove(event.clone()))),
+                window,
+                cx,
+            );
             return;
         }
-        self.sample(event, window, cx);
+        self.sample(
+            event.position,
+            InputEvent::MouseMove(event.clone()),
+            window,
+            cx,
+        );
     }
 
-    fn sample(&self, event: &MouseMoveEvent, window: &mut Window, cx: &mut App) {
+    fn sample(
+        &self,
+        position: Point<Pixels>,
+        input: InputEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Some((id, origin, started)) = self
             .0
             .gesture
@@ -792,10 +901,13 @@ impl DragBinding {
         else {
             return;
         };
-        let displacement = event.position - origin;
+        let displacement = position - origin;
         let waiting = self.0.waiting.borrow().clone();
         if let Some(waiting) = waiting {
-            let Some(picked) = (waiting.pick)(event) else {
+            let InputEvent::MouseMove(event) = &input else {
+                return;
+            };
+            let Some(picked) = (waiting.pick)(event, window, cx) else {
                 return;
             };
             let mut slot = self.0.gesture.borrow_mut();
@@ -805,8 +917,9 @@ impl DragBinding {
             self.0.waiting.take();
             if picked {
                 gesture.press_before_pickup = Some(origin);
-                gesture.origin = event.position;
-                gesture.last = event.position;
+                gesture.origin = position;
+                gesture.last = position;
+                gesture.last_input = input;
                 gesture.started = self.0.options.threshold == px(0.) && self.0.start.is_none();
             } else {
                 slot.take();
@@ -818,7 +931,7 @@ impl DragBinding {
             if displacement.x.abs() < threshold && displacement.y.abs() < threshold {
                 return;
             }
-            if !self.start_gesture(id, event, window, cx) {
+            if !self.start_gesture(id, position, &input, window, cx) {
                 return;
             }
         }
@@ -827,22 +940,23 @@ impl DragBinding {
             return;
         };
         gesture.dragged |= is_drag(displacement);
-        let delta = event.position - gesture.last;
-        gesture.last = event.position;
+        let delta = position - gesture.last;
+        gesture.last = position;
+        gesture.last_input = input.clone();
         if let Some(sample) = gesture.pending.as_mut() {
-            sample.event = event.clone();
+            sample.event = input;
             sample.movement_x += delta.x;
             sample.movement_y += delta.y;
-            sample.x = event.position.x;
-            sample.y = event.position.y;
+            sample.x = position.x;
+            sample.y = position.y;
             sample.locked = gesture.pointer_lock.is_some();
             return;
         }
         gesture.pending = Some(PointerSample {
+            event: input,
             origin: gesture.origin,
-            event: event.clone(),
-            x: event.position.x,
-            y: event.position.y,
+            x: position.x,
+            y: position.y,
             movement_x: delta.x,
             movement_y: delta.y,
             locked: gesture.pointer_lock.is_some(),
@@ -867,7 +981,8 @@ impl DragBinding {
     fn start_gesture(
         &self,
         id: usize,
-        event: &MouseMoveEvent,
+        position: Point<Pixels>,
+        event: &InputEvent,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -877,7 +992,7 @@ impl DragBinding {
                 return false;
             };
             gesture.started = true;
-            gesture.dragged |= is_drag(event.position - gesture.origin);
+            gesture.dragged |= is_drag(position - gesture.origin);
         }
         let accepted = self
             .0
@@ -901,8 +1016,8 @@ impl DragBinding {
         };
         let waiting = self.0.waiting.take();
         if let Some(waiting) = waiting {
-            if let DragEnd::Released(position) = end {
-                (waiting.tap)(position, window, cx);
+            if let DragEnd::Released(_, Some(event)) = end {
+                (waiting.tap)(event, window, cx);
             }
             return false;
         }
@@ -910,12 +1025,13 @@ impl DragBinding {
             (self.0.moved)(pending, window, cx);
         }
         drop(gesture.pointer_lock);
-        (self.0.end)(end, window, cx);
-        gesture.dragged
-            || matches!(end, DragEnd::Released(position) if
+        let dragged = gesture.dragged
+            || matches!(end, DragEnd::Released(position, _) if
             gesture.press_before_pickup.is_some_and(|press| {
                 is_drag(position - press) && !is_drag(position - gesture.origin)
-            }))
+            }));
+        (self.0.end)(end, window, cx);
+        dragged
     }
 }
 
@@ -1139,6 +1255,15 @@ mod tests {
         }
     }
 
+    fn start_position(event: &InputEvent) -> Point<Pixels> {
+        match event {
+            InputEvent::TouchDrag(e) => e.position,
+            InputEvent::LongPress(e) => e.position,
+            InputEvent::MouseMove(e) => e.position,
+            _ => panic!("unexpected start event"),
+        }
+    }
+
     fn touch_binding(reports: &Rc<RefCell<Vec<TouchReport>>>) -> DragBinding {
         let starts = reports.clone();
         let moves = reports.clone();
@@ -1153,20 +1278,35 @@ mod tests {
             move |event, _, _| {
                 starts
                     .borrow_mut()
-                    .push(TouchReport::Start(event.position.x));
+                    .push(TouchReport::Start(start_position(event).x));
                 true
             },
             move |sample, _, _| {
+                assert!(
+                    matches!(&sample.event,
+                        InputEvent::TouchDrag(e) if e.position.x == sample.x && e.phase == TouchPhase::Moved
+                    ) || matches!(&sample.event, InputEvent::LongPress(e) if e.position.x == sample.x && e.phase == TouchPhase::Moved)
+                        || matches!(&sample.event, InputEvent::MouseMove(e) if e.position.x == sample.x && e.pressed_button.is_some())
+                );
                 moves.borrow_mut().push(TouchReport::Move(
                     sample.origin.x,
-                    sample.event.position.x,
+                    sample.x,
                     sample.movement_x,
                 ));
             },
             move |end, _, _| {
                 ends.borrow_mut().push(match end {
-                    DragEnd::Released(position) => TouchReport::Release(position.x),
-                    DragEnd::Canceled(position) => TouchReport::Cancel(position.x),
+                    DragEnd::Released(position, _) => TouchReport::Release(position.x),
+                    DragEnd::Canceled(position, input) => {
+                        assert!(matches!(
+                            input,
+                            InputEvent::MouseDown(_)
+                                | InputEvent::MouseMove(_)
+                                | InputEvent::TouchDrag(_)
+                                | InputEvent::LongPress(_)
+                        ));
+                        TouchReport::Cancel(position.x)
+                    }
                 });
             },
         )
@@ -1392,7 +1532,7 @@ mod tests {
             },
             |_, _, _| panic!("no input moved"),
             move |end, _, _| {
-                let DragEnd::Canceled(at) = end else {
+                let DragEnd::Canceled(at, _) = end else {
                     panic!("Escape must cancel the press");
                 };
                 ends.borrow_mut().push(TouchReport::Cancel(at.x));
@@ -1514,7 +1654,7 @@ mod tests {
                 |view: &mut TouchHandleView, event, _, _| {
                     view.reports
                         .borrow_mut()
-                        .push(TouchReport::Start(event.position.x));
+                        .push(TouchReport::Start(start_position(event).x));
                     true
                 },
                 |_, _, _, _| panic!("released view received movement"),
@@ -1562,12 +1702,12 @@ mod tests {
                 |view, sample, _, _| {
                     view.reports.borrow_mut().push(TouchReport::Move(
                         sample.origin.x,
-                        sample.event.position.x,
+                        sample.x,
                         sample.movement_x,
                     ));
                 },
                 |view, end, _, _| {
-                    let DragEnd::Canceled(at) = end else {
+                    let DragEnd::Canceled(at, _) = end else {
                         panic!("window blur must cancel the drag");
                     };
                     view.reports.borrow_mut().push(TouchReport::Cancel(at.x));
@@ -1627,7 +1767,7 @@ mod tests {
                             let taps = taps.clone();
                             assert!(binding.start_on_move(
                                 down,
-                                move |event| {
+                                move |event, _, _| {
                                     let delta = event.position - start;
                                     is_drag(delta).then(|| delta.x.abs() > delta.y.abs())
                                 },
@@ -1734,14 +1874,18 @@ mod tests {
                 ..Default::default()
             },
             move |event, _, _| {
-                starts.borrow_mut().push(("start", event.position));
+                starts.borrow_mut().push(("start", start_position(event)));
                 true
             },
-            move |sample, _, _| moves.borrow_mut().push(("move", sample.event.position)),
+            move |sample, _, _| {
+                moves
+                    .borrow_mut()
+                    .push(("move", gpui::point(sample.x, sample.y)))
+            },
             move |end, _, _| {
                 let entry = match end {
-                    DragEnd::Canceled(at) => ("cancel", at),
-                    DragEnd::Released(at) => ("release", at),
+                    DragEnd::Canceled(at, _) => ("cancel", at),
+                    DragEnd::Released(at, _) => ("release", at),
                 };
                 ends.borrow_mut().push(entry);
             },
@@ -1810,20 +1954,26 @@ mod tests {
         cx.simulate_mouse_move(point(px(180.), px(5.)), MouseButton::Left, mods);
         cx.update(|window, app| {
             host.relative_move(point(px(800.), px(0.)), mods, window, app);
-            host.relative_move(point(px(200.), px(-3.)), mods, window, app);
+            host.relative_move(
+                point(px(200.), px(-3.)),
+                Modifiers { alt: true, ..mods },
+                window,
+                app,
+            );
             assert!(ends.borrow().is_empty());
             host.lost(window, app);
             host.lost(window, app);
         });
         let samples = samples.borrow();
         let last = samples.last().unwrap();
-        assert_eq!(last.event.position, point(px(1012.), px(2.)));
+        assert!(matches!(&last.event, InputEvent::MouseMove(e) if e.modifiers.alt && last.locked));
+        assert_eq!(point(last.x, last.y), point(px(1012.), px(2.)));
         let total = samples.iter().fold(Point::default(), |total, sample| {
             total + point(sample.movement_x, sample.movement_y)
         });
         assert_eq!(total, point(px(1007.), px(-3.)));
         assert!(
-            matches!(ends.borrow().as_slice(), [DragEnd::Canceled(at)] if *at == last.event.position)
+            matches!(ends.borrow().as_slice(), [DragEnd::Canceled(at, _)] if *at == point(last.x, last.y))
         );
         assert_eq!(released.get(), 1);
         let releases = released.clone();
@@ -1890,8 +2040,8 @@ mod tests {
         let reorder = Rc::new(RefCell::new(create_reorder(
             ["a", "b", "c", "d"].map(String::from).into(),
             ReorderOptions {
-                set: Some(Box::new(move |order, reason| {
-                    proposed.borrow_mut().push((order.to_vec(), reason));
+                set: Some(Box::new(move |order, change| {
+                    proposed.borrow_mut().push((order.to_vec(), change.reason));
                     true
                 })),
                 ..Default::default()
@@ -1916,7 +2066,7 @@ mod tests {
                 let mut preview = tracking.borrow_mut();
                 let ghost =
                     preview.get_or_insert_with(|| bind_drag_preview(row(0.), sample.origin));
-                ghost.r#move(sample.event.position);
+                ghost.r#move(gpui::point(sample.x, sample.y));
                 let rows = ["a", "b", "c", "d"]
                     .into_iter()
                     .enumerate()
@@ -1924,7 +2074,7 @@ mod tests {
                     .chain([("removed", row(0.))]);
                 moving
                     .borrow_mut()
-                    .pointer_position(sample.event.position, false, rows);
+                    .pointer_position(gpui::point(sample.x, sample.y), false, rows);
                 assert_eq!(moving.borrow_mut().order(), ["b", "c", "a", "d"]);
                 assert_eq!(
                     ghost.el.unwrap().origin - row(2.).origin,
@@ -1934,8 +2084,8 @@ mod tests {
             move |end, _, _| {
                 clearing.borrow_mut().take();
                 match end {
-                    DragEnd::Released(_) => dropping.borrow_mut().drop(),
-                    DragEnd::Canceled(_) => dropping.borrow_mut().cancel(),
+                    DragEnd::Released(_, event) => dropping.borrow_mut().drop_pointer(event),
+                    DragEnd::Canceled(..) => dropping.borrow_mut().cancel(),
                 };
             },
         );
@@ -1986,8 +2136,8 @@ mod tests {
             move |_, _, _| moves.borrow_mut().push("move"),
             move |end, _, _| {
                 ends.borrow_mut().push(match end {
-                    DragEnd::Canceled(_) => "cancel",
-                    DragEnd::Released(_) => "release",
+                    DragEnd::Canceled(..) => "cancel",
+                    DragEnd::Released(..) => "release",
                 })
             },
         );

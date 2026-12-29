@@ -950,6 +950,7 @@ fn tree_reorder_moves_the_subtree_in_the_draft_and_emits_once_on_drop(cx: &mut T
     assert_eq!(commits[0].1.parent, None);
     assert_eq!(commits[0].1.index, 1);
     assert_eq!(commits[0].1.reason, TreeReorderReason::MoveKey);
+    assert!(matches!(&commits[0].1.event, Some(crate::kernel::InputEvent::Key(key)) if key.keystroke.key == "space"));
     assert!(model.borrow().grabbed().is_none());
 }
 
@@ -1355,6 +1356,7 @@ fn pointer_tree_reorder_uses_row_middles_and_indent_steps(cx: &mut TestAppContex
     assert_eq!(commits[0].parent.as_deref(), Some("projects"));
     assert_eq!(commits[0].index, 1);
     assert_eq!(commits[0].reason, TreeReorderReason::Drag);
+    assert!(matches!(&commits[0].event, Some(crate::kernel::InputEvent::MouseMove(event)) if event.position == one));
 }
 
 #[gpui::test]

@@ -415,6 +415,116 @@ fn app_watchers_see_mounted_roots_and_unmounts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn drag_announcements_use_current_rendered_labels(cx: &mut TestAppContext) {
+    use crate::drag_and_drop::{
+        ReorderOptions, TransferOptions, TreeReorder, TreeReorderOptions, TreeReorderRow,
+        create_reorder, create_transfer, create_tree_reorder,
+    };
+
+    struct Host(Rc<PrimitiveInstance<Counter>>, &'static str);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.context().parts().begin_frame();
+            let text = self.1;
+            Scope::current().with(self.0.clone()).wrap(
+                div()
+                    .child(
+                        PartElement::<Press>::with_props("parent")
+                            .aria_label("Parent aria")
+                            .child("  Parent   row  "),
+                    )
+                    .child(
+                        PartElement::<Press>::with_props("child")
+                            .with_state(move |el, _| el.aria_label("Child aria").child(text)),
+                    ),
+            )
+        }
+    }
+
+    let instance = crate::kernel::define_primitive::<Counter>().create("root", "list");
+    let (host, cx) = cx.add_window_view(|_, _| Host(instance.clone(), ""));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let parts = instance.context().parts();
+    let parent = parts.get("press", "parent").unwrap();
+    let child = parts.get("press", "child").unwrap();
+
+    let order = vec!["parent".into(), "child".into()];
+    let mut reorder = create_reorder(order.clone(), ReorderOptions::default());
+    let _parent = reorder.bind("press", parent.clone());
+    assert!(reorder.grab("parent"));
+    assert_eq!(
+        reorder.announcement(),
+        Some("Picked up Parent row, position 1 of 2.")
+    );
+    assert!(reorder.cancel());
+    assert!(reorder.grab("child"));
+    assert_eq!(
+        reorder.announcement(),
+        Some("Picked up child, position 2 of 2.")
+    );
+
+    let mut transfer = create_transfer(
+        vec![("list".into(), order)],
+        TransferOptions {
+            label: Some(Box::new(|key| (key == "parent").then(|| "Override".into()))),
+            ..Default::default()
+        },
+    );
+    let _parent = transfer.bind_item("parent", parent.clone());
+    let _child = transfer.bind_item("child", child.clone());
+    assert!(transfer.grab("parent"));
+    assert!(
+        transfer
+            .announcement()
+            .unwrap()
+            .starts_with("Picked up Override,")
+    );
+    assert!(transfer.cancel());
+    assert!(transfer.grab("child"));
+    assert!(
+        transfer
+            .announcement()
+            .unwrap()
+            .starts_with("Picked up Child aria,")
+    );
+    assert!(transfer.cancel());
+
+    host.update(cx, |host, cx| {
+        host.1 = "  Updated   child  ";
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let tree = Rc::new(std::cell::RefCell::new(
+        create_tree_reorder(
+            vec![
+                TreeReorderRow {
+                    key: "parent",
+                    depth: 0,
+                },
+                TreeReorderRow {
+                    key: "child",
+                    depth: 1,
+                },
+            ],
+            TreeReorderOptions::default(),
+        )
+        .unwrap(),
+    ));
+    let _rows = cx.update(|window, cx| {
+        [
+            TreeReorder::bind(&tree, "parent", parent, window, cx),
+            TreeReorder::bind(&tree, "child", child, window, cx),
+        ]
+    });
+    let mut tree = tree.borrow_mut();
+    assert!(tree.grab(&"child"));
+    assert_eq!(
+        tree.announcement(),
+        Some("Picked up Updated child, level 2 in Parent row, position 1 of 1.")
+    );
+}
+
+#[gpui::test]
 fn dragging_a_bound_row_scrolls_its_enclosing_part(cx: &mut TestAppContext) {
     use crate::drag_and_drop::{DragBinding, Reorder, ReorderOptions, create_reorder};
     use gpui::{MouseButton, MouseDownEvent, ScrollHandle, point};

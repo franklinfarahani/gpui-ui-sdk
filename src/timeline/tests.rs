@@ -9,6 +9,15 @@ use gpui::{
 
 use super::*;
 use crate::direct_manipulation::*;
+use crate::kernel::InputEvent;
+
+fn span_key(key: &'static str) -> gpui::KeyDownEvent {
+    gpui::KeyDownEvent {
+        keystroke: Keystroke::parse(key).unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
 
 struct TimelineFixture {
     controller: TimelineController,
@@ -188,27 +197,27 @@ fn drag_keeps_preview_separate_and_reconciles_owner_updates() {
     let tracks = tracks();
     let origin = point(px(50.), px(23.));
     assert!(editor.span_pointerdown(&tracks, "a", None, origin));
-    assert!(!editor.pointer_move(&tracks, point(px(51.), px(24.))));
+    assert!(!editor.pointer_move(&tracks, point(px(51.), px(24.)), None));
     assert!(editor.draft().is_none());
-    assert!(editor.pointer_move(&tracks, point(px(150.), px(64.))));
+    assert!(editor.pointer_move(&tracks, point(px(150.), px(64.)), None));
     assert_eq!(editor.spans().as_ref(), &[span("a", "second", 60., 80.)]);
     assert_eq!(editor.value(), std::slice::from_ref(&a));
     assert!(changes.borrow().is_empty());
     editor.set_value(vec![a, b.clone()]);
-    assert!(editor.pointer_up());
+    assert!(editor.pointer_up(None));
     assert_eq!(editor.value(), &[span("a", "second", 60., 80.), b]);
+    let changes = changes.borrow();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].0, editor.value());
+    let change = &changes[0].1;
+    assert_eq!(change.reason, SpansReason::Drag);
     assert_eq!(
-        *changes.borrow(),
-        [(
-            editor.value().to_vec(),
-            SpanChange {
-                reason: SpansReason::Drag,
-                input: Some(SpanInput::Pointer(point(px(150.), px(64.)))),
-                id: "a".into(),
-                action: SpanAction::r#move,
-            },
-        )]
+        change.input,
+        Some(SpanInput::Pointer(point(px(150.), px(64.))))
     );
+    assert!(change.event.is_none());
+    assert_eq!(change.id.as_ref(), "a");
+    assert_eq!(change.action, SpanAction::r#move);
     assert_eq!(
         editor.take_announcement().as_deref(),
         Some("second, 60 to 80.")
@@ -240,24 +249,24 @@ fn keyboard_limits_resize_and_moves_tracks() {
         ("right", span("a", "second", 30., 50.), 2),
         ("shift-down", span("a", "second", 30., 60.), 3),
     ] {
-        assert!(editor.keydown("a", &tracks, &Keystroke::parse(key).unwrap()));
+        assert!(editor.keydown("a", &tracks, &span_key(key)));
         assert_eq!(editor.value()[0], expected);
         assert_eq!(changes.borrow().len(), count);
     }
     {
         let changes = changes.borrow();
+        let change = &changes[1].1;
+        assert_eq!(change.reason, SpansReason::MoveKey);
         assert_eq!(
-            changes[1].1,
-            SpanChange {
-                reason: SpansReason::MoveKey,
-                input: Some(SpanInput::Key(Keystroke::parse("right").unwrap())),
-                id: "a".into(),
-                action: SpanAction::r#move,
-            },
+            change.input,
+            Some(SpanInput::Key(Keystroke::parse("right").unwrap()))
         );
+        assert!(matches!(&change.event, Some(InputEvent::Key(e)) if e.keystroke.key == "right"));
+        assert_eq!(change.id.as_ref(), "a");
+        assert_eq!(change.action, SpanAction::r#move);
         assert_eq!(changes[2].1.action, SpanAction::Resize);
     }
-    assert!(editor.keydown("a", &tracks, &Keystroke::parse("delete").unwrap()));
+    assert!(editor.keydown("a", &tracks, &span_key("delete")));
     assert_eq!(
         editor.take_announcement().as_deref(),
         Some("Deleted second, 30 to 60.")
@@ -291,11 +300,11 @@ fn draw_and_rejected_or_canceled_resize() {
     let mut editor = create_spans(Vec::new(), options);
     let tracks = tracks();
     let origin = point(px(50.), px(63.));
-    assert!(editor.track_pointerdown(&tracks, "first", origin));
-    assert!(editor.pointer_move(&tracks, point(px(50.), px(33.))));
+    assert!(editor.track_pointerdown(&tracks, "first", origin, None));
+    assert!(editor.pointer_move(&tracks, point(px(50.), px(33.)), None));
     assert_eq!(editor.spans().as_ref(), [span("new", "first", 30., 70.)]);
     assert!(draws.borrow().is_empty());
-    assert!(editor.pointer_up());
+    assert!(editor.pointer_up(None));
     assert_eq!(editor.value()[0], span("new", "first", 30., 70.));
     assert_eq!(draws.borrow()[0].1.action, SpanAction::Draw);
     assert_eq!(
@@ -305,7 +314,7 @@ fn draw_and_rejected_or_canceled_resize() {
 
     for cancel in [true, false] {
         assert!(editor.span_pointerdown(&tracks, "new", Some(SpanEdge::End), origin));
-        assert!(editor.pointer_move(&tracks, point(px(50.), px(89.))));
+        assert!(editor.pointer_move(&tracks, point(px(50.), px(89.)), None));
         assert_eq!(editor.spans()[0].end, 90.);
         if cancel {
             assert!(editor.cancel());
@@ -314,19 +323,19 @@ fn draw_and_rejected_or_canceled_resize() {
                 Some("Put back first, 30 to 70.")
             );
         } else {
-            assert!(!editor.pointer_up());
+            assert!(!editor.pointer_up(None));
             assert!(editor.take_announcement().is_none());
         }
         assert_eq!(editor.spans()[0].end, 70.);
     }
 
     let click = point(px(150.), px(25.));
-    assert!(editor.track_pointerdown(&tracks, "second", click));
+    assert!(editor.track_pointerdown(&tracks, "second", click, None));
     assert!(editor.cancel());
     assert_eq!(draws.borrow().len(), 1);
     assert!(editor.take_announcement().is_none());
-    assert!(editor.track_pointerdown(&tracks, "second", click));
-    assert!(editor.pointer_up());
+    assert!(editor.track_pointerdown(&tracks, "second", click, None));
+    assert!(editor.pointer_up(None));
     assert_eq!(editor.value(), [span("new", "second", 20., 50.)]);
     assert_eq!(draws.borrow().len(), 2);
     assert_eq!(draws.borrow()[1].1.input, Some(SpanInput::Pointer(click)));
@@ -344,14 +353,14 @@ fn pending_drop_is_the_base_for_the_next_drag() {
     );
     let tracks = tracks();
     editor.span_pointerdown(&tracks, "a", None, point(px(50.), px(25.)));
-    editor.pointer_move(&tracks, point(px(150.), px(35.)));
-    editor.pointer_up();
+    editor.pointer_move(&tracks, point(px(150.), px(35.)), None);
+    editor.pointer_up(None);
     let first = editor.spans().to_vec();
     assert_eq!(editor.action("a"), None);
     assert_eq!(editor.value()[0], owner);
     editor.span_pointerdown(&tracks, "a", None, point(px(150.), px(35.)));
-    editor.pointer_move(&tracks, point(px(50.), px(45.)));
-    editor.pointer_up();
+    editor.pointer_move(&tracks, point(px(50.), px(45.)), None);
+    editor.pointer_up(None);
     editor.set_value(first);
     assert_eq!(editor.spans()[0], span("a", "first", 40., 60.));
     assert!(editor.expire_pending(editor.pending_deadline().unwrap()));
@@ -538,7 +547,7 @@ fn owner_updates_invalidate_a_conflicting_or_deleted_drag() {
         );
         let tracks = tracks();
         assert!(editor.span_pointerdown(&tracks, "a", None, point(px(50.), px(25.))));
-        assert!(editor.pointer_move(&tracks, point(px(150.), px(60.))));
+        assert!(editor.pointer_move(&tracks, point(px(150.), px(60.)), None));
         assert_eq!(editor.spans().as_ref(), &[span("a", "second", 55., 75.)]);
         let owner = if owner_removes_span {
             vec![blocking]
@@ -547,7 +556,7 @@ fn owner_updates_invalidate_a_conflicting_or_deleted_drag() {
         };
         editor.set_value(owner.clone());
         assert!(editor.draft().is_none());
-        assert!(!editor.pointer_up());
+        assert!(!editor.pointer_up(None));
         assert_eq!(editor.value(), owner);
     }
 }
@@ -609,15 +618,15 @@ fn expiring_a_pending_drop_preserves_the_active_drag() {
     let dropped = point(px(150.), px(35.));
     let next = point(px(50.), px(45.));
     assert!(editor.span_pointerdown(&tracks, "a", None, start));
-    assert!(editor.pointer_move(&tracks, dropped));
-    assert!(editor.pointer_up());
+    assert!(editor.pointer_move(&tracks, dropped, None));
+    assert!(editor.pointer_up(None));
     let deadline = editor.pending_deadline().unwrap();
     assert!(editor.span_pointerdown(&tracks, "a", None, dropped));
-    assert!(editor.pointer_move(&tracks, next));
+    assert!(editor.pointer_move(&tracks, next, None));
     assert!(editor.expire_pending(deadline));
     assert_eq!(editor.action("a"), Some(SpanAction::r#move));
     assert_eq!(editor.spans().as_ref(), [span("a", "first", 40., 60.)]);
-    assert!(editor.pointer_up());
+    assert!(editor.pointer_up(None));
     assert_eq!(editor.spans().as_ref(), [span("a", "first", 40., 60.)]);
     assert_eq!(editor.value(), [span("a", "first", 20., 40.)]);
 }
@@ -782,6 +791,11 @@ fn native_touch_draw_previews_then_commits_last_move(cx: &mut TestAppContext) {
     assert_eq!(commits.borrow()[0].0, [span("new", "first", 60., 80.)]);
     assert_eq!(commits.borrow()[0].1.action, SpanAction::Draw);
     assert_eq!(commits.borrow()[0].1.input, Some(SpanInput::Pointer(end)));
+    assert!(matches!(
+        &commits.borrow()[0].1.event,
+        Some(InputEvent::TouchDrag(event))
+            if event.phase == TouchPhase::Moved && event.position == end
+    ));
 
     let tap = start - point(px(0.), px(43.));
     send(cx, TouchPhase::Started, tap);
@@ -791,6 +805,11 @@ fn native_touch_draw_previews_then_commits_last_move(cx: &mut TestAppContext) {
     send(cx, TouchPhase::Ended, tap);
     assert_eq!(commits.borrow().len(), 2);
     assert_eq!(commits.borrow()[1].0, [span("new", "first", 20., 40.)]);
+    assert!(matches!(
+        &commits.borrow()[1].1.event,
+        Some(InputEvent::TouchDrag(event))
+            if event.phase == TouchPhase::Started && event.start_position == tap
+    ));
 }
 
 #[gpui::test]
@@ -962,12 +981,12 @@ fn pending_drop_is_the_base_for_keyboard_edits_without_an_active_action() {
     );
     let tracks = tracks();
     assert!(editor.span_pointerdown(&tracks, "a", None, point(px(50.), px(25.))));
-    assert!(editor.pointer_move(&tracks, point(px(150.), px(50.))));
-    assert!(editor.pointer_up());
+    assert!(editor.pointer_move(&tracks, point(px(150.), px(50.)), None));
+    assert!(editor.pointer_up(None));
     assert_eq!(editor.action("a"), None);
     assert!(!editor.pointer_held());
     assert_eq!(editor.spans().as_ref(), [span("a", "second", 45., 65.)]);
-    assert!(editor.keydown("a", &[], &Keystroke::parse("down").unwrap()));
+    assert!(editor.keydown("a", &[], &span_key("down")));
     assert_eq!(changes.borrow()[1].0, [span("a", "second", 50., 70.)]);
     assert_eq!(changes.borrow()[1].1.reason, SpansReason::MoveKey);
     assert_eq!(editor.value(), [original]);
@@ -1035,11 +1054,11 @@ fn span_editor_settles_a_pending_drop_while_a_new_drag_stays_active(cx: &mut Tes
             view.edit(
                 |editor| {
                     assert!(editor.span_pointerdown(&tracks, "a", None, point(px(50.), px(25.))));
-                    assert!(editor.pointer_move(&tracks, point(px(150.), px(35.))));
-                    assert!(editor.pointer_up());
+                    assert!(editor.pointer_move(&tracks, point(px(150.), px(35.)), None));
+                    assert!(editor.pointer_up(None));
                     assert_eq!(editor.spans().as_ref(), [span("a", "second", 30., 50.)]);
                     assert!(editor.span_pointerdown(&tracks, "a", None, point(px(150.), px(35.))));
-                    assert!(editor.pointer_move(&tracks, point(px(50.), px(45.))));
+                    assert!(editor.pointer_move(&tracks, point(px(50.), px(45.)), None));
                 },
                 cx,
             )
@@ -1085,9 +1104,9 @@ fn span_owner_reads_preserve_unacknowledged_drops_and_report_draft_lifetime() {
     let press = point(px(50.), px(25.));
     let target = point(px(150.), px(35.));
     assert!(editor.span_pointerdown(&tracks, "a", None, press));
-    assert!(editor.pointer_move(&tracks, target));
+    assert!(editor.pointer_move(&tracks, target, None));
     assert!(editor.span_attrs("a").dragging);
-    assert!(editor.pointer_up());
+    assert!(editor.pointer_up(None));
     assert!(!editor.span_attrs("a").dragging);
     assert_eq!(editor.spans()[0], span("a", "second", 30., 50.));
     assert!(editor.span_pointerdown(&tracks, "a", None, target));
@@ -1102,6 +1121,33 @@ fn span_owner_reads_preserve_unacknowledged_drops_and_report_draft_lifetime() {
 }
 
 #[gpui::test]
+fn span_key_navigation_uses_bound_track_order_and_identity(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let parts = crate::kernel::Parts::default();
+        let left = parts.ensure("track", &"visual-left".into(), cx);
+        let middle = parts.ensure("track", &"visual-middle".into(), cx);
+        let right = parts.ensure("track", &"visual-right".into(), cx);
+        let mut editor = create_spans(vec![span("a", "first", 20., 40.)], SpansOptions::default());
+        let _right = editor.bind_track(right, "third");
+        let middle = editor.bind_track(middle, "second");
+        let _left = editor.bind_track(left, "first");
+        let forward = span_key("right");
+        assert!(editor.keydown("a", &[], &forward));
+        assert_eq!(editor.value()[0].track.as_ref(), "second");
+
+        drop(middle);
+        let back = span_key("left");
+        editor.set_value(vec![span("a", "third", 20., 40.)]);
+        assert!(editor.keydown("a", &[], &back));
+        assert_eq!(editor.value()[0].track.as_ref(), "first");
+
+        editor.options_mut().tracks = Some(vec!["first".into(), "second".into()]);
+        assert!(editor.keydown("a", &[], &forward));
+        assert_eq!(editor.value()[0].track.as_ref(), "second");
+    });
+}
+
+#[gpui::test]
 fn bound_span_uses_delayed_pickup_latest_geometry_and_releases_its_lease(cx: &mut TestAppContext) {
     struct Binding(crate::drag_and_drop::DragBinding);
     impl Render for Binding {
@@ -1109,10 +1155,15 @@ fn bound_span_uses_delayed_pickup_latest_geometry_and_releases_its_lease(cx: &mu
             div().size_full().child(self.0.listener())
         }
     }
+    let committed = Rc::new(RefCell::new(None));
+    let observed = committed.clone();
     let editor = Rc::new(RefCell::new(create_spans(
         vec![span("a", "first", 20., 40.)],
         SpansOptions {
-            set: Some(Box::new(|_, _| SpanCommit::Pending)),
+            set: Some(Box::new(move |_, change| {
+                observed.replace(change.event.clone());
+                SpanCommit::Pending
+            })),
             ..Default::default()
         },
     )));
@@ -1156,13 +1207,21 @@ fn bound_span_uses_delayed_pickup_latest_geometry_and_releases_its_lease(cx: &mu
     cx.simulate_mouse_move(
         point(px(50.), px(45.)),
         MouseButton::Left,
-        Modifiers::default(),
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
     );
     cx.simulate_mouse_up(
-        point(px(50.), px(45.)),
+        point(px(50.), px(46.)),
         MouseButton::Left,
         Modifiers::default(),
     );
+    assert!(matches!(
+        &*committed.borrow(),
+        Some(InputEvent::MouseMove(event))
+            if event.position == point(px(50.), px(45.)) && event.modifiers.shift
+    ));
     assert_eq!(editor.borrow().spans()[0].start, 50.);
     assert_eq!(editor.borrow().value()[0].start, 20.);
     cx.run_until_parked();

@@ -152,6 +152,10 @@ impl GridFocus {
         (self.options.key.get)()
     }
 
+    pub(crate) fn dimensions(&self) -> (usize, usize) {
+        ((self.options.rows)(), (self.options.cols)())
+    }
+
     pub(crate) fn set_active(&self, cell: Option<GridCell>) {
         if self.active() != cell {
             (self.options.key.set)(cell);

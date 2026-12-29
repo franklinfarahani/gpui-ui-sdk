@@ -13,6 +13,7 @@
 //! window entities through the GPUI executor. Mount
 //! [`crate::platform::prepare_announcements`] once per window for spoken toasts.
 
+use crate::drag_and_drop::DragBinding;
 use crate::kernel::{ChangeSource, InputEvent, is_focus_from_keyboard, source_of};
 use crate::motion::{VelocityTracker, create_velocity_tracker};
 use gpui::{
@@ -396,6 +397,7 @@ enum ToastSwipeInput {
 struct ToastSwipe {
     id: SharedString,
     input: ToastSwipeInput,
+    mouse: Option<DragBinding>,
     origin: Point<Pixels>,
     started_at: Instant,
     velocity_x: VelocityTracker,
@@ -1005,6 +1007,34 @@ impl ToastRegion {
         self.options.expanded || self.pointer_attention() || self.focused
     }
 
+    fn mouse_down(
+        &mut self,
+        id: &SharedString,
+        event: &gpui::MouseDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.begin_swipe(id, event.position, ToastSwipeInput::Mouse, window, cx) {
+            return;
+        }
+        if let Some(swipe) = &mut self.swipe {
+            swipe.mouse = DragBinding::swipe(
+                event,
+                cx,
+                |this, position, cx| {
+                    this.move_swipe(position, cx);
+                    match &this.swipe {
+                        None => Some(false),
+                        Some(swipe) => swipe.axis.map(|_| true),
+                    }
+                },
+                Self::move_swipe,
+                Self::end_swipe,
+                |this, _, cx| this.cancel_swipe(cx),
+            );
+        }
+    }
+
     fn begin_swipe(
         &mut self,
         id: &SharedString,
@@ -1026,6 +1056,7 @@ impl ToastRegion {
         let mut swipe = ToastSwipe {
             id: id.clone(),
             input,
+            mouse: None,
             origin: position,
             started_at: now,
             velocity_x: create_velocity_tracker(Default::default()),
@@ -1089,7 +1120,12 @@ impl ToastRegion {
                 self.cancel_swipe(cx);
                 return;
             }
+            // Pickup pauses the timer. The following frame starts translation.
             swipe.axis = Some(axis);
+            swipe.sample(position, cx.background_executor().now());
+            self.sync_timers(cx);
+            cx.notify();
+            return;
         }
         if let Some(axis) = swipe.axis {
             let distance = axis.coordinate(delta);
@@ -1135,8 +1171,10 @@ impl ToastRegion {
             }
             return;
         };
-        window.prevent_default();
-        cx.stop_propagation();
+        if matches!(swipe.input, ToastSwipeInput::Touch(_)) {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
         let distance = axis.coordinate(position - swipe.origin);
         let velocity = swipe.velocity(axis, cx.background_executor().now());
         if self.swipe_directions.iter().any(|direction| {
@@ -1479,16 +1517,6 @@ impl Render for ToastRegion {
                                             view.sync_timers(cx);
                                             cx.notify();
                                         }
-                                        if view.swipe.as_ref().is_some_and(|swipe| {
-                                            matches!(swipe.input, ToastSwipeInput::Mouse)
-                                        }) {
-                                            if event.pressed_button == Some(gpui::MouseButton::Left)
-                                            {
-                                                view.move_swipe(event.position, cx);
-                                            } else {
-                                                view.cancel_swipe(cx);
-                                            }
-                                        }
                                     });
                                 }
                             },
@@ -1518,27 +1546,28 @@ impl Render for ToastRegion {
                                 });
                             }
                         });
+                        let presses = listener.clone();
                         window.on_mouse_event(
-                            move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                            move |event: &gpui::MouseDownEvent, phase, window, cx| {
                                 if phase.capture()
                                     && event.button == gpui::MouseButton::Left
                                     && !window.last_input_was_touch()
                                 {
-                                    let _ = listener.update(cx, |view, cx| {
-                                        if view.swipe.as_ref().is_some_and(|swipe| {
-                                            matches!(swipe.input, ToastSwipeInput::Mouse)
-                                        }) {
-                                            view.end_swipe(
-                                                event.position,
-                                                InputEvent::MouseUp(event.clone()),
-                                                window,
-                                                cx,
-                                            );
+                                    let _ = presses.update(cx, |this, cx| {
+                                        if this
+                                            .swipe
+                                            .as_ref()
+                                            .is_some_and(|swipe| swipe.mouse.is_some())
+                                        {
+                                            this.cancel_swipe(cx);
                                         }
                                     });
                                 }
                             },
                         );
+                        DragBinding::listen_for_swipe(window, move |cx| {
+                            listener.upgrade()?.read(cx).swipe.as_ref()?.mouse.clone()
+                        });
                     },
                 )
                 .absolute()

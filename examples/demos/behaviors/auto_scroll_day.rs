@@ -311,7 +311,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> Entity<impl Render> 
             |this: &mut Schedule, _, _, _| this.source.is_some(),
             |this, sample, window, cx| {
                 let Some(item) = this.source else { return };
-                let pointer = sample.event.position;
+                let pointer = gpui::point(sample.x, sample.y);
                 let preview = this.preview.get_or_insert_with(|| {
                     bind_drag_preview(this.bounds.borrow()[item], sample.origin)
                 });
@@ -331,7 +331,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> Entity<impl Render> 
             },
             |this, end, window, cx| {
                 if this.preview.take().is_some()
-                    && matches!(end, DragEnd::Released(_))
+                    && matches!(end, DragEnd::Released(..))
                     && let Some(item) = this.source
                     && let Some(hour) = this.target
                     && this.free(item, hour)

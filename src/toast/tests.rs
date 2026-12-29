@@ -160,6 +160,12 @@ fn toast_swipe_resists_wrong_direction_and_reports_discard(cx: &mut TestAppConte
     cx.simulate_mouse_move(start, None, modifiers);
     cx.simulate_mouse_down(start, left_button, modifiers);
     cx.simulate_mouse_move(wrong, left_button, modifiers);
+    assert_eq!(
+        toaster.read_with(cx, |view, _| view.swipe.as_ref().unwrap().offset),
+        0.
+    );
+    cx.simulate_mouse_move(wrong, left_button, modifiers);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
     let resisted = -4. * (70_f32 / 4.).ln_1p();
     assert_eq!(
         toaster.read_with(cx, |view, _| view.swipe.as_ref().unwrap().offset),
@@ -173,9 +179,16 @@ fn toast_swipe_resists_wrong_direction_and_reports_discard(cx: &mut TestAppConte
     cx.simulate_mouse_move(right, left_button, modifiers);
     assert_eq!(
         toaster.read_with(cx, |view, _| view.swipe.as_ref().unwrap().offset),
+        0.
+    );
+    cx.simulate_mouse_move(right, left_button, modifiers);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(
+        toaster.read_with(cx, |view, _| view.swipe.as_ref().unwrap().offset),
         320.
     );
-    cx.simulate_mouse_up(right, left_button, modifiers);
+    // A buttonless move is also a release when the host missed mouse-up.
+    cx.simulate_mouse_move(right, None, modifiers);
     assert!(!toaster.read_with(cx, |view, _| view.contains(&id)));
     assert_eq!(dismissed.get(), Some(ToastDismissReason::Swipe));
 
@@ -866,6 +879,7 @@ fn unmounting_a_live_toast_region_releases_the_swipe(cx: &mut TestAppContext) {
     let initial = cx.debug_bounds("toast-item").unwrap();
     let origin = initial.origin + point(px(20.), px(8.));
     toast_touch(cx, 1, TouchPhase::Started, origin);
+    toast_touch(cx, 1, TouchPhase::Moved, origin + point(px(0.), px(10.)));
     toast_touch(cx, 1, TouchPhase::Moved, origin + point(px(0.), px(20.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(
@@ -2097,6 +2111,7 @@ fn toast_swipe_locks_only_an_allowed_axis_after_slop(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(start, button, modifiers);
     cx.simulate_mouse_move(start + point(px(1.), -px(14.)), button, modifiers);
     cx.simulate_mouse_move(start + point(px(88.), -px(25.)), button, modifiers);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
     assert_eq!(
         region.read_with(cx, |view, _| {
             let swipe = view.swipe.as_ref().unwrap();

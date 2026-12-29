@@ -183,7 +183,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             cx,
             |_: &mut Book, _, _, _| true,
             |this, sample, window, cx| {
-                this.pointer = sample.event.position;
+                this.pointer = gpui::point(sample.x, sample.y);
                 let preview = this
                     .preview
                     .get_or_insert_with(|| bind_drag_preview(this.button.get(), sample.origin));
@@ -204,7 +204,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 this.auto.stop();
                 let over = this.over.take();
                 if this.preview.take().is_some()
-                    && matches!(end, DragEnd::Released(_))
+                    && matches!(end, DragEnd::Released(..))
                     && let Some(index) = over
                     && this.bookmark != over
                 {

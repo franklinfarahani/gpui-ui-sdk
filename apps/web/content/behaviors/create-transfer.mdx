@@ -88,7 +88,7 @@ Call `transfer.r#move(key, list, index, window, cx)` with the item key, destinat
 
 ## Respond to a Move
 
-For controlled lists, supply `key` to read the owner and `set(lists, change)` to approve or reject the entire proposal. `TransferChange` reports the moved items, source, destination, zero-based position and reason. Return `false` to reject it. An accepted drop stays visible while waiting for the owner to publish the proposed lists. Schedule a redraw at `pending_deadline()` and call `lists()` to reconcile an acknowledgement or restore the confirmed lists when the wait expires.
+For controlled lists, supply `key` to read the owner and `set(lists, change)` to approve or reject the entire proposal. `TransferChange` reports the moved items, source, destination, zero-based position and reason. Its `event` carries the last pointer move or the activating key. Imperative moves have no event. Return `false` to reject it. An accepted drop stays visible while waiting for the owner to publish the proposed lists. Schedule a redraw at `pending_deadline()` and call `lists()` to reconcile an acknowledgement or restore the confirmed lists when the wait expires.
 
 ## Scroll While Dragging
 
@@ -100,7 +100,7 @@ Use `step` to wrap a synchronous operation that updates the draft. Capture posit
 
 ## What's Read Out
 
-Pass pickup, movement, drop and cancel text from `announcement()` to `gpui_ui_sdk::platform::announce`. The `label` and `list_label` callbacks can replace the default key text. A custom `message` receives the phase, item key and label, group count, list label, one-based position and total. Use `transfer_message(message)` for default English feedback in phases you leave unchanged.
+Pass pickup, movement, drop and cancel text from `announcement()` to `gpui_ui_sdk::platform::announce`. Items use their bound plain text or accessible label when available. Use `label` for custom item names and `list_label` for list names. A custom `message` receives the phase, item key and label, group count, list label, one-based position and total. Use `transfer_message(message)` for default English feedback in phases you leave unchanged.
 
 ## Examples
 
@@ -149,10 +149,10 @@ The module is `gpui_ui_sdk::drag_and_drop`.
 
 ### Methods
 
-| Method                                                                             | Result                                                                                              |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `lists()`, `committed()`, `draft()`                                                | Read the displayed contents, confirmed contents, or the draft with its source and moving keys.      |
-| `moving(key)`, `dragging(key)`                                                     | Check pickup membership and whether it is a pointer drag.                                           |
-| `grab(key)`, `move_to(list, index)`, `drop()`, `cancel()`                          | Drive the draft explicitly. Count insertion indexes from zero among items outside the moving block. |
-| `r#move(key, list, index, window, cx)`                                             | Propose and commit a move from an application control.                                              |
-| `bind_list(list, part)`, `bind_item(key, part)`, `pointerdown(shared, event, key)` | Wire measured destinations and rows and start tracking pointer input.                               |
+| Method                                                                             | Result                                                                                                        |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `lists()`, `committed()`, `draft()`                                                | Read the displayed contents, confirmed contents, or the draft with its source and moving keys.                |
+| `moving(key)`, `dragging(key)`                                                     | Check pickup membership and whether it is a pointer drag.                                                     |
+| `grab(key)`, `move_to(list, index)`, `drop(event)`, `cancel()`                     | Pass `None` to drop without an event. Count insertion indexes from zero among items outside the moving block. |
+| `r#move(key, list, index, window, cx)`                                             | Propose and commit a move from an application control.                                                        |
+| `bind_list(list, part)`, `bind_item(key, part)`, `pointerdown(shared, event, key)` | Wire measured destinations and rows and start tracking pointer input.                                         |

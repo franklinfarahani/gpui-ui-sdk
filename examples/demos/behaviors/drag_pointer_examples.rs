@@ -61,7 +61,7 @@ impl Meter {
                 let Some(turn) = self.turn.as_mut() else {
                     return;
                 };
-                let next = angle(self.bounds.get().center(), sample.event.position);
+                let next = angle(self.bounds.get().center(), gpui::point(sample.x, sample.y));
                 if let (Some(last), Some(now)) = (turn.last, next) {
                     let delta = (now - last + 540.) % 360. - 180.;
                     turn.level = (turn.level + delta / dial::SWEEP * 100.).clamp(0., 100.);
@@ -168,7 +168,7 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             },
             |this, end, _, cx| {
                 if let Some(turn) = this.turn.take() {
-                    if matches!(end, DragEnd::Canceled(_)) {
+                    if matches!(end, DragEnd::Canceled(..)) {
                         this.value = turn.from;
                     }
                     cx.notify();

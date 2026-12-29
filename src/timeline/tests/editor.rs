@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::direct_manipulation::{Span, SpanAxis, SpanEdge, SpanTrack, Spans, stack_spans};
+use crate::kernel::InputEvent;
 
 /// A named track in a span editor.
 #[derive(Clone, Debug)]
@@ -175,10 +176,12 @@ impl<T: Clone + 'static> SpanEditor<T> {
             }
             let geometry = this.geometry.borrow();
             let started = match target {
-                TouchTarget::Track => {
-                    this.editor
-                        .track_pointerdown(&geometry, &id, event.start_position)
-                }
+                TouchTarget::Track => this.editor.track_pointerdown(
+                    &geometry,
+                    &id,
+                    event.start_position,
+                    InputEvent::TouchDrag(event.clone()),
+                ),
                 TouchTarget::Span(edge) => {
                     this.editor
                         .span_pointerdown(&geometry, &id, edge, event.start_position)
@@ -247,7 +250,7 @@ impl<T: Clone + 'static> SpanEditor<T> {
         for track in tracks.iter_mut() {
             track.bounds.origin += delta;
         }
-        self.editor.pointer_move(&tracks, pointer);
+        self.editor.pointer_move(&tracks, pointer, None);
         true
     }
 
@@ -366,20 +369,24 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
             }
             if event.pressed_button == Some(MouseButton::Left) {
                 this.pointer = Some(event.position);
-                if this.editor.pointer_move(&geometry.borrow(), event.position) {
+                if this.editor.pointer_move(
+                    &geometry.borrow(),
+                    event.position,
+                    InputEvent::MouseMove(event.clone()),
+                ) {
                     cx.notify();
                 }
                 this.schedule_scroll(window, cx);
             } else {
                 this.pointer = None;
-                this.editor.cancel();
+                this.editor.pointer_up(InputEvent::MouseMove(event.clone()));
                 this.refresh(cx);
             }
         });
         let released = cx.listener(|this, event: &MouseUpEvent, _, cx| {
             if event.button == MouseButton::Left && !this.touch && this.editor.pointer_held() {
                 this.pointer = None;
-                this.editor.pointer_up();
+                this.editor.pointer_up(InputEvent::MouseUp(event.clone()));
                 this.refresh(cx);
             }
         });
@@ -390,17 +397,18 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
             match event.phase {
                 TouchPhase::Moved => {
                     this.pointer = Some(event.position);
-                    if this
-                        .editor
-                        .pointer_move(&this.geometry.borrow(), event.position)
-                    {
+                    if this.editor.pointer_move(
+                        &this.geometry.borrow(),
+                        event.position,
+                        InputEvent::TouchDrag(event.clone()),
+                    ) {
                         cx.notify();
                     }
                     this.schedule_scroll(window, cx);
                 }
                 TouchPhase::Ended | TouchPhase::Cancelled => {
                     if event.phase == TouchPhase::Ended {
-                        this.editor.pointer_up();
+                        this.editor.pointer_up(InputEvent::TouchDrag(event.clone()));
                     } else {
                         this.editor.cancel();
                     }
@@ -525,6 +533,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                                 &geometry.borrow(),
                                 track_id.as_ref(),
                                 event.position,
+                                InputEvent::MouseDown(event.clone()),
                             ) {
                                 this.focus.focus(window, cx);
                                 cx.stop_propagation();
@@ -637,11 +646,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                                 move |this, event: &KeyDownEvent, window, cx| {
                                     if !window.default_prevented()
                                         && handle.is_focused(window)
-                                        && this.editor.keydown(
-                                            name.as_ref(),
-                                            &span_order,
-                                            &event.keystroke,
-                                        )
+                                        && this.editor.keydown(name.as_ref(), &span_order, event)
                                     {
                                         this.refresh(cx);
                                         window.prevent_default();
@@ -729,7 +734,7 @@ mod tests {
                 assert!(
                     editor
                         .editor
-                        .pointer_move(&editor.geometry.borrow(), pointer)
+                        .pointer_move(&editor.geometry.borrow(), pointer, None)
                 );
                 editor.pointer = Some(pointer);
                 let start = editor.editor.spans()[0].start;

@@ -474,7 +474,7 @@ impl PartSpec for SliderControlPart {
                 bind_drag(BindDragOptions {
                     on_move: Some(Box::new(move |sample, w, cx| {
                         if let Some(p) = moving.upgrade() {
-                            p.motion(sample.event, w, cx);
+                            p.motion(gpui::point(sample.x, sample.y), sample.event, w, cx);
                         }
                     })),
                     on_end: Some(Box::new(move |_, _, cx| {
@@ -870,11 +870,11 @@ impl SliderApi {
         self.context.notify(cx);
         true
     }
-    fn motion(&self, e: gpui::MouseMoveEvent, w: &mut Window, cx: &mut App) {
-        let (i, target, event) = {
+    fn motion(&self, position: Point<Pixels>, event: InputEvent, w: &mut Window, cx: &mut App) {
+        let (i, target) = {
             let mut drag = self.gesture.borrow_mut();
             let Some(g) = drag.as_mut() else { return };
-            let target = value_at(&self.context.options(), g.track, e.position) - g.offset;
+            let target = value_at(&self.context.options(), g.track, position) - g.offset;
             let i = if let Some(i) = g.edit.index {
                 i
             } else {
@@ -890,15 +890,7 @@ impl SliderApi {
                 self.focus(Some(i), w, cx);
                 i
             };
-            let event = match g.edit.event.clone() {
-                Some(InputEvent::TouchDrag(mut t)) => {
-                    t.position = e.position;
-                    t.phase = gpui::TouchPhase::Moved;
-                    InputEvent::TouchDrag(t)
-                }
-                _ => InputEvent::MouseMove(e),
-            };
-            (i, target, event)
+            (i, target)
         };
         if self.adjust(i, target, Reason::Drag, Some(event.clone()), cx)
             && let Some(g) = self.gesture.borrow_mut().as_mut()

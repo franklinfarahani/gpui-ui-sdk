@@ -246,7 +246,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                             },
                             |toast, end, _, cx| {
                                 if let Some(offset) = toast.offset.take() {
-                                    if matches!(end, DragEnd::Released(_))
+                                    if matches!(end, DragEnd::Released(..))
                                         && !toast.snaps_back(offset)
                                     {
                                         toast.dismiss(offset, f32::from(offset).signum(), cx);

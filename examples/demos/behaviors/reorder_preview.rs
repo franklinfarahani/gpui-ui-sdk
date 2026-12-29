@@ -533,8 +533,8 @@ pub(super) fn open(kind: QueueKind, window: &mut Window, cx: &mut App) -> impl I
                 },
                 preview: kind.preview(),
                 label: Some(Box::new(move |key| Some(kind.title(key).to_owned()))),
-                disabled: Some(Box::new(move |key| {
-                    kind == QueueKind::Tracks && key == "intro"
+                disabled: Some(Box::new(move |item| {
+                    kind == QueueKind::Tracks && item.key == "intro"
                 })),
                 message: Some(Box::new(move |message| match (kind, message.r#type) {
                     (QueueKind::Tracks, MovePhase::Move) => {

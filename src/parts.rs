@@ -671,7 +671,9 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
         // Most bindings supply state or placement. Labels that only publish
         // text wait for with_state to finish adding their children.
         if !declared.bind_rendered_text {
-            S::bind(&context, std::mem::take(&mut self.text).into(), window, cx);
+            let text: SharedString = std::mem::take(&mut self.text).into();
+            context.handle.rendered_text.replace(Some(text.clone()));
+            S::bind(&context, text, window, cx);
         }
         S::place(
             Mount {
@@ -761,6 +763,7 @@ impl<S: PartSpec> Mount<S> {
             .resolve_slot::<S::Props, S::State>(declared.name());
         let slot = resolved.as_deref().unwrap_or(&declared);
         let Some(part) = slot.part(&context) else {
+            context.handle.rendered_text.take();
             if declared.bind_rendered_text {
                 context.handle.explicit_label.take();
                 S::bind(&context, SharedString::default(), window, cx);
@@ -789,15 +792,27 @@ impl<S: PartSpec> Mount<S> {
         for restyle in std::mem::take(&mut element.restyle) {
             element = restyle(element, part.state());
         }
+        context
+            .handle
+            .explicit_label
+            .replace(element.attrs.label.clone());
         if declared.bind_rendered_text {
-            context
-                .handle
-                .explicit_label
-                .replace(element.attrs.label.clone());
-            S::bind(&context, element.text.into(), window, cx);
+            let text: SharedString = std::mem::take(&mut element.text).into();
+            context.handle.rendered_text.replace(Some(text.clone()));
+            S::bind(&context, text, window, cx);
         }
         if element.children.is_empty() {
-            element.children.extend(S::children(&context, part.state()));
+            element.extend(S::children(&context, part.state()));
+        }
+        // Include plain strings appended by with_state or default children.
+        if !element.text.is_empty() {
+            if let Some(earlier) = context.handle.rendered_text.take() {
+                element.text.insert_str(0, &earlier);
+            }
+            context
+                .handle
+                .rendered_text
+                .replace(Some(element.text.into()));
         }
         let (state, mut props) = part.into_props(element.id, element.children);
         #[cfg(debug_assertions)]

@@ -396,13 +396,7 @@ impl ToastRegionParts {
                 .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
                     if !window.last_input_was_touch() {
                         let _ = down.update(cx, |this, cx| {
-                            this.begin_swipe(
-                                &swipe_id,
-                                event.position,
-                                ToastSwipeInput::Mouse,
-                                window,
-                                cx,
-                            );
+                            this.mouse_down(&swipe_id, event, window, cx);
                         });
                     }
                 })
@@ -605,13 +599,7 @@ impl ToastRegionParts {
                     .on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
                         if !window.last_input_was_touch() {
                             let _ = down.update(cx, |region, cx| {
-                                region.begin_swipe(
-                                    &swipe_id,
-                                    event.position,
-                                    ToastSwipeInput::Mouse,
-                                    window,
-                                    cx,
-                                );
+                                region.mouse_down(&swipe_id, event, window, cx);
                             });
                         }
                     })

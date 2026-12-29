@@ -142,8 +142,10 @@ pub struct TransferOrigin {
 }
 
 /// Details sent with a transfer proposal before it changes committed state.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct TransferChange {
+    /// The last pointer sample or activating event, absent for imperative moves.
+    pub event: Option<InputEvent>,
     /// Input that triggered the proposal.
     pub reason: ReorderReason,
     /// Picked-up item.
@@ -165,7 +167,15 @@ type Accepts = dyn Fn(&str, &str) -> bool;
 type MoveStep = dyn FnMut(&mut dyn FnMut());
 type Label = dyn Fn(&str) -> Option<String>;
 type TransferSet = dyn FnMut(&TransferLists, &TransferChange) -> bool;
-type ReorderSet = dyn FnMut(&[String], ReorderReason) -> bool;
+/// Details accompanying a proposed reorder.
+#[derive(Clone, Debug)]
+pub struct ReorderChange {
+    /// Operation that proposed the order.
+    pub reason: ReorderReason,
+    /// The last pointer sample or activating event, absent for imperative moves.
+    pub event: Option<InputEvent>,
+}
+type ReorderSet = dyn FnMut(&[String], &ReorderChange) -> bool;
 
 /// Callbacks for a transfer session.
 #[derive(Default)]
@@ -439,6 +449,7 @@ impl Transfer {
                 .label
                 .as_ref()
                 .and_then(|label| label(key))
+                .or_else(|| self.items.label(&key.into()))
                 .unwrap_or_else(|| key.into()),
             list: self
                 .options
@@ -671,19 +682,18 @@ impl Transfer {
     ///
     /// Only on a broken internal invariant: the draft stays active until it
     /// commits.
-    pub fn drop(&mut self) -> bool {
+    pub fn drop(&mut self, event: Option<InputEvent>) -> bool {
+        self.finish_drop(ReorderReason::MoveKey, event)
+    }
+
+    pub(super) fn finish_drop(&mut self, reason: ReorderReason, event: Option<InputEvent>) -> bool {
         self.follow();
         if self.draft.is_none() {
             return false;
         }
         self.in_step(|this| {
             let draft = this.draft.take().expect("draft is active");
-            let reason = if draft.pointer {
-                ReorderReason::Drag
-            } else {
-                ReorderReason::MoveKey
-            };
-            let changed = this.commit(draft.lists, &draft.key, &draft.keys, reason, None);
+            let changed = this.commit(draft.lists, &draft.key, &draft.keys, reason, event, None);
             this.publish();
             changed
         })
@@ -729,7 +739,14 @@ impl Transfer {
         let keys = [key.into()];
         let next = transferred(lists, &keys, list, index);
         let focus = self.items.move_focus(&keys[0], window, cx);
-        let done = self.commit(next, key, &keys, ReorderReason::Imperative, Some(index));
+        let done = self.commit(
+            next,
+            key,
+            &keys,
+            ReorderReason::Imperative,
+            None,
+            Some(index),
+        );
         if done && let Some(target) = focus {
             crate::focus::keep_focus(target, window, cx);
         }
@@ -742,6 +759,7 @@ impl Transfer {
         key: &str,
         keys: &[String],
         reason: ReorderReason,
+        event: Option<InputEvent>,
         requested_index: Option<usize>,
     ) -> bool {
         let latest = self.latest();
@@ -772,6 +790,7 @@ impl Transfer {
             .collect();
         let change = TransferChange {
             reason,
+            event,
             key: key.into(),
             from: latest[from].0.clone(),
             to: next[to].0.clone(),
@@ -784,6 +803,7 @@ impl Transfer {
             .as_mut()
             .is_some_and(|set| !set(&next, &change))
         {
+            self.follow();
             if reason != ReorderReason::Imperative {
                 self.announce(MovePhase::Cancel, key, keys.len());
             }
@@ -892,7 +912,7 @@ impl Transfer {
                 self.cancel();
             }
             "space" | "enter" => {
-                self.drop();
+                self.drop(Some(InputEvent::Key(event.clone())));
             }
             // Transfer reserves modified horizontal arrows for the host.
             // Reorder leaves all modified navigation alone.
@@ -1002,6 +1022,24 @@ fn reorder_grid_columns(tops: &[Pixels]) -> usize {
         .max(1)
 }
 
+/// A registered reorder item passed to the pickup predicate.
+#[derive(Clone, Copy, Debug)]
+pub struct ReorderItem<'a> {
+    /// The item's key.
+    pub key: &'a str,
+    part: &'a PartHandle,
+}
+
+impl ReorderItem<'_> {
+    /// Reads the item's last committed props as the part's declared props type.
+    #[must_use]
+    pub fn props<Props: 'static>(&self) -> Option<Rc<Props>> {
+        self.part.props()
+    }
+}
+
+type ReorderDisabled = dyn Fn(ReorderItem<'_>) -> bool;
+
 /// Callbacks and geometry for a single-list reorder controller.
 #[derive(Default)]
 pub struct ReorderOptions {
@@ -1024,8 +1062,9 @@ pub struct ReorderOptions {
     pub orientation: Option<Box<dyn Fn() -> ReorderOrientation>>,
     /// Keys that should move with the picked-up item.
     pub group: Option<Box<Group>>,
-    /// Rejects pickup for disabled items.
-    pub disabled: Option<Box<Disabled>>,
+    /// Rejects pickup and group membership for registered items.
+    /// Items without a registration are not passed to the predicate.
+    pub disabled: Option<Box<ReorderDisabled>>,
     /// Overrides the item name in announcements.
     pub label: Option<Box<Label>>,
     /// Approves a proposed order.
@@ -1093,7 +1132,7 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
         set,
         announce,
     } = options;
-    Reorder {
+    let mut reorder = Reorder {
         slot,
         preview,
         transfer: create_transfer(
@@ -1121,11 +1160,16 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
                         .map_or_else(|| reorder_message(&m.item()), |format| format(&m.item()))
                 })),
                 group,
-                disabled,
                 label,
                 set: set.map(|mut set| {
                     Box::new(move |lists: &TransferLists, change: &TransferChange| {
-                        set(&lists[0].1, change.reason)
+                        set(
+                            &lists[0].1,
+                            &ReorderChange {
+                                reason: change.reason,
+                                event: change.event.clone(),
+                            },
+                        )
                     }) as Box<TransferSet>
                 }),
                 announce: announce.map(|mut announce| {
@@ -1136,7 +1180,16 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
             },
         ),
         orientation: orientation.unwrap_or_else(|| Box::new(ReorderOrientation::default)),
+    };
+    if let Some(disabled) = disabled {
+        let items = reorder.transfer.items.clone();
+        reorder.transfer.options.disabled = Some(Box::new(move |key| {
+            items
+                .get(&key.to_owned())
+                .is_some_and(|part| disabled(ReorderItem { key, part: &part }))
+        }));
     }
+    reorder
 }
 
 impl Reorder {
@@ -1193,6 +1246,10 @@ impl Reorder {
         self.transfer.grab(key)
     }
 
+    pub(crate) fn drop_pointer(&mut self, event: Option<InputEvent>) -> bool {
+        self.transfer.finish_drop(ReorderReason::Drag, event)
+    }
+
     pub(crate) fn grab_pointer(&mut self, key: &str) -> bool {
         self.transfer.start_grab(key, true)
     }
@@ -1239,8 +1296,8 @@ impl Reorder {
     }
 
     /// Commits a drop if the proposed order changed and was accepted.
-    pub fn drop(&mut self) -> bool {
-        self.transfer.drop()
+    pub fn drop(&mut self, event: Option<InputEvent>) -> bool {
+        self.transfer.drop(event)
     }
 
     /// Returns the draft to its committed position.
@@ -1485,9 +1542,10 @@ mod tests {
         let mut reorder = create_reorder(
             keys(&["a", "b", "c", "d"]),
             ReorderOptions {
-                set: Some(Box::new(move |order, reason| {
+                set: Some(Box::new(move |order, change| {
                     assert_eq!(order, ["a", "c", "d", "b"]);
-                    assert_eq!(reason, ReorderReason::MoveKey);
+                    assert_eq!(change.reason, ReorderReason::MoveKey);
+                    assert!(matches!(&change.event, Some(InputEvent::Key(_))));
                     changes.borrow_mut().push("change");
                     true
                 })),
@@ -1601,17 +1659,21 @@ mod tests {
         assert_eq!(grid.order(), ["b", "a", "c", "d", "e", "f"]);
     }
 
-    #[test]
-    fn disabled_pickup_is_live_and_other_items_can_pass() {
-        let disabled = Rc::new(std::cell::Cell::new(true));
-        let flag = disabled.clone();
+    #[gpui::test]
+    fn disabled_pickup_is_live_and_other_items_can_pass(cx: &mut gpui::TestAppContext) {
+        let parts = crate::kernel::Parts::default();
+        let item = cx.update(|cx| parts.ensure("item", &"b".into(), cx));
+        crate::kernel::commit(&item, Rc::new(true));
         let mut reorder = create_reorder(
             keys(&["a", "b", "c"]),
             ReorderOptions {
-                disabled: Some(Box::new(move |key| key == "b" && flag.get())),
+                disabled: Some(Box::new(|item| {
+                    item.key == "b" && *item.props::<bool>().unwrap()
+                })),
                 ..Default::default()
             },
         );
+        let lease = reorder.bind("item", item.clone());
         assert_eq!(
             press(&mut reorder, "b", "space", false),
             MoveKeyResult::Unhandled
@@ -1621,12 +1683,26 @@ mod tests {
         press(&mut reorder, "a", "down", false);
         press(&mut reorder, "a", "space", false);
         assert_eq!(reorder.order(), ["b", "a", "c"]);
-        disabled.set(false);
+        crate::kernel::commit(&item, Rc::new(false));
         assert_eq!(
             press(&mut reorder, "b", "space", false),
             MoveKeyResult::Handled
         );
         assert!(reorder.moving("b"));
+        assert!(reorder.cancel());
+
+        crate::kernel::commit(&item, Rc::new(true));
+        let replacement =
+            cx.update(|cx| crate::kernel::Parts::default().ensure("item", &"b".into(), cx));
+        crate::kernel::commit(&replacement, Rc::new(false));
+        let next_lease = reorder.bind("item", replacement);
+        assert!(reorder.grab("b"));
+        assert!(reorder.cancel());
+        drop(lease);
+        assert!(reorder.grab("b"));
+        assert!(reorder.cancel());
+        drop(next_lease);
+        assert!(reorder.grab("b"));
     }
 
     #[test]
@@ -1745,7 +1821,7 @@ mod tests {
             }
             *state.borrow_mut() = keys(owner);
             assert_eq!(reorder.order(), expected);
-            assert_eq!(reorder.drop(), changed);
+            assert_eq!(reorder.drop(None), changed);
             assert_eq!(reorder.committed(), expected);
         }
     }
@@ -1764,7 +1840,7 @@ mod tests {
         );
         assert!(reorder.grab("a"));
         assert!(reorder.move_to(2));
-        assert!(reorder.drop());
+        assert!(reorder.drop(None));
         assert_eq!(reorder.order(), ["b", "c", "a"]);
         *owner.borrow_mut() = keys(&["b", "c"]);
         assert_eq!(reorder.order(), ["b", "c"]);
@@ -1791,7 +1867,7 @@ mod tests {
         );
         assert!(reorder.grab("a"));
         assert!(reorder.move_to(2));
-        assert!(reorder.drop());
+        assert!(reorder.drop(None));
         let shown = keys(&["b", "c", "a"]);
         let resting = Some((Vec::new(), shown.clone()));
         assert_eq!(log.borrow().last(), Some(&resting));
@@ -1897,7 +1973,7 @@ mod tests {
         assert_eq!(reorder.order(), ["b", "a", "c", "d"]);
         assert!(reorder.pointer_position(pointer, false, rows(40.)));
         assert_eq!(reorder.order(), ["b", "c", "a", "d"]);
-        assert!(reorder.drop());
+        assert!(reorder.drop(None));
         assert_eq!(reorder.committed(), ["b", "c", "a", "d"]);
     }
 
@@ -1997,8 +2073,8 @@ mod tests {
         let mut reorder = create_reorder(
             keys(&["a", "b", "c"]),
             ReorderOptions {
-                set: Some(Box::new(move |order, reason| {
-                    changes.borrow_mut().push((order.to_vec(), reason));
+                set: Some(Box::new(move |order, change| {
+                    changes.borrow_mut().push((order.to_vec(), change.reason));
                     true
                 })),
                 ..Default::default()
@@ -2053,13 +2129,13 @@ mod tests {
             transfer.keydown(&key_event("right"), "a", false),
             MoveKeyResult::Handled
         );
-        assert!(transfer.drop());
+        assert!(transfer.drop(None));
         assert!(transfer.grab("c"));
         assert_eq!(
             transfer.keydown(&key_event("left"), "c", false),
             MoveKeyResult::Handled
         );
-        assert!(transfer.drop());
+        assert!(transfer.drop(None));
         let proposals = changes.borrow();
         assert_eq!(proposals[1].1.from, "right");
         assert_eq!(
@@ -2084,8 +2160,8 @@ mod tests {
         assert_eq!(transfer.lists(), &proposals[1].0);
     }
 
-    #[test]
-    fn group_gathers_in_list_order_announces_and_rebases() {
+    #[gpui::test]
+    fn group_gathers_in_list_order_announces_and_rebases(cx: &mut gpui::TestAppContext) {
         let messages = Rc::new(RefCell::new(Vec::new()));
         let capture = messages.clone();
         let (state, read) = controlled_owner(keys(&["a", "b", "c", "d", "e"]));
@@ -2099,20 +2175,23 @@ mod tests {
                     true
                 })),
                 group: Some(Box::new(|_| keys(&["e", "c", "a", "missing"]))),
-                disabled: Some(Box::new(|key| key == "e")),
+                disabled: Some(Box::new(|item| item.key == "e")),
                 announce: Some(Box::new(move |message| {
                     capture.borrow_mut().push(reorder_message(&message))
                 })),
                 ..Default::default()
             },
         );
+        let parts = crate::kernel::Parts::default();
+        let disabled = cx.update(|cx| parts.ensure("item", &"e".into(), cx));
+        let _lease = reorder.bind("item", disabled);
         assert!(reorder.grab("c"));
         assert_eq!(reorder.draft().unwrap().keys, ["a", "c"]);
         assert_eq!(reorder.order(), ["b", "a", "c", "d", "e"]);
         assert!(reorder.move_to(2));
         *state.borrow_mut() = keys(&["x", "a", "b", "c", "d", "e"]);
         assert_eq!(reorder.order(), ["x", "b", "a", "c", "d", "e"]);
-        assert!(reorder.drop());
+        assert!(reorder.drop(None));
         assert_eq!(reorder.committed(), ["x", "b", "a", "c", "d", "e"]);
         assert_eq!(
             &*messages.borrow(),
@@ -2166,7 +2245,7 @@ mod tests {
         for target in [1, 2, 1] {
             assert!(reorder.grab_pointer("a"));
             assert!(reorder.move_to(target));
-            assert!(reorder.drop());
+            assert!(reorder.drop(None));
         }
         for reply in [["b", "a", "c"], ["b", "c", "a"], ["b", "a", "c"]] {
             *state.borrow_mut() = keys(&reply);
@@ -2188,13 +2267,13 @@ mod tests {
         );
         assert!(reorder.grab_pointer("a"));
         assert!(reorder.move_to(2));
-        assert!(reorder.drop());
+        assert!(reorder.drop(None));
         assert!(reorder.draft().is_none());
         assert_eq!(reorder.order(), ["b", "c", "a"]);
         assert_eq!(reorder.committed(), ["a", "b", "c"]);
         assert!(reorder.grab_pointer("c"));
         assert!(reorder.move_to(0));
-        assert!(reorder.drop());
+        assert!(reorder.drop(None));
         *state.borrow_mut() = keys(&["b", "c", "a"]);
         assert_eq!(reorder.order(), ["c", "b", "a"]);
         let deadline = reorder.pending_deadline().unwrap();
@@ -2233,7 +2312,7 @@ mod tests {
             MoveKeyResult::Handled
         );
         assert_eq!(transfer.lists()[2].1, ["a", "c"]);
-        assert!(!transfer.drop());
+        assert!(!transfer.drop(None));
         assert!(transfer.draft().is_none());
         assert_eq!(transfer.lists()[0].1, ["a"]);
         let changes = changes.borrow();
@@ -2287,7 +2366,7 @@ mod tests {
         assert!(transfer.place_pointer(point(px(140.), px(60.)), lists, rows, None));
         assert_eq!(transfer.lists()[1].1, ["b", "a", "c"]);
         assert!(changes.borrow().is_empty());
-        assert!(transfer.drop());
+        assert!(transfer.finish_drop(ReorderReason::Drag, None));
         assert_eq!(transfer.committed()[1].1, ["b", "a", "c"]);
         let change = &changes.borrow()[0];
         assert_eq!(
@@ -2302,7 +2381,7 @@ mod tests {
     }
 }
 
-use crate::kernel::{PartHandle, Subscription};
+use crate::kernel::{InputEvent, PartHandle, Subscription};
 use gpui::MouseDownEvent;
 use std::{cell::RefCell, rc::Rc};
 
@@ -2378,11 +2457,11 @@ impl Transfer {
                         model.draft().map(|draft| draft.keys.len())
                     },
                     Self::track_pointer,
-                    |model, cancel, _| {
-                        if cancel {
-                            model.cancel();
+                    |model, event, _| {
+                        if let Some(event) = event {
+                            model.finish_drop(ReorderReason::Drag, Some(event));
                         } else {
-                            model.drop();
+                            model.cancel();
                         }
                     },
                 )
@@ -2448,11 +2527,11 @@ impl Reorder {
                             model.transfer.items.measured(),
                         );
                     },
-                    |model, cancel, _| {
-                        if cancel {
-                            model.cancel();
+                    |model, event, _| {
+                        if let Some(event) = event {
+                            model.drop_pointer(Some(event));
                         } else {
-                            model.drop();
+                            model.cancel();
                         }
                     },
                 )

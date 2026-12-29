@@ -267,7 +267,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             window,
             cx,
             |_: &mut Compare, _, _, _| true,
-            |this, sample, _, cx| this.move_to(sample.event.position, cx),
+            |this, sample, _, cx| this.move_to(gpui::point(sample.x, sample.y), cx),
             |_, _, _, _| {},
         );
         Compare {

@@ -212,7 +212,7 @@ pub(super) fn open(kind: Kind, window: &mut Window, cx: &mut App) -> impl IntoEl
             },
             |this, end, _, cx| {
                 if let Some(draft) = this.draft.take() {
-                    if matches!(end, DragEnd::Released(_)) {
+                    if matches!(end, DragEnd::Released(..)) {
                         this.commit(draft.point.unwrap_or(draft.value));
                     }
                     cx.notify();

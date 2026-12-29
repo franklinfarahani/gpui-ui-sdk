@@ -352,7 +352,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             },
             |this, end, _, cx| {
                 if let Some(draft) = this.draft.take() {
-                    if matches!(end, DragEnd::Released(_)) {
+                    if matches!(end, DragEnd::Released(..)) {
                         this.resize(draft, cx);
                     } else {
                         cx.notify();

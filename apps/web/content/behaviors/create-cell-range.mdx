@@ -35,7 +35,7 @@ Create the behavior from CellRangeOptions. Set the row and column bounds and sup
 
 ### Connect the Cells
 
-Use each cell's GridCell coordinate. Route pointer presses and native key events through the behavior and feed its navigation result back into the mounted grid.
+Bind each cell to the same `GridFocus` and keep its subscription while mounted. Pass the window and app to `pointerdown_in_window` and `keydown_in_window`. The grid reveals and focuses the active cell, even if it mounts on a later frame. Shift extends the selection from its anchor. Views that manage their own focus can use `pointerdown` and `keydown` with their own cell order.
 
 <Demo
   name="behaviors/cell-range"

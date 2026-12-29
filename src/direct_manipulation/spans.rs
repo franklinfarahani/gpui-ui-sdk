@@ -2,8 +2,9 @@ use crate::{
     drag_and_drop::{
         DragBinding, DragScroll,
         binding::{self, Targets},
+        is_drag,
     },
-    kernel::{PartHandle, Subscription},
+    kernel::{InputEvent, PartHandle, Subscription},
     number::{decimals_of, round_to, step_count},
 };
 use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
@@ -141,12 +142,14 @@ pub enum SpanInput {
 }
 
 /// Metadata sent to the owner alongside the proposed spans.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct SpanChange {
     /// The input source.
     pub reason: SpansReason,
     /// Input that requested the change, if it came from a gesture or keystroke.
     pub input: Option<SpanInput>,
+    /// The originating GPUI event, when supplied by the input binding.
+    pub event: Option<InputEvent>,
     /// The affected ID.
     pub id: SharedString,
     /// The operation requested.
@@ -403,6 +406,8 @@ impl Gesture {
 struct Press<T> {
     origin: Point<Pixels>,
     position: Point<Pixels>,
+    press_event: Option<InputEvent>,
+    move_event: Option<InputEvent>,
     span: Span<T>,
     gesture: Gesture,
     active: bool,
@@ -533,13 +538,11 @@ impl<T: Clone> Spans<T> {
                 Some(1)
             },
             |model, p, _| {
-                model.pointer_move(&model.measured(), p);
+                model.pointer_move(&model.measured(), p, None);
             },
-            move |model, canceled, window| {
-                if canceled {
-                    model.cancel();
-                } else {
-                    model.pointer_up();
+            move |model, event, window| {
+                if let Some(event) = event {
+                    model.pointer_up(event);
                     if let Some((window, cx)) = window
                         && let Some(deadline) = model.pending_deadline()
                     {
@@ -567,6 +570,8 @@ impl<T: Clone> Spans<T> {
                             }
                         }));
                     }
+                } else {
+                    model.cancel();
                 }
             },
         )
@@ -613,7 +618,10 @@ impl<T: Clone> Spans<T> {
         &self.options
     }
 
-    /// Updates configuration for subsequent edits.
+    /// Updates configuration for subsequent input.
+    ///
+    /// An active gesture keeps its press geometry. Later projections use the current
+    /// range and constraints, and release calls the current setter.
     pub fn options_mut(&mut self) -> &mut SpansOptions<T> {
         &mut self.options
     }
@@ -816,7 +824,9 @@ impl<T: Clone> Spans<T> {
         tracks: &[SpanTrack],
         track: &str,
         point: Point<Pixels>,
+        event: impl Into<Option<InputEvent>>,
     ) -> bool {
+        let press_event = event.into();
         self.refresh_owner();
         if self.press.is_some() || !tracks.iter().any(|t| t.id.as_ref() == track) {
             return false;
@@ -836,6 +846,8 @@ impl<T: Clone> Spans<T> {
         self.press = Some(Press {
             origin: point,
             position: point,
+            press_event,
+            move_event: None,
             span,
             gesture: Gesture::Draw {
                 at: start,
@@ -879,6 +891,8 @@ impl<T: Clone> Spans<T> {
         Some(Press {
             origin: point,
             position: point,
+            press_event: None,
+            move_event: None,
             span: span.clone(),
             gesture: edge.map_or(Gesture::Move(grabbed), Gesture::Resize),
             active: false,
@@ -887,18 +901,26 @@ impl<T: Clone> Spans<T> {
     }
 
     /// Updates the pointer preview after crossing the three-pixel drag threshold.
+    /// Pass the real input for a move and None for a geometry update after scrolling.
     ///
     /// # Panics
     ///
     /// Only on a broken internal invariant: the press was checked just before.
-    pub fn pointer_move(&mut self, tracks: &[SpanTrack], point: Point<Pixels>) -> bool {
+    pub fn pointer_move(
+        &mut self,
+        tracks: &[SpanTrack],
+        point: Point<Pixels>,
+        event: impl Into<Option<InputEvent>>,
+    ) -> bool {
         self.refresh_owner();
-        let Some(press) = self.press.as_ref() else {
+        let Some(press) = self.press.as_mut() else {
             return false;
         };
-        let delta = point - press.origin;
-        if !press.active && f64::from(delta.x).abs().max(f64::from(delta.y).abs()) < 3. {
+        if !press.active && !is_drag(point - press.origin) {
             return false;
+        }
+        if let Some(event) = event.into() {
+            press.move_event = Some(event);
         }
         let was_active = press.active;
         if !was_active {
@@ -974,8 +996,8 @@ impl<T: Clone> Spans<T> {
         allowed || !was_active
     }
 
-    /// Releases the pointer, proposing one change for the entire gesture.
-    pub fn pointer_up(&mut self) -> bool {
+    /// Releases the pointer. Supply the end event if the host reported one.
+    pub fn pointer_up(&mut self, event: impl Into<Option<InputEvent>>) -> bool {
         self.refresh_owner();
         let Some(press) = self.press.take() else {
             return false;
@@ -983,6 +1005,11 @@ impl<T: Clone> Spans<T> {
         let change = SpanChange {
             reason: SpansReason::Drag,
             input: Some(SpanInput::Pointer(press.position)),
+            event: if press.active {
+                press.move_event.or_else(|| event.into())
+            } else {
+                press.press_event
+            },
             id: press.span.id.clone(),
             action: press.gesture.action(),
         };
@@ -1017,11 +1044,11 @@ impl<T: Clone> Spans<T> {
         let Some(press) = self.press.take() else {
             return false;
         };
-        if press.active && (self.active.take().is_some() || self.resting.is_some()) {
-            self.publish();
-        }
         if press.active && !matches!(press.gesture, Gesture::Draw { .. }) {
             self.announce(SpansMessageKind::Cancel, &press.span);
+        }
+        if press.active && (self.active.take().is_some() || self.resting.is_some()) {
+            self.publish();
         }
         true
     }
@@ -1032,9 +1059,17 @@ impl<T: Clone> Spans<T> {
     }
 
     /// Handles arrows, Shift+axis arrows, Delete and Backspace on a span.
-    pub fn keydown(&mut self, id: &str, tracks: &[SharedString], key: &Keystroke) -> bool {
+    ///
+    /// For cross-axis movement, use an empty slice to take the live order of the
+    /// bound tracks. An order in the editor's options takes precedence.
+    pub fn keydown(
+        &mut self,
+        id: &str,
+        tracks: &[SharedString],
+        event: &gpui::KeyDownEvent,
+    ) -> bool {
+        let key = &event.keystroke;
         self.refresh_owner();
-        let tracks = self.options.tracks.as_deref().unwrap_or(tracks);
         let modifiers = key.modifiers;
         if modifiers.alt
             || modifiers.control
@@ -1061,10 +1096,11 @@ impl<T: Clone> Spans<T> {
             SpanAxis::Vertical => ("up", "down", left, right),
             SpanAxis::Horizontal => (left, right, "up", "down"),
         };
+        let event = Some(InputEvent::Key(event.clone()));
         let input = Some(SpanInput::Key(key.clone()));
         let key = key.key.as_str();
         if matches!(key, "delete" | "backspace") {
-            return self.remove_with_reason(id, SpansReason::RemovePress, input);
+            return self.remove_with_reason(id, SpansReason::RemovePress, input, event);
         }
         if key == back || key == forward {
             let by = if key == forward {
@@ -1081,6 +1117,15 @@ impl<T: Clone> Spans<T> {
                 next = self.fit(next, Keep::Size);
             }
         } else if !modifiers.shift && (key == before || key == after) {
+            let bound;
+            let tracks = if let Some(order) = &self.options.tracks {
+                order.as_slice()
+            } else if tracks.is_empty() {
+                bound = self.bound_tracks.keys_in_render_order();
+                &bound
+            } else {
+                tracks
+            };
             let index = tracks
                 .iter()
                 .position(|track| *track == span.track)
@@ -1101,6 +1146,7 @@ impl<T: Clone> Spans<T> {
                 SpanChange {
                     reason: SpansReason::MoveKey,
                     input,
+                    event,
                     id: id.to_owned().into(),
                     action,
                 },
@@ -1137,6 +1183,7 @@ impl<T: Clone> Spans<T> {
                 SpanChange {
                     reason: SpansReason::Imperative,
                     input: None,
+                    event: None,
                     id: id.to_owned().into(),
                     action: SpanAction::r#move,
                 },
@@ -1147,7 +1194,7 @@ impl<T: Clone> Spans<T> {
     /// Removes a span by identity.
     pub fn remove(&mut self, id: &str) -> bool {
         self.refresh_owner();
-        self.remove_with_reason(id, SpansReason::Imperative, None)
+        self.remove_with_reason(id, SpansReason::Imperative, None, None)
     }
 
     fn remove_with_reason(
@@ -1155,6 +1202,7 @@ impl<T: Clone> Spans<T> {
         id: &str,
         reason: SpansReason,
         input: Option<SpanInput>,
+        event: Option<InputEvent>,
     ) -> bool {
         if self.find(id).is_none() {
             return false;
@@ -1170,6 +1218,7 @@ impl<T: Clone> Spans<T> {
             SpanChange {
                 reason,
                 input,
+                event,
                 id: id.to_owned().into(),
                 action: SpanAction::Delete,
             },
@@ -1199,22 +1248,29 @@ impl<T: Clone> Spans<T> {
     }
 
     fn commit(&mut self, spans: Vec<Span<T>>, change: SpanChange, put_down: bool) -> bool {
+        let span = spans
+            .iter()
+            .find(|span| span.id == change.id)
+            .or_else(|| self.find(change.id.as_ref()))
+            .cloned();
         let decision = self
             .options
             .set
             .as_mut()
             .map_or(SpanCommit::Apply, |set| set(&spans, &change));
         if decision == SpanCommit::Reject {
-            if put_down {
+            // A setter can reject the proposal and still write a new owner value.
+            let changed = self
+                .options
+                .key
+                .as_ref()
+                .map(|read| read())
+                .is_some_and(|next| self.reconcile_owner(next));
+            if changed || put_down {
                 self.publish();
             }
             return false;
         }
-        let span = spans
-            .iter()
-            .find(|span| span.id == change.id)
-            .or_else(|| self.find(change.id.as_ref()))
-            .cloned();
         if let Some(span) = span {
             self.announce(SpansMessageKind::Change(change.action), &span);
         }
@@ -1255,6 +1311,15 @@ impl<T: Clone> Spans<T> {
             self.publish();
         }
         true
+    }
+
+    fn reconcile_owner(&mut self, value: Vec<Span<T>>) -> bool {
+        if same_ranges(&value, &self.value) {
+            self.value = value;
+            false
+        } else {
+            self.apply_value(value)
+        }
     }
 
     fn announce(&mut self, kind: SpansMessageKind, span: &Span<T>) {
@@ -1432,16 +1497,16 @@ mod tests {
             },
         );
         assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
-        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.)), None));
         owner.borrow_mut()[0].data = "updated";
         owner.borrow_mut()[1].data = "neighbor";
-        assert!(editor.pointer_up());
+        assert!(editor.pointer_up(None));
         assert_eq!(editor.value()[0].start, 30.);
         assert_eq!(editor.value()[0].data, "updated");
         assert_eq!(editor.value()[1].data, "neighbor");
         assert!(!held.get());
         assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
-        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.)), None));
         assert!(held.get());
         drop(editor);
         assert!(!held.get());
@@ -1520,8 +1585,8 @@ mod tests {
                 },
             );
             assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
-            assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
-            assert_eq!(editor.pointer_up(), decision != SpanCommit::Reject);
+            assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.)), None));
+            assert_eq!(editor.pointer_up(None), decision != SpanCommit::Reject);
             let pending = controlled && decision != SpanCommit::Reject && !synchronous;
             assert_eq!(
                 *notices.borrow(),
@@ -1572,9 +1637,9 @@ mod tests {
         assert!(editor.cancel());
         assert!(notices.borrow().is_empty());
         assert!(editor.span_pointerdown(&tracks(), "a", None, origin));
-        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
-        assert!(!editor.pointer_move(&tracks(), point(px(50.), px(50.))));
-        assert!(!editor.pointer_up());
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.)), None));
+        assert!(!editor.pointer_move(&tracks(), point(px(50.), px(50.)), None));
+        assert!(!editor.pointer_up(None));
         assert_eq!(*notices.borrow(), [Some(20.), None]);
     }
 
@@ -1604,14 +1669,22 @@ mod tests {
         );
         let origin = point(px(50.), px(25.));
         assert!(editor.span_pointerdown(&tracks(), "a", None, origin));
-        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.)), None));
         assert!(editor.draft().is_none());
         assert_eq!(editor.spans().as_ref(), [span("b", 60., 80.)]);
         assert!(editor.pointer_held());
-        assert!(!editor.keydown("b", &[], &Keystroke::parse("down").unwrap()));
+        assert!(!editor.keydown(
+            "b",
+            &[],
+            &gpui::KeyDownEvent {
+                keystroke: Keystroke::parse("down").unwrap(),
+                is_held: false,
+                prefer_character_input: false
+            }
+        ));
         assert!(!editor.span_pointerdown(&tracks(), "b", None, origin));
-        assert!(!editor.pointer_move(&tracks(), point(px(50.), px(45.))));
-        assert!(!editor.pointer_up());
+        assert!(!editor.pointer_move(&tracks(), point(px(50.), px(45.)), None));
+        assert!(!editor.pointer_up(None));
         assert!(!editor.pointer_held());
         assert_eq!(*notices.borrow(), [Some(2), None]);
     }
@@ -1622,8 +1695,107 @@ mod tests {
         editor.press = editor.prepare_span_press(&tracks(), "a", None, point(px(50.), px(25.)));
         let mut shifted = tracks();
         shifted[0].bounds.origin.y -= px(10.);
-        assert!(editor.pointer_move(&shifted, point(px(50.), px(35.))));
+        assert!(editor.pointer_move(&shifted, point(px(50.), px(35.)), None));
         assert_eq!(editor.spans().as_ref(), [span("a", 40., 60.)]);
+    }
+
+    #[test]
+    fn held_span_uses_live_projection_options_and_release_setter() {
+        let mut editor = create_spans(
+            vec![span("a", 20., 40.)],
+            SpansOptions {
+                set: Some(Box::new(|_, _| panic!("the old setter was used"))),
+                ..Default::default()
+            },
+        );
+        assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
+        let moved_at = point(px(50.), px(31.));
+        assert!(editor.pointer_move(
+            &tracks(),
+            moved_at,
+            InputEvent::MouseMove(gpui::MouseMoveEvent {
+                position: moved_at,
+                pressed_button: Some(gpui::MouseButton::Left),
+                modifiers: gpui::Modifiers::default(),
+            }),
+        ));
+        assert_eq!(editor.spans().as_ref(), [span("a", 26., 46.)]);
+        let options = editor.options_mut();
+        options.step = 10.;
+        options.set = Some(Box::new(move |spans, change| {
+            assert_eq!(spans, [span("a", 30., 50.)]);
+            assert!(matches!(&change.event, Some(InputEvent::MouseMove(event))
+                if event.position == moved_at));
+            SpanCommit::Apply
+        }));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(32.)), None));
+        assert!(editor.pointer_up(None));
+        assert_eq!(editor.value(), [span("a", 30., 50.)]);
+    }
+
+    #[test]
+    fn rejected_drop_reconciles_a_synchronous_owner_write() {
+        let owner = Rc::new(RefCell::new(vec![span("a", 20., 40.)]));
+        let read = owner.clone();
+        let mut first = true;
+        let mut editor = create_spans(
+            vec![],
+            SpansOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                set: Some(Box::new(move |_, _| {
+                    if std::mem::take(&mut first) {
+                        SpanCommit::Pending
+                    } else {
+                        owner.replace(vec![span("a", 40., 60.)]);
+                        SpanCommit::Reject
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+        let press = point(px(50.), px(25.));
+        let first = point(px(50.), px(35.));
+        assert!(editor.span_pointerdown(&tracks(), "a", None, press));
+        assert!(editor.pointer_move(&tracks(), first, None));
+        assert!(editor.pointer_up(None));
+        assert!(editor.pending_deadline().is_some());
+
+        assert!(editor.span_pointerdown(&tracks(), "a", None, first));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(55.)), None));
+        assert!(!editor.pointer_up(None));
+        assert!(editor.pending_deadline().is_none());
+        assert!(editor.draft().is_none());
+        assert_eq!(editor.value(), [span("a", 40., 60.)]);
+    }
+
+    #[test]
+    fn span_key_press_keeps_the_original_repeat_and_modifiers() {
+        let mut editor = create_spans(
+            vec![span("a", 20., 40.)],
+            SpansOptions {
+                set: Some(Box::new(|_, change| {
+                    let Some(InputEvent::Key(event)) = &change.event else {
+                        panic!("missing native key event");
+                    };
+                    assert!(event.is_held);
+                    assert!(event.keystroke.modifiers.shift);
+                    assert_eq!(change.action, SpanAction::Resize);
+                    assert_eq!(change.reason, SpansReason::MoveKey);
+                    SpanCommit::Apply
+                })),
+                ..Default::default()
+            },
+        );
+        assert!(editor.keydown(
+            "a",
+            &[],
+            &gpui::KeyDownEvent {
+                keystroke: Keystroke::parse("shift-down").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            },
+        ));
+        assert_eq!(editor.value(), [span("a", 20., 41.)]);
     }
 
     #[test]
@@ -1662,10 +1834,10 @@ mod tests {
         );
         let point = |y| point(px(50.), px(y));
         assert!(editor.span_pointerdown(&tracks(), "a", None, point(25.)));
-        assert!(editor.pointer_move(&tracks(), point(35.)));
+        assert!(editor.pointer_move(&tracks(), point(35.), None));
         written.borrow_mut().as_mut().unwrap().spans[0].end = 55.;
         assert_eq!(editor.spans_on("day").next().unwrap().end, 55.);
-        assert!(editor.pointer_up());
+        assert!(editor.pointer_up(None));
         assert_eq!(editor.spans().as_ref(), [span("a", 30., 55.)]);
         let deadline = editor.pending_deadline().unwrap();
         written.replace(Some(SpansDraft {

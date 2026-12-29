@@ -56,7 +56,7 @@ impl Action {
                 };
                 reorder.move_to(index)
             }
-            Self::Drop => reorder.drop(),
+            Self::Drop => reorder.drop(None),
             Self::Cancel => reorder.cancel(),
         }
     }

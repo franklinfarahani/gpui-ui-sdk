@@ -168,7 +168,7 @@ fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) ->
             let now = cx.background_executor().now();
             let first = started.get().unwrap_or(now);
             started.set(Some(first));
-            let distance = -api.scalar(sample.event.position - sample.origin);
+            let distance = -api.scalar(gpui::point(sample.x, sample.y) - sample.origin);
             tracking.borrow_mut().add(
                 now.saturating_duration_since(first).as_secs_f64() * 1000.,
                 f64::from(distance),
@@ -200,11 +200,11 @@ fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) ->
                 )
             });
             match end {
-                DragEnd::Canceled(_) => {
+                DragEnd::Canceled(..) => {
                     api.release_event.take();
                     api.scroll_to(start);
                 }
-                DragEnd::Released(_) => api.release_drag(velocity, cx),
+                DragEnd::Released(..) => api.release_drag(velocity, cx),
             }
             api.context.notify(cx);
         })),

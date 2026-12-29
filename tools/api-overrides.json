@@ -2259,6 +2259,16 @@
       "reason": "design.md forced adaptations: GPUI announcements need an app context supplied by the native adapter"
     },
     {
+      "path": "selection::CellRangeSelection::keydown_in_window",
+      "kind": "method",
+      "reason": "foundation/selection/cell-range.ts:464–496 delegates navigation and presses to the active grid. GPUI needs a mutable Window and App for mounted focus, while slice-backed views manage their own focus."
+    },
+    {
+      "path": "selection::CellRangeSelection::pointerdown_in_window",
+      "kind": "method",
+      "reason": "foundation/selection/cell-range.ts:464–496 delegates navigation and presses to the active grid. GPUI needs a mutable Window and App for mounted focus, while slice-backed views manage their own focus."
+    },
+    {
       "path": "selection::CellRangeSelection::pointer_move",
       "kind": "method",
       "reason": "design.md forced adaptations: GPUI forwards captured mouse movement, release and layout changes from its frame callbacks"
@@ -2634,6 +2644,41 @@
       "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
     },
     {
+      "path": "drag_and_drop::ReorderChange",
+      "kind": "struct",
+      "reason": "foundation/drag-and-drop/reorder.ts:76–79 passes an inline record to set. Rust names the record and carries the optional GPUI input alongside the reason."
+    },
+    {
+      "path": "drag_and_drop::ReorderChange::reason",
+      "kind": "field",
+      "reason": "foundation/drag-and-drop/reorder.ts:76–79 passes an inline record to set. Rust names the record and carries the optional GPUI input alongside the reason."
+    },
+    {
+      "path": "drag_and_drop::ReorderChange::event",
+      "kind": "field",
+      "reason": "foundation/drag-and-drop/reorder.ts:76–79 passes an inline record to set. Rust names the record and carries the optional GPUI input alongside the reason."
+    },
+    {
+      "path": "drag_and_drop::ReorderItem",
+      "kind": "struct",
+      "reason": "foundation/drag-and-drop/reorder.ts:313–316 passes the mounted item to disabled. A Rust callback borrows its key and reads typed props from a type-erased GPUI part handle."
+    },
+    {
+      "path": "drag_and_drop::ReorderItem::key",
+      "kind": "field",
+      "reason": "foundation/drag-and-drop/reorder.ts:313–316 passes the mounted item to disabled. A Rust callback borrows its key and reads typed props from a type-erased GPUI part handle."
+    },
+    {
+      "path": "drag_and_drop::ReorderItem::props",
+      "kind": "method",
+      "reason": "foundation/drag-and-drop/reorder.ts:313–316 passes the mounted item to disabled. A Rust callback borrows its key and reads typed props from a type-erased GPUI part handle."
+    },
+    {
+      "path": "drag_and_drop::TransferChange::event",
+      "kind": "field",
+      "reason": "foundation/drag-and-drop/transfer.ts:85,470,563 supplies an optional event in the inline transfer proposal. Rust uses the GPUI input enum."
+    },
+    {
       "path": "drag_and_drop::TransferChange",
       "kind": "struct",
       "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
@@ -2647,6 +2692,11 @@
       "path": "drag_and_drop::InvalidTreeRows",
       "kind": "struct",
       "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::TreeReordered::event",
+      "kind": "field",
+      "reason": "foundation/drag-and-drop/tree-reorder.ts:95,597,667 supplies an optional event in the inline subtree proposal. Rust uses the GPUI input enum."
     },
     {
       "path": "drag_and_drop::TreeReordered",
@@ -3137,6 +3187,11 @@
       "path": "direct_manipulation::SpanAxis",
       "kind": "enum",
       "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanChange::event",
+      "kind": "field",
+      "reason": "foundation/direct-manipulation/spans.ts reports the original input in the inline proposal. GPUI distinguishes a native key, mouse or touch event from a geometry update after scrolling."
     },
     {
       "path": "direct_manipulation::SpanChange",

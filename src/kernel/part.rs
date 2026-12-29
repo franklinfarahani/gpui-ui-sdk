@@ -43,6 +43,7 @@ pub(crate) struct ScrollPath(pub(crate) Vec<(usize, ScrollHandle)>);
 pub struct PartHandle {
     key: SharedString,
     pub(crate) explicit_label: RefCell<Option<SharedString>>,
+    pub(crate) rendered_text: RefCell<Option<SharedString>>,
     pub(crate) accessible_text: RefCell<SharedString>,
     focus: FocusHandle,
     pub(crate) focus_children: OnceCell<Rc<crate::parts::FocusChildren>>,
@@ -255,7 +256,14 @@ impl PartHandle {
 /// Orders handles by GPUI tree traversal, with the current frame first.
 #[doc(alias = "inDocumentOrder")]
 pub fn in_document_order(parts: &mut [Rc<PartHandle>]) {
-    parts.sort_by_key(|part| (Reverse(part.frame.get()), part.order.get()));
+    in_document_order_by(parts, Rc::as_ref);
+}
+
+pub(crate) fn in_document_order_by<T>(items: &mut [T], part: impl Fn(&T) -> &PartHandle) {
+    items.sort_by_key(|item| {
+        let part = part(item);
+        (Reverse(part.frame.get()), part.order.get())
+    });
 }
 
 /// The connected handles for a slot in traversal order. Each exposes its key and props.
@@ -392,6 +400,7 @@ impl Parts {
                 Rc::new(PartHandle {
                     key: key.clone(),
                     explicit_label: RefCell::default(),
+                    rendered_text: RefCell::default(),
                     accessible_text: RefCell::default(),
                     focus: cx.focus_handle(),
                     focus_children: OnceCell::new(),

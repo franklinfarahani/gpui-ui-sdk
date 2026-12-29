@@ -659,7 +659,17 @@ fn an_unmounted_swipe_clears_the_owners_draft_and_ignores_later_input(cx: &mut T
         let mut other = view.read(cx).row.clone();
         other.key = "other".into();
         view.read(cx).group.clone().update(cx, |group, cx| {
-            group.pointerdown(&other, 240., point(px(20.), px(75.)), true, cx);
+            group.pointerdown(
+                &other,
+                240.,
+                &crate::kernel::InputEvent::Scroll(gpui::ScrollEvent {
+                    position: point(px(20.), px(75.)),
+                    source: gpui::ScrollSource::Touch,
+                    touch_phase: TouchPhase::Started,
+                    ..Default::default()
+                }),
+                cx,
+            );
         });
         touch(1, TouchPhase::Moved, 70., 20., window, cx);
         let draft = drafts.borrow();
@@ -2032,7 +2042,11 @@ fn swipe_publishes_drafts_and_only_runs_enabled_full_swipes_on_release(cx: &mut 
         let group = create_swipe_actions(
             SwipeActionsOptions {
                 disabled: Some(Rc::new(move |_, _| enabled.get())),
-                on_full_swipe: Some(Rc::new(move |_, _, _, _, _| {
+                on_full_swipe: Some(Rc::new(move |_, _, release, _, _| {
+                    match calls.get() {
+                        0 => assert!(matches!(release, SwipeRelease::Mouse(event) if event.position.x == px(205.))),
+                        _ => assert!(matches!(release, SwipeRelease::MouseMove(event) if event.pressed_button.is_none())),
+                    }
                     calls.set(calls.get() + 1);
                     true
                 })),
@@ -2075,7 +2089,10 @@ fn swipe_publishes_drafts_and_only_runs_enabled_full_swipes_on_release(cx: &mut 
         disabled.set(false);
     }
     cx.simulate_mouse_down(press(10.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(press(30.), MouseButton::Left, Modifiers::default());
+    assert_eq!(live.get(), Some(false));
     cx.simulate_mouse_move(press(205.), MouseButton::Left, Modifiers::default());
+    assert_eq!(live.get(), Some(false));
     cx.simulate_mouse_move(press(205.), None, Modifiers::default());
     assert_eq!(hits.get(), 2);
     assert_eq!(live.get(), None);

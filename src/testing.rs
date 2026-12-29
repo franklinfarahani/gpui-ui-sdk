@@ -2447,8 +2447,10 @@ mod tests {
                 labels.map(String::from).into(),
                 ReorderOptions {
                     orientation: Some(Box::new(move || orientation)),
-                    set: Some(Box::new(move |order, reason| {
-                        record_change.borrow_mut().push((order.to_vec(), reason));
+                    set: Some(Box::new(move |order, change| {
+                        record_change
+                            .borrow_mut()
+                            .push((order.to_vec(), change.reason));
                         true
                     })),
                     announce: Some(Box::new(move |message| {
@@ -2480,14 +2482,17 @@ mod tests {
                             ),
                         )
                     });
-                    step.borrow_mut()
-                        .pointer_position(sample.event.position, false, bounds);
+                    step.borrow_mut().pointer_position(
+                        gpui::point(sample.x, sample.y),
+                        false,
+                        bounds,
+                    );
                 },
                 move |reason, _, _| match reason {
-                    DragEnd::Released(_) => {
-                        end.borrow_mut().drop();
+                    DragEnd::Released(_, event) => {
+                        end.borrow_mut().drop_pointer(event);
                     }
-                    DragEnd::Canceled(_) => {
+                    DragEnd::Canceled(..) => {
                         end.borrow_mut().cancel();
                     }
                 },

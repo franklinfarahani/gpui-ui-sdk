@@ -442,7 +442,7 @@ impl Primitive for ResizableApi {
                     if let Some(drag) = instance.drag.borrow_mut().as_mut()
                         && !matches!(drag.event, InputEvent::TouchDrag(_))
                     {
-                        drag.event = InputEvent::MouseMove(sample.event);
+                        drag.event = sample.event;
                     }
                     instance.drag_to(gpui::point(sample.x, sample.y), cx);
                 }
@@ -450,7 +450,7 @@ impl Primitive for ResizableApi {
             on_end: Some(Box::new(move |end, _, cx| {
                 if let Some(instance) = ending.borrow().upgrade() {
                     instance.end_drag(
-                        matches!(end, DragEnd::Canceled(_)) && !instance.closing_drag.get(),
+                        matches!(end, DragEnd::Canceled(..)) && !instance.closing_drag.get(),
                         cx,
                     );
                 }

@@ -1,6 +1,6 @@
 //! Rectangular grid selection from `foundation/selection/cell-range.ts`.
 
-use crate::focus::{GridCell, GridFocus, navigation_key};
+use crate::focus::{GridCell, GridFocus, GridFocusMove, GridFocusReason, navigation_key};
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "selection")))]
 use crate::focus::{SpatialRect, nearest_in_direction, spatial_key};
 use crate::kernel::{ChangeOptions, ChangeSource, EventDetails, InputEvent};
@@ -446,10 +446,11 @@ impl CellRangeSelection {
     }
 
     fn last(&self) -> Option<GridCell> {
-        Some(GridCell::new(
-            self.rows.checked_sub(1)?,
-            self.grid.columns.checked_sub(1)?,
-        ))
+        let grid = self.focus.borrow().clone();
+        let (rows, cols) = grid
+            .as_ref()
+            .map_or((self.rows, self.grid.columns), GridFocus::dimensions);
+        Some(GridCell::new(rows.checked_sub(1)?, cols.checked_sub(1)?))
     }
 
     fn clamp(&self, cell: GridCell) -> Option<GridCell> {
@@ -592,8 +593,31 @@ impl CellRangeSelection {
         )
     }
 
-    /// Handles range shortcuts and delegates plain navigation to the grid.
+    /// Handles shortcuts for a standalone, slice-backed range.
+    /// For a range joined to a focus grid, use [`Self::keydown_in_window`].
     pub fn keydown(&mut self, event: &KeyDownEvent, items: &[Item]) -> CellRangeKeyResult {
+        self.handle_keydown(event, items, None)
+    }
+
+    /// Handles range shortcuts in a window and delegates plain navigation to the bound grid.
+    pub fn keydown_in_window(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> CellRangeKeyResult {
+        if window.default_prevented() {
+            return CellRangeKeyResult::default();
+        }
+        self.handle_keydown(event, &[], Some((window, cx)))
+    }
+
+    fn handle_keydown(
+        &mut self,
+        event: &KeyDownEvent,
+        items: &[Item],
+        mut context: Option<(&mut Window, &mut App)>,
+    ) -> CellRangeKeyResult {
         let key = &event.keystroke;
         let details = || ChangeOptions {
             reason: Some(CellRangeReason::ListNavigation),
@@ -643,6 +667,17 @@ impl CellRangeSelection {
                         end,
                     })
                 } else {
+                    if let Some((window, cx)) = context {
+                        let grid = self.focus.get_mut().clone();
+                        if let Some(grid) = grid
+                            && grid.keydown(event, self.grid.rtl, window, cx)
+                        {
+                            self.select(None, details());
+                            result.reveal = self.active();
+                            return result;
+                        }
+                        return CellRangeKeyResult::default();
+                    }
                     let active = self.active().and_then(|cell| {
                         cell.row
                             .checked_mul(self.grid.columns)?
@@ -663,6 +698,9 @@ impl CellRangeSelection {
                 }
             }
         };
+        if let Some((window, _)) = context.as_mut() {
+            window.prevent_default();
+        }
         if self.select(next, details()) {
             result.announcement = self.bounds_for(next).map(&self.message);
         }
@@ -692,8 +730,29 @@ impl CellRangeSelection {
         self.clamp(result)
     }
 
-    /// Handles a primary press and starts a drag unless Shift stretches the range.
+    /// Handles a primary press on a standalone range.
+    /// For a range joined to a focus grid, use [`Self::pointerdown_in_window`].
     pub fn pointerdown(&mut self, event: &MouseDownEvent, cell: GridCell) {
+        self.handle_pointerdown(event, cell, None);
+    }
+
+    /// Handles a primary press and focuses the pressed cell through the bound grid.
+    pub fn pointerdown_in_window(
+        &mut self,
+        event: &MouseDownEvent,
+        cell: GridCell,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.handle_pointerdown(event, cell, Some((window, cx)));
+    }
+
+    fn handle_pointerdown(
+        &mut self,
+        event: &MouseDownEvent,
+        cell: GridCell,
+        mut context: Option<(&mut Window, &mut App)>,
+    ) {
         if !crate::drag_and_drop::is_drag_press(event) {
             return;
         }
@@ -702,13 +761,33 @@ impl CellRangeSelection {
             reason: Some(CellRangeReason::ItemPress),
             event: Some(InputEvent::MouseDown(event.clone())),
         };
+        let grid = self.focus.get_mut().clone();
+        if let (Some(grid), Some((window, cx))) = (&grid, context.as_mut()) {
+            grid.pointer_down(window, cx);
+        }
         let Some(cell) = self.clamp(cell) else { return };
         if let Some(active) = self.active().filter(|_| event.modifiers.shift) {
+            if let Some((window, _)) = context.as_mut() {
+                window.prevent_default();
+            }
             let anchor = self.range().map_or(active, |range| range.anchor);
             self.select(Some(CellRange { anchor, end: cell }), details);
             return;
         }
-        self.set_active(Some(cell));
+        if let (Some(grid), Some((window, cx))) = (grid, context) {
+            grid.focus(
+                cell,
+                GridFocusMove {
+                    reason: GridFocusReason::ItemPress,
+                    event: Some(InputEvent::MouseDown(event.clone())),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        } else {
+            self.set_active(Some(cell));
+        }
         self.select(None, details);
         self.drag = Some((cell, event.clone()));
     }
@@ -854,36 +933,160 @@ mod tests {
     }
 
     #[gpui::test]
-    fn bound_range_uses_the_grids_current_active_cell(cx: &mut gpui::TestAppContext) {
+    fn bound_range_reveals_extends_and_moves_focus_through_the_grid(cx: &mut gpui::TestAppContext) {
         use crate::focus::{GridFocusKey, GridFocusOptions, create_grid_focus};
+        use gpui::{
+            Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, div, px,
+        };
         use std::cell::Cell;
 
-        let active = Rc::new(Cell::new(None));
+        struct Sheet {
+            grid: GridFocus,
+            selection: CellRangeSelection,
+            handles: [FocusHandle; 2],
+            bindings: [Option<Subscription>; 2],
+            show_destination: bool,
+        }
+
+        impl Render for Sheet {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let mut root = div().on_key_down(cx.listener(|this, event, window, cx| {
+                    this.selection.keydown_in_window(event, window, cx);
+                }));
+                for (index, col) in [(0, 0), (1, 2)] {
+                    if index == 1 && !self.show_destination {
+                        continue;
+                    }
+                    let cell = cell(0, col);
+                    self.bindings[index].get_or_insert_with(|| {
+                        self.selection
+                            .bind(&self.grid, self.handles[index].clone(), cell, window)
+                    });
+                    root = root.child(
+                        div()
+                            .w(px(40.))
+                            .h(px(40.))
+                            .track_focus(&self.handles[index])
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, event, window, cx| {
+                                    this.selection
+                                        .pointerdown_in_window(event, cell, window, cx);
+                                }),
+                            ),
+                    );
+                }
+                root
+            }
+        }
+
+        let active = Rc::new(Cell::new(Some(cell(0, 0))));
+        let columns = Rc::new(Cell::new(3));
+        let trace = Rc::new(RefCell::new(Vec::new()));
         let get = active.clone();
         let set = active.clone();
+        let grid_reveal = trace.clone();
+        let grid_move = trace.clone();
         let grid = create_grid_focus(GridFocusOptions {
             key: GridFocusKey {
                 get: Rc::new(move || get.get()),
                 set: Rc::new(move |cell| set.set(cell)),
             },
-            rows: Rc::new(|| 5),
-            cols: Rc::new(|| 4),
-            disabled: None,
+            rows: Rc::new(|| 1),
+            cols: Rc::new({
+                let columns = columns.clone();
+                move || columns.get()
+            }),
+            disabled: Some(Rc::new(|cell| cell.col == 1)),
             page_size: None,
-            reveal: None,
-            on_move: None,
+            reveal: Some(Rc::new(move |cell| {
+                assert_eq!(active.get(), Some(cell));
+                grid_reveal.borrow_mut().push(("grid reveal", Some(cell)));
+            })),
+            on_move: Some(Rc::new(move |target, details| {
+                let reason = match details.reason {
+                    GridFocusReason::ListNavigation => {
+                        assert_eq!(details.from, Some(cell(0, 0)));
+                        assert!(
+                            matches!(details.event, Some(InputEvent::Key(event)) if event.keystroke.key == "right")
+                        );
+                        "move key"
+                    }
+                    GridFocusReason::ItemPress => {
+                        assert_eq!(details.from, Some(cell(0, 2)));
+                        assert!(
+                            matches!(details.event, Some(InputEvent::MouseDown(event)) if event.button == gpui::MouseButton::Left)
+                        );
+                        "move press"
+                    }
+                    GridFocusReason::Imperative => unreachable!(),
+                };
+                grid_move.borrow_mut().push((reason, Some(target)));
+            })),
         });
-        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut options = CellRangeOptions::new(GridNavigation::new(3), 1);
+            let range_reveal = trace.clone();
+            let proposal = trace.clone();
+            options.reveal = Some(Box::new(move |cell| {
+                range_reveal.borrow_mut().push(("range reveal", Some(cell)));
+            }));
+            options.set = Some(Box::new(move |next, _| {
+                proposal
+                    .borrow_mut()
+                    .push(("select", next.map(|range| range.end)));
+                next.is_some()
+            }));
+            Sheet {
+                grid,
+                selection: create_cell_range(options),
+                handles: std::array::from_fn(|_| cx.focus_handle()),
+                bindings: [None, None],
+                show_destination: false,
+            }
+        });
+        crate::testing::settle(cx);
         cx.update(|window, cx| {
-            let (mut selection, items) = setup();
-            let _binding = selection.bind(&grid, cx.focus_handle(), cell(2, 2), window);
-            assert!(grid.focus(cell(2, 2), Default::default(), window, cx));
-            selection.keydown(&key("shift-right"), &items);
-            assert_eq!(selection.range(), Some(range(cell(2, 2), cell(2, 3))));
-            assert_eq!(grid.active(), Some(cell(2, 2)));
-            selection.set_active(Some(cell(1, 1)));
-            assert_eq!(grid.active(), Some(cell(1, 1)));
+            view.read(cx).handles[0].clone().focus(window, cx);
         });
+        columns.set(4);
+        cx.simulate_keystrokes("ctrl-shift-end right");
+        let selected = Some(range(cell(0, 0), cell(0, 3)));
+        cx.update(|window, cx| {
+            view.update(cx, |sheet, cx| {
+                assert_eq!(sheet.selection.range(), selected);
+                assert_eq!(sheet.selection.active(), Some(cell(0, 2)));
+                assert!(sheet.handles[0].is_focused(window));
+                sheet.show_destination = true;
+                cx.notify();
+            });
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+            assert!(view.read(cx).handles[1].is_focused(window));
+        });
+        cx.simulate_click(gpui::point(px(10.), px(10.)), Default::default());
+        cx.update(|window, cx| {
+            let sheet = view.read(cx);
+            assert_eq!(sheet.selection.range(), selected);
+            assert_eq!(sheet.selection.active(), Some(cell(0, 0)));
+            assert!(sheet.handles[0].is_focused(window));
+        });
+        assert_eq!(
+            trace.borrow().as_slice(),
+            [
+                ("range reveal", Some(cell(0, 3))),
+                ("select", Some(cell(0, 3))),
+                ("grid reveal", Some(cell(0, 2))),
+                ("move key", Some(cell(0, 2))),
+                ("select", None),
+                ("grid reveal", Some(cell(0, 0))),
+                ("move press", Some(cell(0, 0))),
+                ("select", None),
+            ],
+        );
     }
 
     #[test]

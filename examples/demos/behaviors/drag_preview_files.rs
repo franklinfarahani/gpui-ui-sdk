@@ -418,7 +418,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             |this: &mut Filing, _, _, _| this.pressed.is_some(),
             |this, sample, _, cx| {
                 let Some(id) = this.pressed else { return };
-                let point = sample.event.position;
+                let point = gpui::point(sample.x, sample.y);
                 let preview = this.preview.get_or_insert_with(|| {
                     this.held = None;
                     let bounds = this.labels[id].get();
@@ -437,7 +437,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 let pressed = this.pressed.take();
                 if this.preview.take().is_some() {
                     let target = this.over.take();
-                    if let (Some(id), Some(target), DragEnd::Released(_)) = (pressed, target, end) {
+                    if let (Some(id), Some(target), DragEnd::Released(..)) = (pressed, target, end) {
                         this.move_to(id, target, window, cx);
                     }
                     cx.notify();

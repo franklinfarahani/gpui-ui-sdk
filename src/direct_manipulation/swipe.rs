@@ -1,4 +1,5 @@
-use crate::drag_and_drop::is_drag;
+use crate::drag_and_drop::DragBinding;
+use crate::kernel::InputEvent;
 use crate::motion::{
     Listen, VelocityOptions, VelocityTracker, create_velocity_tracker, rubber_band,
 };
@@ -149,8 +150,7 @@ struct Drag {
     start: Instant,
     velocity: VelocityTracker,
     last: Option<(SwipeSide, f64, bool)>,
-    pickup: Option<Point<Pixels>>,
-    dragged_after_pickup: bool,
+    mouse: Option<DragBinding>,
 }
 
 #[derive(Debug)]
@@ -187,6 +187,14 @@ pub fn create_swipe_actions(
                 if !window.is_window_active() {
                     this.pending_touch = None;
                     this.suppress_momentum = None;
+                    if let Some(sample) = this
+                        .drag
+                        .as_ref()
+                        .and_then(|d| d.mouse.as_ref())
+                        .and_then(DragBinding::take_pending)
+                    {
+                        this.move_mouse(gpui::point(sample.x, sample.y), cx);
+                    }
                     if let Some(drag) = this.drag.take() {
                         this.settle(&drag.row, drag.last, None, cx);
                     }
@@ -329,25 +337,6 @@ impl SwipeActions {
             .is_some_and(|disabled| disabled(&row.key, cx))
     }
 
-    /// Starts tracking a press on a measured row.
-    pub fn pointerdown(
-        &mut self,
-        row: &SwipeRow,
-        width: f64,
-        origin: Point<Pixels>,
-        touch: bool,
-        cx: &App,
-    ) {
-        if self.drag.is_some()
-            || (!touch && self.pending_touch.is_some())
-            || self.disabled(row, cx)
-            || (row.start.width <= px(0.0) && row.end.width <= px(0.0))
-        {
-            return;
-        }
-        self.drag = Some(self.press(row, width, origin, touch, cx));
-    }
-
     fn press(
         &self,
         row: &SwipeRow,
@@ -368,8 +357,7 @@ impl SwipeActions {
             start: cx.background_executor().now(),
             velocity,
             last: None,
-            pickup: None,
-            dragged_after_pickup: false,
+            mouse: None,
         }
     }
 
@@ -400,52 +388,82 @@ impl SwipeActions {
         });
     }
 
-    fn movement(
+    /// Starts tracking a primary mouse press or the start of a touchscreen pan.
+    /// Bound rows let GPUI arbitrate scrolling until the pan turns horizontal.
+    pub fn pointerdown(
         &mut self,
         row: &SwipeRow,
-        event: &MouseMoveEvent,
-        window: &mut Window,
+        width: f64,
+        event: &InputEvent,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(drag) = self
-            .drag
-            .as_mut()
-            .filter(|drag| drag.row.key == row.key && drag.touch_x.is_none())
-        else {
-            return false;
+    ) {
+        if self.drag.is_some()
+            || self.pending_touch.is_some()
+            || self.disabled(row, cx)
+            || (row.start.width <= px(0.0) && row.end.width <= px(0.0))
+        {
+            return;
+        }
+        if let InputEvent::Scroll(event) = event
+            && event.source == ScrollSource::Touch
+            && event.touch_phase == TouchPhase::Started
+        {
+            self.pending_touch = Some(PendingTouch {
+                drag: self.press(row, width, event.position, true, cx),
+                delta: Point::default(),
+            });
+            return;
+        }
+        let InputEvent::MouseDown(down) = event else {
+            return;
         };
-        if event.pressed_button != Some(MouseButton::Left) {
-            if event.pressed_button.is_none() {
-                if drag.last.is_some() {
-                    return self.release(
-                        row,
-                        SwipeRelease::MouseMove(event.clone()),
-                        false,
-                        window,
-                        cx,
-                    );
+        let origin = down.position;
+        let Some(mouse) = DragBinding::swipe(
+            down,
+            cx,
+            move |this, position, cx| {
+                let delta = position - origin;
+                if f64::from(delta.x).hypot(f64::from(delta.y)) < SLOP {
+                    return None;
                 }
-                self.drag = None;
-            }
-            return false;
+                if delta.y.abs() >= delta.x.abs() {
+                    this.drag = None;
+                    return Some(false);
+                }
+                this.move_mouse(position, cx);
+                Some(true)
+            },
+            Self::move_mouse,
+            |this, _, event, window, cx| {
+                let Some(row) = this.drag.as_ref().map(|drag| drag.row.clone()) else {
+                    return;
+                };
+                let event = match event {
+                    InputEvent::MouseUp(event) => SwipeRelease::Mouse(event),
+                    InputEvent::MouseMove(event) => SwipeRelease::MouseMove(event),
+                    _ => return,
+                };
+                this.release(&row, event, false, window, cx);
+            },
+            |this, event, cx| {
+                if this.drag.take().is_some_and(|drag| drag.from != 0.)
+                    && matches!(event, InputEvent::MouseUp(_))
+                {
+                    this.close(cx);
+                }
+            },
+        ) else {
+            return;
+        };
+        let mut drag = self.press(row, width, origin, false, cx);
+        drag.mouse = Some(mouse);
+        self.drag = Some(drag);
+    }
+
+    fn move_mouse(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(row) = self.drag.as_ref().map(|drag| drag.row.clone()) {
+            self.place(&row, f64::from(position.x), cx);
         }
-        let delta = event.position - drag.origin;
-        let dx = f64::from(f32::from(delta.x));
-        let dy = f64::from(f32::from(delta.y));
-        if let Some(pickup) = drag.pickup {
-            drag.dragged_after_pickup |= is_drag(event.position - pickup);
-        } else {
-            if dx.hypot(dy) < SLOP {
-                return false;
-            }
-            if dy.abs() >= dx.abs() {
-                self.drag = None;
-                return false;
-            }
-            drag.pickup = Some(event.position);
-        }
-        self.place(row, f64::from(event.position.x), cx);
-        true
     }
 
     fn place(&mut self, row: &SwipeRow, position: f64, cx: &mut Context<Self>) {
@@ -498,16 +516,6 @@ impl SwipeActions {
             }
             return false;
         };
-        let consume = match &event {
-            SwipeRelease::Mouse(up) => {
-                drag.dragged_after_pickup
-                    || (is_drag(up.position - drag.origin)
-                        && drag
-                            .pickup
-                            .is_some_and(|pickup| !is_drag(up.position - pickup)))
-            }
-            SwipeRelease::MouseMove(_) | SwipeRelease::Touch(_) => true,
-        };
         if !canceled
             && !self.disabled(row, cx)
             && full
@@ -518,7 +526,7 @@ impl SwipeActions {
                 .is_some_and(|callback| callback(&row.key, side, &event, window, cx))
         {
             self.set_open(None, cx);
-            return consume;
+            return true;
         }
         let time = cx
             .background_executor()
@@ -526,7 +534,7 @@ impl SwipeActions {
             .saturating_duration_since(drag.start);
         let velocity = (!canceled).then(|| drag.velocity.velocity(time.as_secs_f64() * 1000.0));
         self.settle(row, drag.last, velocity, cx);
-        consume
+        true
     }
 
     fn settle(
@@ -580,19 +588,12 @@ impl SwipeActions {
             if self.pending_touch.is_none()
                 && !window.default_prevented()
                 && hitbox.should_handle_scroll(window)
-                && !self.disabled(row, cx)
             {
                 let x = f64::from(event.position.x - hitbox.bounds.origin.x);
                 let offset = self.offset(row);
                 let width = f64::from(hitbox.bounds.size.width);
-                if x >= offset
-                    && x <= width + offset
-                    && (row.width(SwipeSide::Start) > 0. || row.width(SwipeSide::End) > 0.)
-                {
-                    self.pending_touch = Some(PendingTouch {
-                        drag: self.press(row, width, event.position, true, cx),
-                        delta: Point::default(),
-                    });
+                if x >= offset && x <= width + offset {
+                    self.pointerdown(row, width, &InputEvent::Scroll(event.clone()), cx);
                 }
             }
         }
@@ -770,8 +771,7 @@ impl SwipeActions {
                             this.pointerdown(
                                 &down_row,
                                 down_width.get(),
-                                event.position,
-                                false,
+                                &InputEvent::MouseDown(event.clone()),
                                 cx,
                             );
                             this.watch_mount(window, cx);
@@ -799,7 +799,7 @@ impl SwipeActions {
             target = target.child(this.bind_actions(&row, side, actions));
         }
         let motion = group.downgrade();
-        let release = motion.clone();
+
         let outside = motion.clone();
         let motion_row = row.clone();
         let outside_row = row.clone();
@@ -827,14 +827,10 @@ impl SwipeActions {
                     }
                 });
                 width.set(f64::from(f32::from(bounds.size.width)));
-                let tap = Rc::new(std::cell::Cell::new(false));
-                let tap_down = tap.clone();
+
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
-                    }
-                    if event.button == MouseButton::Left {
-                        tap_down.set(window.last_input_was_touch());
                     }
                     let _ = outside.update(cx, |this, cx| {
                         // A new primary mouse press recovers a missed release, even on a different row.
@@ -855,43 +851,17 @@ impl SwipeActions {
                         }
                     });
                 });
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && motion
-                            .update(cx, |this, cx| this.movement(&motion_row, event, window, cx))
-                            .unwrap_or(false)
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
+                DragBinding::listen_for_swipe(window, move |cx| {
+                    let entity = motion.upgrade()?;
+                    let drag = entity.read(cx).drag.as_ref()?;
+                    if drag.row.key != motion_row.key || drag.mouse.is_none() {
+                        return None;
                     }
-                });
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && event.button == MouseButton::Left
-                        && !tap.take()
-                        && release
-                            .update(cx, |this, cx| {
-                                if this
-                                    .drag
-                                    .as_ref()
-                                    .is_some_and(|drag| drag.touch_x.is_some())
-                                {
-                                    false
-                                } else {
-                                    this.release(
-                                        &row,
-                                        SwipeRelease::Mouse(event.clone()),
-                                        false,
-                                        window,
-                                        cx,
-                                    )
-                                }
-                            })
-                            .unwrap_or(false)
-                    {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    }
+                    entity.update(cx, |this, _| {
+                        let drag = this.drag.as_mut()?;
+                        drag.row.clone_from(&motion_row);
+                        drag.mouse.clone()
+                    })
                 });
             })),
         }
@@ -951,18 +921,18 @@ mod tests {
                 let b = row("b");
                 let origin = point(px(100.), px(10.));
                 let end = point(px(40.), px(10.));
-                group.pointerdown(&a, 100., origin, false, cx);
-                fraction.set(0.1);
-                assert!(group.movement(
+                group.pointerdown(
                     &a,
-                    &MouseMoveEvent {
-                        position: end,
-                        pressed_button: Some(MouseButton::Left),
+                    100.,
+                    &InputEvent::MouseDown(MouseDownEvent {
+                        position: origin,
+                        button: MouseButton::Left,
                         ..Default::default()
-                    },
-                    window,
+                    }),
                     cx,
-                ));
+                );
+                fraction.set(0.1);
+                group.place(&a, f64::from(end.x), cx);
                 assert!(!field.borrow().as_ref().unwrap().full);
                 assert!(group.show(&b, SwipeSide::End, false, window, cx));
                 assert!(field.borrow().is_none());
