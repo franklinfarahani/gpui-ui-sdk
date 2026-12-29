@@ -2,7 +2,7 @@ use super::{Question, actions, button};
 use gpui::{App, Entity, FocusHandle, Role, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     dialog::{AlertDialogOptions, create_confirm},
-    page::create_overlays,
+    overlays::create_overlays,
 };
 use std::{future::Future, pin::Pin, rc::Rc};
 

@@ -5,7 +5,7 @@ use crate::shared::alert_dialog::{
 use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
     dialog::{ConfirmOptions, create_confirm},
-    page::create_overlays,
+    overlays::create_overlays,
     toast::{ToastOptions, ToastPriority, ToasterOptions, create_toaster},
 };
 

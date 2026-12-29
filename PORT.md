@@ -58,6 +58,17 @@ cancel `TextChangeReason::HistoryKey` in `on_value_change` in place of
 `filter_history`. Arrow-key recall is available on `TextInput` and the
 multiline editor. Password editors no longer accept history entries.
 
+Import `create_overlays`, `OVERLAYS`, `Overlays` and `OverlayEntry` from
+`overlays` or `page`. Both paths use the same registry definitions. Pass one
+registry to the toast queue, confirm controller and view that renders them.
+The window’s `OverlayHost` handles custom native surfaces separately.
+
+For an anchored host surface, replace `overlays::Popover::build(title, placement, content)`
+with `overlays::Popup::new(title, placement, content).close_on_focus_out(true)`.
+For positioning alone, use `platform::position` in place of `overlays::popup`.
+Pass anchor bounds to `Placement::new` or update them with `Popup::set_anchor`.
+The former `Popup::at` had no effect on public surfaces.
+
 A Menu or Trigger Menu controller resolves with
 `popups::PopupResultReason::Closed(reason)` or
 `popups::PopupResultReason::Unmount`. The enum keeps the unmount outcome

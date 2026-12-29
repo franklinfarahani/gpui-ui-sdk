@@ -197,6 +197,21 @@ test("the Drawer entry requires its own re-export of the sheet physics definitio
   expect(entryExports("drawer", [source, drawer], [source], mapped).keys).toEqual(new Set([surfaceKey(drawer)]))
 })
 
+test("baseline counts follow the recorded API and allowance lists", () => {
+  const baseline = JSON.parse(readFileSync(resolve(import.meta.dir, "api-baseline.json"), "utf8"))
+  expect(baseline.summary.present).toBe(baseline.present.length)
+  expect(baseline.summary.extra).toBe(baseline.extra.length)
+})
+
+test("Overlays exposes the same Page registry and entry types", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  expect(api.overlays).toEqual(["page::OverlayEntry", "page::Overlays", "page::createOverlays", "page::overlays"])
+  const source: RustItem = { id: 1, name: "OVERLAYS", kind: "constant", path: "page::OVERLAYS", aliases: ["overlays"] }
+  const route = { ...source, path: "overlays::OVERLAYS" }
+  expect(entryExports("overlays", [{ ...route, id: 2 }], [source], new Set()).missing).toEqual([source.path])
+  expect(entryExports("overlays", [route], [source], new Set()).keys).toEqual(new Set([surfaceKey(route)]))
+})
+
 test("Gesture re-exports all five Motion functions at the entry root", () => {
   const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
   expect(api.gesture).toEqual([

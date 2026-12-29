@@ -3,7 +3,7 @@
  "summary": {
   "present": 7539,
   "total": 7539,
-  "extra": 2129
+  "extra": 2123
  },
  "present": [
   "accordion",
@@ -8737,7 +8737,6 @@
   "otp_input::OtpInputTextAlign::Center [variant]",
   "otp_input::OtpInputTextAlign::End [variant]",
   "otp_input::OtpInputTextAlign::Start [variant]",
-  "overlays [module]",
   "overlays::Alignment [enum]",
   "overlays::Alignment::Center [variant]",
   "overlays::Alignment::End [variant]",
@@ -8784,7 +8783,6 @@
   "overlays::Placement::new [method]",
   "overlays::Placement::side [field]",
   "overlays::Popover [struct]",
-  "overlays::Popover::build [method]",
   "overlays::Popover::focus_trigger [method]",
   "overlays::Popover::hover_trigger [method]",
   "overlays::Popup [struct]",
@@ -8792,7 +8790,6 @@
   "overlays::Popup::action_pending [method]",
   "overlays::Popup::active_trigger [method]",
   "overlays::Popup::agent_button [method]",
-  "overlays::Popup::at [method]",
   "overlays::Popup::auto_focus [method]",
   "overlays::Popup::centered [method]",
   "overlays::Popup::close_on_blur [method]",
@@ -8847,7 +8844,6 @@
   "overlays::TriggerModality::Keyboard [variant]",
   "overlays::TriggerModality::Pointer [variant]",
   "overlays::TriggerModality::Touch [variant]",
-  "overlays::popup [function]",
   "page::AgentComponent::state [field]",
   "page::AppliedChange [struct]",
   "page::AppliedChange::before [field]",

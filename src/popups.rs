@@ -1664,6 +1664,14 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         });
         #[cfg(debug_assertions)]
         write.change(open.into(), canceled, callbacks.open.is_some());
+        if !open && canceled {
+            // A veto replaces any earlier controlled close request. A later
+            // owner-only close must not inherit its reason or return value.
+            let mut popup = self.0.borrow_mut();
+            popup.pending_change.take();
+            #[cfg(debug_assertions)]
+            popup.open_warning.take();
+        }
         !canceled
     }
 

@@ -152,7 +152,7 @@ fn context_hold_escape_reaches_dialog_and_area_press_closes_menu(cx: &mut TestAp
         let dialog = Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
             div().child(menu.clone()).into_any_element()
         })
-        .on_close_request(|_, _| false)
+        .dismissible(false)
         .on_dismiss_attempt({
             let dismiss_attempts = dismiss_attempts.clone();
             move |details| dismiss_attempts.borrow_mut().push(details)

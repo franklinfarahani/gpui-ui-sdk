@@ -2,6 +2,7 @@ use std::{
     any::Any,
     cell::{Cell, RefCell},
     collections::BTreeMap,
+    ops::Bound::{Excluded, Unbounded},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -50,6 +51,16 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 impl Overlays {
     /// Add an entry and notify hosts synchronously.
     pub fn mount(&self, r#type: impl Into<String>, data: impl Any) -> String {
+        self.mount_before_notify(r#type, data, |_| {})
+    }
+
+    // The caller can store the id before a host is able to remove this entry.
+    pub(crate) fn mount_before_notify(
+        &self,
+        r#type: impl Into<String>,
+        data: impl Any,
+        mounted: impl FnOnce(&str),
+    ) -> String {
         let r#type = r#type.into();
         let id = format!("{}-{}", r#type, NEXT.fetch_add(1, Ordering::Relaxed));
         Rc::make_mut(&mut self.0.entries.borrow_mut()).push(OverlayEntry {
@@ -57,6 +68,7 @@ impl Overlays {
             r#type,
             data: Rc::new(data),
         });
+        mounted(&id);
         self.notify();
         id
     }
@@ -65,8 +77,9 @@ impl Overlays {
         let Some(index) = self.entries().iter().position(|e| e.id == id) else {
             return;
         };
-        Rc::make_mut(&mut self.0.entries.borrow_mut()).remove(index);
+        let removed = Rc::make_mut(&mut self.0.entries.borrow_mut()).remove(index);
         self.notify();
+        drop(removed);
     }
     /// Oldest first. Identity stays stable between changes.
     #[must_use]
@@ -74,11 +87,22 @@ impl Overlays {
         self.0.entries.borrow().clone()
     }
     fn notify(&self) {
-        let listeners = self.0.listeners.borrow().clone();
-        for (id, listener) in listeners {
-            if self.0.listeners.borrow().contains_key(&id) {
-                listener();
-            }
+        // Core's Set visits live subscribers in registration order. Release
+        // the borrow so listeners can subscribe, unsubscribe, or mutate entries.
+        let mut previous = 0;
+        loop {
+            let next = self
+                .0
+                .listeners
+                .borrow()
+                .range((Excluded(previous), Unbounded))
+                .next()
+                .map(|(&id, listener)| (id, Rc::clone(listener)));
+            let Some((id, listener)) = next else {
+                break;
+            };
+            previous = id;
+            listener();
         }
     }
     /// Register a listener and return an idempotent unsubscribe function.
@@ -88,7 +112,8 @@ impl Overlays {
         let registry = Rc::downgrade(&self.0);
         move || {
             if let Some(registry) = registry.upgrade() {
-                registry.listeners.borrow_mut().remove(&id);
+                let removed = registry.listeners.borrow_mut().remove(&id);
+                drop(removed);
             }
         }
     }
@@ -152,5 +177,49 @@ mod tests {
         assert!(!create_overlays().has_host());
         b();
         assert!(!registry.has_host());
+    }
+
+    #[test]
+    fn notification_reentry_visits_new_listeners_and_skips_removed_ones() {
+        let registry = create_overlays();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let stop_second = Rc::new(RefCell::new(None::<Box<dyn Fn()>>));
+        let nested = Cell::new(false);
+        let stop_first = registry.subscribe({
+            let registry = registry.clone();
+            let events = events.clone();
+            let stop_second = stop_second.clone();
+            move || {
+                events
+                    .borrow_mut()
+                    .push(("first", registry.entries().len()));
+                if !nested.replace(true) {
+                    stop_second.borrow_mut().take().unwrap()();
+                    let _stop_third = registry.subscribe({
+                        let registry = Rc::downgrade(&registry.0);
+                        let events = events.clone();
+                        move || {
+                            let registry = Overlays(registry.upgrade().unwrap());
+                            events
+                                .borrow_mut()
+                                .push(("third", registry.entries().len()));
+                        }
+                    });
+                    registry.mount("nested", ());
+                }
+            }
+        });
+        let stop = registry.subscribe({
+            let events = events.clone();
+            move || events.borrow_mut().push(("second", 0))
+        });
+        stop_second.replace(Some(Box::new(stop)));
+
+        registry.mount("outer", ());
+        assert_eq!(
+            *events.borrow(),
+            [("first", 1), ("first", 2), ("third", 2), ("third", 2)]
+        );
+        stop_first();
     }
 }

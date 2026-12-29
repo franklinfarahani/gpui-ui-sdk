@@ -1536,6 +1536,50 @@ fn first_toast_registers_its_host_unless_an_app_region_is_placed() {
     drop(explicit);
 }
 
+#[test]
+fn first_toast_publishes_its_host_before_notifying_subscribers() {
+    for place_in_callback in [false, true] {
+        let registry = crate::page::create_overlays();
+        let queue = create_toaster(ToasterOptions {
+            overlays: registry.clone(),
+            ..Default::default()
+        });
+        let attachment = Rc::new(RefCell::new(None));
+        let snapshots = Rc::new(RefCell::new(Vec::new()));
+        let first = Cell::new(true);
+        let stop = registry.subscribe({
+            let queue = queue.clone();
+            let snapshots = snapshots.clone();
+            let attachment = attachment.clone();
+            let registry = registry.clone();
+            move || {
+                snapshots.borrow_mut().push(registry.entries().len());
+                if first.replace(false) {
+                    queue.show("Added during host notification");
+                    if place_in_callback {
+                        let region = toaster_internals(&queue).attach_region(true);
+                        *attachment.borrow_mut() = Some(region);
+                    }
+                }
+            }
+        });
+
+        queue.show("First toast");
+        assert_eq!(queue.toasts().len(), 2);
+        stop();
+        if place_in_callback {
+            assert_eq!(*snapshots.borrow(), [1, 0]);
+            assert!(registry.entries().is_empty());
+            drop(attachment.borrow_mut().take());
+        } else {
+            assert_eq!(*snapshots.borrow(), [1]);
+        }
+        assert_eq!(registry.entries().len(), 1);
+        drop(queue);
+        assert!(registry.entries().is_empty());
+    }
+}
+
 #[gpui::test]
 fn toast_swipe_direction_follows_placement_and_writing_direction(cx: &mut TestAppContext) {
     let (region, cx) = cx.add_window_view(fixture);

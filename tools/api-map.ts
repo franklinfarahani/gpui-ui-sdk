@@ -64,6 +64,7 @@ const map = {
   tree: reexports("tree"),
   async_options: reexports("async-options"),
   gesture: reexports("gesture"),
+  overlays: reexports("overlays"),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

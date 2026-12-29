@@ -2,11 +2,12 @@
 
 mod agent;
 
+pub use crate::page::{OVERLAYS, OverlayEntry, Overlays, create_overlays};
 pub use agent::{PopupAgentButton, PopupControl};
 
 use crate::kernel::{
-    ActionResult, CanceledAction, ChangeReason, DismissAttemptDetails, DismissAttemptReason,
-    InputEvent, Pending, is_dismissal, is_focus_from_keyboard,
+    ActionResult, CanceledAction, ChangeReason, DismissAttemptDetails, InputEvent, Pending,
+    is_focus_from_keyboard,
 };
 use crate::motion::{Presence, PresenceMotion, animate_in, animate_out};
 use futures_channel::oneshot;
@@ -204,11 +205,6 @@ impl Placement {
     }
 }
 
-/// Places a surface next to its anchor, flipping and shifting to stay within the window.
-pub fn popup(placement: Placement, content: impl IntoElement) -> impl IntoElement {
-    deferred(anchored_popup(placement, content))
-}
-
 fn anchored_popup(placement: Placement, content: impl IntoElement) -> impl IntoElement {
     let (target, panel, offset) = placement.anchors();
     anchored()
@@ -223,7 +219,6 @@ fn anchored_popup(placement: Placement, content: impl IntoElement) -> impl IntoE
 enum Presentation {
     Center,
     Anchored(Placement),
-    Custom(Option<Point<Pixels>>),
 }
 
 type Content = Rc<dyn Fn(Option<&SharedString>, &mut Window, &mut Context<Popup>) -> AnyElement>;
@@ -744,22 +739,13 @@ impl Popup {
         self
     }
 
-    /// Called when a dismissal gesture is refused.
+    /// Reports a deliberate gesture blocked by dismissal policy, before any close request.
     #[must_use]
     pub fn on_dismiss_attempt(
         mut self,
         callback: impl Fn(DismissAttemptDetails) + 'static,
     ) -> Self {
         self.on_refused = Some(Rc::new(callback));
-        self
-    }
-
-    /// Positions a custom layer at a point in window coordinates.
-    #[must_use]
-    pub fn at(mut self, origin: Point<Pixels>) -> Self {
-        if matches!(self.presentation, Presentation::Custom(_)) {
-            self.presentation = Presentation::Custom(Some(origin));
-        }
         self
     }
 
@@ -844,20 +830,11 @@ impl Popup {
     }
 }
 
-/// An anchored non-modal overlay that closes when focus leaves.
+/// Focus and hover bindings for anchored previews in an [`OverlayHost`].
 #[derive(Debug)]
 pub struct Popover;
 
 impl Popover {
-    /// Builds a popover surface ready for the overlay host.
-    pub fn build(
-        title: impl Into<SharedString>,
-        placement: Placement,
-        content: impl Fn(&mut Window, &mut Context<Popup>) -> AnyElement + 'static,
-    ) -> Popup {
-        Popup::new(title, placement, content).close_on_focus_out(true)
-    }
-
     /// Binds a focused native trigger to a preview. Keep the returned subscriptions
     /// for as long as the trigger is available.
     ///
@@ -963,19 +940,6 @@ impl Popover {
             });
         })
     }
-}
-
-// A custom stack layer whose content positions itself inside a deferred,
-// window-sized container.
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "overlays")))]
-fn custom_layer(
-    label: impl Into<SharedString>,
-    content: impl Fn(&mut Window, &mut Context<Popup>) -> AnyElement + 'static,
-) -> Popup {
-    let mut popup = Popup::surface(label, Presentation::Custom(None), content);
-    popup.role = Role::Group;
-    popup.auto_focus = false;
-    popup
 }
 
 impl Focusable for Popup {
@@ -1174,14 +1138,6 @@ impl Render for Popup {
                 .justify_center()
                 .child(panel)
                 .into_any_element(),
-            Presentation::Custom(Some(origin)) => anchored()
-                .position(origin)
-                .snap_to_window()
-                .child(panel)
-                .into_any_element(),
-            Presentation::Custom(None) => {
-                div().flex().items_start().child(panel).into_any_element()
-            }
         };
         div()
             .absolute()
@@ -1810,16 +1766,26 @@ impl OverlayHost {
         let page_press = reason == ChangeReason::OutsidePress
             && matches!(popup.presentation, Presentation::Center)
             && popup.modality == Modality::NonModal;
-        let refused = |popup: &Popup| {
-            if !page_press
-                && let Ok(reason) = DismissAttemptReason::try_from(reason)
-                && let Some(callback) = &popup.on_refused
-            {
-                callback(DismissAttemptDetails { reason, event });
-            }
+        let enabled = match reason {
+            ChangeReason::EscapeKey => popup.escape,
+            ChangeReason::OutsidePress => popup.outside_enabled(),
+            _ => true,
         };
-        if popup.action_pending() && reason != ChangeReason::Imperative {
-            refused(popup);
+        let pending = popup.action_pending()
+            && !matches!(
+                reason,
+                ChangeReason::Imperative | ChangeReason::Action | ChangeReason::ParentClose
+            );
+        if !crate::popups::dismissal::allows(
+            reason,
+            popup.dismissible && enabled,
+            pending.then_some(crate::popups::dismissal::Refusal::Attempt),
+            |reason| {
+                if !page_press && let Some(callback) = &popup.on_refused {
+                    callback(DismissAttemptDetails { reason, event });
+                }
+            },
+        ) {
             return false;
         }
         if reason == ChangeReason::ClosePress && popup.action_error.is_some() {
@@ -1829,23 +1795,12 @@ impl OverlayHost {
             });
         }
         let popup = entry.popup.read(cx);
-        let gesture = is_dismissal(reason);
-        let enabled = match reason {
-            ChangeReason::EscapeKey => popup.escape,
-            ChangeReason::OutsidePress => popup.outside_enabled(),
-            _ => true,
-        };
-        let disabled = gesture && (!popup.dismissible || !enabled);
-        let vetoed = !disabled
-            && popup
-                .allow_close
-                .as_ref()
-                .is_some_and(|allow| !allow(reason, value.as_deref()));
-        if vetoed {
+        if popup
+            .allow_close
+            .as_ref()
+            .is_some_and(|allow| !allow(reason, value.as_deref()))
+        {
             entry.pending_close = None;
-        }
-        if disabled || vetoed {
-            refused(popup);
             return false;
         }
 
@@ -1874,25 +1829,26 @@ impl OverlayHost {
                 removed.push(entry.id);
             }
         }
-        let focus_in_removed = self.entries.iter().any(|entry| {
-            removed.contains(&entry.id)
-                && entry
-                    .popup
-                    .read(cx)
-                    .focus_handle(cx)
-                    .contains_focused(window, cx)
-        });
+        // An explicit target may still be rendered inside a child that
+        // leaves with this layer. Skip every departing focus scope.
+        let leaving = |handle: &FocusHandle| {
+            self.entries.iter().any(|entry| {
+                removed.contains(&entry.id)
+                    && entry
+                        .popup
+                        .read(cx)
+                        .focus_handle(cx)
+                        .contains(handle, window)
+            })
+        };
+        let focus_in_removed = window.focused(cx).as_ref().is_some_and(leaving);
         let restore = popup
             .final_focus
-            .as_ref()
-            .filter(|handle| handle.is_rendered(window))
-            .or(entry.restore.as_ref())
+            .iter()
+            .chain(&entry.restore)
+            .find(|handle| handle.is_rendered(window) && !leaving(handle))
             .cloned();
-        let target = entry
-            .restore
-            .as_ref()
-            .filter(|target| target.is_rendered(window))
-            .map(FocusHandle::downgrade);
+        let target = restore.as_ref().map(FocusHandle::downgrade);
         crate::platform::mark_layer_closed(
             window.window_handle().window_id(),
             crate::platform::ClosedLayer::Target(target),
@@ -1934,7 +1890,7 @@ impl OverlayHost {
                     }
                 } else {
                     OverlayResult {
-                        reason: ChangeReason::Imperative,
+                        reason: ChangeReason::ParentClose,
                         value: None,
                     }
                 };
@@ -2669,6 +2625,7 @@ impl Render for OverlayHost {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "overlays")))]
 mod tests {
     use super::*;
+    use crate::kernel::DismissAttemptReason;
     use gpui::{Modifiers, TestAppContext, size};
 
     mod dialog_input_tests;
@@ -2735,7 +2692,11 @@ mod tests {
                             &host,
                             Duration::from_millis(100),
                             Duration::from_millis(50),
-                            move || Some(Popover::build("Preview", placement, body)),
+                            move || {
+                                Some(
+                                    Popup::new("Preview", placement, body).close_on_focus_out(true),
+                                )
+                            },
                         )
                     } else {
                         trigger
@@ -2843,6 +2804,74 @@ mod tests {
     }
 
     #[gpui::test]
+    fn closing_a_parent_settles_the_child_and_skips_disappearing_focus_targets(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let page = cx.new(|cx| Page {
+                focus: cx.focus_handle(),
+                presses: Rc::new(Cell::new(0)),
+            });
+            page.read(cx).focus.clone().focus(window, cx);
+            OverlayHost::new(page, window, cx)
+        });
+        let (original, parent, field, mut result) = cx.update(|window, cx| {
+            let original = window.focused(cx).unwrap();
+            let child_field = cx.focus_handle().tab_index(0).tab_stop(true);
+            let (parent, _, result) = host.update(cx, |host, cx| {
+                host.open_with_result(
+                    Popup::centered("Parent", Role::Dialog, body)
+                        .focus_targets(None, Some(child_field.clone())),
+                    window,
+                    cx,
+                )
+            });
+            (original, parent, child_field, result)
+        });
+        settle_dialog(cx);
+        let mut child_result = cx.update(|window, cx| {
+            host.update(cx, |host, cx| {
+                host.open_with_result(
+                    Popup::centered("Child", Role::Dialog, move |_, _| {
+                        div()
+                            .id("child-field")
+                            .track_focus(&field)
+                            .tab_index(0)
+                            .into_any_element()
+                    }),
+                    window,
+                    cx,
+                )
+                .2
+            })
+        });
+        settle_dialog(cx);
+        cx.update(|window, cx| {
+            assert!(host.update(cx, |host, cx| host.close(
+                parent,
+                Some("done".into()),
+                window,
+                cx
+            )));
+            assert!(original.is_focused(window));
+        });
+        assert_eq!(
+            child_result.try_recv().unwrap(),
+            Some(OverlayResult {
+                reason: ChangeReason::ParentClose,
+                value: None,
+            })
+        );
+        assert_eq!(
+            result.try_recv().unwrap(),
+            Some(OverlayResult {
+                reason: ChangeReason::Imperative,
+                value: Some("done".into()),
+            })
+        );
+    }
+
+    #[gpui::test]
     fn escape_closes_children_first_and_restores_focus(cx: &mut TestAppContext) {
         let (host, cx) = cx.add_window_view(|window, cx| {
             let page = cx.new(|cx| Page {
@@ -2864,14 +2893,15 @@ mod tests {
             let child_id = host.update(cx, |host, cx| {
                 host.open_child(
                     parent_id,
-                    Popover::build(
+                    Popup::new(
                         "Child",
                         Placement::new(Bounds::new(
                             point(px(20.), px(20.)),
                             size(px(30.), px(18.)),
                         )),
                         body,
-                    ),
+                    )
+                    .close_on_focus_out(true),
                     window,
                     cx,
                 )
@@ -3001,7 +3031,7 @@ mod tests {
             );
             let (_, popup) = host.update(cx, |host, cx| {
                 host.open(
-                    Popover::build("Anchored", Placement::new(anchor), body),
+                    Popup::new("Anchored", Placement::new(anchor), body).close_on_focus_out(true),
                     window,
                     cx,
                 )
@@ -3027,12 +3057,19 @@ mod tests {
                 let outer_log = log.clone();
                 let outer = host
                     .open(
-                        custom_layer("Outer", body)
-                            .at(point(px(30.), px(30.)))
-                            .on_close_request(move |reason, _| {
-                                outer_log.borrow_mut().push(reason);
-                                false
-                            }),
+                        Popup::new(
+                            "Outer",
+                            Placement::new(Bounds::new(
+                                point(px(30.), px(30.)),
+                                size(px(160.), px(0.)),
+                            )),
+                            body,
+                        )
+                        .auto_focus(false)
+                        .on_close_request(move |reason, _| {
+                            outer_log.borrow_mut().push(reason);
+                            false
+                        }),
                         window,
                         cx,
                     )
@@ -3041,12 +3078,19 @@ mod tests {
                 let inner = host
                     .open_child(
                         outer,
-                        custom_layer("Inner", body)
-                            .at(point(px(210.), px(30.)))
-                            .on_close_request(move |reason, _| {
-                                inner_log.borrow_mut().push(reason);
-                                true
-                            }),
+                        Popup::new(
+                            "Inner",
+                            Placement::new(Bounds::new(
+                                point(px(210.), px(30.)),
+                                size(px(160.), px(0.)),
+                            )),
+                            body,
+                        )
+                        .auto_focus(false)
+                        .on_close_request(move |reason, _| {
+                            inner_log.borrow_mut().push(reason);
+                            true
+                        }),
                         window,
                         cx,
                     )
@@ -3080,7 +3124,7 @@ mod tests {
             let page_focus = page.read(cx).focus.clone();
             let first = cx.focus_handle().tab_index(0).tab_stop(true);
             let content_focus = first.clone();
-            let popup = Popover::build(
+            let popup = Popup::new(
                 "Popover",
                 Placement::new(Bounds::new(point(px(20.), px(20.)), size(px(30.), px(18.)))),
                 move |_, _| {
@@ -3091,7 +3135,8 @@ mod tests {
                         .child("Control")
                         .into_any_element()
                 },
-            );
+            )
+            .close_on_focus_out(true);
             let id = host.update(cx, |host, cx| {
                 host.set_page(page, cx);
                 let (id, popup) = host.open(popup, window, cx);
@@ -3185,6 +3230,7 @@ mod tests {
                 host.open(
                     Popup::centered("Confirm", gpui::Role::Dialog, body)
                         .controlled()
+                        .on_dismiss_attempt(|_| panic!("a veto is not a policy refusal"))
                         .on_close_request(move |reason, value| {
                             if reason == ChangeReason::Imperative {
                                 assert_eq!(value, Some("superseded"));

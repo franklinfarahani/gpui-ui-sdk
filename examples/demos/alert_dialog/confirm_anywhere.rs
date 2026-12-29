@@ -4,7 +4,7 @@ use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
     dialog::{ConfirmOptions, confirm},
-    page::OVERLAYS,
+    overlays::OVERLAYS,
 };
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {

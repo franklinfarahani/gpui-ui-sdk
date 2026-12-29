@@ -446,6 +446,12 @@
   "motion::sectorOf",
   "motion::solveSpring"
  ],
+ "overlays": [
+  "page::OverlayEntry",
+  "page::Overlays",
+  "page::createOverlays",
+  "page::overlays"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",

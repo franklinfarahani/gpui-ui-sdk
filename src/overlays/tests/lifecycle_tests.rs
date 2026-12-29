@@ -135,7 +135,8 @@ fn open_popover_updates_payload_and_anchor_atomically(cx: &mut TestAppContext) {
     let (id, popup) = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
             host.open(
-                Popover::build("Details", Placement::new(first), body)
+                Popup::new("Details", Placement::new(first), body)
+                    .close_on_focus_out(true)
                     .with_payload("first")
                     .on_payload_request(|next| next != "refused"),
                 window,
@@ -364,14 +365,15 @@ fn closing_popover_releases_its_content(cx: &mut TestAppContext) {
     let id = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
             host.open(
-                Popover::build(
+                Popup::new(
                     "Details",
                     Placement::new(Bounds::new(point(px(20.), px(20.)), size(px(20.), px(20.)))),
                     move |window, cx| {
                         let _content = &content;
                         body(window, cx)
                     },
-                ),
+                )
+                .close_on_focus_out(true),
                 window,
                 cx,
             )
@@ -576,7 +578,7 @@ fn pointer_modality_consumes_the_gesture_and_restores_focus(cx: &mut TestAppCont
             host.set_page(page, cx);
             page_focus.focus(window, cx);
             host.open(
-                Popover::build(
+                Popup::new(
                     "Details",
                     Placement::new(Bounds::new(
                         point(px(160.), px(20.)),
@@ -584,6 +586,7 @@ fn pointer_modality_consumes_the_gesture_and_restores_focus(cx: &mut TestAppCont
                     )),
                     body,
                 )
+                .close_on_focus_out(true)
                 .modality(Modality::Pointer),
                 window,
                 cx,
@@ -690,17 +693,16 @@ fn keyboard_focus_opens_preview_and_tab_enters_it(cx: &mut TestAppContext) {
         let binding =
             Popover::focus_trigger(&handles[1], "preview", &host, window, cx, move |_| {
                 let inner = inner.clone();
-                Some(Popover::build(
-                    "Preview",
-                    Placement::new(Bounds::default()),
-                    move |_, _| {
+                Some(
+                    Popup::new("Preview", Placement::new(Bounds::default()), move |_, _| {
                         div()
                             .size(px(40.))
                             .track_focus(&inner)
                             .tab_index(0)
                             .into_any_element()
-                    },
-                ))
+                    })
+                    .close_on_focus_out(true),
+                )
             });
         (handles, content, binding, events)
     });
@@ -870,7 +872,8 @@ fn shared_hover_reanchors_the_mounted_preview_and_passes_payload(cx: &mut TestAp
                                 let changes = changes.clone();
                                 let rendered = rendered.clone();
                                 Some(
-                                    Popover::build("Preview", Placement::new(bounds), body)
+                                    Popup::new("Preview", Placement::new(bounds), body)
+                                        .close_on_focus_out(true)
                                         .with_payload(key)
                                         .shared_trigger_group("preview")
                                         .on_payload_change(move |payload, reason| {
@@ -995,7 +998,8 @@ fn shared_press_takeover_tracks_the_current_triggers_keyboard_input(cx: &mut Tes
                             move || {
                                 let changes = changes.clone();
                                 Some(
-                                    Popover::build("Preview", Placement::new(anchor), body)
+                                    Popup::new("Preview", Placement::new(anchor), body)
+                                        .close_on_focus_out(true)
                                         .auto_focus(false)
                                         .shared_trigger_group("preview")
                                         .shared_trigger_bounds(bounds)

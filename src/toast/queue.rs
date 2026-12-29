@@ -656,12 +656,11 @@ impl Toaster {
         let mounted = self.0.mounted.borrow().clone();
         match (placed, mounted) {
             (false, None) if !self.toasts().is_empty() => {
-                let id = self
-                    .0
-                    .options
-                    .overlays
-                    .mount("toaster", HostedToaster(Rc::downgrade(&self.0)));
-                *self.0.mounted.borrow_mut() = Some(id);
+                self.0.options.overlays.mount_before_notify(
+                    "toaster",
+                    HostedToaster(Rc::downgrade(&self.0)),
+                    |id| *self.0.mounted.borrow_mut() = Some(id.to_owned()),
+                );
             }
             (true, Some(id)) => {
                 self.0.mounted.borrow_mut().take();

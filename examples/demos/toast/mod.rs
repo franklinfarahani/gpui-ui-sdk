@@ -256,7 +256,7 @@ fn layout() -> Div {
 }
 
 pub(crate) fn hosted(
-    entry: &gpui_ui_sdk::page::OverlayEntry,
+    entry: &gpui_ui_sdk::overlays::OverlayEntry,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {

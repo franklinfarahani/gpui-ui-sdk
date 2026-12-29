@@ -27,7 +27,7 @@ const option = (name: string) => {
   return at >= 0 ? args[at + 1] : undefined
 }
 
-const entries = ["renderer", "drawer", "checkbox", "file_input", "input", "password_input", "shortcuts", "listbox", "tree", "async_options", "gesture"] as const
+const entries = ["renderer", "drawer", "checkbox", "file_input", "input", "password_input", "shortcuts", "listbox", "tree", "async_options", "gesture", "overlays"] as const
 const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as Record<typeof entries[number], string[]> & { rows: Row[]; layers: { layer: number; modules: string[] }[] }
 const overrides = JSON.parse(readFileSync(resolve(import.meta.dir, "api-overrides.json"), "utf8")) as Overrides
 const baselinePath = resolve(import.meta.dir, "api-baseline.json")

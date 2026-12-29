@@ -347,34 +347,22 @@ impl Control for PopupControl {
             .upgrade()
             .ok_or("Popup host was removed")?;
         let open = self.layer();
-        let mut selected_trigger =
-            if open.is_none() && matches!(action, "press" | "click") && text.is_none() {
-                self.triggers.first()
-            } else {
-                None
-            };
-        if let Some(trigger) = selected_trigger {
+        let selected_trigger = match (action, text, self.triggers.as_slice()) {
+            ("open", _, _) | (_, _, []) => None,
+            (_, None, [trigger]) => Some(trigger),
+            (_, None, _) if open.is_some() => return Err("Name the button to press".into()),
+            (_, None, _) => return Err("Name the trigger to press".into()),
+            (_, Some(label), triggers) if open.is_none() => crate::agent::named_button(
+                triggers
+                    .iter()
+                    .map(|trigger| (trigger.label.as_str(), trigger)),
+                label,
+            )?,
+            _ => None,
+        };
+        let text = if let Some(trigger) = selected_trigger {
             payload.clone_from(&trigger.payload);
-        }
-        let text = if open.is_none()
-            && let Some(text) = text
-            && !self.triggers.is_empty()
-        {
-            let needle = crate::agent::folded_button(text);
-            let mut matching = self
-                .triggers
-                .iter()
-                .filter(|trigger| crate::agent::folded_button(&trigger.label) == needle);
-            if let Some(trigger) = matching.next() {
-                if matching.next().is_some() {
-                    return Err(format!("More than one trigger is named {text:?}."));
-                }
-                selected_trigger = Some(trigger);
-                payload.clone_from(&trigger.payload);
-                None
-            } else {
-                Some(text)
-            }
+            None
         } else {
             text
         };
@@ -443,7 +431,12 @@ impl Control for PopupControl {
         Ok(Some(cx.spawn_in(window, async move |_, cx| {
             let result = async {
                 if let Some((prompt, _)) = &button.confirmation {
-                    let approval = approval.ok_or("Needs a person")?;
+                    let approval = approval.ok_or_else(|| {
+                        format!(
+                            "Needs a person: \"{prompt}\". Ask them to press \"{}\" themselves.",
+                            button.label
+                        )
+                    })?;
                     if !approval.await {
                         return Err(format!("The person said no to \"{prompt}\"."));
                     }

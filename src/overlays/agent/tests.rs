@@ -174,6 +174,81 @@ fn disabled() -> Popup {
 }
 
 #[gpui::test]
+async fn popup_agent_requires_a_named_press_when_triggers_are_shared(cx: &mut TestAppContext) {
+    let (host, cx) = cx.add_window_view(OverlayHost::empty);
+    let control = cx.new(|_| {
+        PopupControl::new("Tom Becker", &host, || Some(popup()))
+            .named_trigger(0, "alpha", "Edit Alpha", Some("Alpha".into()))
+            .named_trigger(1, "beta", "Edit Beta", Some("Beta".into()))
+    });
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default().with_overlay_host(&host);
+        agent.track(&control, Access::Interactive, cx);
+        agent
+    });
+
+    let unnamed = press(&agent, None, cx).await;
+    assert_eq!(unnamed["ok"], false);
+    assert_eq!(unnamed["error"]["message"], "Name the trigger to press");
+    assert_eq!(cx.read(|cx| host.read(cx).top()), None);
+
+    let ambiguous = press(&agent, Some("Edit"), cx).await;
+    assert_eq!(ambiguous["ok"], false);
+    assert!(
+        ambiguous["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("names 2 buttons"))
+    );
+    assert_eq!(cx.read(|cx| host.read(cx).top()), None);
+
+    let named = press(&agent, Some("Beta"), cx).await;
+    assert_eq!(named["ok"], true, "{named}");
+    let layer = cx.read(|cx| host.read(cx).top().unwrap());
+    let unnamed = press(&agent, None, cx).await;
+    assert_eq!(unnamed["ok"], false);
+    assert_eq!(unnamed["error"]["message"], "Name the button to press");
+    assert_eq!(cx.read(|cx| host.read(cx).top()), Some(layer));
+    cx.read(|cx| {
+        let host = host.read(cx);
+        let popup = host.entry(host.top().unwrap()).unwrap().popup.read(cx);
+        assert_eq!(
+            popup.payload().map(|payload| payload.as_str()),
+            Some("Beta")
+        );
+        assert_eq!(popup.active_trigger, Some("beta".into()));
+    });
+}
+
+#[gpui::test]
+async fn popup_agent_confirmation_without_approver_only_rolls_back_its_own_opening(
+    cx: &mut TestAppContext,
+) {
+    fn marked_popup() -> Popup {
+        popup().agent_button(
+            PopupAgentButton::new("Remove", |_, _, _| panic!("Unapproved button activated"))
+                .confirm("Removes Tom from the team"),
+        )
+    }
+    let (host, control, agent, cx) = fixture(cx, || Some(marked_popup()), Access::Interactive);
+    let expected =
+        "Needs a person: \"Removes Tom from the team\". Ask them to press \"Remove\" themselves.";
+
+    let automatic = press(&agent, Some("Remove"), cx).await;
+    assert_eq!(automatic["ok"], false);
+    assert_eq!(automatic["error"]["message"], expected);
+    assert_eq!(cx.read(|cx| host.read(cx).top()), None);
+
+    let owner_opened = host.update_in(cx, |host, window, cx| {
+        let popup = control.read(cx).bind(marked_popup());
+        host.open(popup, window, cx).0
+    });
+    let owner = press(&agent, Some("Remove"), cx).await;
+    assert_eq!(owner["ok"], false);
+    assert_eq!(owner["error"]["message"], expected);
+    assert_eq!(cx.read(|cx| host.read(cx).top()), Some(owner_opened));
+}
+
+#[gpui::test]
 async fn popup_agent_disabled_press_closes_only_its_own_opening(cx: &mut TestAppContext) {
     let (host, control, agent, cx) = fixture(cx, || Some(disabled()), Access::Interactive);
     let result = press(&agent, Some("Remove"), cx).await;
@@ -211,7 +286,8 @@ async fn popup_agent_rechecks_disabled_after_confirmation(cx: &mut TestAppContex
                     .enabled_when(move |_, _| !enabled.get())
                     .confirm_with(
                         "Removes Tom from the team",
-                        move |_, _, cx| {
+                        move |prompt, _, cx| {
+                            assert_eq!(prompt, "Removes Tom from the team");
                             ask_started.set(true);
                             let approval = approval.borrow_mut().take().unwrap();
                             cx.background_executor()

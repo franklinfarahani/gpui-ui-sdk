@@ -4,7 +4,7 @@ use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
     dialog::{AlertDialogOptions, create_confirm},
-    page::create_overlays,
+    overlays::create_overlays,
 };
 use std::rc::Rc;
 

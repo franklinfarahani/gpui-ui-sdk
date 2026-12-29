@@ -218,35 +218,48 @@ async fn controlled_popup_keeps_the_accepted_close_result(cx: &mut TestAppContex
 #[gpui::test]
 async fn canceled_controlled_close_does_not_supply_later_provenance(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Empty);
-    let controller = create_popup::<(), String>(POPOVER_PRESET, Some(false), None);
-    let result = cx.update(|window, cx| {
-        let configure = |open| PopupOptions {
-            open: Some(open),
-            on_open_change: Some(Rc::new(|open, details| {
-                if !open {
-                    details.cancel();
-                }
-            })),
-            ..PopupOptions::default()
-        };
-        controller.configure(configure(false), window, cx);
-        let result = controller.open(PopupOpenOptions::default(), window, cx);
-        controller.configure(configure(true), window, cx);
-        assert!(!controller.close(
-            PopupChangeOptions {
-                reason: Some(ChangeReason::EscapeKey),
-                event: None
-            },
-            Some("rejected".into()),
-            window,
-            cx
-        ));
-        controller.configure(configure(false), window, cx);
-        result
-    });
-    let result = result.await;
-    assert_eq!(result.reason, ChangeReason::Imperative);
-    assert_eq!(result.return_value, None);
+    for supersede in [false, true] {
+        let controller = create_popup::<(), String>(POPOVER_PRESET, Some(false), None);
+        let result = cx.update(|window, cx| {
+            let configure = |open| PopupOptions {
+                open: Some(open),
+                on_open_change: Some(Rc::new(|open, details| {
+                    if !open && details.reason == ChangeReason::EscapeKey {
+                        details.cancel();
+                    }
+                })),
+                ..PopupOptions::default()
+            };
+            controller.configure(configure(false), window, cx);
+            let result = controller.open(PopupOpenOptions::default(), window, cx);
+            controller.configure(configure(true), window, cx);
+            if supersede {
+                assert!(controller.close(
+                    PopupChangeOptions {
+                        reason: Some(ChangeReason::ClosePress),
+                        event: None,
+                    },
+                    Some("superseded".into()),
+                    window,
+                    cx,
+                ));
+            }
+            assert!(!controller.close(
+                PopupChangeOptions {
+                    reason: Some(ChangeReason::EscapeKey),
+                    event: None
+                },
+                Some("rejected".into()),
+                window,
+                cx
+            ));
+            controller.configure(configure(false), window, cx);
+            result
+        });
+        let result = result.await;
+        assert_eq!(result.reason, ChangeReason::Imperative);
+        assert_eq!(result.return_value, None);
+    }
 }
 
 #[gpui::test]

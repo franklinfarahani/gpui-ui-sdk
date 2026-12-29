@@ -3,34 +3,45 @@ title: Popups
 description: Place, dismiss and restore focus around popup content.
 ---
 
+import Source from "@/components/Source";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/react/popups.mdx">UI SDK’s Popups guide</Upstream> for GPUI.
 
+Popovers, menus, selects and dialogs draw above their surrounding views in the same window. Use the popup parts to register their placement, focus and dismissal with the window.
+
 ## Place the Content
 
-Measure the trigger in the current window. Use the placement state to align the content and arrow to the resolved side.
+The trigger bounds supply the anchor. Set `side` and `align` on the content, and use `side_offset` to leave a gap. The <Source file="examples/demos/popover/placement.rs" item="fn render" line="side_offset:">Delivery example</Source> changes the side and alignment while mounted.
+
+Placement can flip or shift when space runs out. Use the resolved side to align the arrow. See [Position](/behaviors/position/) for alternate anchors, collision padding and offsets.
 
 ## Control Dismissal
 
 Handle Escape and outside presses on the top layer. Inspect the request reason before vetoing a close.
 
+Set `dismissible` to `false` to refuse dismissal and use `on_dismiss_attempt` to respond. An explicit Close button still works. Let a control inside the popup handle its own Escape first. For example, Share's access list closes on the first Escape and Share stays open.
+
 ## Modals and Sheets
 
-Use a modal when background interaction must stop. A sheet uses the same owner and moves content to an edge of the viewport.
+Use full modality to trap focus and block pointer input underneath. Use `Presentation::Sheet` to put the panel at the bottom of the window, or `Presentation::Auto` to choose a sheet on a narrow touch screen. See the [Popover presentation example](/components/popover/#presentation).
 
 ## Focus
 
-Choose a focus target after the content mounts. Return focus to the opener or a surviving destination after closing.
+Set `initial_focus` and `final_focus` on the content. `PopupFocusTarget::Auto` looks for a focusable child on entry. Pass a `FocusHandle` through `PopupFocusTarget::Handle` for a specific control. See the [Popover focus example](/components/popover/#focus).
 
 ## Mounting and Containers
 
 GPUI defers drawing within a window. Use the active dialog panel for nested content. Arbitrary browser portal targets have no native node.
 
+Keep binding the content while closed so it can render through its exit. Set `keep_mounted` to retain hidden content between openings. Use `on_open_change_complete` to observe when the transition finishes.
+
 ## Toasts and Confirms
 
-Use [Toast](/components/toast/) for a temporary notice. Use [Alert Dialog](/components/alert-dialog/) when an action needs confirmation.
+Use [Toast](/components/toast/#overlay-host-and-confirm) for a temporary notice and [Alert Dialog](/components/alert-dialog/) when an action needs confirmation.
+
+Use `gpui_ui_sdk::overlays::OVERLAYS` for the shared registry or call `create_overlays` to scope one to your view. The <Source file="examples/demos/toast/overlay_host.rs" item="fn example">overlay host example</Source> gives the same registry to the toaster, confirm controller and host. Its <Source file="examples/demos/alert_dialog/mod.rs" item="fn host">host</Source> retains the registration and subscription, then renders the current entries.
 
 ## Overlays From Other Packages
 
-Register external overlays with the host layer system so opening a nested popup cannot dismiss both layers on one Escape.
+Use [`bind_persistent_layer`](/behaviors/bind-layer/#overlays-from-other-code) on a third-party surface that should stay usable above a modal. The layer stack recognizes pointer input in the registered bounds, so interacting with the surface leaves the modal open.

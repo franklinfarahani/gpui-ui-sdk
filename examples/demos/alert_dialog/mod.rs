@@ -163,7 +163,7 @@ impl Drop for HostedQuestion {
 }
 
 pub(crate) fn hosted(
-    entry: &gpui_ui_sdk::page::OverlayEntry,
+    entry: &gpui_ui_sdk::overlays::OverlayEntry,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
@@ -224,7 +224,7 @@ impl Drop for HostRegistration {
 }
 
 pub(crate) fn host(
-    overlays: &gpui_ui_sdk::page::Overlays,
+    overlays: &gpui_ui_sdk::overlays::Overlays,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
