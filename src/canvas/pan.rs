@@ -13,7 +13,7 @@ struct PanBinding {
     _release: gpui::Subscription,
 }
 
-fn screen(position: gpui::Point<gpui::Pixels>) -> Point {
+pub(super) fn screen(position: gpui::Point<gpui::Pixels>) -> Point {
     Point {
         x: position.x.into(),
         y: position.y.into(),
@@ -104,17 +104,20 @@ impl CanvasViewport {
                     cx.notify();
                 }
             }))
-            .capture_any_mouse_down(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
-                let viewport = viewport(view);
-                if pressed.get().is_none()
-                    && (event.button == MouseButton::Middle
-                        || (event.button == MouseButton::Left && viewport.space_held))
-                    && viewport.pointer_down(0, screen(event.position), true)
-                {
-                    pressed.set(Some(event.button));
-                    cx.stop_propagation();
-                }
-            }))
+            .capture_any_mouse_down(
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    let viewport = viewport(view);
+                    if pressed.get().is_none()
+                        && (event.button == MouseButton::Middle
+                            || (event.button == MouseButton::Left && viewport.space_held))
+                        && viewport.pointer_down(0, screen(event.position), true)
+                    {
+                        window.prevent_default();
+                        pressed.set(Some(event.button));
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .child(
                 canvas(
                     |_, _, _| {},
@@ -130,8 +133,9 @@ impl CanvasViewport {
                             let Some(pressed) = moving.get() else { return };
                             let _ = moved.update(cx, |view, cx| {
                                 if event.pressed_button == Some(pressed) {
-                                    let delta =
-                                        viewport(view).pointer_move(0, screen(event.position));
+                                    let delta = viewport(view).pointer_move(
+                                        gpui::PlatformInput::MouseMove(event.clone()),
+                                    );
                                     changed(view, delta, cx);
                                     cx.stop_propagation();
                                 } else {

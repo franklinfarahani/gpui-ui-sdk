@@ -80,6 +80,25 @@ impl Render for Stage {
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
+            "behaviors/connect" | "behaviors/connect-patch" => 288.,
+            "behaviors/connect-schema"
+            | "behaviors/connect-automation"
+            | "behaviors/connect-match"
+            | "behaviors/viewport"
+            | "behaviors/viewport-org-chart"
+            | "behaviors/viewport-find"
+            | "behaviors/viewport-fit"
+            | "behaviors/viewport-pan"
+            | "behaviors/viewport-points"
+            | "behaviors/viewport-photo"
+            | "behaviors/viewport-whiteboard" => {
+                let max = match self.id.as_str() {
+                    "behaviors/viewport-photo" => 440.,
+                    "behaviors/connect-match" => 480.,
+                    _ => 560.,
+                };
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., max)
+            }
             "behaviors/popup-account" | "behaviors/popup-share" => 480.,
             "behaviors/scroll-picker-alarm"
             | "behaviors/scroll-picker-birthday"

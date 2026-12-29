@@ -139,7 +139,7 @@ impl CanvasView {
     }
 
     fn window_bounds(&self, rect: ResizeBox) -> Rect {
-        let viewport = self.viewport.viewport();
+        let viewport = self.viewport.get();
         let surface = self.surface.get();
         let start = viewport.to_screen(rect.origin());
         let end = viewport.to_screen(rect.end());
@@ -243,7 +243,6 @@ impl CanvasView {
                 }
                 self.focus.focus(window, cx);
             } else if let Some(key) = &self.draw_key {
-                self.viewport.set_surface(self.surface.get());
                 if !(self.options.enabled)(key)
                     || !self.resize.surface_pointerdown(
                         key,
@@ -685,7 +684,7 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert_eq!(view.resize().r#box("box"), Some(resized_box));
             assert!(view.resize().draft().is_none());
-            assert_eq!(view.viewport.viewport(), viewport());
+            assert_eq!(view.viewport.get(), viewport());
         });
         cx.simulate_event(touch(5, Started, body));
         cx.simulate_event(touch(5, Moved, moved));
@@ -773,7 +772,7 @@ mod tests {
                 assert_eq!(view.resize().boxes().get(key).copied(), expected);
                 assert!(view.resize().draft().is_none());
                 if key != "disabled" {
-                    assert_eq!(view.viewport.viewport(), viewport());
+                    assert_eq!(view.viewport.get(), viewport());
                 }
             });
         }

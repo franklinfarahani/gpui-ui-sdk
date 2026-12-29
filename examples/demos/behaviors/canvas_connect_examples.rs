@@ -1,15 +1,22 @@
 use crate::shared::styles;
 use gpui::{
     App, Context, Entity, FocusHandle, PathBuilder, Render, Window, canvas, div, point, prelude::*,
-    px,
+    px, relative,
 };
 use gpui_ui_sdk::{
     button::Button,
-    canvas::{Connect, ConnectOptions, ConnectRole, create_connect},
+    canvas::{
+        Connect, ConnectMessage, ConnectOptions, ConnectReason, ConnectRole, connect_message,
+        create_connect,
+    },
     direct_manipulation::Point,
-    direct_manipulation::{PartBounds, Pointer, Rect},
+    direct_manipulation::{Change, PartBounds, Pointer, Rect},
+    focus::{SpatialRect, nearest_in_direction},
 };
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
@@ -53,54 +60,66 @@ impl Example {
     fn ports(self) -> Vec<Port> {
         match self {
             Self::Flow => vec![
-                port("prompt", "Prompt", 8., 80., true),
-                port("answer", "Answer", 210., 20., false),
-                port("summary", "Summary", 210., 142., false),
+                port("prompt", "Prompt", 8. / 288., 70., true),
+                port("answer", "Answer", 176. / 288., 16., false),
+                port("summary", "Summary", 176. / 288., 124., false),
             ],
             Self::Automation => vec![
-                port("order-out", "New order", 125., 21., true),
-                port("receipt-in", "Send receipt input", 38., 102., false),
-                port("stock-in", "Update stock input", 232., 102., false),
-                port("receipt-out", "Send receipt output", 38., 137., true),
-                port("stock-out", "Update stock output", 232., 137., true),
-                port("review-in", "Ask for review", 38., 214., false),
-                port("team-in", "Notify team", 232., 214., false),
+                port("order-out", "New order", 0.32, 20., true),
+                port("receipt-in", "Send receipt", 0.04, 108., false),
+                port("stock-in", "Update stock", 0.57, 108., false),
+                port("receipt-out", "Send receipt", 0.04, 142., true),
+                port("stock-out", "Update stock", 0.57, 142., true),
+                port("review-in", "Ask for review", 0.04, 210., false),
+                port("team-in", "Notify team", 0.57, 210., false),
+                port("review-out", "Ask for review", 0.04, 244., true),
+                port("team-out", "Notify team", 0.57, 244., true),
             ],
-            Self::Patch => {
-                let mut ports = vec![
-                    port("mic", "Mic", 14., 22., true),
-                    port("guitar", "Guitar", 14., 78., true),
-                    port("synth", "Synth", 14., 134., true),
-                ];
-                ports.extend(
-                    ["1", "2", "3", "4"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, label)| {
-                            port(label, label, 218., 16. + 56. * index as f32, false)
-                        }),
-                );
-                ports
-            }
+            Self::Patch => vec![
+                port("mic", "Mic", 0., 4., true),
+                port("guitar", "Guitar", 0., 52., true),
+                port("synth", "Synth", 0., 100., true),
+                port("1", "Channel 1", 184. / 288., 4., false),
+                port("2", "Channel 2", 184. / 288., 52., false),
+                port("3", "Channel 3", 184. / 288., 100., false),
+            ],
             Self::Schema => vec![
-                port("orders.customer_id", "orders.customer_id", 8., 63., true),
-                port("orders.product_id", "orders.product_id", 8., 108., true),
-                port("orders.quantity", "orders.quantity", 8., 153., true),
-                port("customers.id", "customers.id", 210., 33., false),
-                port("products.id", "products.id", 210., 132., false),
+                port("orders.id", "id in orders", 0.02, 84., false),
+                port(
+                    "orders.customer_id",
+                    "customer_id in orders",
+                    0.02,
+                    112.,
+                    true,
+                ),
+                port(
+                    "orders.product_id",
+                    "product_id in orders",
+                    0.02,
+                    140.,
+                    true,
+                ),
+                port("orders.quantity", "quantity in orders", 0.02, 168., true),
+                port("orders.placed_at", "placed_at in orders", 0.02, 196., true),
+                port("customers.id", "id in customers", 0.60, 38., false),
+                port("customers.name", "name in customers", 0.60, 66., true),
+                port("customers.email", "email in customers", 0.60, 94., true),
+                port("products.id", "id in products", 0.60, 182., false),
+                port("products.title", "title in products", 0.60, 210., true),
+                port("products.price", "price in products", 0.60, 238., true),
             ],
             Self::Match => vec![
-                port("brisk", "Brisk", 12., 12., true),
-                port("candid", "Candid", 12., 68., true),
-                port("frugal", "Frugal", 12., 124., true),
-                port("serene", "Serene", 12., 180., true),
-                port("meaning-frugal", "Careful with money", 202., 12., false),
-                port("meaning-serene", "Calm and peaceful", 202., 68., false),
-                port("meaning-candid", "Honest and direct", 202., 124., false),
+                port("brisk", "Brisk", 0.02, 12., true),
+                port("candid", "Candid", 0.02, 68., true),
+                port("frugal", "Frugal", 0.02, 124., true),
+                port("serene", "Serene", 0.02, 180., true),
+                port("meaning-frugal", "Careful with money", 0.51, 12., false),
+                port("meaning-serene", "Calm and peaceful", 0.51, 68., false),
+                port("meaning-candid", "Honest and direct", 0.51, 124., false),
                 port(
                     "meaning-brisk",
                     "Quick and full of energy",
-                    202.,
+                    0.51,
                     180.,
                     false,
                 ),
@@ -108,27 +127,79 @@ impl Example {
         }
     }
 
-    fn can_connect(self, from: &str, to: &str, ports: &[Port]) -> bool {
+    fn normalize(self, from: &str, to: &str) -> (String, String) {
+        if (self == Self::Match && from.starts_with("meaning-"))
+            || (self == Self::Schema && from.ends_with(".id"))
+        {
+            (to.to_owned(), from.to_owned())
+        } else {
+            (from.to_owned(), to.to_owned())
+        }
+    }
+
+    fn can_connect(self, from: &str, to: &str, ports: &[Port], links: &[(String, String)]) -> bool {
         let direction = |key| {
             ports
                 .iter()
                 .find(|port| port.key == key)
                 .map(|port| port.output)
         };
-        match (direction(from), direction(to)) {
-            (Some(a), Some(b)) if self == Self::Match => a != b,
-            (Some(true), Some(false)) if self == Self::Schema => {
-                matches!(from, "orders.customer_id" | "orders.product_id")
+        let (Some(output), Some(target_output)) = (direction(from), direction(to)) else {
+            return false;
+        };
+        let pair = self.normalize(from, to);
+        match self {
+            Self::Match => output != target_output && !links.contains(&pair),
+            Self::Schema => {
+                let (column, primary) = (&pair.0, &pair.1);
+                matches!(column.as_str(), "orders.customer_id" | "orders.product_id")
+                    && matches!(primary.as_str(), "customers.id" | "products.id")
+                    && !links.contains(&pair)
             }
-            (Some(true), Some(false)) if self == Self::Automation => {
-                from.split('-').next() != to.split('-').next()
-                    && !matches!(
-                        (from, to),
-                        ("receipt-out" | "stock-out", "receipt-in" | "stock-in")
-                    )
+            Self::Automation => {
+                let mut ancestor = from;
+                while let Some((parent, _)) = links
+                    .iter()
+                    .find(|(_, child)| child.strip_suffix("-in") == ancestor.strip_suffix("-out"))
+                {
+                    if parent.strip_suffix("-out") == to.strip_suffix("-in") {
+                        return false;
+                    }
+                    ancestor = parent;
+                }
+                output
+                    && !target_output
+                    && from.strip_suffix("-out") != to.strip_suffix("-in")
+                    && !links.contains(&pair)
             }
-            (Some(true), Some(false)) => true,
-            _ => false,
+            Self::Flow => output && !target_output && !links.contains(&pair),
+            Self::Patch => output && !target_output,
+        }
+    }
+
+    fn starts_from(self, port: Port) -> bool {
+        port.output || matches!(self, Self::Match | Self::Schema)
+    }
+
+    fn port_on_right(self, port: Port) -> bool {
+        match self {
+            Self::Automation => false,
+            Self::Schema => port.x < 0.5,
+            _ => port.output,
+        }
+    }
+
+    fn roving(self) -> bool {
+        matches!(self, Self::Automation | Self::Schema | Self::Match)
+    }
+
+    fn height(self) -> f32 {
+        match self {
+            Self::Automation => 320.,
+            Self::Schema => 288.,
+            Self::Match => 230.,
+            Self::Flow => 180.,
+            Self::Patch => 144.,
         }
     }
 }
@@ -140,38 +211,241 @@ struct Network {
     ports: Vec<Port>,
     links: Rc<RefCell<Links>>,
     bounds: Rc<RefCell<Vec<PartBounds>>>,
+    board_width: Rc<Cell<f64>>,
     status: Rc<RefCell<String>>,
     connect: Connect,
     focus: Vec<FocusHandle>,
-    result: Option<String>,
+    checked: Rc<RefCell<bool>>,
+    tab_stop: usize,
+    _subscriptions: Vec<gpui::Subscription>,
 }
 
 impl Network {
     fn remove(&mut self, key: &str) {
-        self.links
-            .borrow_mut()
-            .retain(|(a, b)| a != key && b != key);
-        self.status.replace(format!("Unplugged {key}"));
+        let mut links = self.links.borrow_mut();
+        let count = links.len();
+        links.retain(|(from, to)| match self.kind {
+            Example::Automation => to != key,
+            Example::Schema => from != key,
+            Example::Match => from != key && to != key,
+            _ => true,
+        });
+        if links.len() != count {
+            *self.checked.borrow_mut() = false;
+            if let Some(port) = self.ports.iter().find(|port| port.key == key) {
+                self.status.replace(match self.kind {
+                    Example::Automation => format!("{} is unplugged.", port.label),
+                    Example::Schema => {
+                        format!("{} no longer references another table.", port.label)
+                    }
+                    _ => String::new(),
+                });
+            }
+        }
     }
 
-    fn key(&mut self, key: &str, event: &gpui::KeyDownEvent) -> bool {
+    fn command(&mut self, from: &str, to: &str) {
+        let bounds = self.bounds.borrow();
+        if self.connect.start(from, &bounds) {
+            self.connect.target(Some(to), &bounds);
+            self.connect
+                .commit(Change::new(ConnectReason::ConnectKey, None));
+        }
+    }
+
+    fn key(
+        &mut self,
+        index: usize,
+        port: Port,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let stroke = &event.keystroke;
         let ports = self.bounds.borrow();
         if self.connect.active() {
-            return self.connect.key_down(stroke, &ports) && stroke.key != "tab";
+            let handled = self.connect.key_down(stroke, &ports);
+            if stroke.key == "tab" {
+                return false;
+            }
+            if handled {
+                return true;
+            }
         }
-        if stroke.key == "delete" {
+        if matches!(stroke.key.as_str(), "delete" | "backspace")
+            && matches!(
+                self.kind,
+                Example::Automation | Example::Schema | Example::Match
+            )
+        {
             drop(ports);
+            let input;
+            let key = if self.kind == Example::Automation {
+                input = format!("{}-in", port.key.split('-').next().unwrap_or(port.key));
+                &input
+            } else {
+                port.key
+            };
             self.remove(key);
             return true;
         }
-        let begin = if self.kind == Example::Flow {
-            stroke.key == "c"
-        } else {
-            matches!(stroke.key.as_str(), "enter" | "space")
+        if self.kind.roving()
+            && !stroke.modifiers.control
+            && !stroke.modifiers.platform
+            && !stroke.modifiers.alt
+            && !stroke.modifiers.shift
+        {
+            let direction = match stroke.key.as_str() {
+                "left" => Some([-1., 0.]),
+                "right" => Some([1., 0.]),
+                "up" => Some([0., -1.]),
+                "down" => Some([0., 1.]),
+                _ => None,
+            };
+            if let Some(direction) = direction {
+                let items = self
+                    .ports
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, port)| {
+                        self.kind != Example::Automation || !port.output || port.key == "order-out"
+                    })
+                    .map(|(index, _)| index);
+                let rect = |index: usize| {
+                    let Rect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    } = ports[index].rect;
+                    SpatialRect {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    }
+                };
+                if let Some(next) = nearest_in_direction(
+                    rect(index),
+                    items
+                        .filter(|&next| next != index)
+                        .map(|next| (next, rect(next))),
+                    direction,
+                ) {
+                    self.focus[next].focus(window, cx);
+                }
+                return true;
+            }
+        }
+        let begin = match self.kind {
+            Example::Flow => {
+                stroke.key.eq_ignore_ascii_case("c")
+                    && !stroke.modifiers.control
+                    && !stroke.modifiers.platform
+            }
+            Example::Patch => stroke.key == "enter",
+            _ => matches!(stroke.key.as_str(), "enter" | "space"),
         };
-        begin && self.connect.start(key, &ports)
+        let source;
+        let key = if self.kind == Example::Automation {
+            source = format!("{}-out", port.key.split('-').next().unwrap_or(port.key));
+            &source
+        } else if self.kind.starts_from(port) {
+            port.key
+        } else {
+            return false;
+        };
+        if !begin {
+            return false;
+        }
+        if !self.connect.start(key, &ports) && self.kind == Example::Schema {
+            self.status
+                .replace(format!("No column can relate to {}.", port.label));
+        }
+        true
     }
+}
+
+fn label(ports: &[Port], key: &str) -> String {
+    ports
+        .iter()
+        .find(|port| port.key == key)
+        .map_or_else(|| key.to_owned(), |port| port.label.to_owned())
+}
+
+fn anchor(
+    kind: Example,
+    port: Port,
+    index: usize,
+    bounds: Rc<RefCell<Vec<PartBounds>>>,
+    role: Option<ConnectRole>,
+    focus: FocusHandle,
+    cx: &mut Context<Network>,
+) -> impl IntoElement {
+    let colors = styles::colors();
+    let marked = matches!(role, Some(ConnectRole::Source | ConnectRole::Target));
+    let mut endpoint = div()
+        .absolute()
+        .size(px(14.))
+        .rounded_full()
+        .border_1()
+        .border_color(if role.is_some() {
+            colors.ink
+        } else {
+            colors.line
+        })
+        .bg(if marked { colors.ink } else { colors.paper })
+        .debug_selector(move || format!("connect-port-{}", port.key))
+        .child(
+            canvas(
+                move |area, _, _| {
+                    bounds.borrow_mut()[index].rect = Rect {
+                        left: f64::from(area.left()),
+                        top: f64::from(area.top()),
+                        right: f64::from(area.right()),
+                        bottom: f64::from(area.bottom()),
+                    };
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        );
+    endpoint = if kind == Example::Match {
+        endpoint
+            .inset_0()
+            .size_full()
+            .border_0()
+            .bg(gpui::transparent_black())
+    } else if kind == Example::Automation {
+        endpoint.left(relative(0.5)).ml(px(-7.))
+    } else if kind.port_on_right(port) {
+        endpoint.right(px(-7.)).top(relative(0.5)).mt(px(-7.))
+    } else {
+        endpoint.left(px(-7.)).top(relative(0.5)).mt(px(-7.))
+    };
+    if kind == Example::Automation {
+        endpoint = if port.output {
+            endpoint.bottom(px(-7.))
+        } else {
+            endpoint.top(px(-7.))
+        };
+    }
+    endpoint.id(("anchor", index)).on_mouse_down(
+        gpui::MouseButton::Left,
+        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+            focus.focus(window, cx);
+            if kind.starts_from(port)
+                && this
+                    .connect
+                    .pointer_down(Pointer::from(event), port.key, &this.bounds.borrow())
+            {
+                window.prevent_default();
+            }
+            cx.notify();
+            cx.stop_propagation();
+        }),
+    )
 }
 
 fn coordinates(point: Point) -> gpui::Point<gpui::Pixels> {
@@ -179,11 +453,14 @@ fn coordinates(point: Point) -> gpui::Point<gpui::Pixels> {
 }
 
 impl Render for Network {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
         let bounds = self.bounds.clone();
         let links = self.links.borrow().clone();
         let draft = self.connect.draft().cloned();
+        let links_for_paint = links.clone();
+        let kind = self.kind;
+        let board_width = self.board_width.clone();
         let mut frame = div()
             .id("connect-frame")
             .debug_selector(|| "connect-frame".to_owned())
@@ -191,13 +468,13 @@ impl Render for Network {
             .aria_label(self.kind.label())
             .relative()
             .w_full()
-            .h(px(258.))
+            .h(px(self.kind.height()))
             .rounded_md()
             .border_1()
             .border_color(colors.line)
             .child(
                 canvas(
-                    |_, _, _| (),
+                    move |bounds, _, _| board_width.set(f64::from(bounds.size.width)),
                     move |_, (), window, _| {
                         let bounds = bounds.borrow();
                         let center = |key: &str| {
@@ -211,15 +488,23 @@ impl Render for Network {
                             let a = coordinates(source);
                             let b = coordinates(target);
                             line.move_to(a);
-                            let middle = (a.x + b.x) / 2.;
-                            line.line_to(point(middle, a.y));
-                            line.line_to(point(middle, b.y));
-                            line.line_to(b);
+                            let vertical = kind == Example::Automation;
+                            let (control_a, control_b) = if vertical {
+                                let bend = px(((target.y - source.y).abs() / 2.).max(24.) as f32);
+                                (point(a.x, a.y + bend), point(b.x, b.y - bend))
+                            } else {
+                                let bend = px(((target.x - source.x).hypot(target.y - source.y)
+                                    / 2.)
+                                    .max(30.) as f32);
+                                let bend = if target.x >= source.x { bend } else { -bend };
+                                (point(a.x + bend, a.y), point(b.x - bend, b.y))
+                            };
+                            line.cubic_bezier_to(b, control_a, control_b);
                             if let Ok(path) = line.build() {
                                 window.paint_path(path, color);
                             }
                         };
-                        for (from, to) in links {
+                        for (from, to) in links_for_paint {
                             if let (Some(from), Some(to)) = (center(&from), center(&to)) {
                                 line(from, to, colors.muted);
                             }
@@ -245,14 +530,17 @@ impl Render for Network {
             )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 if this.connect.active() {
-                    this.connect.pointer_move(Pointer::from(event));
+                    if event.pressed_button.is_none() {
+                        this.connect.pointer_up(Pointer::from(event));
+                    } else {
+                        this.connect.pointer_move(Pointer::from(event));
+                    }
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                    this.connect.pointer_move(Pointer::from(event));
                     this.connect.pointer_up(Pointer::from(event));
                     cx.notify();
                 }),
@@ -265,70 +553,151 @@ impl Render for Network {
                 }),
             );
         for (index, port) in self.ports.iter().copied().enumerate() {
-            let handle = self.focus[index].clone();
+            if kind == Example::Automation && port.output && port.key != "order-out" {
+                continue;
+            }
+            let handle = self.focus[index]
+                .clone()
+                .tab_stop(!kind.roving() || index == self.tab_stop);
             let bounds = self.bounds.clone();
-            let marked = matches!(
-                self.connect.role(port.key),
-                Some(ConnectRole::Source | ConnectRole::Target)
-            );
-            let active = self.connect.role(port.key) == Some(ConnectRole::Candidate);
+            let other = (kind == Example::Automation && !port.output)
+                .then(|| {
+                    let key = port.key.replace("-in", "-out");
+                    self.ports
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .find(|(_, port)| port.key == key)
+                })
+                .flatten();
+            let role = self.connect.role(port.key);
+            let other_role = other.and_then(|(_, other)| self.connect.role(other.key));
+            let marked = [role, other_role]
+                .into_iter()
+                .flatten()
+                .any(|role| matches!(role, ConnectRole::Source | ConnectRole::Target));
+            let active = [role, other_role].contains(&Some(ConnectRole::Candidate));
+            let partners = links
+                .iter()
+                .filter_map(|(from, to)| {
+                    if from == port.key {
+                        Some(label(&self.ports, to))
+                    } else if to == port.key {
+                        Some(label(&self.ports, from))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let description = match (kind, partners.is_empty()) {
+                (Example::Automation, _) => {
+                    let state = if port.key == "order-out" {
+                        "Starts the automation.".to_owned()
+                    } else if partners.is_empty() {
+                        "Not connected.".to_owned()
+                    } else {
+                        format!("Runs after {partners}.")
+                    };
+                    let outgoing_key = other.map_or(port.key, |(_, other)| other.key);
+                    let outgoing = links
+                        .iter()
+                        .filter(|(from, _)| from == outgoing_key)
+                        .map(|(_, to)| label(&self.ports, to))
+                        .collect::<Vec<_>>();
+                    let next = if outgoing.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" Next: {}.", outgoing.join(", "))
+                    };
+                    format!("{state}{next} Enter connects it to a next step.")
+                }
+                (Example::Match, true) => "Not matched.".to_owned(),
+                (Example::Match, false) => format!("Matched with {partners}."),
+                (Example::Patch, false) if port.output => format!("Into {partners}."),
+                (_, false) => format!("Connected to {partners}."),
+                _ => String::new(),
+            };
+            let focused = handle.is_focused(window);
+            let width = match (kind, port.output) {
+                (Example::Flow, _) => 112. / 288.,
+                (Example::Match, true) => 0.34,
+                (Example::Match, false) => 0.47,
+                (Example::Schema, _) if port.x < 0.5 => 0.42,
+                (Example::Schema, _) => 0.38,
+                _ => 0.36,
+            };
+            let text = if kind == Example::Schema {
+                let (_, column) = port.key.split_once('.').unwrap_or(("", port.key));
+                let data_type = match column {
+                    "quantity" => "int",
+                    "placed_at" => "date",
+                    "name" | "title" | "email" => "text",
+                    "price" => "decimal",
+                    _ => "uuid",
+                };
+                format!("{column}   {data_type}")
+            } else {
+                port.label.to_owned()
+            };
             frame = frame.child(
                 div()
                     .id(port.key)
                     .debug_selector(move || format!("connect-{}", port.key))
                     .role(gpui::Role::Button)
                     .aria_label(port.label)
-                    .aria_selected(marked)
+                    .aria_description(description)
                     .track_focus(&handle)
-                    .tab_stop(true)
                     .absolute()
-                    .left(px(port.x))
+                    .left(relative(port.x))
                     .top(px(port.y))
-                    .w(px(147.))
-                    .h(px(34.))
+                    .w(relative(width))
+                    .h(px(match self.kind {
+                        Example::Automation => 60.,
+                        Example::Flow => 40.,
+                        Example::Match => 44.,
+                        Example::Schema => 28.,
+                        _ => 34.,
+                    }))
                     .rounded_md()
                     .border_1()
-                    .border_color(if active { colors.muted } else { colors.line })
+                    .border_color(if focused || marked {
+                        colors.ink
+                    } else if active {
+                        colors.muted
+                    } else {
+                        colors.line
+                    })
                     .bg(if marked { colors.line } else { colors.paper })
                     .flex()
                     .items_center()
-                    .px_1()
+                    .px_2()
                     .text_xs()
-                    .child(port.label)
-                    .child(
-                        canvas(
-                            move |area, _, _| {
-                                let mut bounds = bounds.borrow_mut();
-                                bounds[index].rect = Rect {
-                                    left: f64::from(area.left()),
-                                    top: f64::from(area.top()),
-                                    right: f64::from(area.right()),
-                                    bottom: f64::from(area.bottom()),
-                                };
-                            },
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
-                    )
+                    .when(kind == Example::Schema, |tag| {
+                        tag.text_size(px(10.)).whitespace_nowrap()
+                    })
+                    .child(text)
+                    .child(anchor(
+                        kind,
+                        port,
+                        index,
+                        bounds.clone(),
+                        role,
+                        handle.clone(),
+                        cx,
+                    ))
+                    .children(other.map(|(index, port)| {
+                        anchor(kind, port, index, bounds, other_role, handle.clone(), cx)
+                    }))
                     .on_mouse_down(
                         gpui::MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.listener(move |_, _: &gpui::MouseDownEvent, window, cx| {
                             handle.focus(window, cx);
-                            if port.output || this.kind == Example::Match {
-                                this.connect.pointer_down(
-                                    Pointer::from(event),
-                                    port.key,
-                                    &this.bounds.borrow(),
-                                );
-                                cx.notify();
-                            }
+                            cx.notify();
                         }),
                     )
                     .on_key_down(cx.listener(move |this, event, window, cx| {
-                        if this.key(port.key, event) {
+                        if this.key(index, port, event, window, cx) {
                             window.prevent_default();
                             cx.stop_propagation();
                             cx.notify();
@@ -338,47 +707,159 @@ impl Render for Network {
                     })),
             );
         }
-        let mut shell = styles::stack().child(self.kind.label()).child(frame);
-        if matches!(self.kind, Example::Automation | Example::Schema) {
-            shell = shell.child(styles::row().flex_wrap().children(
-                self.links.borrow().iter().map(|(source, target)| {
-                    let key = target.clone();
-                    let edit = cx.weak_entity();
-                    let label = format!("Unplug {source} → {target}");
-                    styles::button(Button::new(), false)
-                        .aria_label(label.clone())
-                        .child(label)
-                        .on_click(move |_, _, cx| {
-                            let _ = edit.update(cx, |this, cx| {
-                                this.remove(&key);
-                                cx.notify();
-                            });
-                        })
-                }),
-            ));
+        if kind == Example::Schema {
+            for (label, x, y, width) in [
+                ("orders", 0.02, 56., 0.42),
+                ("customers", 0.60, 10., 0.38),
+                ("products", 0.60, 154., 0.38),
+            ] {
+                frame = frame.child(
+                    div()
+                        .absolute()
+                        .left(relative(x))
+                        .top(px(y))
+                        .w(relative(width))
+                        .h(px(28.))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .bg(colors.line)
+                        .child(label),
+                );
+            }
         }
-        if self.kind == Example::Match {
+        let mut shell = styles::stack();
+        if kind == Example::Patch {
             shell = shell.child(
-                styles::button(Button::new(), false)
-                    .aria_label("Check Answers")
-                    .child("Check Answers")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let links = this.links.borrow();
-                        let correct = links
-                            .iter()
-                            .filter(|(word, meaning)| {
-                                meaning.strip_prefix("meaning-") == Some(word)
-                            })
-                            .count();
-                        this.result = Some(format!("{correct} of 4 correct"));
-                        cx.notify();
-                    })),
+                styles::row()
+                    .child(
+                        styles::button(Button::new(), false)
+                            .child("Synth into 3")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.command("synth", "3");
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        styles::button(Button::new(), false)
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.connect.cancel();
+                                cx.notify();
+                            })),
+                    ),
             );
         }
-        let status = self
-            .result
-            .clone()
-            .unwrap_or_else(|| self.status.borrow().clone());
+        if kind == Example::Match {
+            shell = shell.child(
+                styles::row()
+                    .flex_wrap()
+                    .child(
+                        styles::button(Button::new().disabled(links.is_empty()), false)
+                            .child("Check Answers")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                *this.checked.borrow_mut() = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(styles::button(Button::new(), false).child("Hint").on_click(
+                        cx.listener(|this, _, _, cx| {
+                            let word =
+                                ["brisk", "candid", "frugal", "serene"]
+                                    .into_iter()
+                                    .find(|word| {
+                                        !this.links.borrow().contains(&(
+                                            word.to_string(),
+                                            format!("meaning-{word}"),
+                                        ))
+                                    });
+                            if let Some(word) = word {
+                                this.command(word, &format!("meaning-{word}"));
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(
+                        styles::button(Button::new(), false)
+                            .child("Start over")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.connect.cancel();
+                                this.links.borrow_mut().clear();
+                                *this.checked.borrow_mut() = false;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        if matches!(kind, Example::Automation | Example::Schema) {
+            frame = frame.children(links.iter().filter_map(|(source, target)| {
+                let from = self.ports.iter().find(|port| port.key == source)?;
+                let to = self.ports.iter().find(|port| port.key == target)?;
+                let (x, y, key) = if kind == Example::Automation {
+                    let from_y = if from.key == "order-out" {
+                        from.y + 60.
+                    } else {
+                        from.y + 26.
+                    };
+                    ((from.x + to.x) / 2. + 0.18, (from_y + to.y) / 2., to.key)
+                } else {
+                    (
+                        (from.x + 0.42 + to.x) / 2.,
+                        (from.y + to.y) / 2. + 14.,
+                        from.key,
+                    )
+                };
+                let edit = cx.weak_entity();
+                let name = format!("Remove {} → {}", from.label, to.label);
+                Some(
+                    div()
+                        .absolute()
+                        .left(relative(x))
+                        .top(px(y))
+                        .ml(px(-11.))
+                        .mt(px(-11.))
+                        .child(
+                            styles::button(Button::new(), false)
+                                .w(px(22.))
+                                .h(px(22.))
+                                .px_0()
+                                .aria_label(name)
+                                .child("×")
+                                .on_click(move |_, window, cx| {
+                                    let _ = edit.update(cx, |this, cx| {
+                                        this.remove(key);
+                                        if let Some(index) =
+                                            this.ports.iter().position(|port| port.key == key)
+                                        {
+                                            this.focus[index].focus(window, cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        ),
+                )
+            }));
+        }
+        shell = shell.child(frame);
+        if kind == Example::Match {
+            let result = if *self.checked.borrow() {
+                let correct = links
+                    .iter()
+                    .filter(|(word, meaning)| meaning.strip_prefix("meaning-") == Some(word))
+                    .count();
+                format!("{correct} of 4 right.")
+            } else {
+                format!("{} of 4 matched.", links.len())
+            };
+            shell = shell.child(
+                div()
+                    .id("match-result")
+                    .role(gpui::Role::Status)
+                    .child(result),
+            );
+        }
+        let status = self.status.borrow().clone();
         shell.child(
             div()
                 .id("connect-status")
@@ -390,46 +871,80 @@ impl Render for Network {
 }
 
 pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<impl Render> {
-    window.use_state(cx, |_, cx| {
+    window.use_state(cx, |window, cx| {
         let ports = kind.ports();
         let policy = ports.clone();
         let labels = ports.clone();
-        let state = Rc::new(RefCell::new(Links::new()));
+        let initial = match kind {
+            Example::Automation => vec![("order-out", "receipt-in"), ("receipt-out", "review-in")],
+            Example::Schema => vec![("orders.customer_id", "customers.id")],
+            _ => vec![],
+        };
+        let state = Rc::new(RefCell::new(
+            initial
+                .into_iter()
+                .map(|(from, to)| (from.to_owned(), to.to_owned()))
+                .collect::<Links>(),
+        ));
         let links = state.clone();
+        let policy_links = state.clone();
+        let checked = Rc::new(RefCell::new(false));
+        let reset_checked = checked.clone();
         let status = Rc::new(RefCell::new(String::new()));
         let announce = status.clone();
+        let board_width = Rc::new(Cell::new(0.));
+        let radius_board_width = board_width.clone();
         let connect = create_connect(ConnectOptions {
             can_connect: Some(Box::new(move |from, to| {
-                kind.can_connect(from, to, &policy)
+                kind.can_connect(from, to, &policy, &policy_links.borrow())
             })),
-            label: Some(Box::new(move |key| {
-                labels
-                    .iter()
-                    .find(|port| port.key == key)
-                    .map_or_else(|| key.to_owned(), |port| port.label.to_owned())
-            })),
-            radius: (kind == Example::Patch).then(|| Box::new(|| 44.) as Box<dyn Fn() -> f64>),
+            label: Some(Box::new(move |key| label(&labels, key))),
+            radius: match kind {
+                Example::Patch => Some(Box::new(|| 48.)),
+                Example::Match => Some(Box::new(move || radius_board_width.get() / 4.)),
+                _ => None,
+            },
             announce: Some(Box::new(move |message, _| {
                 announce.replace(message);
             })),
+            message: Some(Box::new(move |message, label| match (kind, message) {
+                (Example::Match, ConnectMessage::Start(from)) => {
+                    let choice = if from.starts_with("meaning-") {
+                        "word"
+                    } else {
+                        "meaning"
+                    };
+                    format!(
+                        "Matching {}. Arrows choose a {choice}, Enter matches, Escape cancels.",
+                        label(from)
+                    )
+                }
+                (Example::Patch, ConnectMessage::Connect(from, to)) => {
+                    format!("{} into {}.", label(from), label(to))
+                }
+                (Example::Automation, ConnectMessage::Connect(from, to)) => {
+                    format!("{} now runs after {}.", label(to), label(from))
+                }
+                _ => connect_message(message, label),
+            })),
             connect: Some(Box::new(move |from, to, _| {
-                let (from, to) = if from.starts_with("meaning-") {
-                    (to, from)
-                } else {
-                    (from, to)
-                };
+                let pair = kind.normalize(from, to);
                 let mut links = links.borrow_mut();
-                if let Some(index) = links.iter().position(|(a, b)| a == from && b == to) {
+                if let Some(index) = links.iter().position(|existing| *existing == pair) {
                     if kind == Example::Patch {
                         links.remove(index);
                         return true;
                     }
                     return false;
                 }
-                if matches!(kind, Example::Match | Example::Patch) {
-                    links.retain(|(a, b)| a != from && b != to);
-                }
-                links.push((from.to_owned(), to.to_owned()));
+                links.retain(|(from, to)| match kind {
+                    Example::Automation => *to != pair.1,
+                    Example::Schema => *from != pair.0,
+                    Example::Match => *from != pair.0 && *to != pair.1,
+                    _ => true,
+                });
+                links.push(pair);
+                *reset_checked.borrow_mut() = false;
                 true
             })),
             ..Default::default()
@@ -441,18 +956,136 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 rect: Rect::default(),
             })
             .collect();
+        let focus: Vec<_> = ports
+            .iter()
+            .map(|_| cx.focus_handle().tab_stop(true))
+            .collect();
+        let mut subscriptions =
+            vec![
+                cx.observe_window_activation(window, |this: &mut Network, window, cx| {
+                    if !window.is_window_active() && this.connect.active() {
+                        this.connect.cancel();
+                        cx.notify();
+                    }
+                }),
+            ];
+        subscriptions.extend(focus.iter().map(|handle| {
+            cx.on_blur(handle, window, |this: &mut Network, _, cx| {
+                if this.connect.draft().is_some_and(|draft| draft.keyboard) {
+                    this.connect.cancel();
+                    cx.notify();
+                }
+            })
+        }));
+        subscriptions.extend(focus.iter().enumerate().map(|(index, handle)| {
+            cx.on_focus(handle, window, move |this: &mut Network, _, cx| {
+                this.tab_stop = index;
+                cx.notify();
+            })
+        }));
         Network {
             kind,
             bounds: Rc::new(RefCell::new(bounds)),
+            board_width,
             links: state,
             status,
             connect,
-            focus: ports
-                .iter()
-                .map(|_| cx.focus_handle().tab_stop(true))
-                .collect(),
+            focus,
             ports,
-            result: None,
+            checked,
+            tab_stop: 0,
+            _subscriptions: subscriptions,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drag(view: &mut gpui::VisualTestContext, from: &'static str, to: &'static str, dx: f32) {
+        let start = view.debug_bounds(from).unwrap().center();
+        let end = view.debug_bounds(to).unwrap().center() + point(px(dx), px(0.));
+        let button = gpui::MouseButton::Left;
+        let mods = gpui::Modifiers::none();
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, button, mods);
+        view.simulate_mouse_move(end, button, mods);
+        view.simulate_mouse_up(end, button, mods);
+        view.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn canvas_flow_drag_then_keyboard_connects_both_targets(cx: &mut gpui::TestAppContext) {
+        use crate::tests::{focused, mount, press};
+        let view = mount("behaviors/connect", cx);
+        drag(view, "connect-port-prompt", "connect-port-answer", 10.);
+        assert_eq!(focused(view)["description"], "Connected to Answer.");
+        press("c right enter", view);
+        assert_eq!(
+            focused(view)["description"],
+            "Connected to Answer, Summary."
+        );
+    }
+
+    #[gpui::test]
+    fn canvas_patch_snaps_forty_pixels_short_then_unplugs(cx: &mut gpui::TestAppContext) {
+        use crate::tests::{focused, mount, nodes};
+        let view = mount("behaviors/connect-patch", cx);
+        drag(view, "connect-port-mic", "connect-port-2", -40.);
+        assert_eq!(focused(view)["description"], "Into Channel 2.");
+        assert!(
+            nodes("Status", view)
+                .iter()
+                .any(|node| node["label"] == "Mic into Channel 2.")
+        );
+        drag(view, "connect-port-mic", "connect-port-2", -40.);
+        assert_ne!(focused(view)["description"], "Into Channel 2.");
+    }
+
+    fn link(from: &str, to: &str) -> (String, String) {
+        (from.to_owned(), to.to_owned())
+    }
+
+    #[test]
+    fn automation_cannot_close_an_existing_path_into_a_cycle() {
+        let kind = Example::Automation;
+        let ports = kind.ports();
+        let links = vec![
+            link("order-out", "receipt-in"),
+            link("receipt-out", "review-in"),
+        ];
+        assert!(kind.can_connect("order-out", "stock-in", &ports, &links));
+        assert!(kind.can_connect("stock-out", "receipt-in", &ports, &links));
+        assert!(!kind.can_connect("review-out", "receipt-in", &ports, &links));
+        assert!(!kind.can_connect("order-out", "receipt-in", &ports, &links));
+    }
+
+    #[test]
+    fn schema_accepts_reverse_compatible_relations_and_rejects_duplicates() {
+        let kind = Example::Schema;
+        let ports = kind.ports();
+        let links = vec![link("orders.customer_id", "customers.id")];
+        assert!(kind.can_connect("products.id", "orders.product_id", &ports, &links));
+        assert!(!kind.can_connect("customers.id", "orders.customer_id", &ports, &links));
+        assert!(!kind.can_connect("products.id", "orders.quantity", &ports, &links));
+        assert_eq!(
+            kind.normalize("products.id", "orders.product_id"),
+            link("orders.product_id", "products.id")
+        );
+    }
+
+    #[test]
+    fn patch_and_match_apply_different_duplicate_policies() {
+        let patch = Example::Patch;
+        let ports = patch.ports();
+        assert!(patch.can_connect("mic", "2", &ports, &[link("mic", "2")]));
+        assert!(!patch.can_connect("mic", "4", &ports, &[]));
+
+        let quiz = Example::Match;
+        let ports = quiz.ports();
+        let links = [link("brisk", "meaning-brisk")];
+        assert!(quiz.can_connect("meaning-frugal", "frugal", &ports, &links));
+        assert!(!quiz.can_connect("meaning-brisk", "brisk", &ports, &links));
+    }
 }

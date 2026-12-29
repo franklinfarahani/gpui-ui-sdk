@@ -11,7 +11,7 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-viewpo
 
 <Demo
   name="behaviors/viewport-org-chart"
-  height={430}
+  height={460}
   caption="Drag the chart or scroll to pan. Pinch, or hold Control or Command while scrolling, to zoom. Tab through the people and the chart follows. Show Everyone fits the whole team in view."
 />
 
@@ -21,7 +21,7 @@ A viewport maps world coordinates to a fixed clipping frame using translation an
 
 ## Use It
 
-Keep one controller for the view, measure the surface and redraw its contents when the transform changes.
+Keep one controller for the view. Measure the clipping frame in window coordinates and redraw the world when the transform changes.
 
 ### Keep a Viewport in State
 
@@ -29,11 +29,26 @@ Store `Viewport` in your view or provide a typed `ViewportKey` to read and write
 
 ### Add the Behavior
 
-Create the controller with `create_viewport`. Supply measured surface bounds and the zoom limits.
+Create the controller with `create_viewport`. Update the bounds after each layout. Return `None` while the frame is unmounted so a stray wheel or pointer event cannot move the canvas.
+
+```rust
+use gpui_ui_sdk::canvas::{ViewportOptions, create_viewport};
+use gpui_ui_sdk::direct_manipulation::ResizeBox;
+use std::{cell::Cell, rc::Rc};
+
+let bounds = Rc::new(Cell::new(None::<ResizeBox>));
+let frame = bounds.clone();
+let mut viewport = create_viewport(ViewportOptions {
+    surface: Some(Rc::new(move || frame.get())),
+    min_zoom: Some(Rc::new(|| 0.25)),
+    max_zoom: Some(Rc::new(|| 2.)),
+    ..Default::default()
+});
+```
 
 ### Connect the Frame and the World
 
-Clip the world to the native frame, then position each item using the viewport’s scales and offsets.
+Clip the world to the native frame and lay out items at the viewport offset plus each world position multiplied by the zoom. Forward wheel, pinch and pointer input from the frame, and redraw when a change is accepted.
 
 <Demo
   name="behaviors/viewport"
@@ -51,7 +66,7 @@ Use `pan_by`, `zoom_by`, `zoom_to` and `set_viewport` to connect application com
 
 ## Fit an Area in View
 
-Use `fit` with your world bounds and any reserved padding to see the full diagram.
+Use `fit` with your world bounds, reserved padding, an optional maximum zoom and a reason. The signup flow reserves extra bottom padding for its toolbar.
 
 ## Bring an Item into View
 
@@ -59,13 +74,13 @@ Reveal a focused or searched item by passing its world rectangle to `reveal`.
 
 <Demo
   name="behaviors/viewport-fit"
-  height={430}
+  height={460}
   caption="Press Fit to see every sight. Try the zoom and pan buttons, then Tab through the sights: the map brings each focused sight into view."
 />
 
 ## Pan from Anywhere
 
-Permit middle-button panning and arm Space panning while the canvas owns focus.
+Use `CanvasViewport::bind_pan` for middle-button panning and Space combined with the primary button. Give the binding a stable ID and a predicate that identifies focused controls that consume Space.
 
 <Demo
   name="behaviors/viewport-pan"
@@ -89,17 +104,19 @@ Provide a native Find input and reveal each result. GPUI leaves browser Find to 
 
 <Demo
   name="behaviors/viewport-find"
-  height={430}
+  height={460}
   caption="Press ⌘F or Ctrl+F and search for lighthouse. Each one is off the map in a different direction; press Enter to go from one to the next, and the map pans to each."
 />
 
 ## Respond to a Change
 
-Use the setter option when the owning view publishes accepted transform changes to typed state.
+With a `ViewportKey`, the default writer stores each change. Supply `set` to decide whether to accept a proposal and publish the transform yourself. Return `false` to refuse it. Zoom announcements use the scale that `get()` reads back from the owner.
+
+The setter receives the proposed transform and a `ViewportChange`. Its `reason` identifies wheel, drag, pinch, zoom key, focus, search or an imperative operation. Its optional `event` preserves the originating `gpui::PlatformInput`.
 
 ## What's Read Out
 
-The keyboard handler announces zoom changes. The sample readout also shows the visible zoom percentage.
+The keyboard handler announces accepted zoom changes. Supply `ViewportOptions::message` to set the spoken text, as the chart, map and photo examples do.
 
 ## Examples
 
@@ -107,7 +124,7 @@ A viewer and an editor use the same transform and distinct controls.
 
 ### Photo Viewer
 
-Use the pointer location as a zoom anchor when the photo viewer magnifies a detail.
+The photo viewer doubles the zoom around the pointer and resets on a double-click at maximum zoom. Its controlled setter keeps the illustration within the clipping frame.
 
 <Demo
   name="behaviors/viewport-photo"
@@ -117,17 +134,17 @@ Use the pointer location as a zoom anchor when the photo viewer magnifies a deta
 
 ### Whiteboard
 
-Convert a pointer to world coordinates when moving a note. Center new notes within `visible`.
+Use `create_move` with the viewport scale for note drags. Alt with an arrow key moves a focused note by eight canvas units, and adding Shift moves it by 80. Escape cancels an active drag. Add Note takes the center of `visible` and snaps the new note to the grid.
 
 <Demo
   name="behaviors/viewport-whiteboard"
-  height={430}
+  height={460}
   caption="Drag a note to move it, and drag the empty board to pan. Zoom out, pan away, then press Add Note: the new note appears in the middle of the view."
 />
 
 ## Keyboard
 
-With the canvas focused, + and − zoom, 0 restores the standard scale, and Space arms panning.
+With the canvas focused, + and − zoom and 0 restores the standard scale. Control, Command and Alt leave zoom shortcuts to the host. The Pan from Anywhere example uses Space to arm panning. Use Tab to reach the chart people, sights, steps and whiteboard notes.
 
 ## API Reference
 
@@ -135,8 +152,24 @@ The viewport controller belongs to `gpui_ui_sdk::canvas`.
 
 ### Options
 
-`ViewportOptions` supports typed state, measured surface bounds, limits and acceptance of changes.
+| `ViewportOptions` field | Behavior                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `key`                   | Read and write the owner’s transform. The internal default is zero translation and zoom 1. |
+| `surface`               | Read the current clipping frame in window pixels.                                          |
+| `set`                   | Accept or refuse a proposed transform.                                                     |
+| `min_zoom`, `max_zoom`  | Read the limits on each operation. Defaults are 0.1 and 4.                                 |
+| `message`               | Format the accepted keyboard zoom, such as “Zoom 125%”.                                    |
 
 ### Methods
 
-Use the transform, geometry, pointer and key methods of `CanvasViewport` to connect a native view.
+Pass a `ViewportReason` or `ChangeOptions::default()` to movement commands. The default is `Imperative` except for `reveal`, which uses `FocusIn`.
+
+| `CanvasViewport` methods                       | Behavior                                                                                                                                                                                            |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get`, `set_viewport`                          | Read or replace the transform. Identical proposals skip the setter.                                                                                                                                 |
+| `to_canvas`, `to_screen`, `rect_of`, `visible` | Convert a point or a measured box, or read the visible world rectangle.                                                                                                                             |
+| `pan_by`, `zoom_by`, `zoom_to`                 | Pan by window pixels, multiply the scale or set it around an optional window point.                                                                                                                 |
+| `fit`, `reveal`                                | Center a box with 32 pixels of padding and maximum scale 1 by default, or pan just enough to reveal it with 24 pixels of padding.                                                                   |
+| `wheel`, `pinch`, `keydown`                    | Route native events. Pass the window to `wheel` and the window and app to `keydown`.                                                                                                                |
+| `pointer_down`, `pointer_move`, `pointer_up`   | Use ID zero for mouse presses and the native ID for touches. Forward a mouse move or touch as `PlatformInput`. Release or cancel one ID at a time. Suppress the click if `pointer_up` returns true. |
+| `bind_pan`, `is_panning`, `cancel`             | Bind Space and middle-button gestures, read the grab state and clear gestures on focus loss.                                                                                                        |

@@ -5741,7 +5741,12 @@
     {
       "path": "canvas::ViewportChange::event",
       "kind": "field",
-      "reason": "foundation/canvas/viewport.ts keydown passes the initiating event to the setter. GPUI needs the active window for default prevention and announcements."
+      "reason": "foundation/canvas/viewport.ts passes the initiating event to the setter. GPUI PlatformInput preserves the original key, scroll, pinch, mouse or touch event."
+    },
+    {
+      "path": "canvas::Connect::pointer_cancel",
+      "kind": "method",
+      "reason": "foundation/canvas/connect.ts uses a DOM drag session that listens for pointercancel. GPUI owners route cancellation by pointer identity so another contact cannot end the active connection."
     },
     {
       "path": "carousel::CarouselViewportProps",

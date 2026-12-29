@@ -4,18 +4,28 @@ use crate::direct_manipulation::{
     Announce, AnnouncementPriority, Change, Input, PartBounds, Pointer, Rect, say,
 };
 use crate::drag_and_drop::{Gesture, can_start_or_recover_lost_release};
+use crate::focus::{SpatialRect, nearest_in_direction};
 use crate::kernel::{Parts, SlotName};
 use crate::layout::Point;
 
-fn direction(key: &str) -> Option<Point> {
-    let (x, y) = match key {
-        "up" => (0., -1.),
-        "down" => (0., 1.),
-        "left" => (-1., 0.),
-        "right" => (1., 0.),
+fn direction(key: &str) -> Option<[f64; 2]> {
+    let direction = match key {
+        "up" => [0., -1.],
+        "down" => [0., 1.],
+        "left" => [-1., 0.],
+        "right" => [1., 0.],
         _ => return None,
     };
-    Some(Point { x, y })
+    Some(direction)
+}
+
+fn spatial_rect(rect: Rect) -> SpatialRect {
+    SpatialRect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
 }
 
 /// A connection in progress.
@@ -173,13 +183,13 @@ impl Connect {
         self.window_point
     }
 
-    /// The current loose line.
+    /// The current loose line, for native rendering without an external draft store.
     #[must_use]
     pub fn draft(&self) -> Option<&ConnectDraft> {
         self.draft.as_ref()
     }
 
-    /// Reads measured port bounds from the configured slot.
+    /// Reads measured port bounds from the configured slot for native input routing.
     #[must_use]
     pub fn ports(&self, parts: &Parts) -> Vec<PartBounds> {
         self.options.slot.map_or_else(Vec::new, |slot| {
@@ -260,10 +270,13 @@ impl Connect {
         let Some(current) = self.draft.as_ref() else {
             return false;
         };
-        if to.is_some_and(|to| !self.can(&current.from, to)) {
+        let named_target = to.filter(|to| !to.is_empty());
+        if named_target.is_some_and(|to| !self.can(&current.from, to)) {
             return false;
         }
-        let point = if let Some(port) = to.and_then(|to| ports.iter().find(|part| part.key == to)) {
+        let point = if let Some(port) =
+            named_target.and_then(|to| ports.iter().find(|part| part.key == to))
+        {
             self.window_point = port.rect.center();
             self.point(self.window_point)
         } else {
@@ -277,14 +290,15 @@ impl Connect {
             y: point.y,
             keyboard: current.keyboard,
         }));
-        if let Some(to) = to {
+        if let Some(to) = named_target {
             self.say(ConnectMessage::Target(&from, to));
         }
         true
     }
 
     /// Ends the drawing and requests the connection if it has a target.
-    pub fn commit(&mut self, details: Change<'_, ConnectReason>) -> bool {
+    /// Pass `None` for a programmatic confirmation with reason `connect-key`.
+    pub fn commit<'a>(&mut self, details: impl Into<Option<Change<'a, ConnectReason>>>) -> bool {
         self.gesture = None;
         let draft = self.draft.take();
         self.set_draft(None);
@@ -294,6 +308,12 @@ impl Connect {
         else {
             return false;
         };
+        if to.is_empty() {
+            return false;
+        }
+        let details = details
+            .into()
+            .unwrap_or_else(|| Change::new(ConnectReason::ConnectKey, None));
         let done = self
             .options
             .connect
@@ -330,24 +350,24 @@ impl Connect {
         }
     }
 
-    /// Handles navigation, confirmation and cancellation. Let Tab continue to traverse focus.
+    /// Handles navigation, confirmation and cancellation. A host should prevent the
+    /// default for handled keys, except Tab, which continues to traverse focus.
+    #[doc(alias = "keydown")]
     pub fn key_down(&mut self, event: &Keystroke, ports: &[PartBounds]) -> bool {
         let Some(draft) = &self.draft else {
             return false;
         };
-        if self.gesture.is_some() && event.key == "escape" {
-            self.cancel();
-            return true;
-        }
         if let Some(direction) = direction(&event.key) {
             if let Some(origin) = ports
                 .iter()
                 .find(|port| port.key == draft.to.as_deref().unwrap_or(&draft.from))
             {
-                let eligible = ports.iter().filter(|port| {
-                    draft.to.as_ref() != Some(&port.key) && self.can(&draft.from, &port.key)
+                let eligible = ports.iter().filter_map(|port| {
+                    (draft.to.as_ref() != Some(&port.key) && self.can(&draft.from, &port.key))
+                        .then_some((port.key.as_str(), spatial_rect(port.rect)))
                 });
-                if let Some(next) = nearest_in_direction(origin.rect.center(), eligible, direction)
+                if let Some(next) =
+                    nearest_in_direction(spatial_rect(origin.rect), eligible, direction)
                 {
                     self.target(Some(next), ports);
                 }
@@ -356,7 +376,7 @@ impl Connect {
         }
         match event.key.as_str() {
             "enter" | "space" => {
-                if draft.to.is_some() {
+                if draft.to.as_ref().is_some_and(|to| !to.is_empty()) {
                     self.commit(Change::new(
                         ConnectReason::ConnectKey,
                         Some(Input::Key(event)),
@@ -374,6 +394,7 @@ impl Connect {
 
     /// Starts pointer drawing and snapshots eligible endpoints in window pixels.
     /// Route each press once. A repeated primary press of the same kind recovers a lost release.
+    #[doc(alias = "pointerdown")]
     pub fn pointer_down(&mut self, event: Pointer, from: &str, ports: &[PartBounds]) -> bool {
         if !can_start_or_recover_lost_release(
             self.gesture.as_ref().map(|gesture| &gesture.input),
@@ -452,30 +473,21 @@ impl Connect {
             Some(Input::Pointer(event)),
         ))
     }
+
+    /// Cancels a matching pointer gesture. Use `cancel` when the host loses focus
+    /// or unmounts the connection surface without a pointer event.
+    pub fn pointer_cancel(&mut self, event: Pointer) -> bool {
+        if self
+            .gesture
+            .as_ref()
+            .is_none_or(|gesture| !gesture.input.matches(event))
+        {
+            return false;
+        }
+        self.cancel();
+        true
+    }
 }
 
-fn nearest_in_direction<'a>(
-    origin: Point,
-    ports: impl Iterator<Item = &'a PartBounds>,
-    direction: Point,
-) -> Option<&'a str> {
-    let mut best: Option<(&str, bool, f64)> = None;
-    for port in ports {
-        let point = port.rect.center();
-        let x = point.x - origin.x;
-        let y = point.y - origin.y;
-        let ahead = x * direction.x + y * direction.y;
-        if ahead <= 0.0 {
-            continue;
-        }
-        let aside = if direction.x != 0.0 { y.abs() } else { x.abs() };
-        let in_cone = aside <= ahead;
-        let score = ahead + 2.0 * aside;
-        if best.is_none_or(|(_, cone, old_score)| {
-            (in_cone && !cone) || (in_cone == cone && score < old_score)
-        }) {
-            best = Some((&port.key, in_cone, score));
-        }
-    }
-    best.map(|(key, _, _)| key)
-}
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "canvas")))]
+mod tests;

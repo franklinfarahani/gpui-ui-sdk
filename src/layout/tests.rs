@@ -4,7 +4,7 @@ use super::*;
 mod canvas_manipulation;
 use crate::canvas::ViewportPadding;
 use crate::canvas::{
-    CanvasViewport, Viewport, ViewportChange, ViewportReason, viewport_with_surface,
+    CanvasViewport, Viewport, ViewportChange, ViewportOptions, ViewportReason, create_viewport,
 };
 use crate::direct_manipulation::Pointer;
 use crate::direct_manipulation::{
@@ -109,10 +109,6 @@ impl gpui::Focusable for CanvasView {
 
 impl CanvasView {
     /// Creates a surface that fills its parent. Box content is positioned in canvas coordinates.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken internal invariant: the empty starting surface is valid.
     fn new(
         viewport: Viewport,
         resize: BoxResize,
@@ -120,7 +116,7 @@ impl CanvasView {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        let surface = ResizeBox::default();
+        let surface = std::rc::Rc::new(std::cell::Cell::new(ResizeBox::default()));
         let focus = cx.focus_handle().tab_stop(true);
         cx.on_focus_out(&focus, window, |this, _, _, cx| {
             if this.viewport.space_held {
@@ -129,12 +125,18 @@ impl CanvasView {
             }
         })
         .detach();
+        let bounds = surface.clone();
+        let mut controller = create_viewport(ViewportOptions {
+            surface: Some(std::rc::Rc::new(move || Some(bounds.get()))),
+            ..Default::default()
+        });
+        controller.set_viewport(viewport, ViewportReason::Imperative);
         Self {
-            viewport: viewport_with_surface(viewport, surface).expect("empty surface is valid"),
+            viewport: controller,
             resize,
             focus,
             handles: Default::default(),
-            surface: std::rc::Rc::new(std::cell::Cell::new(surface)),
+            surface,
             pan_button: None,
             draw_key: None,
             manipulation: CanvasManipulation::default(),
@@ -165,7 +167,6 @@ impl CanvasView {
         update: impl FnOnce(&mut CanvasViewport) -> Option<ViewportChange>,
         cx: &mut gpui::Context<Self>,
     ) {
-        self.viewport.set_surface(self.surface.get());
         let change = update(&mut self.viewport);
         self.viewport_changed(change, cx);
     }
@@ -178,9 +179,6 @@ impl CanvasView {
 
     fn viewport_changed(&mut self, change: Option<ViewportChange>, cx: &mut gpui::Context<Self>) {
         if let Some(change) = change {
-            if let Some(message) = change.message() {
-                self.message = Some(message);
-            }
             cx.emit(change);
             cx.notify();
         }
@@ -214,7 +212,6 @@ impl CanvasView {
     }
 
     fn press_pan(&mut self, button: gpui::MouseButton, screen: Point) -> bool {
-        self.viewport.set_surface(self.surface.get());
         if self.resize.press.is_none()
             && !self.manipulation.pointer_active()
             && self.viewport.pointer_down(0, screen, true)
@@ -239,7 +236,7 @@ impl CanvasView {
         let snap = &self.options.snap;
         if self.resize.pointer_move_with(
             screen,
-            self.viewport.viewport().zoom,
+            self.viewport.get().zoom,
             modifiers.shift,
             limits,
             |draft| cx.emit(ResizePreviewChanged(Some(draft))),
@@ -350,7 +347,7 @@ impl gpui::Render for CanvasView {
             CursorStyle, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
             accesskit::Role, canvas, div, point, prelude::FluentBuilder, px, rgb,
         };
-        let transform = self.viewport.viewport();
+        let transform = self.viewport.get();
         let surface = self.surface.clone();
         let touch = cx.listener(Self::touch_manipulation);
         let movement = cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -368,7 +365,12 @@ impl gpui::Render for CanvasView {
                 cx.stop_propagation();
             } else if let Some(button) = this.pan_button {
                 if event.pressed_button == Some(button) {
-                    this.update_viewport(|viewport| viewport.pointer_move(0, screen), cx);
+                    this.update_viewport(
+                        |viewport| {
+                            viewport.pointer_move(gpui::PlatformInput::MouseMove(event.clone()))
+                        },
+                        cx,
+                    );
                     cx.stop_propagation();
                 } else {
                     this.cancel(cx);
@@ -486,8 +488,8 @@ impl gpui::Render for CanvasView {
             } else {
                 CursorStyle::Arrow
             })
-            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
-                this.update_viewport(|viewport| viewport.wheel(event), cx);
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
+                this.update_viewport(|viewport| viewport.wheel(event, window), cx);
                 cx.stop_propagation();
             }))
             .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _, cx| {
@@ -499,7 +501,6 @@ impl gpui::Render for CanvasView {
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     this.focus.focus(window, cx);
                     let screen = Self::screen(event.position);
-                    this.viewport.set_surface(this.surface.get());
                     if this.manipulation.lasso.is_some() && !this.viewport.space_held {
                         if this.pan_button.is_none()
                             && this.resize.press.is_none()
@@ -544,7 +545,6 @@ impl gpui::Render for CanvasView {
                         }
                     }
                 } else {
-                    this.viewport.set_surface(this.surface.get());
                     let (handled, change) = this.viewport.key_change(event, None, window, cx);
                     this.viewport_changed(change, cx);
                     if handled {
@@ -556,10 +556,7 @@ impl gpui::Render for CanvasView {
             root,
             "canvas-pan-binding",
             &self.focus,
-            |view: &mut Self| {
-                view.viewport.set_surface(view.surface.get());
-                &mut view.viewport
-            },
+            |view: &mut Self| &mut view.viewport,
             |view, window| {
                 view.manipulation.connection_active()
                     || !(view.focus.is_focused(window)
@@ -754,12 +751,16 @@ fn resize_edge_keys_follow_the_edge_and_obey_limits() {
 #[test]
 fn viewport_fit_reveal_and_pinch_use_surface_coordinates() {
     let surface = rectangle(100., 50., 200., 100.);
-    let mut canvas = viewport_with_surface(Viewport::default(), surface).unwrap();
+    let mut canvas = create_viewport(ViewportOptions {
+        surface: Some(std::rc::Rc::new(move || Some(surface))),
+        ..Default::default()
+    });
     canvas
         .fit(
             rectangle(20., 30., 400., 200.),
             Some(ViewportPadding::uniform(0.)),
             None,
+            ViewportReason::Imperative,
         )
         .unwrap();
     assert_eq!(canvas.visible(), rectangle(20., 30., 400., 200.).into());
@@ -776,11 +777,18 @@ fn viewport_fit_reveal_and_pinch_use_surface_coordinates() {
     let pinned = canvas.to_canvas(center);
     assert!(canvas.pointer_down(1, Point { x: 180., y: 100. }, true));
     assert!(canvas.pointer_down(2, Point { x: 220., y: 100. }, true));
-    let change = canvas.pointer_move(2, Point { x: 260., y: 100. }).unwrap();
+    let change = canvas
+        .pointer_move(gpui::PlatformInput::Touch(gpui::TouchEvent {
+            id: gpui::TouchId(2),
+            phase: gpui::TouchPhase::Moved,
+            position: gpui::point(gpui::px(260.), gpui::px(100.)),
+            ..Default::default()
+        }))
+        .unwrap();
     assert_eq!(change.reason, ViewportReason::Pinch);
     assert_eq!(change.viewport.zoom, 1.);
     assert_eq!(canvas.to_screen(pinned), Point { x: 220., y: 100. });
-    assert!(canvas.pointer_up(2));
+    assert!(!canvas.pointer_up(2));
     assert!(canvas.pointer_up(1));
     assert!(!canvas.is_panning());
 }
@@ -822,10 +830,7 @@ fn native_canvas_handles_resize_keyboard_and_pointer_cancel(cx: &mut gpui::TestA
         101.
     );
     cx.simulate_keystrokes("=");
-    assert_eq!(
-        view.read_with(cx, |view, _| view.viewport.viewport().zoom),
-        1.25
-    );
+    assert_eq!(view.read_with(cx, |view, _| view.viewport.get().zoom), 1.25);
 }
 
 #[gpui::test]
@@ -929,10 +934,7 @@ fn native_middle_pan_captures_press_on_canvas_item(cx: &mut gpui::TestAppContext
     assert!(view.read_with(cx, |view, _| view.viewport.is_panning()));
     cx.simulate_mouse_up(end, MouseButton::Middle, Modifiers::default());
     let (offset, panning) = view.read_with(cx, |view, _| {
-        (
-            view.viewport.viewport().offset(),
-            view.viewport.is_panning(),
-        )
+        (view.viewport.get().offset(), view.viewport.is_panning())
     });
     assert_eq!(offset, Point { x: 40., y: 0. });
     assert!(!panning);
@@ -972,7 +974,7 @@ fn native_space_pan_takes_primary_press_from_focused_handle(cx: &mut gpui::TestA
     let (rect, offset, panning) = view.read_with(cx, |view, _| {
         (
             view.resize().boxes()["box"],
-            view.viewport.viewport().offset(),
+            view.viewport.get().offset(),
             view.viewport.is_panning(),
         )
     });
@@ -1136,7 +1138,7 @@ fn native_canvas_leaves_space_to_focused_text_field(cx: &mut gpui::TestAppContex
         focus.focus(window, app);
         assert!(focus.is_focused(window));
     });
-    let before = view.read_with(cx, |view, _| view.viewport.viewport());
+    let before = view.read_with(cx, |view, _| view.viewport.get());
     let space = Keystroke::parse("space").unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: space.clone(),
@@ -1145,10 +1147,7 @@ fn native_canvas_leaves_space_to_focused_text_field(cx: &mut gpui::TestAppContex
     });
     view.read_with(cx, |view, _| assert!(!view.viewport.is_panning()));
     cx.simulate_event(KeyUpEvent { keystroke: space });
-    assert_eq!(
-        view.read_with(cx, |view, _| view.viewport.viewport()),
-        before
-    );
+    assert_eq!(view.read_with(cx, |view, _| view.viewport.get()), before);
 }
 
 #[gpui::test]
@@ -1184,23 +1183,31 @@ fn native_viewport_fit_reveal_and_coordinates(cx: &mut gpui::TestAppContext) {
             })
         };
         view.update_viewport(
-            |port| port.fit(rectangle(0., 0., 200., 100.), bottom(100.), Some(4.)),
+            |port| {
+                port.fit(
+                    rectangle(0., 0., 200., 100.),
+                    bottom(100.),
+                    Some(4.),
+                    ViewportReason::Imperative,
+                )
+            },
             cx,
         );
-        assert_eq!(view.viewport.viewport().offset(), Point::default());
-        assert_eq!(view.viewport.viewport().zoom, 2.);
+        assert_eq!(view.viewport.get().offset(), Point::default());
+        assert_eq!(view.viewport.get().zoom, 2.);
         view.update_viewport(
             |port| {
                 port.fit(
                     rectangle(0., 0., 300., 200.),
                     Some(ViewportPadding::uniform(50.)),
                     None,
+                    ViewportReason::Imperative,
                 )
             },
             cx,
         );
-        assert_eq!(view.viewport.viewport().offset(), Point { x: 50., y: 50. });
-        assert_eq!(view.viewport.viewport().zoom, 1.);
+        assert_eq!(view.viewport.get().offset(), Point { x: 50., y: 50. });
+        assert_eq!(view.viewport.get().zoom, 1.);
         view.update_viewport(
             |port| port.set_viewport(Viewport::default(), ViewportReason::Imperative),
             cx,
@@ -1217,8 +1224,8 @@ fn native_viewport_fit_reveal_and_coordinates(cx: &mut gpui::TestAppContext) {
                 cx,
             );
         }
-        assert_eq!(view.viewport.viewport().offset(), Point { x: 0., y: -50. });
-        assert_eq!(view.viewport.viewport().zoom, 1.);
+        assert_eq!(view.viewport.get().offset(), Point { x: 0., y: -50. });
+        assert_eq!(view.viewport.get().zoom, 1.);
         view.update_viewport(
             |port| {
                 port.set_viewport(
@@ -1481,35 +1488,50 @@ fn native_resize_uses_snapped_handle_preview_and_drop(cx: &mut gpui::TestAppCont
 
 #[test]
 fn pan_and_zoom_keep_canvas_coordinates_under_the_cursor() {
-    let mut view = Viewport::default();
-    assert!(view.pan_by(Point { x: 30.0, y: -10.0 }));
+    let mut view = create_viewport(ViewportOptions::default());
+    view.pan_by(Point { x: 30.0, y: -10.0 }, ViewportReason::Imperative)
+        .unwrap();
     let cursor = Point { x: 50.0, y: 15.0 };
     let canvas = view.to_canvas(cursor);
     assert_eq!(canvas, Point { x: 20.0, y: 25.0 });
-    assert!(view.zoom_to(8.0, cursor, 0.1, 4.));
-    assert_eq!(view.zoom, 4.0);
+    view.zoom_to(8.0, Some(cursor), ViewportReason::Imperative)
+        .unwrap();
+    assert_eq!(view.get().zoom, 4.0);
     assert_eq!(view.to_canvas(cursor), canvas);
     assert_eq!(view.to_screen(canvas), cursor);
-    assert!(view.zoom_to(2., cursor, 0.1, 4.));
-    assert_eq!(view.zoom, 2.0);
+    view.zoom_to(2., Some(cursor), ViewportReason::Imperative)
+        .unwrap();
+    assert_eq!(view.get().zoom, 2.0);
     assert_eq!(view.to_screen(canvas), cursor);
 }
 
-#[test]
-fn viewport_wheel_pans_then_zooms_at_the_pointer() {
-    let mut canvas =
-        viewport_with_surface(Viewport::default(), rectangle(0., 0., 400., 300.)).unwrap();
+#[gpui::test]
+fn viewport_wheel_pans_then_zooms_at_the_pointer(cx: &mut gpui::TestAppContext) {
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent, point, px};
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let mut canvas = create_viewport(ViewportOptions {
+        surface: Some(std::rc::Rc::new(|| Some(rectangle(0., 0., 400., 300.)))),
+        ..Default::default()
+    });
     let cursor = Point { x: 75., y: 50. };
-    let pan = canvas
-        .wheel_delta(Point { x: 10., y: 30. }, cursor, false)
-        .unwrap();
+    let mut event = ScrollEvent {
+        delta: ScrollDelta::Pixels(point(px(-10.), px(-30.))),
+        position: point(px(75.), px(50.)),
+        ..Default::default()
+    };
+    let pan = cx.update(|window, _| {
+        let change = canvas.wheel(&event, window).unwrap();
+        assert!(window.default_prevented());
+        change
+    });
     assert_eq!(pan.reason, ViewportReason::Wheel);
+    assert!(matches!(pan.event, Some(PlatformInput::Scroll(e)) if e.position == event.position));
     assert_eq!(pan.viewport.offset(), Point { x: -10., y: -30. });
     assert_eq!(pan.viewport.zoom, 1.);
     let before = canvas.to_canvas(cursor);
-    let zoom = canvas
-        .wheel_delta(Point { x: 0., y: -20. }, cursor, true)
-        .unwrap();
+    event.modifiers.control = true;
+    event.delta = ScrollDelta::Pixels(point(px(0.), px(20.)));
+    let zoom = cx.update(|window, _| canvas.wheel(&event, window).unwrap());
     assert_eq!(zoom.reason, ViewportReason::Wheel);
     assert!((zoom.viewport.zoom - 0.2_f64.exp()).abs() < 1e-10);
     let after = canvas.to_canvas(cursor);
@@ -1527,7 +1549,10 @@ fn viewport_zoom_keys_zoom_in_out_and_reset(cx: &mut gpui::TestAppContext) {
     let formatted = messages.clone();
     let mut canvas = create_viewport(ViewportOptions {
         set: Some(Rc::new(move |_, change| {
-            let accept = !change.event.as_ref().unwrap().is_held;
+            let Some(gpui::PlatformInput::KeyDown(key)) = &change.event else {
+                panic!("missing key event")
+            };
+            let accept = !key.is_held;
             seen.borrow_mut().push(change);
             accept
         })),
@@ -1564,7 +1589,9 @@ fn viewport_zoom_keys_zoom_in_out_and_reset(cx: &mut gpui::TestAppContext) {
         assert_eq!(canvas.get().zoom, zoom, "{key}");
     }
     assert_eq!(changes.borrow().len(), 5);
-    assert!(changes.borrow()[0].event.as_ref().unwrap().is_held);
+    assert!(
+        matches!(&changes.borrow()[0].event, Some(gpui::PlatformInput::KeyDown(e)) if e.is_held)
+    );
     assert_eq!(*messages.borrow(), [1.25, 1., 1.25, 1.]);
 }
 
@@ -1625,11 +1652,20 @@ fn resize_draw_click_never_creates_a_box() {
 #[test]
 fn viewport_rejects_invalid_updates() {
     assert!(Viewport::checked(Point::default(), 1.0, 0.0, 4.0).is_none());
-    let mut view = Viewport::default();
-    assert!(!view.pan_by(Point {
-        x: f64::INFINITY,
-        y: 0.0
-    }));
-    assert!(!view.zoom_to(f64::NAN, Point::default(), 0.1, 4.));
-    assert_eq!(view, Viewport::default());
+    let mut view = create_viewport(ViewportOptions::default());
+    assert!(
+        view.pan_by(
+            Point {
+                x: f64::INFINITY,
+                y: 0.
+            },
+            ViewportReason::Imperative
+        )
+        .is_none()
+    );
+    assert!(
+        view.zoom_to(f64::NAN, None, ViewportReason::Imperative)
+            .is_none()
+    );
+    assert_eq!(view.get(), Viewport::default());
 }

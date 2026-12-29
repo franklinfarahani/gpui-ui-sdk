@@ -2,16 +2,21 @@
 //!
 //! ```
 //! # use gpui_ui_sdk::canvas::{ViewportOptions, create_viewport};
-//! let viewport = create_viewport(ViewportOptions::default());
+//! # use gpui_ui_sdk::kernel::ChangeOptions;
+//! let mut viewport = create_viewport(ViewportOptions::default());
+//! viewport.zoom_by(1.25, None, ChangeOptions::default());
 //! ```
 //!
 //! GPUI surfaces provide measured window bounds and native scroll and pinch
 //! events. A typed reader and writer specify the viewport field. App search
 //! can reveal a canvas box because GPUI has no browser find-in-page surface.
+//! Pass a [`ViewportReason`] or [`ChangeOptions`] with a [`PlatformInput`] to
+//! commands. The default reason is imperative, except for reveal (focus in).
 
 use std::rc::Rc;
 
-use crate::{direct_manipulation::ResizeBox, layout::Point};
+use crate::{direct_manipulation::ResizeBox, kernel::ChangeOptions, layout::Point};
+use gpui::PlatformInput;
 
 mod connect;
 mod pan;
@@ -83,7 +88,8 @@ impl ViewportKey {
 pub struct ViewportOptions {
     /// Accesses the typed state field that holds the transform.
     pub key: Option<ViewportKey>,
-    /// Reads the clipping surface's measured window bounds.
+    /// Reads the clipping surface's measured window bounds. Without a surface,
+    /// geometry defaults to zero and wheel, pinch and pointer presses are ignored.
     pub surface: Option<Rc<dyn Fn() -> Option<ResizeBox>>>,
     /// Accepts or rejects a viewport change and permits the owner to publish it to state.
     pub set: Option<ViewportSetter>,
@@ -112,12 +118,6 @@ pub fn create_viewport(options: ViewportOptions) -> CanvasViewport {
             .key
             .as_ref()
             .map_or_else(Viewport::default, |key| (key.read)()),
-        surface: ResizeBox {
-            x: 0.,
-            y: 0.,
-            width: 0.,
-            height: 0.,
-        },
         pointers: Default::default(),
         gesture: None,
         panning: false,
@@ -190,20 +190,6 @@ impl Viewport {
             x: point.x.mul_add(self.zoom, self.x),
             y: point.y.mul_add(self.zoom, self.y),
         }
-    }
-
-    /// Pans by a pixel displacement and returns whether the viewport changed.
-    pub(crate) fn pan_by(&mut self, delta: Point) -> bool {
-        let next = Point {
-            x: self.x + delta.x,
-            y: self.y + delta.y,
-        };
-        if !next.finite() || next == self.offset() {
-            return false;
-        }
-        self.x = next.x;
-        self.y = next.y;
-        true
     }
 
     /// Sets the bounded scale while keeping the canvas point under the
@@ -292,24 +278,26 @@ pub enum ViewportReason {
     Imperative,
 }
 
-/// A viewport update for listeners, including a default keyboard zoom announcement.
-#[derive(Clone, Debug, PartialEq)]
+type Details = ChangeOptions<ViewportReason, PlatformInput>;
+
+impl From<ViewportReason> for Details {
+    fn from(reason: ViewportReason) -> Self {
+        Self {
+            reason: Some(reason),
+            event: None,
+        }
+    }
+}
+
+/// A requested transform and its originating input, if any.
+#[derive(Clone, Debug)]
 pub struct ViewportChange {
     /// New viewport transform.
     pub viewport: Viewport,
     /// Source of the change.
     pub reason: ViewportReason,
-    /// The originating key press for keyboard zoom.
-    pub event: Option<gpui::KeyDownEvent>,
-}
-
-impl ViewportChange {
-    /// Default English announcement for keyboard zoom.
-    #[must_use]
-    pub fn message(&self) -> Option<String> {
-        (self.reason == ViewportReason::ZoomKey)
-            .then(|| format!("Zoom {}%", (self.viewport.zoom * 100.).round()))
-    }
+    /// The initiating GPUI event.
+    pub event: Option<PlatformInput>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -323,7 +311,6 @@ struct ViewportGesture {
 #[derive(Clone, Debug)]
 pub struct CanvasViewport {
     viewport: Viewport,
-    surface: ResizeBox,
     pointers: Vec<(u64, Point)>,
     gesture: Option<ViewportGesture>,
     panning: bool,
@@ -331,31 +318,7 @@ pub struct CanvasViewport {
     options: ViewportOptions,
 }
 
-/// Creates canvas controls for a viewport and its window-relative surface.
-#[must_use]
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "layout")))]
-pub(crate) fn viewport_with_surface(
-    viewport: Viewport,
-    surface: ResizeBox,
-) -> Option<CanvasViewport> {
-    surface.valid().then(|| CanvasViewport {
-        viewport,
-        surface,
-        pointers: Default::default(),
-        gesture: None,
-        panning: false,
-        space_held: false,
-        options: ViewportOptions::default(),
-    })
-}
-
 impl CanvasViewport {
-    /// The current surface-local transform.
-    #[must_use]
-    pub fn viewport(&self) -> Viewport {
-        self.get()
-    }
-
     /// The current viewport state.
     #[must_use]
     pub fn get(&self) -> Viewport {
@@ -365,55 +328,32 @@ impl CanvasViewport {
             .map_or(self.viewport, |key| (key.read)())
     }
 
+    fn measured(&self) -> Option<ResizeBox> {
+        self.options.surface.as_ref()?()
+    }
+
     fn surface(&self) -> ResizeBox {
-        self.options
-            .surface
-            .as_ref()
-            .and_then(|surface| surface())
-            .unwrap_or(self.surface)
+        self.measured().unwrap_or_default()
     }
 
-    fn apply(&mut self, next: Viewport, reason: ViewportReason) -> Option<ViewportChange> {
-        self.apply_event(next, reason, None)
-    }
-
-    fn apply_event(
-        &mut self,
-        next: Viewport,
-        reason: ViewportReason,
-        event: Option<gpui::KeyDownEvent>,
-    ) -> Option<ViewportChange> {
-        let change = ViewportChange {
-            event,
-            viewport: next,
-            reason,
-        };
-        if next == self.get()
-            || self
-                .options
-                .set
-                .as_ref()
-                .is_some_and(|set| !set(next, change.clone()))
-        {
+    fn apply(&mut self, next: Viewport, details: Details) -> Option<ViewportChange> {
+        if next == self.get() {
             return None;
         }
-        if self.options.set.is_none()
-            && let Some(key) = &self.options.key
-        {
+        let change = ViewportChange {
+            event: details.event,
+            viewport: next,
+            reason: details.reason.unwrap_or(ViewportReason::Imperative),
+        };
+        if let Some(set) = &self.options.set {
+            if !set(next, change.clone()) {
+                return None;
+            }
+        } else if let Some(key) = &self.options.key {
             (key.write)(next);
         }
         self.viewport = next;
         Some(change)
-    }
-
-    /// Updates the surface after layout.
-    pub fn set_surface(&mut self, surface: ResizeBox) -> bool {
-        if !surface.valid() || surface == self.surface {
-            return false;
-        }
-        self.surface = surface;
-        self.rebase();
-        true
     }
 
     /// Converts a window point to canvas units.
@@ -425,10 +365,11 @@ impl CanvasViewport {
     /// Converts a canvas point to window-relative pixels.
     #[must_use]
     pub fn to_screen(&self, point: Point) -> Point {
+        let surface = self.surface();
         let local = self.get().to_screen(point);
         Point {
-            x: local.x + self.surface().x,
-            y: local.y + self.surface().y,
+            x: local.x + surface.x,
+            y: local.y + surface.y,
         }
     }
 
@@ -452,20 +393,21 @@ impl CanvasViewport {
     pub fn set_viewport(
         &mut self,
         viewport: Viewport,
-        reason: ViewportReason,
+        details: impl Into<Details>,
     ) -> Option<ViewportChange> {
         let (min, max) = self.zoom_limits();
         self.apply(
             Viewport::checked(viewport.offset(), viewport.zoom, min, max)?,
-            reason,
+            details.into(),
         )
     }
 
     /// Pans by screen pixels.
-    pub fn pan_by(&mut self, delta: Point, reason: ViewportReason) -> Option<ViewportChange> {
+    pub fn pan_by(&mut self, delta: Point, details: impl Into<Details>) -> Option<ViewportChange> {
         let mut next = self.get();
-        next.pan_by(delta).then_some(())?;
-        self.apply(next, reason)
+        next.x += delta.x;
+        next.y += delta.y;
+        self.set_viewport(next, details)
     }
 
     /// Sets zoom around a window point, defaulting to the surface center.
@@ -473,13 +415,13 @@ impl CanvasViewport {
         &mut self,
         zoom: f64,
         anchor: Option<Point>,
-        reason: ViewportReason,
+        details: impl Into<Details>,
     ) -> Option<ViewportChange> {
         let local = self.anchor(anchor);
         let (min, max) = self.zoom_limits();
         let mut next = self.get();
         next.zoom_to(zoom, local, min, max).then_some(())?;
-        self.apply(next, reason)
+        self.apply(next, details.into())
     }
 
     /// Multiplies zoom around a window point, defaulting to the surface center.
@@ -487,13 +429,9 @@ impl CanvasViewport {
         &mut self,
         factor: f64,
         anchor: Option<Point>,
-        reason: ViewportReason,
+        details: impl Into<Details>,
     ) -> Option<ViewportChange> {
-        if !factor.is_finite() || factor <= 0. {
-            return None;
-        }
-        let (_, max) = self.zoom_limits();
-        self.zoom_to((self.get().zoom * factor).min(max), anchor, reason)
+        self.zoom_to(self.get().zoom * factor, anchor, details)
     }
 
     /// Centers a canvas rectangle in the available room. Defaults to 32 pixels of padding and at most 100% zoom.
@@ -502,14 +440,16 @@ impl CanvasViewport {
         rect: impl Into<CanvasRect>,
         padding: Option<ViewportPadding>,
         max_zoom: Option<f64>,
+        details: impl Into<Details>,
     ) -> Option<ViewportChange> {
         let rect = ResizeBox::from(rect.into());
         if !rect.valid() {
             return None;
         }
         let padding = padding.unwrap_or_else(|| ViewportPadding::uniform(32.));
-        let room_x = self.surface().width - padding.left - padding.right;
-        let room_y = self.surface().height - padding.top - padding.bottom;
+        let surface = self.surface();
+        let room_x = surface.width - padding.left - padding.right;
+        let room_y = surface.height - padding.top - padding.bottom;
         let width = rect.width.max(1.);
         let height = rect.height.max(1.);
         let zoom = (room_x / width)
@@ -523,7 +463,7 @@ impl CanvasViewport {
                 y: padding.top + room_y / 2. - (rect.y + height / 2.) * zoom,
                 zoom,
             },
-            ViewportReason::Imperative,
+            details,
         )
     }
 
@@ -532,15 +472,16 @@ impl CanvasViewport {
         &mut self,
         rect: impl Into<CanvasRect>,
         padding: Option<ViewportPadding>,
-        reason: ViewportReason,
+        details: impl Into<Details>,
     ) -> Option<ViewportChange> {
         let rect = ResizeBox::from(rect.into());
         if !rect.valid() {
             return None;
         }
         let pad = padding.unwrap_or_else(|| ViewportPadding::uniform(24.));
-        let left = self.get().to_screen(rect.origin());
-        let right = self.get().to_screen(rect.end());
+        let view = self.get();
+        let left = view.to_screen(rect.origin());
+        let right = view.to_screen(rect.end());
         let shift = |low: f64, high: f64, start: f64, end: f64| {
             if high - low > end - start {
                 (start + end - low - high) / 2.
@@ -552,67 +493,56 @@ impl CanvasViewport {
                 0.
             }
         };
-        self.pan_by(
-            Point {
-                x: shift(left.x, right.x, pad.left, self.surface().width - pad.right),
-                y: shift(left.y, right.y, pad.top, self.surface().height - pad.bottom),
-            },
-            reason,
-        )
+        let surface = self.surface();
+        let delta = Point {
+            x: shift(left.x, right.x, pad.left, surface.width - pad.right),
+            y: shift(left.y, right.y, pad.top, surface.height - pad.bottom),
+        };
+        if delta == Point::default() {
+            return None;
+        }
+        let mut details = details.into();
+        details.reason.get_or_insert(ViewportReason::FocusIn);
+        self.pan_by(delta, details)
     }
 
     /// Pans with a scroll event or zooms at the pointer when Control or Command is held.
-    pub fn wheel(&mut self, event: &gpui::ScrollEvent) -> Option<ViewportChange> {
+    /// Consumes the native default even if the owner refuses or the zoom is at a limit.
+    pub fn wheel(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut gpui::Window,
+    ) -> Option<ViewportChange> {
+        self.measured()?;
+        window.prevent_default();
         let delta = event.delta.pixel_delta(gpui::px(16.));
-        self.wheel_delta(
-            Point {
-                x: -f64::from(delta.x),
-                y: -f64::from(delta.y),
-            },
-            Point {
-                x: f64::from(event.position.x),
-                y: f64::from(event.position.y),
-            },
-            event.modifiers.control || event.modifiers.platform,
-        )
+        let details = Details {
+            reason: Some(ViewportReason::Wheel),
+            event: Some(PlatformInput::Scroll(event.clone())),
+        };
+        // GPUI reports content displacement, the opposite of DOM wheel deltas.
+        if event.modifiers.control || event.modifiers.platform {
+            self.zoom_by(
+                (f64::from(delta.y).clamp(-50., 50.) * 0.01).exp(),
+                Some(pan::screen(event.position)),
+                details,
+            )
+        } else {
+            self.pan_by(pan::screen(delta), details)
+        }
     }
 
     /// Applies a native trackpad magnification delta at the gesture position.
     pub fn pinch(&mut self, event: &gpui::PinchEvent) -> Option<ViewportChange> {
+        self.measured()?;
         self.zoom_by(
             1. + f64::from(event.delta),
-            Some(Point {
-                x: f64::from(event.position.x),
-                y: f64::from(event.position.y),
-            }),
-            ViewportReason::Pinch,
+            Some(pan::screen(event.position)),
+            Details {
+                reason: Some(ViewportReason::Pinch),
+                event: Some(PlatformInput::Pinch(event.clone())),
+            },
         )
-    }
-
-    pub(crate) fn wheel_delta(
-        &mut self,
-        delta: Point,
-        screen: Point,
-        zoom: bool,
-    ) -> Option<ViewportChange> {
-        if !delta.finite() {
-            return None;
-        }
-        if zoom {
-            self.zoom_by(
-                (-delta.y.clamp(-50., 50.) * 0.01).exp(),
-                Some(screen),
-                ViewportReason::Wheel,
-            )
-        } else {
-            self.pan_by(
-                Point {
-                    x: -delta.x,
-                    y: -delta.y,
-                },
-                ViewportReason::Wheel,
-            )
-        }
     }
 
     /// Handles +, =, -, _ and 0. A recognized key is consumed even at a zoom limit.
@@ -638,19 +568,21 @@ impl CanvasViewport {
         if modifiers.alt || modifiers.control || modifiers.platform {
             return (false, None);
         }
-        let mut next = self.get();
         let zoom = match stroke.key_char.as_deref().unwrap_or(&stroke.key) {
-            "+" | "=" => next.zoom * 1.25,
-            "-" | "_" => next.zoom * 0.8,
+            "+" | "=" => self.get().zoom * 1.25,
+            "-" | "_" => self.get().zoom * 0.8,
             "0" => 1.,
             _ => return (false, None),
         };
         window.prevent_default();
-        let (min, max) = self.zoom_limits();
-        if !next.zoom_to(zoom, self.anchor(at), min, max) {
-            return (true, None);
-        }
-        let change = self.apply_event(next, ViewportReason::ZoomKey, Some(event.clone()));
+        let change = self.zoom_to(
+            zoom,
+            at,
+            Details {
+                reason: Some(ViewportReason::ZoomKey),
+                event: Some(PlatformInput::KeyDown(event.clone())),
+            },
+        );
         if change.is_some() {
             let zoom = self.get().zoom;
             let text = self.options.message.as_ref().map_or_else(
@@ -670,7 +602,7 @@ impl CanvasViewport {
     }
 
     /// Arms primary-button panning while Space is held. Callers should let focused controls consume Space first.
-    pub fn set_space_held(&mut self, held: bool) {
+    pub(crate) fn set_space_held(&mut self, held: bool) {
         self.space_held = held;
     }
 
@@ -680,9 +612,14 @@ impl CanvasViewport {
         self.panning || self.space_held
     }
 
-    /// Starts a pointer gesture. Pass either a surface press or a middle-button press as allowed.
+    /// Starts a gesture on the measured surface. Use zero for the mouse and
+    /// the host ID for touches. Route only primary and middle mouse presses.
+    /// Prevent the default action if accepted. `allowed` marks empty space
+    /// or a middle press. Space held by [`Self::bind_pan`] also permits a pan.
+    #[doc(alias = "pointerdown")]
     pub fn pointer_down(&mut self, id: u64, screen: Point, allowed: bool) -> bool {
-        if !(screen.finite() && (allowed || self.space_held))
+        if self.measured().is_none()
+            || !(screen.finite() && (allowed || self.space_held))
             || self.pointers.iter().any(|(pointer, _)| *pointer == id)
         {
             return false;
@@ -693,7 +630,15 @@ impl CanvasViewport {
     }
 
     /// Updates a pressed pointer, preserving the canvas point under a pinch center.
-    pub fn pointer_move(&mut self, id: u64, screen: Point) -> Option<ViewportChange> {
+    /// Mouse input uses pointer ID zero. Raw touch input uses its native ID.
+    pub fn pointer_move(&mut self, event: PlatformInput) -> Option<ViewportChange> {
+        let (id, screen) = match &event {
+            PlatformInput::MouseMove(event) => (0, pan::screen(event.position)),
+            PlatformInput::Touch(event) if event.phase == gpui::TouchPhase::Moved => {
+                (event.id.0, pan::screen(event.position))
+            }
+            _ => return None,
+        };
         if !screen.finite() {
             return None;
         }
@@ -725,9 +670,12 @@ impl CanvasViewport {
                     y: center.y - canvas.y * zoom,
                     zoom,
                 },
-                ViewportReason::Pinch,
+                Details {
+                    reason: Some(ViewportReason::Pinch),
+                    event: Some(event),
+                },
             )
-        } else if self.panning {
+        } else {
             let origin = gesture.viewport.offset();
             self.set_viewport(
                 Viewport {
@@ -735,25 +683,22 @@ impl CanvasViewport {
                     y: origin.y + dy,
                     zoom: gesture.viewport.zoom,
                 },
-                ViewportReason::Drag,
+                Details {
+                    reason: Some(ViewportReason::Drag),
+                    event: Some(event),
+                },
             )
-        } else {
-            None
         }
     }
 
-    /// Releases a pointer. True means the gesture crossed the threshold and should consume the click.
+    /// Releases or cancels one pointer. Suppress the click only after the last panning pointer lifts.
     pub fn pointer_up(&mut self, id: u64) -> bool {
         let Some(index) = self.pointers.iter().position(|(pointer, _)| *pointer == id) else {
             return false;
         };
         self.pointers.remove(index);
-        let panned = self.panning;
-        if self.pointers.is_empty() {
-            self.panning = false;
-        }
         self.rebase();
-        panned
+        self.pointers.is_empty() && std::mem::take(&mut self.panning)
     }
 
     /// Clears gesture and Space state after cancellation or focus loss.
@@ -772,17 +717,21 @@ impl CanvasViewport {
     }
 
     fn local(&self, screen: Point) -> Point {
+        let surface = self.surface();
         Point {
-            x: screen.x - self.surface().x,
-            y: screen.y - self.surface().y,
+            x: screen.x - surface.x,
+            y: screen.y - surface.y,
         }
     }
 
     fn anchor(&self, screen: Option<Point>) -> Point {
-        screen.map_or(
-            Point {
-                x: self.surface().width / 2.,
-                y: self.surface().height / 2.,
+        screen.map_or_else(
+            || {
+                let surface = self.surface();
+                Point {
+                    x: surface.width / 2.,
+                    y: surface.height / 2.,
+                }
             },
             |screen| self.local(screen),
         )
@@ -821,32 +770,182 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
+    fn surface() -> ViewportOptions {
+        ViewportOptions {
+            surface: Some(Rc::new(|| Some(ResizeBox::default()))),
+            ..Default::default()
+        }
+    }
+
+    fn moved(id: u64, point: Point) -> PlatformInput {
+        PlatformInput::Touch(gpui::TouchEvent {
+            id: gpui::TouchId(id),
+            phase: gpui::TouchPhase::Moved,
+            position: gpui::point(gpui::px(point.x as f32), gpui::px(point.y as f32)),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn viewport_moves_before_the_click_threshold_and_consumes_only_the_last_release() {
+        let mut view = create_viewport(surface());
+        let at = |x| Point { x, y: 10. };
+        assert!(view.pointer_down(1, at(10.), true));
+        let first = view.pointer_move(moved(1, at(12.))).unwrap();
+        assert_eq!(first.reason, ViewportReason::Drag);
+        assert!(matches!(first.event, Some(PlatformInput::Touch(e)) if e.id.0 == 1));
+        assert_eq!(view.get().x, 2.);
+        assert!(!view.is_panning());
+        assert!(!view.pointer_up(1));
+        assert!(view.pointer_down(1, at(10.), true));
+        assert!(view.pointer_down(2, at(20.), true));
+        let pinch = view.pointer_move(moved(2, at(30.))).unwrap();
+        assert_eq!(pinch.reason, ViewportReason::Pinch);
+        assert!(matches!(pinch.event, Some(PlatformInput::Touch(e)) if e.id.0 == 2));
+        assert!(!view.pointer_up(1));
+        assert!(view.is_panning());
+        let resumed = view.pointer_move(moved(2, at(31.))).unwrap();
+        assert_eq!(resumed.reason, ViewportReason::Drag);
+        assert_eq!(resumed.viewport.x, pinch.viewport.x + 1.);
+        assert!(view.pointer_up(2));
+    }
+
+    #[test]
+    fn viewport_pan_and_reveal_follow_live_limits() {
+        let max = Rc::new(Cell::new(3.));
+        let mut view = create_viewport(ViewportOptions {
+            max_zoom: Some(Rc::new({
+                let max = max.clone();
+                move || max.get()
+            })),
+            ..Default::default()
+        });
+        view.zoom_to(2., None, ViewportReason::Imperative).unwrap();
+        max.set(1.);
+        view.pan_by(Point { x: 5., y: 1. }, ViewportReason::Imperative)
+            .unwrap();
+        assert_eq!(view.get().zoom, 1.);
+        max.set(0.75);
+        view.pan_by(Point::default(), ChangeOptions::default())
+            .unwrap();
+        assert_eq!(view.get().zoom, 0.75);
+        max.set(0.5);
+        view.reveal(
+            CanvasRect::default(),
+            Some(ViewportPadding::default()),
+            ViewportReason::FocusIn,
+        )
+        .unwrap();
+        assert_eq!(
+            view.get(),
+            Viewport {
+                x: 0.,
+                y: 0.,
+                zoom: 0.5
+            }
+        );
+    }
+
+    #[test]
+    fn missing_live_surface_refuses_input() {
+        let mut view = create_viewport(ViewportOptions {
+            surface: Some(Rc::new(|| None)),
+            ..Default::default()
+        });
+        assert!(!view.pointer_down(1, Point::default(), true));
+        assert!(
+            view.pinch(&gpui::PinchEvent {
+                delta: 0.25,
+                ..Default::default()
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn viewport_forwards_native_input_and_operation_defaults_to_the_owner() {
+        let mut view = create_viewport(ViewportOptions {
+            set: Some(Rc::new(|_, change| {
+                match change.reason {
+                    ViewportReason::Pinch => assert!(
+                        matches!(change.event, Some(PlatformInput::Pinch(e)) if e.delta == 0.5)
+                    ),
+                    ViewportReason::Drag => assert!(
+                        matches!(change.event, Some(PlatformInput::MouseMove(e)) if e.modifiers.shift)
+                    ),
+                    ViewportReason::FindInPage => {
+                        assert!(matches!(change.event, Some(PlatformInput::Scroll(_))))
+                    }
+                    ViewportReason::FocusIn | ViewportReason::Imperative => {
+                        assert!(change.event.is_none())
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+                true
+            })),
+            ..surface()
+        });
+        let event = gpui::PinchEvent {
+            delta: 0.5,
+            ..Default::default()
+        };
+        assert_eq!(view.pinch(&event).unwrap().viewport.zoom, 1.5);
+        assert!(view.pointer_down(0, Point::default(), true));
+        let mut moved = gpui::MouseMoveEvent::default();
+        moved.modifiers.shift = true;
+        moved.position.x = gpui::px(5.);
+        view.pointer_move(PlatformInput::MouseMove(moved)).unwrap();
+        assert!(view.pointer_up(0));
+        view.fit(
+            CanvasRect::default(),
+            None,
+            None,
+            ChangeOptions {
+                reason: Some(ViewportReason::FindInPage),
+                event: Some(PlatformInput::Scroll(Default::default())),
+            },
+        )
+        .unwrap();
+        let focus = view
+            .reveal(CanvasRect::default(), None, ChangeOptions::default())
+            .unwrap();
+        assert_eq!(focus.reason, ViewportReason::FocusIn);
+        assert_eq!(
+            view.zoom_by(2., None, ChangeOptions::default())
+                .unwrap()
+                .reason,
+            ViewportReason::Imperative
+        );
+        view.zoom_by(0., None, ChangeOptions::default()).unwrap();
+        assert_eq!(view.get().zoom, 0.1);
+    }
+
     #[test]
     fn viewport_uses_the_first_two_pressed_pointers_and_releases_its_anchor() {
-        let mut canvas = create_viewport(ViewportOptions::default());
+        let mut canvas = create_viewport(surface());
         let point = |x| Point { x, y: 20. };
         assert!(canvas.pointer_down(20, point(20.), true));
         assert!(canvas.pointer_down(40, point(40.), true));
         let anchor = canvas.to_canvas(point(30.));
         assert_eq!(
-            canvas.pointer_move(40, point(50.)).unwrap().reason,
+            canvas.pointer_move(moved(40, point(50.))).unwrap().reason,
             ViewportReason::Pinch
         );
         assert_eq!(canvas.to_screen(anchor), point(35.));
         assert_eq!(canvas.get().zoom, 1.5);
 
         assert!(canvas.pointer_down(5, point(80.), true));
-        let after_third = canvas.pointer_move(5, point(83.)).unwrap();
+        let after_third = canvas.pointer_move(moved(5, point(83.))).unwrap();
         assert_eq!(after_third.viewport.zoom, 1.5);
-        assert!(canvas.pointer_up(5));
-        assert!(canvas.pointer_up(20));
+        assert!(!canvas.pointer_up(5));
+        assert!(!canvas.pointer_up(20));
         assert_eq!(
-            canvas.pointer_move(40, point(60.)).unwrap().reason,
+            canvas.pointer_move(moved(40, point(60.))).unwrap().reason,
             ViewportReason::Drag
         );
         canvas.cancel();
         assert!(!canvas.is_panning());
-        assert!(canvas.pointer_move(40, point(70.)).is_none());
+        assert!(canvas.pointer_move(moved(40, point(70.))).is_none());
         assert!(!canvas.pointer_up(40));
     }
 
@@ -920,8 +1019,13 @@ mod tests {
             right: 350.,
             bottom: 200.,
         };
-        view.fit(rect, Some(ViewportPadding::uniform(0.)), None)
-            .unwrap();
+        view.fit(
+            rect,
+            Some(ViewportPadding::uniform(0.)),
+            None,
+            ViewportReason::Imperative,
+        )
+        .unwrap();
         assert_eq!(
             view.visible(),
             CanvasRect {
