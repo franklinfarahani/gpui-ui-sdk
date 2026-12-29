@@ -69,7 +69,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     if result.return_value.as_deref() == Some("send") {
                         log("Reminder sent from code");
                     } else {
-                        log(format!("Closed ({})", result.reason.as_str()));
+                        log(format!("Closed ({})", gpui_ui_sdk::kernel::ChangeReason::from(result.reason).as_str()));
                     }
                 })
                 .detach();

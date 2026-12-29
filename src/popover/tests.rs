@@ -1,4 +1,5 @@
 use super::*;
+use crate::popups::PopupResultReason;
 use crate::shortcuts::{SHORTCUTS, Shortcuts, bind_shortcuts};
 use gpui::{
     Context, Entity, IntoElement, Render, StatefulInteractiveElement, TestAppContext, div, px,
@@ -105,7 +106,7 @@ fn popover_preserves_link_activation_and_follows_the_mounted_title(cx: &mut Test
         crate::testing::settle(cx);
         view.read_with(cx, |view, _| {
             assert!(view.root.api().is_open());
-            assert_eq!(view.root.api().popup.state().titled, Some(titled));
+            assert_eq!(view.root.popup.state().titled, Some(titled));
         });
         cx.update(|window, _| {
             let tree: serde_json::Value =
@@ -139,7 +140,7 @@ fn initially_open_popover_discovers_its_title_on_mount(cx: &mut TestAppContext) 
             cx,
         );
         assert!(root.api().is_open());
-        assert_eq!(root.api().popup.state().titled, None);
+        assert_eq!(root.popup.state().titled, None);
         LinkPopover {
             root: Rc::new(root),
             trigger: cx.focus_handle().tab_stop(true),
@@ -151,7 +152,7 @@ fn initially_open_popover_discovers_its_title_on_mount(cx: &mut TestAppContext) 
     cx.simulate_accessibility_activation();
     crate::testing::settle(cx);
     assert_eq!(
-        view.read_with(cx, |v, _| v.root.api().popup.state().titled),
+        view.read_with(cx, |v, _| v.root.popup.state().titled),
         Some(false)
     );
     cx.update(|window, _| {
@@ -652,7 +653,7 @@ fn popover_root_drop_clears_warning_with_the_controller_retained(cx: &mut TestAp
     });
     cx.executor().advance_clock(Duration::from_millis(1500));
     cx.run_until_parked();
-    assert!(controller.popup.detached());
+    assert!(controller.link.current().is_none());
     let events = events::take("popover");
     assert!(events.iter().any(|event| event["type"] == "change"));
     assert!(
@@ -697,7 +698,7 @@ fn popover_owner_close_unmounts_content_and_completes_once(cx: &mut TestAppConte
         crate::testing::settle(cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.root.api().is_open(), open);
-            assert_eq!(view.root.api().popup.state().mounted, open);
+            assert_eq!(view.root.popup.state().mounted, open);
         });
         assert_eq!(cx.debug_bounds("popover-copy-link").is_some(), open);
     }
@@ -742,7 +743,7 @@ fn canceled_popover_stays_closed_and_accepted_close_finishes_after_exit(cx: &mut
     cx.update(|window, cx| focus.focus(window, cx));
     cx.simulate_keystrokes("ctrl-i");
     assert!(changes.borrow().is_empty());
-    assert!(!view.read_with(cx, |view, _| view.root.api().popup.state().mounted));
+    assert!(!view.read_with(cx, |view, _| view.root.popup.state().mounted));
     veto.set(false);
     cx.simulate_keystrokes("ctrl-i");
     crate::testing::settle(cx);
@@ -750,12 +751,12 @@ fn canceled_popover_stays_closed_and_accepted_close_finishes_after_exit(cx: &mut
     cx.simulate_keystrokes("escape");
     view.read_with(cx, |view, _| {
         assert!(!view.root.api().is_open());
-        assert!(view.root.api().popup.state().mounted);
+        assert!(view.root.popup.state().mounted);
     });
     assert_eq!(*changes.borrow(), [true]);
     cx.executor().advance_clock(Duration::from_millis(160));
     crate::testing::settle(cx);
-    assert!(!view.read_with(cx, |view, _| view.root.api().popup.state().mounted));
+    assert!(!view.read_with(cx, |view, _| view.root.popup.state().mounted));
     assert_eq!(*changes.borrow(), [true, false]);
 }
 
@@ -828,6 +829,7 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
         trigger: cx.focus_handle().tab_stop(true),
         content: cx.focus_handle(),
     });
+    let mounted = controller.link.current().unwrap();
     crate::testing::settle(cx);
     cx.update(|window, cx| {
         let _finished = controller.open(
@@ -841,8 +843,8 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
         );
     });
     crate::testing::settle(cx);
-    assert_eq!(controller.popup.geometry().unwrap().anchor.width, px(0.));
-    assert_eq!(controller.popup.state().trigger.as_deref(), Some("view"));
+    assert_eq!(mounted.geometry().unwrap().anchor.width, px(0.));
+    assert_eq!(mounted.state().trigger.as_deref(), Some("view"));
     let focus = example.read_with(cx, |example, _| example.trigger.clone());
     cx.update(|window, cx| focus.focus(window, cx));
     cx.simulate_keystrokes("enter");
@@ -851,20 +853,20 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
     });
     crate::testing::settle(cx);
     assert_eq!(controller.get_payload(), Some(2));
-    assert_eq!(controller.popup.state().trigger, Some("edit".into()));
-    assert_eq!(controller.popup.geometry().unwrap().anchor.width, px(80.));
+    assert_eq!(mounted.state().trigger, Some("edit".into()));
+    assert_eq!(mounted.geometry().unwrap().anchor.width, px(80.));
 
     // The shortcut belongs to View, but Edit owns the open panel.
     cx.simulate_keystrokes("ctrl-v");
     crate::testing::settle(cx);
     assert!(!controller.is_open());
     assert_eq!(controller.get_payload(), Some(2));
-    assert_eq!(controller.popup.state().trigger.as_deref(), Some("edit"));
+    assert_eq!(mounted.state().trigger.as_deref(), Some("edit"));
     cx.simulate_keystrokes("ctrl-v");
     crate::testing::settle(cx);
     assert!(controller.is_open());
     assert_eq!(controller.get_payload(), Some(1));
-    assert_eq!(controller.popup.state().trigger.as_deref(), Some("view"));
+    assert_eq!(mounted.state().trigger.as_deref(), Some("view"));
 }
 
 #[gpui::test]
@@ -1015,9 +1017,8 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
                     assert_eq!(graphic.left() - panel.left(), px(expected));
                 }
             }
-            let placement = view.read_with(cx, |v, _| {
-                v.card.api().popup.geometry().unwrap().arrow.unwrap()
-            });
+            let placement =
+                view.read_with(cx, |v, _| v.card.popup.geometry().unwrap().arrow.unwrap());
             assert_eq!(placement.offset, px(expected));
             assert_eq!(placement.clamped, clamped);
             cx.update(|w, cx| {
@@ -1032,7 +1033,7 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
             let popup = view.read_with(cx, |v, _| v.card.api().clone());
             cx.update(|w, cx| assert!(popup.close(Default::default(), None, w, cx)));
             crate::testing::settle(cx);
-            assert!(popup.popup.state().mounted);
+            assert!(popup.link.current().unwrap().state().mounted);
             assert_eq!(cx.debug_bounds("arrow-graphic"), Some(graphic));
             cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
             crate::testing::settle(cx);
@@ -1043,7 +1044,7 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
         });
         crate::testing::settle(cx);
         view.read_with(cx, |v, _| {
-            assert!(v.card.api().popup.geometry().unwrap().arrow.is_none())
+            assert!(v.card.popup.geometry().unwrap().arrow.is_none())
         });
     }
 }

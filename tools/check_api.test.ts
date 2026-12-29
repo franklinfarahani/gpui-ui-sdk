@@ -212,6 +212,44 @@ test("Overlays exposes the same Page registry and entry types", () => {
   expect(entryExports("overlays", [route], [source], new Set()).keys).toEqual(new Set([surfaceKey(route)]))
 })
 
+test("the Alert Dialog entry preserves all pinned exports through shared Rust definitions", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  expect(api.alert_dialog).toEqual([
+    "dialog::AlertDialogBackdropState", "dialog::AlertDialogCloseActionDetails", "dialog::AlertDialogCloseProps",
+    "dialog::AlertDialogCloseState", "dialog::AlertDialogContentProps", "dialog::AlertDialogContentState",
+    "dialog::AlertDialogController", "dialog::AlertDialogOpenChangeReason", "dialog::AlertDialogOptions",
+    "dialog::AlertDialogPayloadChangeReason", "dialog::AlertDialogPrimitive", "dialog::AlertDialogShortcutProps",
+    "dialog::AlertDialogShortcutState", "dialog::AlertDialogTriggerProps", "dialog::AlertDialogTriggerState",
+    "dialog::ConfirmEntry", "dialog::ConfirmOptions", "dialog::alertDialog", "dialog::confirm",
+    "dialog::createAlertDialogController", "dialog::createConfirm",
+  ])
+  const source: RustItem = {
+    id: 1, name: "AlertDialogPrimitive", kind: "struct", path: "dialog::AlertDialogPrimitive", aliases: [],
+  }
+  const route = { ...source, path: "alert_dialog::AlertDialogPrimitive" }
+  const nested = { ...source, path: "alert_dialog::nested::AlertDialogPrimitive" }
+  const result = (items: RustItem[]) => entryExports("alert_dialog", items, [source], new Set())
+  expect(result([source, nested, { ...route, id: 2 }]).missing).toEqual([source.path])
+  expect(result([source, route])).toEqual({ missing: [], keys: new Set([surfaceKey(route)]) })
+})
+
+test("popup component entries re-export their presets from Popups", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  for (const [entry, exported, name] of [
+    ["dialog", "dialogPreset", "DIALOG_PRESET"],
+    ["popover", "popoverPreset", "POPOVER_PRESET"],
+    ["hover_card", "hoverCardPreset", "HOVER_CARD_PRESET"],
+    ["tooltip", "tooltipPreset", "TOOLTIP_PRESET"],
+  ]) {
+    expect(api[entry]).toEqual([`popups::${exported}`])
+    const source: RustItem = { id: 1, name, kind: "constant", path: `popups::${name}`, aliases: [exported] }
+    const route = { ...source, path: `${entry}::${name}` }
+    const result = (items: RustItem[]) => entryExports(entry, items, [source], new Set())
+    expect(result([source, { ...route, id: 2 }]).missing).toEqual([source.path])
+    expect(result([source, route])).toEqual({ missing: [], keys: new Set([surfaceKey(route)]) })
+  }
+})
+
 test("Gesture re-exports all five Motion functions at the entry root", () => {
   const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
   expect(api.gesture).toEqual([

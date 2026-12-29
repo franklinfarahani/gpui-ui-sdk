@@ -27,7 +27,11 @@ const option = (name: string) => {
   return at >= 0 ? args[at + 1] : undefined
 }
 
-const entries = ["renderer", "drawer", "checkbox", "file_input", "input", "password_input", "shortcuts", "listbox", "tree", "async_options", "gesture", "overlays"] as const
+const entries = [
+  "renderer", "drawer", "checkbox", "file_input", "input", "password_input",
+  "shortcuts", "listbox", "tree", "async_options", "gesture", "overlays",
+  "dialog", "alert_dialog", "popover", "hover_card", "tooltip",
+] as const
 const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as Record<typeof entries[number], string[]> & { rows: Row[]; layers: { layer: number; modules: string[] }[] }
 const overrides = JSON.parse(readFileSync(resolve(import.meta.dir, "api-overrides.json"), "utf8")) as Overrides
 const baselinePath = resolve(import.meta.dir, "api-baseline.json")
@@ -197,6 +201,10 @@ for (const item of rust) {
 }
 
 const missingExports: string[] = []
+// Rust exposes the primitive through its type. The map has one row for both
+// the upstream value and the type it implements.
+const primitiveExports = new Map([["dialog::alertDialog", "dialog::AlertDialogPrimitive"]])
+const resultsById = new Map(results.map(result => [result.row.id, result]))
 // Re-exporting a Rust type also exposes its inherent members and variants.
 // A native member still needs its own exact addition rule on the original type.
 const sourceMembers = new Set(accounted)
@@ -204,12 +212,16 @@ for (const { path, kind, spec } of overrides.additions) {
   sourceMembers.add(`${path}${spec ? `<${spec}>` : ""} [${kind}]`)
 }
 for (const entry of entries) {
-  const ids = new Set(map[entry])
+  const ids = new Set(map[entry].map(id => primitiveExports.get(id) ?? id))
   // An entry made entirely of re-exports has no module row of its own.
   const module = topByPath.get(entry)
   if (ids.size && module?.kind === "module") accounted.add(surfaceKey(module))
-  const sources = results.filter(result => result.status === "present" && ids.has(result.row.id))
-  const routes = entryExports(entry, rust, sources.flatMap(result => result.hits), sourceMembers)
+  const sources = [...ids].flatMap(id => {
+    const result = resultsById.get(id)
+    if (!result) missingExports.push(`${entry} re-export of ${id} has no API row`)
+    return result?.status === "present" ? result.hits : []
+  })
+  const routes = entryExports(entry, rust, sources, sourceMembers)
   for (const key of routes.keys) accounted.add(key)
   for (const path of routes.missing) missingExports.push(`${entry} re-export of ${path}`)
 }

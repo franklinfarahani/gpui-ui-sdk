@@ -143,7 +143,7 @@ fn closed_tooltip_formats_a_late_shortcut_for_apple(cx: &mut TestAppContext) {
             view.read_with(cx, |view, _| {
                 let api = view.tooltip.api();
                 assert!(!api.is_open());
-                assert!(!api.state().mounted);
+                assert!(!api.link.current().unwrap().state().mounted);
             });
             cx.update(|window, _| {
                 let tree: serde_json::Value =
@@ -303,11 +303,11 @@ fn authored_tooltip_transition_delays_completion_and_retains_the_exit(cx: &mut T
     crate::testing::settle(cx);
     assert_eq!(*completed.borrow(), [true]);
     cx.update(|window, cx| assert!(api.close(Default::default(), None, window, cx)));
-    assert!(api.state().mounted);
+    assert!(api.link.current().unwrap().state().mounted);
     assert_eq!(*completed.borrow(), [true]);
     cx.executor().advance_clock(duration);
     crate::testing::settle(cx);
-    assert!(!api.state().mounted);
+    assert!(!api.link.current().unwrap().state().mounted);
     assert_eq!(*completed.borrow(), [true, false]);
 }
 
@@ -421,7 +421,6 @@ fn tooltip_trigger_payload_arrives_before_the_open_event(cx: &mut TestAppContext
     assert_eq!(*events.borrow(), [(true, Some("Mon"))]);
     cx.update(|window, cx| {
         controller.close(Default::default(), None, window, cx);
-        controller.configure(Default::default(), window, cx);
     });
     assert_eq!(events.borrow().last(), Some(&(false, Some("Mon"))));
 }
@@ -490,7 +489,10 @@ fn tooltip_payload_veto_keeps_value_but_changes_trigger(cx: &mut TestAppContext)
         cx.run_until_parked();
         assert!(api.is_open());
         assert_eq!(api.get_payload(), Some("Mon"));
-        assert_eq!(api.state().trigger.as_deref(), Some(id));
+        assert_eq!(
+            api.link.current().unwrap().state().trigger.as_deref(),
+            Some(id)
+        );
     }
 }
 
@@ -524,23 +526,35 @@ fn tooltip_trigger_takes_over_a_controller_anchor(cx: &mut TestAppContext) {
         ));
     });
     crate::testing::settle(cx);
-    let geometry = api.geometry().unwrap();
+    let geometry = api.link.current().unwrap().geometry().unwrap();
     assert_eq!(geometry.anchor, gpui::size(px(0.), px(0.)));
     assert_eq!(geometry.side, crate::platform::PhysicalSide::Top);
     assert_eq!(geometry.align, crate::platform::Align::Center);
     let first = cx.debug_bounds("tooltip-mon").unwrap();
-    assert_eq!(api.state().trigger.as_deref(), Some("tooltip-mon"));
+    assert_eq!(
+        api.link.current().unwrap().state().trigger.as_deref(),
+        Some("tooltip-mon")
+    );
     cx.simulate_mouse_move(first.center(), None, Modifiers::default());
     crate::testing::settle(cx);
     assert_eq!(api.get_payload(), Some("Controller"));
-    assert_eq!(api.geometry().unwrap().anchor, gpui::size(px(0.), px(0.)));
+    assert_eq!(
+        api.link.current().unwrap().geometry().unwrap().anchor,
+        gpui::size(px(0.), px(0.))
+    );
 
     let second = cx.debug_bounds("tooltip-tue").unwrap();
     cx.simulate_mouse_move(second.center(), None, Modifiers::default());
     crate::testing::settle(cx);
-    assert_eq!(api.state().trigger.as_deref(), Some("tooltip-tue"));
+    assert_eq!(
+        api.link.current().unwrap().state().trigger.as_deref(),
+        Some("tooltip-tue")
+    );
     assert_eq!(api.get_payload(), Some("Tue"));
-    assert_eq!(api.geometry().unwrap().anchor, second.size);
+    assert_eq!(
+        api.link.current().unwrap().geometry().unwrap().anchor,
+        second.size
+    );
 }
 
 #[gpui::test]

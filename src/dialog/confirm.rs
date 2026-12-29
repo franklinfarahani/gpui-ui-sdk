@@ -35,6 +35,7 @@ struct Question<P> {
     opened: Cell<bool>,
     abort: RefCell<Option<gpui::Task<()>>>,
     opened_abort: RefCell<Option<oneshot::Sender<()>>>,
+    owner: RefCell<Option<popups::PopupLink<P, String>>>,
     session: Cell<u64>,
     pending_open: Cell<bool>,
     entry_id: RefCell<Option<String>>,
@@ -153,8 +154,13 @@ impl<P: Clone + PartialEq + 'static> Queue<P> {
             window,
             cx,
         );
-        question.session.set(self.controller.session());
-        question.pending_open.set(!self.controller.is_open());
+        // An abort belongs to this opening, even if the app hands the
+        // external controller to another alert before it dispatches.
+        if let Some(owner) = self.controller.link.current() {
+            question.session.set(owner.session());
+            question.pending_open.set(!owner.is_open());
+            question.owner.replace(Some(owner.link()));
+        }
         let question = question.clone();
         cx.spawn(async move |_| {
             question.resolve(answer.await.return_value.as_deref() == Some("confirm"));
@@ -166,7 +172,7 @@ impl<P: Clone + PartialEq + 'static> Queue<P> {
         let Some(question) = current else {
             return;
         };
-        if self.controller.attached() && self.hosted.get() == 0 {
+        if self.controller.link.current().is_some() && self.hosted.get() == 0 {
             self.open(&question, window, cx);
         } else {
             let entry = ConfirmEntry {
@@ -176,12 +182,31 @@ impl<P: Clone + PartialEq + 'static> Queue<P> {
                 question: question.clone(),
                 done: Rc::default(),
             };
-            let done = entry.done.clone();
-            let id = self.overlays.mount("confirm", entry);
-            self.hosted.set(self.hosted.get() + 1);
-            question.entry_id.replace(Some(id));
-            if done.get() {
-                self.unmount(&question);
+            self.overlays.mount_before_notify("confirm", entry, |id| {
+                self.hosted.set(self.hosted.get() + 1);
+                question.entry_id.replace(Some(id.to_owned()));
+            });
+            #[cfg(debug_assertions)]
+            if crate::kernel::dev::enabled()
+                && let Some(id) = question.entry_id.borrow().clone()
+            {
+                let overlays = self.overlays.clone();
+                let timer = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_secs(1));
+                window
+                    .spawn(cx, async move |_| {
+                        timer.await;
+                        if !overlays.has_host()
+                            && overlays.entries().iter().any(|entry| entry.id == id)
+                        {
+                            crate::kernel::warn(
+                                "A confirm opened, but no host renders it. Mount an overlay host once in your app.",
+                                Some(("confirm", Some(&id))),
+                            );
+                        }
+                    })
+                    .detach();
             }
             window.refresh();
         }
@@ -206,6 +231,7 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
             opened: Cell::default(),
             abort: RefCell::default(),
             opened_abort: RefCell::default(),
+            owner: RefCell::default(),
             session: Cell::default(),
             pending_open: Cell::default(),
             entry_id: RefCell::default(),
@@ -234,7 +260,15 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
                         };
                         _ = cx.update(|window, _| {
                             if question.opened.get() {
-                                let session = queue.controller.session();
+                                let Some(owner) = question
+                                    .owner
+                                    .borrow()
+                                    .as_ref()
+                                    .and_then(|link| link.current())
+                                else {
+                                    return;
+                                };
+                                let session = owner.session();
                                 let opened = question.session.get();
                                 if session == opened
                                     || question.pending_open.get()
@@ -246,8 +280,8 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
                                     }
                                 }
                             } else {
-                                queue.unmount(&question);
                                 question.resolve(false);
+                                queue.unmount(&question);
                                 window.refresh();
                             }
                         });

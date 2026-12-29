@@ -3,14 +3,15 @@
 //! GPUI placement takes a native anchor and draws in the window's deferred
 //! layer. There is no DOM portal container.
 
+pub use crate::popups::HOVER_CARD_PRESET;
 use crate::{
     kernel::{
         ChangeDetails, ChangeReason, EventDetails, InputEvent, PropKind, PropSchema, dispatch,
     },
     platform::{Align, Anchor, Side},
     popups::{
-        HOVER_CARD_PRESET, PopupContentProps, PopupController, PopupOptions, PopupTriggerProps,
-        create_popup, popup_arrow, popup_content, popup_trigger,
+        PopupContentProps, PopupController, PopupOptions, PopupTriggerProps, create_popup,
+        popup_arrow, popup_content, popup_trigger,
     },
 };
 use gpui::{
@@ -20,7 +21,17 @@ use gpui::{
 use std::{rc::Rc, time::Duration};
 
 /// Imperative access to a hover card.
-pub type HoverCardController<P = ()> = PopupController<P>;
+#[derive(Clone, Debug)]
+pub struct HoverCardController<P = ()> {
+    link: crate::popups::PopupLink<P, String>,
+}
+impl<P: Clone + PartialEq + 'static> HoverCardController<P> {
+    crate::popups::popup_methods!(
+        HoverCardOpenChangeReason,
+        HoverCardPayloadChangeReason,
+        String
+    );
+}
 
 /// The operations shared by mounted parts and detached controllers.
 pub type HoverCardApi<P = ()> = HoverCardController<P>;
@@ -29,7 +40,9 @@ pub type HoverCardApi<P = ()> = HoverCardController<P>;
 #[must_use]
 #[doc(alias = "createHoverCardController")]
 pub fn create_hover_card_controller<P>() -> HoverCardController<P> {
-    create_popup(HOVER_CARD_PRESET, None, None)
+    HoverCardController {
+        link: crate::popups::PopupLink::new(),
+    }
 }
 
 /// Why the card's open state changed.
@@ -70,23 +83,20 @@ pub enum HoverCardOpenChangeReason {
     WindowBlur,
 }
 
-impl From<ChangeReason> for HoverCardOpenChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::AnchorHidden => Self::AnchorHidden,
-            ChangeReason::Back => Self::Back,
-            ChangeReason::ClosePress => Self::ClosePress,
-            ChangeReason::EscapeKey => Self::EscapeKey,
-            ChangeReason::FocusOut => Self::FocusOut,
-            ChangeReason::OutsidePress => Self::OutsidePress,
-            ChangeReason::TriggerFocus => Self::TriggerFocus,
-            ChangeReason::TriggerHover => Self::TriggerHover,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            ChangeReason::WindowBlur => Self::WindowBlur,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    HoverCardOpenChangeReason,
+    AnchorHidden,
+    Back,
+    ClosePress,
+    EscapeKey,
+    FocusOut,
+    OutsidePress,
+    TriggerFocus,
+    TriggerHover,
+    TriggerPress,
+    WindowBlur,
+    Imperative
+);
 
 /// Why the card's payload state changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,16 +115,13 @@ pub enum HoverCardPayloadChangeReason {
     TriggerPress,
 }
 
-impl From<ChangeReason> for HoverCardPayloadChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::TriggerFocus => Self::TriggerFocus,
-            ChangeReason::TriggerHover => Self::TriggerHover,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    HoverCardPayloadChangeReason,
+    TriggerFocus,
+    TriggerHover,
+    TriggerPress,
+    Imperative
+);
 
 type OpenChanged = Rc<dyn Fn(bool, &mut ChangeDetails<HoverCardOpenChangeReason, InputEvent>)>;
 type PayloadChanged<P> =
@@ -212,20 +219,26 @@ impl HoverCardPrimitive {
 #[derive(Debug)]
 pub struct HoverCard<P = ()> {
     api: HoverCardApi<P>,
+    popup: PopupController<P>,
+    _lease: crate::popups::PopupLease<P, String>,
 }
 
 impl<P: Clone + PartialEq + 'static> HoverCard<P> {
     /// Creates a root, attaching the initial options and optional controller.
     #[must_use]
     pub fn new(options: HoverCardOptions<P>, window: &mut Window, cx: &mut App) -> Self {
-        let api = options.controller.clone().unwrap_or_else(|| {
-            create_popup(
-                HOVER_CARD_PRESET,
-                options.open,
-                options.default_open.then_some(true),
-            )
-        });
-        api.initialize_open(
+        let popup = create_popup(
+            HOVER_CARD_PRESET,
+            options.open,
+            options.default_open.then_some(true),
+        )
+        .with_root_owner();
+        let card = Self {
+            api: HoverCardController { link: popup.link() },
+            _lease: popup.mount_root(),
+            popup,
+        };
+        card.popup.initialize_open(
             PopupOptions {
                 open: options.open,
                 ..Default::default()
@@ -234,13 +247,14 @@ impl<P: Clone + PartialEq + 'static> HoverCard<P> {
             window,
             cx,
         );
-        let card = Self { api };
         card.configure(options, window, cx);
         card
     }
 
     /// Reconciles the options and controlled open state on a subsequent render.
     pub fn configure(&self, options: HoverCardOptions<P>, window: &mut Window, cx: &mut App) {
+        self.popup
+            .connect(options.controller.map(|c| c.link), window);
         let on_open_change = options.on_open_change.map(|callback| {
             Rc::new(
                 move |open: bool, details: &mut crate::popups::PopupOpenChangeDetails<'_>| {
@@ -277,8 +291,8 @@ impl<P: Clone + PartialEq + 'static> HoverCard<P> {
             ) as Rc<crate::popups::OnPayloadChange<P>>
         });
         #[cfg(debug_assertions)]
-        self.api.set_owner_debug(options.debug);
-        self.api.configure(
+        self.popup.set_owner_debug(options.debug);
+        self.popup.configure(
             PopupOptions {
                 open: options.open,
                 disabled: options.disabled,
@@ -350,11 +364,11 @@ impl HoverCardTrigger {
             .controller
             .as_ref()
             .or_else(|| card.map(HoverCard::api));
-        let Some(controller) = controller else {
+        let Some(controller) = controller.and_then(|controller| controller.link.current()) else {
             return render(HoverCardTriggerState { open: false }).into_any();
         };
         popup_trigger(
-            controller,
+            &controller,
             id,
             focus,
             anchor,
@@ -421,7 +435,7 @@ impl HoverCardContent {
         render: impl Fn(HoverCardContentState<P>) -> Div + 'static,
     ) -> Option<AnyElement> {
         popup_content(
-            card.api(),
+            &card.popup,
             focus,
             PopupContentProps {
                 side: Some(props.side.unwrap_or(Side::Bottom)),
@@ -463,7 +477,7 @@ impl HoverCardArrow {
         card: &HoverCard<P>,
         render: impl FnOnce(HoverCardArrowState) -> AnyElement,
     ) -> AnyElement {
-        popup_arrow(card.api(), |state| {
+        popup_arrow(&card.popup, |state| {
             render(HoverCardArrowState { open: state.open })
         })
     }

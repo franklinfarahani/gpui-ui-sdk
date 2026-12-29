@@ -452,6 +452,41 @@
   "page::createOverlays",
   "page::overlays"
  ],
+ "dialog": [
+  "popups::dialogPreset"
+ ],
+ "alert_dialog": [
+  "dialog::AlertDialogBackdropState",
+  "dialog::AlertDialogCloseActionDetails",
+  "dialog::AlertDialogCloseProps",
+  "dialog::AlertDialogCloseState",
+  "dialog::AlertDialogContentProps",
+  "dialog::AlertDialogContentState",
+  "dialog::AlertDialogController",
+  "dialog::AlertDialogOpenChangeReason",
+  "dialog::AlertDialogOptions",
+  "dialog::AlertDialogPayloadChangeReason",
+  "dialog::AlertDialogPrimitive",
+  "dialog::AlertDialogShortcutProps",
+  "dialog::AlertDialogShortcutState",
+  "dialog::AlertDialogTriggerProps",
+  "dialog::AlertDialogTriggerState",
+  "dialog::ConfirmEntry",
+  "dialog::ConfirmOptions",
+  "dialog::alertDialog",
+  "dialog::confirm",
+  "dialog::createAlertDialogController",
+  "dialog::createConfirm"
+ ],
+ "popover": [
+  "popups::popoverPreset"
+ ],
+ "hover_card": [
+  "popups::hoverCardPreset"
+ ],
+ "tooltip": [
+  "popups::tooltipPreset"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",

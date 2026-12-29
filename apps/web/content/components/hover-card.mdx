@@ -3,7 +3,7 @@ title: Hover Card
 description: Preview content when the pointer or keyboard focus rests on a link.
 ---
 
-import { Fields, Specs, Variants } from "@/components/Api";
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
@@ -129,7 +129,9 @@ Renders an optional arrow with the shared open state and places it along the car
 
 ### Controller
 
-Create a handle with `create_hover_card_controller()`. The controller can open the card, close it, toggle, focus the active trigger and read the latest payload.
+Use `create_hover_card_controller` to open, close, toggle and inspect the card, focus its active trigger or read the latest payload. Opening can supply a typed payload and a `HoverCardPayloadChangeReason`. The open result carries a `HoverCardOpenChangeReason` or an unmount, plus any supplied string value.
+
+<Methods file="src/hover_card.rs" of="HoverCardController" popupController />
 
 ### Events
 

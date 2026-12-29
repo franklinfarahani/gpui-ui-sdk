@@ -322,7 +322,7 @@ fn replaced_hover_card_trigger_leaves_its_delayed_open_with_the_old_registration
     assert!(is_open(&view, cx));
     view.read_with(cx, |page, _| {
         assert_eq!(
-            page.card.api().state().trigger.as_deref(),
+            page.card.popup.state().trigger.as_deref(),
             Some("new-profile")
         );
     });

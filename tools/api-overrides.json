@@ -5504,6 +5504,21 @@
       "reason": "GPUI cannot read accessible text or infer the role of an arbitrary application element."
     },
     {
+      "path": "dialog::DialogCloseProps::action",
+      "kind": "method",
+      "reason": "Rust needs a generic method to accept synchronous, cancelable and asynchronous Close actions and store one callback type in the action field."
+    },
+    {
+      "path": "dialog::AlertDialogCloseProps::action",
+      "kind": "method",
+      "reason": "Rust needs a generic method to accept synchronous, cancelable and asynchronous Close actions and store one callback type in the action field."
+    },
+    {
+      "path": "drawer::DrawerCloseProps::action",
+      "kind": "method",
+      "reason": "Rust needs a generic method to accept synchronous, cancelable and asynchronous Close actions and store one callback type in the action field."
+    },
+    {
       "path": "dialog::AlertDialogCloseProps::role",
       "kind": "field",
       "reason": "GPUI cannot read accessible text or infer the role of an arbitrary application element."

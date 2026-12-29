@@ -3,7 +3,7 @@
  "summary": {
   "present": 7539,
   "total": 7539,
-  "extra": 2123
+  "extra": 2120
  },
  "present": [
   "accordion",
@@ -7991,10 +7991,8 @@
   "date::WeekdayWidth::Short [variant]",
   "date::WeekdayWidth::TwoLetter [variant]",
   "date_input::SegmentedGranularity::precision [method]",
-  "dialog::AlertDialogCloseProps::action [method]",
   "dialog::Confirm::ask [method]",
   "dialog::Confirm::controller [field]",
-  "dialog::DialogCloseProps::action [method]",
   "dialog::DialogRoot::api<A> [method]",
   "dialog::DialogRoot::configure<false> [method]",
   "dialog::DialogRoot::configure<true> [method]",
@@ -8190,7 +8188,6 @@
   "drawer::Drawer::api [method]",
   "drawer::Drawer::configure [method]",
   "drawer::Drawer::new [method]",
-  "drawer::DrawerCloseProps::action [method]",
   "field::Field::id [method]",
   "field::Field::new [method]",
   "field::Field::with_state [method]",

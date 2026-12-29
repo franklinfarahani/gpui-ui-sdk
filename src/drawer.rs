@@ -12,10 +12,7 @@ use crate::{
         PropSchema, dispatch,
     },
     platform::PhysicalSide,
-    popups::{
-        self, DialogModal, Modal, PopupChangeOptions, PopupController, PopupOpenOptions,
-        PopupResult, PopupResultReason, Presentation,
-    },
+    popups::{self, DialogModal, Modal, Presentation},
 };
 use gpui::{App, Bounds, Pixels, SharedString, Window};
 use std::{
@@ -235,20 +232,17 @@ pub type DrawerApi<P = (), R = String> = DrawerController<P, R>;
 /// An external popup controller with a sheet's additional operations.
 #[derive(Clone)]
 pub struct DrawerController<P = (), R = String> {
-    popup: PopupController<P, R>,
-    model: Rc<Model>,
+    dialog: dialog::DialogController<P, R>,
 }
 impl<P, R> std::fmt::Debug for DrawerController<P, R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DrawerController")
-            .field("snap_point", &self.model.point.get())
-            .finish_non_exhaustive()
+        f.debug_struct("DrawerController").finish_non_exhaustive()
     }
 }
 impl<P, R> Deref for DrawerController<P, R> {
-    type Target = PopupController<P, R>;
+    type Target = dialog::DialogController<P, R>;
     fn deref(&self) -> &Self::Target {
-        &self.popup
+        &self.dialog
     }
 }
 
@@ -256,20 +250,19 @@ impl<P, R> Deref for DrawerController<P, R> {
 #[must_use]
 #[doc(alias = "createDrawerController")]
 pub fn create_drawer_controller<P, R>() -> DrawerController<P, R> {
-    let popup = popups::create_popup(popups::DIALOG_PRESET, None, None);
-    let model = Rc::new(Model::default());
-    model.initial.set(true);
-    popup.attach_drawer(model.clone());
-    DrawerController { popup, model }
+    DrawerController {
+        dialog: dialog::create_dialog_controller(),
+    }
 }
 impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> {
     /// The resting destination, including one chosen while closed.
     #[must_use]
     #[doc(alias = "getSnapPoint")]
     pub fn get_snap_point(&self) -> Option<SnapPoint> {
-        self.model.point.get()
+        self.link.current()?.drawer()?.point.get()
     }
-    /// Propose a destination. A controlled value only moves when its owner accepts it.
+    /// Propose a destination. Returns true for a changed, uncanceled proposal.
+    /// A controlled value moves when its owner supplies the new value.
     #[doc(alias = "setSnapPoint")]
     pub fn set_snap_point(
         &self,
@@ -278,74 +271,27 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> 
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        !self.popup.detached()
-            && self
-                .model
-                .change(point.into(), options.unwrap_or_default(), window, cx)
+        self.link
+            .action("setSnapPoint")
+            .and_then(|popup| popup.drawer())
+            .is_some_and(|model| {
+                model.change(point.into(), options.unwrap_or_default(), window, cx)
+            })
     }
-    /// Whether the drawer is open.
-    #[must_use]
-    #[doc(alias = "isOpen")]
-    pub fn is_open(&self) -> bool {
-        self.popup.is_open()
-    }
-    /// Payload of the opening trigger.
-    #[must_use]
-    #[doc(alias = "getPayload")]
-    pub fn get_payload(&self) -> Option<P> {
-        self.popup.get_payload()
-    }
-    /// Open and await the result of closing.
-    pub fn open(
-        &self,
-        options: PopupOpenOptions<P, DrawerPayloadChangeReason>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl Future<Output = PopupResult<R, PopupResultReason<DrawerOpenChangeReason>>> + use<P, R>
-    {
-        self.popup.open_typed(options, window, cx)
-    }
-    /// Propose an open or closed state.
-    #[doc(alias = "setOpen")]
-    pub fn set_open(
-        &self,
-        open: bool,
-        options: PopupChangeOptions<DrawerOpenChangeReason>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        self.popup.set_open(open, options.into_shared(), window, cx)
-    }
-    /// Close with an optional return value.
-    pub fn close(
-        &self,
-        options: PopupChangeOptions<DrawerOpenChangeReason>,
-        value: Option<R>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        self.popup.close(options.into_shared(), value, window, cx)
-    }
-    /// Toggle the drawer.
-    pub fn toggle(
-        &self,
-        options: PopupChangeOptions<DrawerOpenChangeReason>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        self.popup.toggle(options.into_shared(), window, cx)
-    }
-    /// Focus the trigger.
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.popup.focus(window, cx);
-    }
+    popups::popup_methods!(DrawerOpenChangeReason, DrawerPayloadChangeReason, R, R);
 }
-
 /// A mounted sheet sharing Dialog's focus, actions, payload and nested layer.
-#[derive(Debug)]
 pub struct Drawer<P = (), R = String> {
     dialog: Dialog<P, R>,
     api: DrawerApi<P, R>,
+    model: Rc<Model>,
+}
+impl<P, R> std::fmt::Debug for Drawer<P, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Drawer")
+            .field("snap_point", &self.model.point.get())
+            .finish_non_exhaustive()
+    }
 }
 impl<P, R> Deref for Drawer<P, R> {
     type Target = Dialog<P, R>;
@@ -357,42 +303,48 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Drawer<P, R> {
     /// Attach the controller and reconcile the initial options together.
     #[must_use]
     pub fn new(options: DrawerOptions<P, R>, window: &mut Window, cx: &mut App) -> Self {
-        let api = options
-            .controller
-            .clone()
-            .unwrap_or_else(create_drawer_controller);
-        api.model.asleep.set(
+        let model = Rc::new(Model::default());
+        model.initial.set(true);
+        model.asleep.set(
             options.controller.is_none()
                 && options.open.is_none()
                 && !options.default_open
                 && options.snap_point.is_none(),
         );
-        let dialog = Dialog::new(api.prepare(options, window, cx), window, cx);
-        api.model.initial.set(false);
-        Self { dialog, api }
+        let popup = popups::create_popup(popups::DIALOG_PRESET, None, None);
+        popup.attach_drawer(model.clone());
+        let dialog = Dialog::with_popup(
+            Self::prepare(&model, options, window, cx),
+            popup,
+            window,
+            cx,
+        );
+        model.initial.set(false);
+        let api = DrawerController {
+            dialog: dialog.api().clone(),
+        };
+        Self { dialog, api, model }
     }
     /// Reconcile owner values and sheet geometry.
     pub fn configure(&self, options: DrawerOptions<P, R>, window: &mut Window, cx: &mut App) {
         self.dialog
-            .configure(self.api.prepare(options, window, cx), window, cx);
+            .configure(Self::prepare(&self.model, options, window, cx), window, cx);
     }
     /// Operations shared by the parts and external controls.
     #[must_use]
     pub fn api(&self) -> &DrawerApi<P, R> {
         &self.api
     }
-}
-impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> {
     fn prepare(
-        &self,
+        model: &Rc<Model>,
         o: DrawerOptions<P, R>,
         window: &mut Window,
         cx: &mut App,
     ) -> DialogOptions<P, R> {
-        self.model.configure(&o, window, cx);
+        model.configure(&o, window, cx);
         DialogOptions {
             label: o.label,
-            controller: Some(self.popup.clone()),
+            controller: o.controller.map(|c| c.dialog),
             open: o.open,
             default_open: o.default_open,
             modal: o.modal.into(),

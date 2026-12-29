@@ -46,6 +46,8 @@ use std::{
     rc::Rc,
 };
 
+mod controller;
+pub(crate) use controller::{PopupLink, popup_methods};
 pub(crate) mod dismissal;
 mod presets;
 mod sheet;
@@ -631,6 +633,7 @@ struct Popup<P, R> {
     final_focus: PopupFocusTarget,
     mounts: usize,
     root_owned: bool,
+    controller: Option<PopupLink<P, R>>,
 }
 
 impl<P, R> Drop for Popup<P, R> {
@@ -722,7 +725,6 @@ impl<P, R> Drop for PopupLease<P, R> {
                     }
                     popup.anchor = None;
                     popup.opener = None;
-                    popup.return_path.clear();
                 }
                 popup.unbind_labels();
                 popup.exit.take();
@@ -739,7 +741,13 @@ impl<P, R> Drop for PopupLease<P, R> {
                 popup.route = None;
                 popup.trigger_focus = None;
                 popup.pressed_trigger = None;
-                popup.content_focus = None;
+                // The dialog release observer runs after the root lease drops.
+                // It needs both the departing panel and the return path to
+                // distinguish focus inside the dialog from a new destination.
+                if !popup.root_owned || popup.preset.behavior != PopupBehavior::Dialog {
+                    popup.content_focus = None;
+                    popup.return_path.clear();
+                }
                 popup.abort.clear();
                 popup.next_hover.take();
                 popup.next_focus.take();
@@ -928,6 +936,7 @@ pub(crate) fn create_popup_for<P, R>(
         final_focus: PopupFocusTarget::Trigger,
         mounts: 0,
         root_owned: false,
+        controller: None,
     })))
 }
 
@@ -988,10 +997,6 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         popup.route = Some(route);
     }
 
-    pub(crate) fn set_dialog_preset(&self, preset: PopupPreset) {
-        self.0.borrow_mut().preset = preset;
-    }
-
     #[cfg(debug_assertions)]
     pub(crate) fn set_owner_debug(&self, debug: bool) {
         self.0.borrow_mut().diagnostic.debug = debug;
@@ -1013,10 +1018,6 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
 
     pub(crate) fn key(&self) -> usize {
         Rc::as_ptr(&self.0) as usize
-    }
-
-    pub(crate) fn attached(&self) -> bool {
-        self.0.borrow().mounts > 0
     }
 
     pub(crate) fn close_handler(&self) -> impl Fn(&mut Window, &mut gpui::App) + use<P, R> {
@@ -1045,7 +1046,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     }
 
     pub(crate) fn mount(&self) -> PopupLease<P, R> {
-        // A Popover may have external triggers that outlive its owner. Only
+        // A component may have external triggers that outlive its owner. Only
         // the root keeps its controller attached. A standalone popup instead
         // retains its session as long as any of its parts is still bound.
         if self.0.borrow().root_owned {
@@ -1257,39 +1258,6 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         cx: &mut gpui::App,
     ) -> impl Future<Output = PopupResult<R>> + use<P, R> {
         self.open_when(true, options, window, cx)
-    }
-
-    // Component controllers narrow both the opening payload reason and the
-    // eventual close reason. Unmount is an outcome only, never a close request.
-    pub(crate) fn open_typed<PayloadReason: Into<ChangeReason>, Reason: From<ChangeReason>>(
-        &self,
-        options: PopupOpenOptions<P, PayloadReason>,
-        window: &mut Window,
-        cx: &mut gpui::App,
-    ) -> impl Future<Output = PopupResult<R, PopupResultReason<Reason>>> + use<P, R, PayloadReason, Reason>
-    {
-        let pending = self.open(
-            PopupOpenOptions {
-                reason: options.reason.map(Into::into),
-                payload: options.payload,
-                event: options.event,
-                anchor: options.anchor,
-                signal: options.signal,
-            },
-            window,
-            cx,
-        );
-        async move {
-            let result = pending.await;
-            PopupResult {
-                reason: match result.reason {
-                    ChangeReason::Unmount => PopupResultReason::Unmount,
-                    reason => PopupResultReason::Closed(reason.into()),
-                },
-                return_value: result.return_value,
-                source: result.source,
-            }
-        }
     }
 
     // A locked editor cannot start a session, but can still await an

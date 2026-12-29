@@ -248,7 +248,7 @@ fn drawer_native_touch_locks_axis_cancels_and_snaps(cx: &mut TestAppContext) {
     assert_eq!(point_at_rest(&mut view), Some(SnapPoint::Px(240.)));
     assert_eq!(visible_extent(&mut view, DrawerSide::Bottom), px(240.));
     assert_eq!(
-        view.read(|view, _, _| view.drawer.api().state().modal),
+        view.read(|view, _, _| view.drawer.api().popup().state().modal),
         Modal::Full
     );
 

@@ -1,4 +1,14 @@
 use super::*;
+
+impl<P, R> DrawerController<P, R> {
+    pub(super) fn popup(&self) -> crate::popups::PopupController<P, R> {
+        self.link.current().expect("mounted drawer")
+    }
+    pub(super) fn model(&self) -> Rc<Model> {
+        self.popup().drawer().unwrap()
+    }
+}
+use crate::popups::{PopupOpenOptions, PopupResultReason};
 use crate::{
     kernel::ChangeSource,
     testing::{Mounted, mount},
@@ -43,7 +53,7 @@ impl Render for View {
             |state, _, _| {
                 self.rendered.replace(Some(state));
                 let taps = self.taps.clone();
-                let scroll = root.api.model.options.borrow().scroll.clone();
+                let scroll = root.model.options.borrow().scroll.clone();
                 div()
                     .w(px(340.))
                     .h(px(self.height))
@@ -125,12 +135,12 @@ fn drawer_relayout_during_exit_keeps_the_closed_destination(cx: &mut TestAppCont
     );
     let api = view.read(|view, _, _| view.root.api().clone());
     finish(&mut view);
-    assert_eq!(api.model.extent.get(), 300.);
+    assert_eq!(api.model().extent.get(), 300.);
     view.context().update(|window, cx| {
         assert!(api.close(Default::default(), None, window, cx));
     });
     view.settle();
-    let exiting_extent = api.model.extent.get();
+    let exiting_extent = api.model().extent.get();
     assert!(exiting_extent > 0. && exiting_extent < 300.);
     let entity = view.root().clone();
     entity.update(view.context(), |view, cx| {
@@ -142,10 +152,10 @@ fn drawer_relayout_during_exit_keeps_the_closed_destination(cx: &mut TestAppCont
         .executor()
         .advance_clock(Duration::from_millis(180));
     view.settle();
-    assert!(!api.is_open() && api.state().mounted);
-    assert!(api.model.extent.get() < exiting_extent);
+    assert!(!api.is_open() && api.popup().state().mounted);
+    assert!(api.model().extent.get() < exiting_extent);
     finish(&mut view);
-    assert!(!api.state().mounted);
+    assert!(!api.popup().state().mounted);
 }
 
 #[gpui::test]
@@ -170,7 +180,7 @@ fn drawer_closed_destination_resets_only_after_exit_and_preserves_the_next_choic
     finish(&mut v);
     v.context().update(|w, cx| {
         assert!(api.close(Default::default(), None, w, cx));
-        assert!(api.state().mounted);
+        assert!(api.popup().state().mounted);
         assert_eq!(api.get_snap_point(), Some(LARGE));
     });
     finish(&mut v);
@@ -222,7 +232,7 @@ fn drawer_controlled_open_uses_arriving_points_default_and_modality_atomically(
     let entity = v.root().clone();
     entity.update_in(v.context(), |v, w, cx| {
         let api = v.root.api();
-        assert!(!api.state().mounted);
+        assert!(!api.popup().state().mounted);
         assert_eq!(api.get_snap_point(), None);
         for default in [None, None, Some(LARGE)] {
             let next = DrawerOptions {
@@ -234,7 +244,7 @@ fn drawer_controlled_open_uses_arriving_points_default_and_modality_atomically(
             assert!(api.is_open());
             assert_eq!(api.get_snap_point(), Some(default.unwrap_or(SMALL)));
             assert_eq!(
-                api.state().modal,
+                api.popup().state().modal,
                 if default.is_none() {
                     Modal::None
                 } else {
@@ -296,10 +306,10 @@ fn drawer_owner_controls_nullable_snap_and_refused_swipe_springs_to_accepted_poi
             )]
         );
         assert_eq!(api.get_snap_point(), Some(SMALL));
-        assert_eq!(api.model.target(), 120.);
+        assert_eq!(api.model().target(), 120.);
         finish(&mut v);
         assert_eq!(v.part("resize"), Some(grip));
-        assert_eq!(api.state().modal, Modal::None);
+        assert_eq!(api.popup().state().modal, Modal::None);
         v.context()
             .update(|w, cx| api.close(Default::default(), None, w, cx));
         finish(&mut v);
@@ -325,7 +335,7 @@ fn drawer_owner_controls_nullable_snap_and_refused_swipe_springs_to_accepted_poi
     );
     v.read(|v, _, _| {
         assert_eq!(v.root.api().get_snap_point(), Some(LARGE));
-        assert_eq!(v.root.api().state().modal, Modal::Full);
+        assert_eq!(v.root.api().popup().state().modal, Modal::Full);
     });
 }
 
@@ -370,7 +380,7 @@ fn drawer_handle_cycles_steps_without_wrapping_and_back_collapses_before_dismiss
     );
     assert_eq!(api.get_snap_point(), Some(LARGE));
     finish(&mut v);
-    assert_eq!(api.state().modal, Modal::Full);
+    assert_eq!(api.popup().state().modal, Modal::Full);
     v.read(|v, _, _| {
         assert!(v.rendered.borrow().as_ref().unwrap().expanded);
         assert_eq!(
@@ -393,7 +403,7 @@ fn drawer_handle_cycles_steps_without_wrapping_and_back_collapses_before_dismiss
         assert_eq!(api.is_open(), open);
         if open {
             assert_eq!(api.get_snap_point(), Some(SMALL));
-            assert_eq!(api.state().modal, Modal::None);
+            assert_eq!(api.popup().state().modal, Modal::None);
             assert_eq!(
                 changes.borrow().last(),
                 Some(&(DrawerSnapPointChangeReason::Back, ChangeSource::Touch))
@@ -489,25 +499,25 @@ fn drawer_reduced_motion_fades_at_rest_and_moves_without_overshoot(cx: &mut Test
         v.context()
             .update(|w, cx| api.set_open(true, Default::default(), w, cx));
         v.settle();
-        assert_eq!(api.model.extent.get(), 120.);
-        assert!(api.model.opacity.get() < 1.);
+        assert_eq!(api.model().extent.get(), 120.);
+        assert!(api.model().opacity.get() < 1.);
         finish(&mut v);
-        assert_eq!(api.model.opacity.get(), 1.);
+        assert_eq!(api.model().opacity.get(), 1.);
         v.context()
             .update(|w, cx| api.set_snap_point(LARGE, None, w, cx));
         v.settle();
-        assert!((120.0..300.0).contains(&api.model.extent.get()));
+        assert!((120.0..300.0).contains(&api.model().extent.get()));
         finish(&mut v);
-        assert_eq!(api.model.extent.get(), 300.);
+        assert_eq!(api.model().extent.get(), 300.);
         v.context()
             .update(|w, cx| api.close(Default::default(), None, w, cx));
         v.settle();
-        assert!(api.state().mounted);
-        assert_eq!(api.model.extent.get(), 300.);
-        assert!(api.model.opacity.get() < 1.);
+        assert!(api.popup().state().mounted);
+        assert_eq!(api.model().extent.get(), 300.);
+        assert!(api.model().opacity.get() < 1.);
         finish(&mut v);
-        assert!(!api.state().mounted);
-        assert_eq!(api.model.extent.get(), 0.);
+        assert!(!api.popup().state().mounted);
+        assert_eq!(api.model().extent.get(), 0.);
     }
 }
 
@@ -527,14 +537,14 @@ fn drawer_content_shrinks_flush_grows_smoothly_and_reports_a_merged_destination(
         },
     );
     let api = v.read(|v, _, _| v.root.api().clone());
-    assert_eq!(api.model.extent.get(), 300.);
+    assert_eq!(api.model().extent.get(), 300.);
     let entity = v.root().clone();
     entity.update(v.context(), |v, cx| {
         v.height = 200.;
         cx.notify();
     });
     v.settle();
-    assert_eq!(api.model.extent.get(), 200.);
+    assert_eq!(api.model().extent.get(), 200.);
     assert_eq!(api.get_snap_point(), Some(SnapPoint::Content));
     assert_eq!(
         *changes.borrow(),
@@ -548,9 +558,9 @@ fn drawer_content_shrinks_flush_grows_smoothly_and_reports_a_merged_destination(
         cx.notify();
     });
     v.settle();
-    assert!(api.model.in_motion());
+    assert!(api.model().in_motion());
     finish(&mut v);
-    assert_eq!(api.model.extent.get(), 500.);
+    assert_eq!(api.model().extent.get(), 500.);
     assert_eq!(changes.borrow().len(), 1);
 }
 
@@ -576,9 +586,9 @@ fn drawer_releases_an_active_drag_to_the_resized_detent(cx: &mut TestAppContext)
     let end = start - gpui::point(px(0.), px(270.));
     touch(&mut v, Started, start);
     touch(&mut v, Moved, end);
-    let dragged = api.model.extent.get();
+    let dragged = api.model().extent.get();
     assert!(dragged > 350.);
-    assert!(api.model.dragging.get());
+    assert!(api.model().dragging.get());
 
     let entity = v.root().clone();
     entity.update(v.context(), |view, cx| {
@@ -586,14 +596,14 @@ fn drawer_releases_an_active_drag_to_the_resized_detent(cx: &mut TestAppContext)
         cx.notify();
     });
     v.settle();
-    assert_eq!(api.model.extent.get(), dragged);
+    assert_eq!(api.model().extent.get(), dragged);
     assert_eq!(api.get_snap_point(), Some(SMALL));
     assert!(changes.borrow().is_empty());
 
     touch(&mut v, Ended, end);
     finish(&mut v);
     assert_eq!(api.get_snap_point(), Some(SnapPoint::Content));
-    assert_eq!(api.model.extent.get(), 200.);
+    assert_eq!(api.model().extent.get(), 200.);
     assert_eq!(
         *changes.borrow(),
         [(SnapPoint::Content, DrawerSnapPointChangeReason::Swipe)]
@@ -632,18 +642,18 @@ fn drawer_scroll_snap_distinguishes_wheel_axis_idle_and_veto(cx: &mut TestAppCon
             })
         };
         wheel(&mut v, 200., 10.);
-        assert_eq!(api.model.extent.get(), 120.);
+        assert_eq!(api.model().extent.get(), 120.);
         wheel(&mut v, 0., 25.);
         finish(&mut v);
         finish(&mut v);
-        assert_eq!(api.model.extent.get(), 120.);
+        assert_eq!(api.model().extent.get(), 120.);
         wheel(&mut v, 0., 119.);
         v.settle();
         assert!(api.is_open());
         finish(&mut v);
         finish(&mut v);
         assert_eq!(api.is_open(), veto);
-        assert_eq!(api.model.extent.get(), if veto { 120. } else { 0. });
+        assert_eq!(api.model().extent.get(), if veto { 120. } else { 0. });
     }
 }
 
@@ -754,7 +764,7 @@ fn drawer_native_taps_reach_buttons_and_child_drags_leave_the_sheet_alone(cx: &m
     touch(&mut v, Started, handle);
     touch(&mut v, Ended, handle);
     assert_eq!(api.get_snap_point(), Some(LARGE));
-    assert!(api.model.in_motion());
+    assert!(api.model().in_motion());
     for distance in [0., 180.] {
         let child = v.part("nested-control").unwrap();
         v.drag(
@@ -762,11 +772,11 @@ fn drawer_native_taps_reach_buttons_and_child_drags_leave_the_sheet_alone(cx: &m
             child + gpui::point(px(0.), px(distance)),
             Default::default(),
         );
-        assert!(api.model.in_motion());
+        assert!(api.model().in_motion());
     }
     finish(&mut v);
     assert_eq!(api.get_snap_point(), Some(LARGE));
-    assert_eq!(api.model.extent.get(), 300.);
+    assert_eq!(api.model().extent.get(), 300.);
 }
 
 #[gpui::test]
@@ -800,7 +810,7 @@ fn drawer_touch_scroll_expands_then_scrolls_the_registered_viewport(cx: &mut Tes
             "{tree}"
         );
     };
-    assert_eq!(api.state().modal, Modal::None);
+    assert_eq!(api.popup().state().modal, Modal::None);
     describe(&mut v);
     for distance in [160., 30.] {
         let start = v.part("list").unwrap() - gpui::point(px(0.), px(30.));
@@ -810,7 +820,7 @@ fn drawer_touch_scroll_expands_then_scrolls_the_registered_viewport(cx: &mut Tes
         touch(&mut v, Ended, end);
         finish(&mut v);
         assert_eq!(api.get_snap_point(), Some(LARGE));
-        assert_eq!(api.state().modal, Modal::Full);
+        assert_eq!(api.popup().state().modal, Modal::Full);
         describe(&mut v);
         if distance == 160. {
             assert_eq!(handle.offset().y, px(0.));
@@ -888,31 +898,31 @@ fn drawer_motion_starts_with_measured_content_and_retargets_before_rest(cx: &mut
         let api = v.read(|v, _, _| v.root.api().clone());
         v.context().update(|w, cx| {
             api.set_open(true, Default::default(), w, cx);
-            assert!(!api.model.in_motion());
-            assert_eq!(api.model.extent.get(), 0.);
+            assert!(!api.model().in_motion());
+            assert_eq!(api.model().extent.get(), 0.);
         });
         v.settle();
-        assert!(api.model.in_motion());
-        assert_eq!(api.model.target(), 400.);
+        assert!(api.model().in_motion());
+        assert_eq!(api.model().target(), 400.);
         let root = v.root().clone();
         root.update(v.context(), |_, cx| cx.notify());
         v.settle();
-        assert!(api.model.in_motion());
-        assert_eq!(api.model.target(), 400.);
+        assert!(api.model().in_motion());
+        assert_eq!(api.model().target(), 400.);
         root.update(v.context(), |view, cx| {
             view.height = 500.;
             cx.notify();
         });
         v.settle();
-        assert!(api.model.in_motion());
-        assert_eq!(api.model.target(), 500.);
+        assert!(api.model().in_motion());
+        assert_eq!(api.model().target(), 500.);
         finish(&mut v);
-        assert_eq!(api.model.extent.get(), 500.);
+        assert_eq!(api.model().extent.get(), 500.);
         assert_eq!(
             v.read(|v, _, _| v.outlet.borrow().as_ref().unwrap().offset),
             px(500.)
         );
-        assert!(!api.model.in_motion());
+        assert!(!api.model().in_motion());
     }
 }
 
@@ -949,7 +959,7 @@ fn drawer_programmatic_scroll_does_not_dismiss_after_inner_wheel_or_swipe(cx: &m
         handle.set_offset(point(px(0.), px(0.)));
         finish(&mut v);
         assert!(api.is_open());
-        assert_eq!(api.model.extent.get(), 300.);
+        assert_eq!(api.model().extent.get(), 300.);
         assert_eq!(api.get_snap_point(), Some(LARGE));
     }
     let start = position + gpui::point(px(100.), px(0.));
@@ -1004,14 +1014,14 @@ fn drawer_new_snap_supersedes_pending_wheel_settle(cx: &mut TestAppContext) {
         touch_phase: TouchPhase::Moved,
         delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
     });
-    assert_eq!(api.model.extent.get(), 0.);
+    assert_eq!(api.model().extent.get(), 0.);
     v.context()
         .update(|w, cx| assert!(api.set_snap_point(LARGE, None, w, cx)));
     finish(&mut v);
     finish(&mut v);
     assert!(api.is_open());
     assert_eq!(api.get_snap_point(), Some(LARGE));
-    assert_eq!(api.model.extent.get(), 300.);
+    assert_eq!(api.model().extent.get(), 300.);
 }
 
 #[gpui::test]
@@ -1022,12 +1032,12 @@ fn drawer_reduced_motion_snap_during_entrance_finishes_visible(cx: &mut TestAppC
     v.context()
         .update(|w, cx| api.set_open(true, Default::default(), w, cx));
     v.settle();
-    assert!(api.model.opacity.get() < 1.);
+    assert!(api.model().opacity.get() < 1.);
     v.context()
         .update(|w, cx| api.set_snap_point(LARGE, None, w, cx));
     finish(&mut v);
-    assert_eq!(api.model.extent.get(), 300.);
-    assert_eq!(api.model.opacity.get(), 1.);
+    assert_eq!(api.model().extent.get(), 300.);
+    assert_eq!(api.model().opacity.get(), 1.);
 }
 
 #[gpui::test]
@@ -1200,7 +1210,7 @@ fn drawer_dismissal_changes_preserve_the_open_detent_during_and_after_entry(
         assert!(api.set_open(true, Default::default(), window, cx));
     });
     v.settle();
-    assert!(api.model.in_motion());
+    assert!(api.model().in_motion());
     let entity = v.root().clone();
     entity.update_in(v.context(), |view, window, cx| {
         view.height = 500.;
@@ -1208,15 +1218,15 @@ fn drawer_dismissal_changes_preserve_the_open_detent_during_and_after_entry(
         cx.notify();
     });
     v.settle();
-    assert_eq!(api.model.target(), 500.);
+    assert_eq!(api.model().target(), 500.);
     finish(&mut v);
-    assert_eq!(api.model.extent.get(), 500.);
+    assert_eq!(api.model().extent.get(), 500.);
     entity.update_in(v.context(), |view, window, cx| {
         view.root.configure(settings(true), window, cx);
         cx.notify();
     });
     v.settle();
-    assert!(!api.model.in_motion());
+    assert!(!api.model().in_motion());
     for amount in [10., 0.] {
         let position = v.part("resize").unwrap();
         v.context().simulate_event(ScrollEvent {
@@ -1230,6 +1240,28 @@ fn drawer_dismissal_changes_preserve_the_open_detent_during_and_after_entry(
         finish(&mut v);
         assert!(api.is_open());
         assert_eq!(api.get_snap_point(), Some(SnapPoint::Content));
-        assert_eq!(api.model.extent.get(), 500.);
+        assert_eq!(api.model().extent.get(), 500.);
     }
+}
+
+#[gpui::test]
+fn drawer_controller_swap_keeps_the_live_destination(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let first = create_drawer_controller::<(), String>();
+    let second = create_drawer_controller();
+    let configured = |controller| DrawerOptions {
+        controller: Some(controller),
+        default_open: true,
+        ..options()
+    };
+    let root = cx.update(|w, cx| Drawer::new(configured(first.clone()), w, cx));
+    cx.update(|w, cx| assert!(first.set_snap_point(LARGE, None, w, cx)));
+    cx.update(|w, cx| root.configure(configured(second.clone()), w, cx));
+    assert_eq!(first.get_snap_point(), None);
+    assert!(!first.is_open());
+    assert_eq!(second.get_snap_point(), Some(LARGE));
+    assert!(second.is_open());
+    assert!(!cx.update(|w, cx| first.set_snap_point(SMALL, None, w, cx)));
+    drop(root);
+    assert_eq!(second.get_snap_point(), None);
 }

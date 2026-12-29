@@ -146,16 +146,95 @@ function typeName(head: string) {
   return out.trim();
 }
 
+interface Method extends Entry {
+  returns: string;
+  file?: string;
+}
+
+function braceDepth(text: string) {
+  const depth = new Int32Array(text.length + 1);
+  for (let i = 0; i < text.length; i++)
+    depth[i + 1] = depth[i] + (text[i] === "{" ? 1 : text[i] === "}" ? -1 : 0);
+  return depth;
+}
+
+function methodsInBody(source: string, masked: Masked, depth: Int32Array, open: number): Method[] {
+  const { text } = masked;
+  const out: Method[] = [];
+  const end = close(text, open);
+  for (const fn of text.slice(open, end).matchAll(/(?<![A-Za-z0-9_])pub\s+fn\s+(\w+)/g)) {
+    const at = open + fn.index;
+    if (depth[at] !== depth[open] + 1) continue;
+    let level = 0;
+    let stop = at;
+    for (stop = at + fn[0].length; stop < end; stop++) {
+      const c = text[stop];
+      if ("([<".includes(c)) level++;
+      else if (")]".includes(c) || (c === ">" && text[stop - 1] !== "-")) level--;
+      else if ((c === "{" || c === ";") && level === 0) break;
+    }
+    const signature = text
+      .slice(at + fn[0].length, stop)
+      .replace(/\bwhere\b[\s\S]*$/, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const generics = /^<[\s\S]*?>(?=\()/.exec(signature)?.[0] ?? "";
+    const rest = signature.slice(generics.length);
+    const arrow = rest.lastIndexOf("->");
+    const parameters = (arrow >= 0 ? rest.slice(0, arrow) : rest).trim();
+    out.push({
+      name: fn[1],
+      type: parameters
+        .replace(/^\(\s*(?:mut\s+)?&?(?:mut\s+)?self\s*,?\s*/, "(")
+        .replace(/,\s*\)$/, ")"),
+      returns: arrow >= 0 ? rest.slice(arrow + 2).trim() : "",
+      doc: docAbove(source, masked, at),
+      line: lineOf(source, at),
+    });
+  }
+  return out;
+}
+
+interface MethodSource {
+  file: string;
+  source: string;
+}
+
+/** Read the single Rust macro shared by the popup controllers. */
+function popupMethods(template: MethodSource, call: RegExpMatchArray): Method[] {
+  const { file, source } = template;
+  const masked = mask(source);
+  const { text } = masked;
+  const rule =
+    /\bmacro_rules!\s*popup_methods\s*\{\s*\(\$reason:ty,\s*\$payload:ty,\s*\$result:ty\s*\$\(,\s*\$capture:ident\)\?\)\s*=>\s*\{/.exec(
+      text,
+    );
+  if (!rule) throw new Error(`${file}: unsupported popup_methods macro`);
+  const [reason, payload, result, capture] = call.slice(1);
+  const expand = (signature: string) =>
+    signature
+      .replaceAll("$crate::", "crate::")
+      .replaceAll("$reason", reason)
+      .replaceAll("$payload", payload)
+      .replaceAll("$result", result)
+      .replace(/\s*\$\(,\s*\$capture\)\?/g, capture ? `, ${capture}` : "");
+  const body = rule.index + rule[0].length - 1;
+  return methodsInBody(source, masked, braceDepth(text), body).map((method) => ({
+    ...method,
+    type: expand(method.type),
+    returns: expand(method.returns),
+    file,
+  }));
+}
+
 /**
  * The public methods of every inherent `impl` of `name` in the file. `type` is the
  * parameter list without `self`, and `returns` what follows `->`.
  */
-export function methods(source: string, name: string): (Entry & { returns: string })[] {
+export function methods(source: string, name: string, popupMacro?: MethodSource): Method[] {
   const masked = mask(source);
   const { text } = masked;
-  const depth = new Int32Array(text.length + 1);
-  for (let i = 0; i < text.length; i++)
-    depth[i + 1] = depth[i] + (text[i] === "{" ? 1 : text[i] === "}" ? -1 : 0);
+  const depth = braceDepth(text);
   // Controllers and their APIs share single-arm inherent impl macros.
   // Only consider direct top-level invocations for this exact type.
   const invoked = new Set<string>();
@@ -172,7 +251,8 @@ export function methods(source: string, name: string): (Entry & { returns: strin
     const following = text.slice(arm + 1);
     if (/^\s*\}\s*;?\s*\}/.test(following)) shared.add(rule.index + rule[0].lastIndexOf("impl"));
   }
-  const out: (Entry & { returns: string })[] = [];
+  const out: Method[] = [];
+  let hasPopupMethods = false;
   for (const impl of text.matchAll(/(?<![A-Za-z0-9_])impl\b/g)) {
     const generated = shared.has(impl.index);
     if (depth[impl.index] !== 0 && !generated) continue;
@@ -192,38 +272,22 @@ export function methods(source: string, name: string): (Entry & { returns: strin
       head = head.slice(cut);
     }
     if (/\bfor\b/.test(head) || (!generated && typeName(head) !== name)) continue;
-    const end = close(text, open);
-    for (const fn of text.slice(open, end).matchAll(/(?<![A-Za-z0-9_])pub\s+fn\s+(\w+)/g)) {
-      const at = open + fn.index;
-      if (depth[at] !== depth[open] + 1) continue;
-      let level = 0;
-      let stop = at;
-      for (stop = at + fn[0].length; stop < end; stop++) {
-        const c = text[stop];
-        if ("([<".includes(c)) level++;
-        else if (")]".includes(c) || (c === ">" && text[stop - 1] !== "-")) level--;
-        else if ((c === "{" || c === ";") && level === 0) break;
+    out.push(...methodsInBody(source, masked, depth, open));
+    if (popupMacro) {
+      const end = close(text, open);
+      for (const call of text
+        .slice(open, end)
+        .matchAll(
+          /\bpopup_methods!\s*\(\s*([\w:]+)\s*,\s*([\w:]+)\s*,\s*([\w:]+)(?:\s*,\s*(\w+))?\s*,?\s*\)\s*;/g,
+        )) {
+        if (depth[open + call.index] !== depth[open] + 1) continue;
+        if (hasPopupMethods) throw new Error(`Multiple popup_methods invocations for ${name}`);
+        hasPopupMethods = true;
+        out.push(...popupMethods(popupMacro, call));
       }
-      const signature = text
-        .slice(at + fn[0].length, stop)
-        .replace(/\bwhere\b[\s\S]*$/, "")
-        .replace(/\s+/g, " ")
-        .trim();
-      const generics = /^<[\s\S]*?>(?=\()/.exec(signature)?.[0] ?? "";
-      const rest = signature.slice(generics.length);
-      const arrow = rest.lastIndexOf("->");
-      const parameters = (arrow >= 0 ? rest.slice(0, arrow) : rest).trim();
-      out.push({
-        name: fn[1],
-        type: parameters
-          .replace(/^\(\s*(?:mut\s+)?&?(?:mut\s+)?self\s*,?\s*/, "(")
-          .replace(/,\s*\)$/, ")"),
-        returns: arrow >= 0 ? rest.slice(arrow + 2).trim() : "",
-        doc: docAbove(source, masked, at),
-        line: lineOf(source, at),
-      });
     }
   }
+  if (popupMacro && !hasPopupMethods) throw new Error(`No popup_methods invocation for ${name}`);
   return out;
 }
 

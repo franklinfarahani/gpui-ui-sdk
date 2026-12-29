@@ -264,7 +264,7 @@ Bind an action as a close part to dismiss the panel and restore focus according 
 
 ### Controller
 
-<Methods file="src/popover.rs" of="PopoverController" />
+<Methods file="src/popover.rs" of="PopoverController" popupController />
 
 `close`, `toggle` and `set_open` take `PopoverOpenChangeReason` in their change options. The payload options for `open` take `PopoverPayloadChangeReason`. The result reports a `PopupResultReason<PopoverOpenChangeReason>` with the close reason or an unmount, plus any supplied return value.
 

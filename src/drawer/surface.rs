@@ -5,6 +5,7 @@ use crate::motion::{
     SheetEffect, SheetMachine, SheetScroll, VelocityOptions, VelocityTracker,
     create_velocity_tracker, snap_points::SnapPointContext,
 };
+use crate::popups::{PopupChangeOptions, PopupController};
 use gpui::{
     AnyElement, DispatchPhase, Div, HitboxBehavior, MouseButton, MouseMoveEvent, MouseUpEvent,
     Point, ScrollHandle, Stateful, TouchDragEvent, TouchPhase, anchored, canvas, deferred, div,

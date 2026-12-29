@@ -274,7 +274,7 @@ Open, payload, snap point and dismissal callbacks report the initiating action.
 
 Use `create_drawer_controller` to open and close the drawer from code, get its payload, or read and change its snap point.
 
-<Methods file="src/drawer.rs" of="DrawerController" />
+<Methods file="src/drawer.rs" of="DrawerController" popupController />
 
 `close`, `toggle` and `set_open` take `DrawerOpenChangeReason` in their change options. The payload options for `open` take `DrawerPayloadChangeReason`. The result reports a `PopupResultReason<DrawerOpenChangeReason>` with the close reason or an unmount, plus any supplied return value.
 

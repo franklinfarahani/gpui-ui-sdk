@@ -3,9 +3,9 @@ use crate::shared::styles;
 use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
     button::{Button, ButtonType},
+    dialog::DialogOpenChangeReason,
     form::Form,
     input::{Input, InputType},
-    kernel::ChangeReason,
     popups::PopupChangeOptions,
 };
 
@@ -18,7 +18,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             .on_submit(move |_, window, cx| {
                 controller.close(
                     PopupChangeOptions {
-                        reason: Some(ChangeReason::ClosePress),
+                        reason: Some(DialogOpenChangeReason::ClosePress),
                         ..Default::default()
                     },
                     Some("save".into()),

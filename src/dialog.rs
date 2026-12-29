@@ -6,6 +6,7 @@
 //! identify persistent elements, and GPUI defers surfaces in the current window.
 //! Supply explicit labels for application text that GPUI cannot inspect.
 
+pub use crate::popups::DIALOG_PRESET;
 use crate::{
     kernel::{
         ActionDetails, ActionResult, Cause, ChangeDetails, ChangeReason, ChangeSource,
@@ -13,8 +14,8 @@ use crate::{
         PropSchema, Scope, dispatch,
     },
     popups::{
-        self, DIALOG_PRESET, Modal, PopupChangeOptions, PopupController, PopupFocusTarget,
-        PopupOptions, PopupRules, Presentation,
+        self, Modal, PopupChangeOptions, PopupController, PopupFocusTarget, PopupOptions,
+        PopupRules, Presentation,
     },
 };
 use gpui::{App, AppContext, Bounds, FocusHandle, Pixels, Role, SharedString, Window};
@@ -32,13 +33,37 @@ pub use confirm::*;
 pub use parts::*;
 
 /// The imperative operations of a Dialog.
-pub type DialogApi<P = (), R = String> = PopupController<P, R>;
+pub type DialogApi<P = (), R = String> = DialogController<P, R>;
 /// The imperative operations of an Alert Dialog.
-pub type AlertDialogApi<P = (), R = String> = PopupController<P, R>;
+pub type AlertDialogApi<P = (), R = String> = DialogApi<P, R>;
 /// Controller shared between a dialog and its triggers.
-pub type DialogController<P = (), R = String> = PopupController<P, R>;
+#[derive(Clone, Debug)]
+pub struct DialogController<P = (), R = String> {
+    pub(crate) link: popups::PopupLink<P, R>,
+}
+impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DialogController<P, R> {
+    popups::popup_methods!(DialogOpenChangeReason, DialogPayloadChangeReason, R, R);
+}
 /// Controller shared between an alert dialog and its triggers.
-pub type AlertDialogController<P = (), R = String> = PopupController<P, R>;
+#[derive(Debug)]
+pub struct AlertDialogController<P = (), R = String> {
+    pub(crate) link: popups::PopupLink<P, R>,
+}
+impl<P, R> Clone for AlertDialogController<P, R> {
+    fn clone(&self) -> Self {
+        Self {
+            link: self.link.clone(),
+        }
+    }
+}
+impl<P: Clone + PartialEq + 'static, R: Clone + 'static> AlertDialogController<P, R> {
+    popups::popup_methods!(
+        AlertDialogOpenChangeReason,
+        AlertDialogPayloadChangeReason,
+        R,
+        R
+    );
+}
 /// An interaction that can be refused.
 pub type DialogDismissReason = DismissAttemptReason;
 /// A refused gesture and its native input.
@@ -56,14 +81,18 @@ pub type DialogFinalFocus = PopupFocusTarget;
 #[must_use]
 #[doc(alias = "createDialogController")]
 pub fn create_dialog_controller<P, R>() -> DialogController<P, R> {
-    popups::create_popup(DIALOG_PRESET, None, None)
+    DialogController {
+        link: popups::PopupLink::new(),
+    }
 }
 
 /// Creates an unattached alert dialog controller.
 #[must_use]
 #[doc(alias = "createAlertDialogController")]
 pub fn create_alert_dialog_controller<P, R>() -> AlertDialogController<P, R> {
-    popups::create_popup(ALERT_DIALOG_PRESET, None, None)
+    AlertDialogController {
+        link: popups::PopupLink::new(),
+    }
 }
 
 const ALERT_DIALOG_PRESET: popups::PopupPreset = popups::PopupPreset {
@@ -182,20 +211,17 @@ pub enum AlertDialogOpenChangeReason {
     #[doc(alias = "trigger-press")]
     TriggerPress,
 }
-impl From<ChangeReason> for AlertDialogOpenChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::Action => Self::Action,
-            ChangeReason::Back => Self::Back,
-            ChangeReason::ClosePress => Self::ClosePress,
-            ChangeReason::EscapeKey => Self::EscapeKey,
-            ChangeReason::ParentClose => Self::ParentClose,
-            ChangeReason::Shortcut => Self::Shortcut,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    AlertDialogOpenChangeReason,
+    Action,
+    Back,
+    ClosePress,
+    EscapeKey,
+    ParentClose,
+    Shortcut,
+    TriggerPress,
+    Imperative
+);
 /// Upstream `DialogPayloadChangeReason` change vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogPayloadChangeReason {
@@ -555,7 +581,8 @@ struct Local {
 
 /// A mounted dialog root. Use [`AlertDialog`] for an always-modal question.
 pub struct DialogRoot<P, R, const ALERT: bool> {
-    api: PopupController<P, R>,
+    pub(crate) api: PopupController<P, R>,
+    controller: DialogApi<P, R>,
     label: SharedString,
     bindings: agent::Bindings<P, R>,
     nesting: Rc<Nesting>,
@@ -591,15 +618,21 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Dialog<P, R> {
     /// Attach the root to an optional external controller.
     #[must_use]
     pub fn new(options: DialogOptions<P, R>, window: &mut Window, cx: &mut App) -> Self {
-        let root = Self::attach(
-            options.label.clone().unwrap_or_default(),
-            options
-                .controller
-                .clone()
-                .unwrap_or_else(create_dialog_controller),
+        Self::with_popup(
+            options,
+            popups::create_popup(DIALOG_PRESET, None, None),
             window,
             cx,
-        );
+        )
+    }
+
+    pub(crate) fn with_popup(
+        options: DialogOptions<P, R>,
+        popup: PopupController<P, R>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let root = Self::attach(options.label.clone().unwrap_or_default(), popup, window, cx);
         root.configure_initial(options, true, window, cx);
         root
     }
@@ -614,6 +647,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Dialog<P, R> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.api.connect(o.controller.map(|c| c.link), window);
         let shared = DialogSharedOptions {
             open: o.open,
             default_open: o.default_open,
@@ -650,10 +684,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> AlertDialog<P, R> {
     pub fn new(options: AlertDialogOptions<P, R>, window: &mut Window, cx: &mut App) -> Self {
         let root = Self::attach(
             options.label.clone().unwrap_or_default(),
-            options
-                .controller
-                .clone()
-                .unwrap_or_else(create_alert_dialog_controller),
+            popups::create_popup(ALERT_DIALOG_PRESET, None, None),
             window,
             cx,
         );
@@ -671,6 +702,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> AlertDialog<P, R> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.api.connect(o.controller.map(|c| c.link), window);
         let shared = DialogSharedOptions {
             open: o.open,
             default_open: o.default_open,
@@ -704,11 +736,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        api.set_dialog_preset(if A {
-            ALERT_DIALOG_PRESET
-        } else {
-            DIALOG_PRESET
-        });
+        let api = api.with_root_owner();
         let nesting = Rc::new(Nesting {
             parent: RefCell::default(),
             children: RefCell::default(),
@@ -743,7 +771,8 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
             label,
             bindings: Default::default(),
             _lifetime: lifetime,
-            _lease: api.mount(),
+            _lease: api.mount_root(),
+            controller: DialogController { link: api.link() },
             api,
             nesting,
             local: Rc::default(),
@@ -751,16 +780,17 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
     }
     /// Access the operations shared by triggers, content and the application.
     #[must_use]
-    pub fn api(&self) -> &PopupController<P, R> {
-        &self.api
+    pub fn api(&self) -> &DialogApi<P, R> {
+        &self.controller
     }
     /// Connect independently constructed roots when the child opens from this parent.
     pub fn set_parent<Q: Clone + PartialEq + 'static, T: Clone + 'static>(
         &self,
-        parent: &PopupController<Q, T>,
+        parent: &DialogApi<Q, T>,
     ) {
-        if let Some(parent) =
-            ROOTS.with_borrow(|roots| roots.get(&parent.key()).and_then(Weak::upgrade))
+        if let Some(parent) = parent.link.current()
+            && let Some(parent) =
+                ROOTS.with_borrow(|roots| roots.get(&parent.key()).and_then(Weak::upgrade))
         {
             self.nesting.attach(parent);
         }

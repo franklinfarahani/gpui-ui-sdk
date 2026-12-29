@@ -284,9 +284,9 @@ Open, payload and dismissal callbacks distinguish how the change was requested.
 
 ### Controller
 
-Use `create_dialog_controller` to open, close and inspect the dialog from code. The open result carries the close reason and any return value.
+Use `create_dialog_controller` to open, close and inspect the dialog from code. Opening can supply a typed payload and a `DialogPayloadChangeReason`. Close, toggle and set-open requests use `DialogOpenChangeReason`. The open result carries the close reason or an unmount, plus any supplied return value.
 
-<Methods file="src/popups.rs" of="PopupController" />
+<Methods file="src/dialog.rs" of="DialogController" popupController />
 
 ### Events
 

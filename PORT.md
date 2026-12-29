@@ -69,10 +69,24 @@ For positioning alone, use `platform::position` in place of `overlays::popup`.
 Pass anchor bounds to `Placement::new` or update them with `Popup::set_anchor`.
 The former `Popup::at` had no effect on public surfaces.
 
-A Menu or Trigger Menu controller resolves with
+Dialog, Alert Dialog, Drawer, Popover, Hover Card, Tooltip, Menu and Trigger
+Menu controllers resolve with
 `popups::PopupResultReason::Closed(reason)` or
 `popups::PopupResultReason::Unmount`. The enum keeps the unmount outcome
 out of close requests and preserves each component's allowed reasons in Rust.
+Use the component's payload reason for `open` and its open change reason for
+`close`, `toggle` and `set_open`. For example, use
+`dialog::DialogOpenChangeReason::ClosePress` for a Dialog close button.
+The mounted Alert Dialog shares Dialog's API. Its external controller has the
+narrower `AlertDialogOpenChangeReason` type.
+
+For these six popup components, call `configure` on the root. Replacing the
+controller leaves pending results with the original root. A detached controller
+returns `false` for changes, `None` for the payload and an unmount result for
+`open`. Rust requires a typed result where a detached JavaScript method
+returns `undefined`. Standalone `create_popup` still works without a root.
+The `alert_dialog` module re-exports the shared controller, primitive and
+confirmation helpers from `dialog`.
 
 Trigger Menu uses `TriggerMenuData` for initial suggestions in `with_data`,
 live replacements in `set_items` and results from `with_loader`. Wrap each

@@ -254,7 +254,7 @@ impl Render for PopoverOpener {
             ));
         }
         let remove = self.remove.clone();
-        let title = self.root.api().popup.clone();
+        let title = self.root.popup.clone();
         page.children(PopoverContent::bind(
             &self.root,
             self.panel.clone(),

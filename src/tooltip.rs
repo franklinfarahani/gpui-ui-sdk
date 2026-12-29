@@ -3,14 +3,15 @@
 //! GPUI placement takes a native anchor and draws in the window's deferred
 //! layer. There is no DOM portal container.
 
+pub use crate::popups::TOOLTIP_PRESET;
 use crate::{
     kernel::{
         ChangeDetails, ChangeReason, EventDetails, InputEvent, PropKind, PropSchema, dispatch,
     },
     platform::{Align, Anchor, Side},
     popups::{
-        PopupContentProps, PopupController, PopupOptions, PopupTriggerProps, TOOLTIP_PRESET,
-        TriggerInteraction, create_popup, popup_arrow, popup_content, popup_trigger_with_options,
+        PopupContentProps, PopupController, PopupOptions, PopupTriggerProps, TriggerInteraction,
+        create_popup, popup_arrow, popup_content, popup_trigger_with_options,
     },
 };
 use gpui::{
@@ -20,7 +21,13 @@ use gpui::{
 use std::{rc::Rc, time::Duration};
 
 /// Imperative access to a tooltip.
-pub type TooltipController<P = ()> = PopupController<P>;
+#[derive(Clone, Debug)]
+pub struct TooltipController<P = ()> {
+    link: crate::popups::PopupLink<P, String>,
+}
+impl<P: Clone + PartialEq + 'static> TooltipController<P> {
+    crate::popups::popup_methods!(TooltipOpenChangeReason, TooltipPayloadChangeReason, String);
+}
 
 /// The operations shared by mounted parts and detached controllers.
 pub type TooltipApi<P = ()> = TooltipController<P>;
@@ -29,7 +36,9 @@ pub type TooltipApi<P = ()> = TooltipController<P>;
 #[must_use]
 #[doc(alias = "createTooltipController")]
 pub fn create_tooltip_controller<P>() -> TooltipController<P> {
-    create_popup(TOOLTIP_PRESET, None, None)
+    TooltipController {
+        link: crate::popups::PopupLink::new(),
+    }
 }
 
 /// Why the tooltip's open state changed.
@@ -70,23 +79,20 @@ pub enum TooltipOpenChangeReason {
     WindowBlur,
 }
 
-impl From<ChangeReason> for TooltipOpenChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::AnchorHidden => Self::AnchorHidden,
-            ChangeReason::Back => Self::Back,
-            ChangeReason::ClosePress => Self::ClosePress,
-            ChangeReason::EscapeKey => Self::EscapeKey,
-            ChangeReason::FocusOut => Self::FocusOut,
-            ChangeReason::OutsidePress => Self::OutsidePress,
-            ChangeReason::TriggerFocus => Self::TriggerFocus,
-            ChangeReason::TriggerHover => Self::TriggerHover,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            ChangeReason::WindowBlur => Self::WindowBlur,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    TooltipOpenChangeReason,
+    AnchorHidden,
+    Back,
+    ClosePress,
+    EscapeKey,
+    FocusOut,
+    OutsidePress,
+    TriggerFocus,
+    TriggerHover,
+    TriggerPress,
+    WindowBlur,
+    Imperative
+);
 
 /// Why the tooltip's payload state changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,16 +111,13 @@ pub enum TooltipPayloadChangeReason {
     TriggerPress,
 }
 
-impl From<ChangeReason> for TooltipPayloadChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::TriggerFocus => Self::TriggerFocus,
-            ChangeReason::TriggerHover => Self::TriggerHover,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    TooltipPayloadChangeReason,
+    TriggerFocus,
+    TriggerHover,
+    TriggerPress,
+    Imperative
+);
 
 type OpenChanged = Rc<dyn Fn(bool, &mut ChangeDetails<TooltipOpenChangeReason, InputEvent>)>;
 type PayloadChanged<P> =
@@ -242,6 +245,8 @@ impl TooltipPrimitive {
 #[derive(Debug)]
 pub struct Tooltip<P = ()> {
     api: TooltipApi<P>,
+    popup: PopupController<P>,
+    _lease: crate::popups::PopupLease<P, String>,
     shortcut: std::cell::RefCell<Option<SharedString>>,
 }
 
@@ -249,14 +254,19 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
     /// Creates a root, attaching the initial options and optional controller.
     #[must_use]
     pub fn new(options: TooltipOptions<P>, window: &mut Window, cx: &mut App) -> Self {
-        let api = options.controller.clone().unwrap_or_else(|| {
-            create_popup(
-                TOOLTIP_PRESET,
-                options.open,
-                options.default_open.then_some(true),
-            )
-        });
-        api.initialize_open(
+        let popup = create_popup(
+            TOOLTIP_PRESET,
+            options.open,
+            options.default_open.then_some(true),
+        )
+        .with_root_owner();
+        let card = Self {
+            api: TooltipController { link: popup.link() },
+            _lease: popup.mount_root(),
+            popup,
+            shortcut: Default::default(),
+        };
+        card.popup.initialize_open(
             PopupOptions {
                 open: options.open,
                 ..Default::default()
@@ -265,10 +275,6 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
             window,
             cx,
         );
-        let card = Self {
-            api,
-            shortcut: Default::default(),
-        };
         card.configure(options, window, cx);
         card
     }
@@ -278,7 +284,7 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
         if *self.shortcut.borrow() != options.shortcut {
             window.refresh();
         }
-        self.api.set_tooltip_interaction(TriggerInteraction {
+        self.popup.set_tooltip_interaction(TriggerInteraction {
             toggleable: options.toggleable,
             close_on_press: options.close_on_press,
             hint_keys: options.shortcut.clone(),
@@ -286,6 +292,8 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
             ..Default::default()
         });
         self.shortcut.replace(options.shortcut);
+        self.popup
+            .connect(options.controller.map(|c| c.link), window);
         let on_open_change = options.on_open_change.map(|callback| {
             Rc::new(
                 move |open: bool, details: &mut crate::popups::PopupOpenChangeDetails<'_>| {
@@ -321,15 +329,15 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
                 },
             ) as Rc<crate::popups::OnPayloadChange<P>>
         });
-        self.api.rules(Rc::new(crate::popups::PopupRules {
+        self.popup.rules(Rc::new(crate::popups::PopupRules {
             enter_duration: options.transition_duration,
             accept: None,
             changed: Rc::new(|_, _, _| {}),
             child_active: Rc::new(|| false),
         }));
         #[cfg(debug_assertions)]
-        self.api.set_owner_debug(options.debug);
-        self.api.configure(
+        self.popup.set_owner_debug(options.debug);
+        self.popup.configure(
             PopupOptions {
                 open: options.open,
                 disabled: options.disabled,
@@ -407,7 +415,7 @@ impl TooltipTrigger {
         render: impl FnOnce(TooltipTriggerState) -> E,
     ) -> AnyElement {
         let controller = props.controller.as_ref().or_else(|| card.map(Tooltip::api));
-        let Some(controller) = controller else {
+        let Some(controller) = controller.and_then(|controller| controller.link.current()) else {
             return render(TooltipTriggerState { open: false }).into_any();
         };
         let mut interaction = controller.tooltip_interaction();
@@ -429,7 +437,7 @@ impl TooltipTrigger {
             interaction.description = props.text;
         }
         popup_trigger_with_options(
-            controller,
+            &controller,
             id,
             focus,
             anchor,
@@ -498,9 +506,9 @@ impl TooltipContent {
         cx: &mut App,
         render: impl Fn(TooltipContentState<P>) -> Div + 'static,
     ) -> Option<AnyElement> {
-        let instant = card.api().instant();
+        let instant = card.popup.instant();
         popup_content(
-            card.api(),
+            &card.popup,
             focus,
             PopupContentProps {
                 side: Some(props.side.unwrap_or(Side::Top)),
@@ -543,7 +551,7 @@ impl TooltipArrow {
         card: &Tooltip<P>,
         render: impl FnOnce(TooltipArrowState) -> AnyElement,
     ) -> AnyElement {
-        popup_arrow(card.api(), |state| {
+        popup_arrow(&card.popup, |state| {
             render(TooltipArrowState { open: state.open })
         })
     }

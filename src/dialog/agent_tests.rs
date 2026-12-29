@@ -20,6 +20,7 @@ struct Page<const ALERT: bool> {
     close: FocusHandle,
     private: FocusHandle,
     asynchronous: bool,
+    beta_disabled: bool,
 }
 
 impl<const ALERT: bool> Page<ALERT> {
@@ -31,6 +32,7 @@ impl<const ALERT: bool> Page<ALERT> {
             close: cx.focus_handle().tab_stop(true),
             private: cx.focus_handle().tab_stop(true),
             asynchronous: false,
+            beta_disabled: false,
         }
     }
 }
@@ -52,6 +54,7 @@ impl<const ALERT: bool> Render for Page<ALERT> {
                     DialogTriggerProps {
                         label: Some(label.into()),
                         payload: Some(payload.into()),
+                        disabled: key == "beta" && self.beta_disabled,
                         ..Default::default()
                     },
                     window,
@@ -174,6 +177,16 @@ async fn agent_uses_the_new_dialogs_trigger_order_and_selected_payload(cx: &mut 
     );
     assert_eq!(openings.get(), 1);
     view.keys("escape");
+
+    let page = view.root().clone();
+    page.update(view.context(), |page, cx| {
+        page.beta_disabled = true;
+        cx.notify();
+    });
+    view.settle();
+    let unnamed = act(&registry, &mut view, "Edit", "press", json!([])).await;
+    assert_eq!(unnamed["ok"], false, "{unnamed}");
+    assert_eq!(openings.get(), 1);
 
     let opened = act(
         &registry,

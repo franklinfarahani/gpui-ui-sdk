@@ -31,9 +31,9 @@ enum DialogKind {
 impl DialogKind {
     fn controller(&self) -> &PopupController<(), String> {
         match self {
-            Self::Dialog(root) => root.api(),
-            Self::Alert(root) => root.api(),
-            Self::Popover(root) => &root.api().popup,
+            Self::Dialog(root) => &root.api,
+            Self::Alert(root) => &root.api,
+            Self::Popover(root) => &root.popup,
         }
     }
 }
@@ -116,7 +116,7 @@ impl Render for DialogPattern {
                 ),
             ),
             DialogKind::Popover(root) => {
-                let title_controller = root.api().popup.clone();
+                let title_controller = root.popup.clone();
                 (
                     PopoverTrigger::bind(
                         Some(root),

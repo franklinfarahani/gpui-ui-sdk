@@ -65,6 +65,11 @@ const map = {
   async_options: reexports("async-options"),
   gesture: reexports("gesture"),
   overlays: reexports("overlays"),
+  dialog: reexports("dialog"),
+  alert_dialog: reexports("alert-dialog"),
+  popover: reexports("popover"),
+  hover_card: reexports("hover-card"),
+  tooltip: reexports("tooltip"),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

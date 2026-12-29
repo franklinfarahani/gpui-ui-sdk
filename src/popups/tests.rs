@@ -2001,3 +2001,77 @@ fn owner_reopened_popover_returns_to_surviving_trigger(cx: &mut TestAppContext) 
     deliver(false, cx);
     cx.update(|window, cx| assert!(view.read(cx).buttons[0].1.is_focused(window)));
 }
+
+#[gpui::test]
+async fn preview_controllers_follow_the_live_owner_and_detach_with_the_root(
+    cx: &mut TestAppContext,
+) {
+    use crate::{hover_card::*, popover::*, tooltip::*};
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    macro_rules! verify {
+        ($factory:expr, $root:ident, $options:ident, $reason:ident) => {{
+            let first = $factory;
+            let next = $factory;
+            let options = |controller| $options {
+                controller: Some(controller),
+                ..Default::default()
+            };
+            assert!(!cx.update(|w, cx| first.toggle(Default::default(), w, cx)));
+            let root = cx.update(|w, cx| $root::new(options(first.clone()), w, cx));
+            let result = cx.update(|w, cx| {
+                first.open(
+                    PopupOpenOptions {
+                        payload: Some(42),
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                )
+            });
+            cx.update(|w, cx| root.configure(options(next.clone()), w, cx));
+            assert_eq!(first.get_payload(), None);
+            assert_eq!(next.get_payload(), Some(42));
+            assert!(!cx.update(|w, cx| first.close(Default::default(), None, w, cx)));
+            assert!(cx.update(|w, cx| next.close(
+                PopupChangeOptions {
+                    reason: Some($reason::EscapeKey),
+                    event: None
+                },
+                Some("answer".into()),
+                w,
+                cx
+            )));
+            let result = result.await;
+            assert_eq!(result.reason, PopupResultReason::Closed($reason::EscapeKey));
+            assert_eq!(result.return_value.as_deref(), Some("answer"));
+            let pending = cx.update(|w, cx| next.open(Default::default(), w, cx));
+            drop(root);
+            assert_eq!(pending.await.reason, PopupResultReason::Unmount);
+            assert!(!next.is_open());
+            assert_eq!(
+                cx.update(|w, cx| next.open(Default::default(), w, cx))
+                    .await
+                    .reason,
+                PopupResultReason::Unmount
+            );
+        }};
+    }
+    verify!(
+        create_tooltip_controller::<u8>(),
+        Tooltip,
+        TooltipOptions,
+        TooltipOpenChangeReason
+    );
+    verify!(
+        create_hover_card_controller::<u8>(),
+        HoverCard,
+        HoverCardOptions,
+        HoverCardOpenChangeReason
+    );
+    verify!(
+        create_popover_controller::<u8, String>(),
+        Popover,
+        PopoverOptions,
+        PopoverOpenChangeReason
+    );
+}

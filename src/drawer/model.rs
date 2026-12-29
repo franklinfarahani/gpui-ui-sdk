@@ -272,14 +272,13 @@ impl Model {
             return false;
         }
         window.refresh();
-        if self.controlled.get() {
-            return false;
-        }
-        self.point.set(Some(point));
-        if self.open.get() {
-            self.to_target(0., window, cx);
-        } else {
-            self.chosen_closed.set(true);
+        if !self.controlled.get() {
+            self.point.set(Some(point));
+            if self.open.get() {
+                self.to_target(0., window, cx);
+            } else {
+                self.chosen_closed.set(true);
+            }
         }
         true
     }

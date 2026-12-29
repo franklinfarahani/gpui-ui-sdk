@@ -64,15 +64,18 @@ impl Render for Preview {
                     } else {
                         "archive-exit"
                     };
-                    div().child(text.relative().with_animation(
-                        id,
-                        Animation::new(Duration::from_millis(150)),
-                        move |text, progress| {
-                            let visible = if state.open { progress } else { 1. - progress };
-                            text.opacity(visible)
-                                .when(!reduced_motion, |text| text.top(px(4. * (1. - visible))))
-                        },
-                    ))
+                    div().child(
+                        text.relative().with_animation(
+                            id,
+                            Animation::new(Duration::from_millis(150))
+                                .with_easing(|progress| 1. - (1. - progress).powi(3)),
+                            move |text, progress| {
+                                let visible = if state.open { progress } else { 1. - progress };
+                                text.opacity(visible)
+                                    .when(!reduced_motion, |text| text.top(px(4. * (1. - visible))))
+                            },
+                        ),
+                    )
                 }
             },
         );

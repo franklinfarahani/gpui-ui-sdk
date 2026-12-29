@@ -93,7 +93,7 @@ Attach an action to a Close part. It can run asynchronously while the dialog sta
 
 ## Confirm From Anywhere
 
-Use the shared `confirm` function with a mounted overlay host. Its future resolves to whether the user agreed.
+Use the shared `confirm` function with a host that renders entries from `overlays::OVERLAYS`. Its future resolves to whether the user agreed. See [Toasts and Confirms](/gpui/popups/#toasts-and-confirms) for the host setup.
 
 <Demo
   name="alert-dialog/confirm-anywhere"
@@ -218,9 +218,9 @@ The open and payload callbacks report why the state changed.
 
 ### Controller
 
-Use `create_alert_dialog_controller` to control a question from elsewhere in the app.
+Use `create_alert_dialog_controller` to control a question from elsewhere in the app. The open result carries an `AlertDialogOpenChangeReason` or an unmount, plus any supplied return value.
 
-<Methods file="src/popups.rs" of="PopupController" />
+<Methods file="src/dialog.rs" of="AlertDialogController" popupController />
 
 ## Accessibility
 

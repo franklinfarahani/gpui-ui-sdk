@@ -66,7 +66,7 @@ impl DrawerContent {
         cx: &mut App,
         render: impl FnOnce(DrawerContentState<P>, &mut Window, &mut App) -> Div,
     ) -> Option<AnyElement> {
-        let model = &root.api.model;
+        let model = &root.model;
         // Only a handle mounted in this frame may claim touches.
         model.handle.set(None);
         model.keep.set(props.keep_mounted);
@@ -74,7 +74,7 @@ impl DrawerContent {
             return None;
         }
         model.sample(window, cx);
-        root.api.sync_drawer_modal();
+        root.dialog.api.sync_drawer_modal();
         let props = DialogContentProps {
             initial_focus: props.initial_focus,
             final_focus: props.final_focus,
@@ -127,7 +127,7 @@ impl DrawerBackdrop {
         root: &Drawer<P, R>,
         render: impl FnOnce(DrawerBackdropState) -> Div,
     ) -> Option<AnyElement> {
-        let model = &root.api.model;
+        let model = &root.model;
         DialogBackdrop::bind(root, |s| {
             let interactive = model.interactive.get();
             render(DrawerBackdropState {
@@ -154,7 +154,7 @@ impl DrawerViewport {
             root,
             DialogViewportProps {
                 placed: true,
-                keep_mounted: root.api.model.keep.get(),
+                keep_mounted: root.model.keep.get(),
             },
             |_| el,
         )
@@ -184,7 +184,7 @@ impl DrawerHandle {
         label: impl Into<SharedString>,
         render: impl FnOnce(DrawerHandleState) -> Div,
     ) -> AnyElement {
-        let model = &root.api.model;
+        let model = &root.model;
         let index = model.index();
         let state = DrawerHandleState {
             snap_point: model.point.get(),
@@ -325,7 +325,7 @@ impl DrawerOutlet {
         props: DrawerOutletProps,
         render: impl FnOnce(DrawerOutletState) -> E,
     ) -> E {
-        let model = &root.api.model;
+        let model = &root.model;
         let amount = model.expansion();
         let keyframes = props
             .keyframes

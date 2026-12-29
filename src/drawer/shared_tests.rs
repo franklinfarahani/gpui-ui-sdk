@@ -174,7 +174,7 @@ fn drawer_parts_remain_asleep_until_activated(cx: &mut TestAppContext) {
     let mut view = mount_drawer(cx, Default::default());
     let api = view.read(|view, _, _| view.drawer.api().clone());
     let trigger = view.part("drawer-open").unwrap();
-    assert!(api.model.asleep.get());
+    assert!(api.model().asleep.get());
     for part in ["drawer-viewport", "drawer-backdrop", "sheet-content"] {
         assert!(view.part(part).is_none(), "{part} rendered while asleep");
     }
@@ -182,12 +182,12 @@ fn drawer_parts_remain_asleep_until_activated(cx: &mut TestAppContext) {
     let opener = view.read(|view, _, _| view.opener.clone());
     view.context().update(|w, cx| opener.focus(w, cx));
     assert!(view.read(|view, w, _| view.opener.is_focused(w)));
-    assert!(api.model.asleep.get());
+    assert!(api.model().asleep.get());
     assert!(!api.is_open());
     view.click(trigger, Default::default());
     view.settle();
     assert!(api.is_open());
-    assert!(!api.model.asleep.get());
+    assert!(!api.model().asleep.get());
     assert!(view.part("sheet-content").is_some());
 }
 
@@ -203,9 +203,9 @@ fn drawer_controlled_open_and_controller_proposal_results(cx: &mut TestAppContex
         );
         let api = view.read(|view, _, _| view.drawer.api().clone());
         assert_eq!(api.is_open(), open);
-        assert_eq!(api.state().mounted, open);
+        assert_eq!(api.popup().state().mounted, open);
         assert_eq!(view.part("sheet-content").is_some(), open);
-        assert!(!api.model.asleep.get());
+        assert!(!api.model().asleep.get());
         view.context().update(|w, cx| {
             assert!(!api.set_open(open, Default::default(), w, cx));
             assert!(api.toggle(Default::default(), w, cx));
@@ -402,11 +402,11 @@ fn drawer_trigger_payload_handover_and_open_veto_use_the_mounted_roles(cx: &mut 
             (Some("Grace"), DrawerPayloadChangeReason::TriggerPress),
         ]
     );
-    assert_eq!(api.state().trigger.as_deref(), Some("alternate"));
+    assert_eq!(api.popup().state().trigger.as_deref(), Some("alternate"));
     refuse_payload.set(true);
     view.click(first, Default::default());
     assert_eq!(api.get_payload(), Some("Grace"));
-    assert_eq!(api.state().trigger.as_deref(), Some("open"));
+    assert_eq!(api.popup().state().trigger.as_deref(), Some("open"));
     view.context().update(|w, cx| {
         assert!(api.close(Default::default(), None, w, cx));
     });
@@ -454,7 +454,7 @@ async fn drawer_repeated_open_calls_share_a_close_outcome_and_keep_the_opener(
         let second = api.open(with("Grace"), w, cx);
         drop(api.open(with("deny"), w, cx));
         assert_eq!(api.get_payload(), Some("Grace"));
-        assert_eq!(api.state().trigger.as_deref(), Some("open"));
+        assert_eq!(api.popup().state().trigger.as_deref(), Some("open"));
         assert_eq!(
             *heard.borrow(),
             [
@@ -528,10 +528,10 @@ fn drawer_untitled_content_uses_trigger_name_and_shortcut_uses_native_platform(
     view.keys("ctrl-shift-y");
     view.settle();
     assert!(api.is_open());
-    assert_eq!(api.state().modal, Modal::None);
-    assert_eq!(api.state().named, Some(true));
-    assert_eq!(api.state().titled, Some(false));
-    assert!(!api.state().described);
+    assert_eq!(api.popup().state().modal, Modal::None);
+    assert_eq!(api.popup().state().named, Some(true));
+    assert_eq!(api.popup().state().titled, Some(false));
+    assert!(!api.popup().state().described);
     let tree = view.accessibility_tree().unwrap().to_string();
     assert!(
         tree.contains("Dialog") && tree.contains("Filters"),
@@ -554,9 +554,9 @@ fn drawer_untitled_content_uses_trigger_name_and_shortcut_uses_native_platform(
         cx.notify();
     });
     view.settle();
-    assert!(!api.state().described);
-    assert_eq!(api.state().titled, Some(false));
-    assert_eq!(api.state().named, Some(true));
+    assert!(!api.popup().state().described);
+    assert_eq!(api.popup().state().titled, Some(false));
+    assert_eq!(api.popup().state().named, Some(true));
 }
 
 #[gpui::test]
@@ -658,7 +658,7 @@ fn drawer_unchanged_render_preserves_the_current_session_and_unmount_releases_it
     assert_eq!(api.get_payload(), Some("Ada"));
     assert_eq!(completes.borrow().len(), before_count);
     assert!(view.read(|view, w, _| view.panel.is_focused(w)));
-    let model = Rc::downgrade(&api.model);
+    let model = Rc::downgrade(&api.model());
     drop(api);
     drop(root);
     view.unmount();
@@ -742,6 +742,49 @@ fn drawer_controller_snap_proposal_reports_real_changes_and_forwards_input(
             Some((point, DrawerSnapPointChangeReason::Imperative, true))
         );
     });
+}
+
+#[gpui::test]
+fn drawer_controlled_snap_reports_an_accepted_proposal_before_owner_feedback(
+    cx: &mut TestAppContext,
+) {
+    let low = SnapPoint::Number(0.25);
+    let high = SnapPoint::Number(1.);
+    let veto = Rc::new(Cell::new(false));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let options = DrawerOptions {
+        default_open: true,
+        snap_points: vec![low, high],
+        snap_point: Some(Some(low)),
+        on_snap_point_change: Some(Rc::new({
+            let veto = Rc::clone(&veto);
+            let reports = Rc::clone(&reports);
+            move |point, change| {
+                reports.borrow_mut().push(point);
+                if veto.get() {
+                    change.cancel();
+                }
+            }
+        })),
+        ..Default::default()
+    };
+    let mut view = mount_drawer(cx, options.clone());
+    let api = view.read(|view, _, _| view.drawer.api().clone());
+    let page = view.root().clone();
+    view.context().update(|w, cx| {
+        assert!(!api.set_snap_point(low, None, w, cx));
+        veto.set(true);
+        assert!(!api.set_snap_point(high, None, w, cx));
+        veto.set(false);
+        assert!(api.set_snap_point(high, None, w, cx));
+        assert_eq!(api.get_snap_point(), Some(low));
+        let mut next = options;
+        next.snap_point = Some(Some(high));
+        page.update(cx, |view, cx| view.drawer.configure(next, w, cx));
+        assert_eq!(api.get_snap_point(), Some(high));
+        assert!(!api.set_snap_point(high, None, w, cx));
+    });
+    assert_eq!(*reports.borrow(), [high, high]);
 }
 
 #[gpui::test]

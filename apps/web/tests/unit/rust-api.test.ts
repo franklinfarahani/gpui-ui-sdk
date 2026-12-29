@@ -163,3 +163,40 @@ test("shared controller methods require a matching top-level invocation", () => 
   }
   for (const name of ["Other", "Comment", "Cont"]) expect(methods(shared, name)).toEqual([]);
 });
+
+test("popup controller methods specialize the authored macro and keep their source lines", async () => {
+  const read = (file: string) => Bun.file(new URL(`../../../../${file}`, import.meta.url)).text();
+  const macroFile = "src/popups/controller.rs";
+  const macro = { file: macroFile, source: await read(macroFile) };
+  const base = ["is_open", "get_payload", "open", "set_open", "close", "toggle", "focus"];
+  for (const [file, component, result] of [
+    ["dialog", "Dialog", "R"],
+    ["dialog", "AlertDialog", "R"],
+    ["drawer", "Drawer", "R"],
+    ["popover", "Popover", "R"],
+    ["hover_card", "HoverCard", "String"],
+    ["tooltip", "Tooltip", "String"],
+  ]) {
+    const source = await read(`src/${file}.rs`);
+    const found = methods(source, `${component}Controller`, macro);
+    const extra = component === "Drawer" ? ["get_snap_point", "set_snap_point"] : [];
+    expect(found.map(({ name }) => name)).toEqual([...extra, ...base]);
+    for (const method of found) {
+      const shared = base.includes(method.name);
+      const declaration = (shared ? macro.source : source).split("\n")[method.line - 1];
+      expect(method.file).toBe(shared ? macroFile : undefined);
+      expect(declaration).toContain(`pub fn ${method.name}(`);
+      expect(method.doc).not.toBe("");
+    }
+    const reason = `${component}OpenChangeReason`;
+    const payload = `${component}PayloadChangeReason`;
+    expect(found.find(({ name }) => name === "open")).toMatchObject({
+      type: `(options: crate::popups::PopupOpenOptions<P, ${payload}>, window: &mut Window, cx: &mut App)`,
+      returns: `impl Future<Output = crate::popups::PopupResult<${result}, crate::popups::PopupResultReason<${reason}>>> + use<${result === "R" ? "P, R" : "P"}>`,
+    });
+    expect(found.find(({ name }) => name === "close")).toMatchObject({
+      type: `(options: crate::popups::PopupChangeOptions<${reason}>, value: Option<${result}>, window: &mut Window, cx: &mut App)`,
+      returns: "bool",
+    });
+  }
+});

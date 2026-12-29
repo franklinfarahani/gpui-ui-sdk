@@ -3,7 +3,7 @@ title: Tooltip
 description: Describe a control without moving focus away from it.
 ---
 
-import { Fields, Variants } from "@/components/Api";
+import { Fields, Methods, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
@@ -117,11 +117,11 @@ Connect multiple triggers to one controller. Each trigger can provide a distinct
 
 ## Animation
 
-Animate the application’s content element. The tooltip reports open and close completion for its own mounted state. The native tooltip unmounts on dismissal.
+Animate the application’s content element and set `transition_duration` to keep the tooltip mounted through its exit. With reduced motion, this example fades without moving.
 
 <Demo
   name="tooltip/animation"
-  caption="Hover Archive, then move away. The tooltip grows out of the button and fades, and the console logs Opening, Open, Closing and Closed."
+  caption="Hover Archive, then move away. The tooltip fades, and the console logs Opening, Open, Closing and Closed."
 />
 
 ## Delay and Grouping
@@ -195,9 +195,13 @@ The arrow reads the placed surface state and follows the trigger.
 
 <Variants file="src/tooltip.rs" name="TooltipOpenChangeReason" />
 
+<Variants file="src/tooltip.rs" name="TooltipPayloadChangeReason" />
+
 ### Controller
 
-The tooltip controller uses the shared popup API to request opening and closing and to inspect its state.
+Use `create_tooltip_controller` to open, close and inspect the tooltip from code. Opening can supply a typed payload and a `TooltipPayloadChangeReason`. The open result carries a `TooltipOpenChangeReason` or an unmount, plus any supplied string value.
+
+<Methods file="src/tooltip.rs" of="TooltipController" popupController />
 
 ### Events
 

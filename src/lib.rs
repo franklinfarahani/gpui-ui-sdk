@@ -50,6 +50,17 @@ pub mod date_input;
 pub mod date_picker;
 mod dates;
 pub mod dialog;
+/// The shared Alert Dialog entry from Core's `./alert-dialog`.
+pub mod alert_dialog {
+    pub use crate::dialog::{
+        AlertDialogBackdropState, AlertDialogCloseActionDetails, AlertDialogCloseProps,
+        AlertDialogCloseState, AlertDialogContentProps, AlertDialogContentState,
+        AlertDialogController, AlertDialogOpenChangeReason, AlertDialogOptions,
+        AlertDialogPayloadChangeReason, AlertDialogPrimitive, AlertDialogShortcutProps,
+        AlertDialogShortcutState, AlertDialogTriggerProps, AlertDialogTriggerState, ConfirmEntry,
+        ConfirmOptions, confirm, create_alert_dialog_controller, create_confirm,
+    };
+}
 #[doc(alias = "direct-manipulation")]
 pub mod direct_manipulation;
 pub mod disclosure;

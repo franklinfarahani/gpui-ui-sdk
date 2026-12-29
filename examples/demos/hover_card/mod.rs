@@ -78,7 +78,12 @@ impl Render for Preview {
                     .relative()
                     .children(arrow.then(|| {
                         HoverCardArrow::bind(&card, |_| {
-                            div().size(px(8.)).bg(colors.paper).into_any_element()
+                            div()
+                                .size(px(12.))
+                                .text_color(colors.paper)
+                                .line_height(px(12.))
+                                .child("◆")
+                                .into_any_element()
                         })
                     }))
             },

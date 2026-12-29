@@ -309,13 +309,12 @@ impl<const A: bool> DialogRoot<SharedString, String, A> {
         let mut button = requested;
         if action != "open" {
             let triggers = self.bindings.triggers.borrow();
-            let live = triggers.iter().filter(|t| t.lease.upgrade().is_some());
+            let mut live = triggers.iter().filter(|t| t.lease.upgrade().is_some());
             let selected = if let Some(name) = via.as_ref().or(button.as_ref()) {
                 crate::agent::named_button(live.clone().map(|t| (t.label.as_str(), t)), name)?
             } else {
-                let mut enabled = live.clone().filter(|t| !t.disabled);
-                let first = enabled.next().ok_or("No enabled trigger")?;
-                if enabled.next().is_some() {
+                let first = live.next().ok_or("No enabled trigger")?;
+                if live.next().is_some() {
                     return Err("Name the trigger to press".into());
                 }
                 Some(first)

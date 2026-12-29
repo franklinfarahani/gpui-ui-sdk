@@ -96,6 +96,7 @@ export function Variants({ file, name }: { file: string; name: string }) {
  * The public methods of a type, which are its props or its controller methods.
  * `prefix` keeps the ones that start with it, such as `on_` for the events, and
  * `skip` leaves out names. A name in `skip` that doesn't exist fails the build.
+ * `popupController` includes the methods declared by the shared Rust macro.
  */
 export function Methods({
   file,
@@ -103,15 +104,22 @@ export function Methods({
   prefix,
   skip = [],
   label = of,
+  popupController = false,
 }: {
   file: string;
   of: string;
   prefix?: string;
   skip?: string[];
   label?: string;
+  popupController?: boolean;
 }) {
   asMarkdown();
-  const found = methods(sourceOf(file), of);
+  const popupMacro = "src/popups/controller.rs";
+  const found = methods(
+    sourceOf(file),
+    of,
+    popupController ? { file: popupMacro, source: sourceOf(popupMacro) } : undefined,
+  );
   for (const name of skip)
     if (!found.some((method) => method.name === name))
       throw new Error(`${file}: impl ${of} has no method "${name}" to skip`);
@@ -122,7 +130,7 @@ export function Methods({
       type: method.type,
       returns: method.returns === "Self" ? "" : method.returns,
       text: method.doc,
-      href: lineUrl(file, method.line),
+      href: lineUrl(method.file ?? file, method.line),
     }));
   return rowList(check(`${file} impl ${of}`, rows), label);
 }
