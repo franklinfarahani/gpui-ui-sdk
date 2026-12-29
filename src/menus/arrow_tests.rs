@@ -329,6 +329,13 @@ fn menu_arrows_keep_independent_panel_edges_during_nested_exit(cx: &mut TestAppC
         assert!(controller.tree_contains(overhang, cx));
         (root_panel, child_panel)
     });
+    cx.simulate_mouse_move(child.center(), None, Modifiers::none());
+    settle(cx);
+    cx.simulate_mouse_move(overhang, None, Modifiers::none());
+    settle(cx);
+    menu.read_with(cx, |menu, _| {
+        assert_eq!(menu.highlighted().unwrap().label, "Copy");
+    });
     menu.update(cx, Menu::close);
     settle(cx);
     for (id, edge) in ["Bottom-false", "Right-false"].into_iter().zip(edges) {

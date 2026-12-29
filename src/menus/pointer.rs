@@ -1,0 +1,194 @@
+//! Menu content receives pointer movement, even over gaps between rows.
+//! GPUI also fires hover changes during layout and keyboard navigation.
+//! Only actual moves and window exits change the pointer's menu target.
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Pointer {
+    target: Option<(PanelId, Option<usize>)>,
+    hit: Rc<Cell<bool>>,
+}
+
+impl Pointer {
+    pub(super) fn on_row(&self, id: usize) -> bool {
+        matches!(self.target, Some((_, Some(row))) if row == id)
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.target = None;
+    }
+
+    pub(super) fn remove(&mut self, panel: PanelId) {
+        if self.target.is_some_and(|(key, _)| key == panel) {
+            self.reset();
+        }
+    }
+}
+
+impl Menu {
+    // The exposed half of the arrow belongs to the same panel.
+    pub(super) fn bind_panel_input(
+        panel: gpui::Stateful<gpui::Div>,
+        key: PanelId,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        PanelInput::bind(panel, cx, move |menu| menu.panel_input.get_mut(&key))
+            .on_mouse_move(cx.listener(move |this, event, window, cx| {
+                this.pointer_move(key, None, event, window, cx);
+            }))
+            .capture_any_mouse_down(cx.listener(move |this, event, window, cx| {
+                this.press_above(Some(key), event, window, cx);
+            }))
+    }
+
+    // GPUI binds one dismissal layer for the menu tree. Inside that layer
+    // the popovers above the pressed panel dismiss newest first. Pressing
+    // a submenu trigger also counts as pressing inside its popover.
+    pub(super) fn press_above(
+        &mut self,
+        panel: Option<PanelId>,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.resolved_sheet || self.trail.is_empty() {
+            return;
+        }
+        let dismissed: Vec<_> = self
+            .trail
+            .iter()
+            .rev()
+            .copied()
+            .take_while(|&id| {
+                panel != Some(Child(id))
+                    && !(panel == Some(self.parent_panel(id))
+                        && self
+                            .node(id)
+                            .trigger
+                            .bounds
+                            .get()
+                            .is_some_and(|bounds| bounds.contains(&event.position)))
+            })
+            .collect();
+        if dismissed.is_empty() {
+            return;
+        }
+        let input = Self::outside_input(event, window);
+        for id in dismissed {
+            self.close_child(
+                id,
+                ChangeReason::OutsidePress,
+                Some(input.clone()),
+                None,
+                FocusReturn::Skip,
+                cx,
+            );
+        }
+        // A modal popup consumes even a vetoed press. Outside the entire
+        // tree the root handles consumption and focus return.
+        if panel.is_some() && self.effective_modal() != Some(MenubarModal::None) {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    // Painted before the panels. The deepest hit runs first on bubble,
+    // followed by the panel and finally this fallback for moves outside.
+    pub(super) fn watch_pointer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let hit = self.pointer.hit.clone();
+        let menu = cx.weak_entity();
+        gpui::canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let moving = menu.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase.capture() {
+                        hit.set(false);
+                    } else if !hit.get() && !window.last_input_was_touch() {
+                        _ = moving.update(cx, |menu, cx| {
+                            menu.move_pointer_to(None, event.position, cx)
+                        });
+                    }
+                });
+                window.on_mouse_event(move |event: &gpui::MouseExitEvent, phase, window, cx| {
+                    if phase.capture() && !window.last_input_was_touch() {
+                        _ = menu.update(cx, |menu, cx| {
+                            menu.move_pointer_to(None, event.position, cx)
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    pub(super) fn pointer_move(
+        &mut self,
+        panel: PanelId,
+        row: Option<usize>,
+        event: &gpui::MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pointer.hit.replace(true) || window.last_input_was_touch() {
+            return;
+        }
+        self.move_pointer_to(Some((panel, row)), event.position, cx);
+        // PanelInput records this point after the row has handled it.
+        if let Some(id) = row
+            && !window.default_prevented()
+            && self.panel_input.get(&panel).is_some_and(|input| {
+                input.last != Some(event.position)
+                    || self.panel_highlight(self.rows[id].parent).is_none()
+            })
+        {
+            self.hover_row(id, event, window, cx);
+        }
+    }
+
+    fn move_pointer_to(
+        &mut self,
+        target: Option<(PanelId, Option<usize>)>,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = std::mem::replace(&mut self.pointer.target, target);
+        if previous == target {
+            return;
+        }
+        let panel = target.map(|(panel, _)| panel);
+        if let Some((old, row)) = previous {
+            if let Some(id) = row {
+                self.leave_submenu_trigger(id, position);
+                if self
+                    .submenu_hover
+                    .as_ref()
+                    .is_some_and(|(row, _)| *row == id)
+                {
+                    self.submenu_hover = None;
+                }
+            }
+            if panel != Some(old)
+                && !self.resolved_sheet
+                && self.open_panel_child(old).is_none()
+                && self.clear_panel_highlight(old)
+            {
+                self.active = None;
+                self.focused_popup = Some(old);
+                cx.notify();
+            }
+        }
+        if let Some(Child(id)) = panel
+            && previous.map(|(key, _)| key) != panel
+            && self
+                .submenu_aim
+                .as_ref()
+                .is_some_and(|(trigger, _)| self.parent_panel(*trigger) == self.parent_panel(id))
+        {
+            self.submenu_aim = None;
+            self.submenu_rest = None;
+        }
+    }
+}

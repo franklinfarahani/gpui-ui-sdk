@@ -52,6 +52,10 @@ Each panel keeps its own highlight. Use `MenuItemState::highlighted` to style a 
 
 Two controlled sibling popovers can stay visible at once. Opening the second with `set_controlled_submenu_open` leaves keyboard focus in the first unless the second has a pending focus request. Each controller reports its own popup bounds.
 
+Moving the pointer over an item in either popover sends the next arrow key to that panel. Leaving a panel with no open submenu clears that panel’s highlight.
+
+Pressing an item in the older popover asks the newer one to close. To let the same press activate the item, set `MenuOptions::modal` to `Some(MenubarModal::None)`.
+
 In a sheet, close the first controlled submenu before opening its sibling to keep the new trigger visible. If both stay open, the second hides the first. With `keep_mounted`, both panels can be hidden until one closes.
 
 If the second closes first, the first panel reappears. Focus can return to the item or panel that held it. A direct owner update alone doesn’t request item focus.

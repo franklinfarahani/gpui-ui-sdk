@@ -2,10 +2,11 @@ use crate::menu::{
     Menu, MenuCloseOptions, MenuController, MenuInitialFocus, MenuItem,
     MenuOpenChangeReason as Reason, MenuOpenOptions, MenuOptions, create_menu_controller,
 };
+use crate::menubar::MenubarModal;
 use crate::popups::{PopupResultReason, Presentation};
 use crate::testing::{Mounted, mount};
 use futures_util::FutureExt;
-use gpui::TestAppContext;
+use gpui::{Pixels, Point, TestAppContext, point, px};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -1135,9 +1136,21 @@ fn an_explicit_close_reason_does_not_suppress_return_to_the_parent_row(cx: &mut 
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+enum PointerEvent {
+    Switch(&'static str, Option<Point<Pixels>>),
+    Outside(&'static str),
+    HoverOpen(&'static str, Point<Pixels>),
+    PressOpen(&'static str),
+    Action(String),
+    Close(&'static str, Reason),
+}
+
 type SiblingEvent = (&'static str, bool, Reason);
 
 struct Siblings {
+    trace: Rc<RefCell<Vec<PointerEvent>>>,
+    veto_at: Rc<Cell<usize>>,
     view: Mounted<Menu>,
     first: MenuController,
     second: MenuController,
@@ -1158,11 +1171,27 @@ impl Siblings {
         reverse: bool,
         presentation: Presentation,
     ) -> Self {
+        Self::configured(cx, keep, reverse, presentation, None)
+    }
+
+    fn configured(
+        cx: &mut TestAppContext,
+        keep: bool,
+        reverse: bool,
+        presentation: Presentation,
+        modal: Option<MenubarModal>,
+    ) -> Self {
+        use crate::kernel::InputEvent;
         use crate::menu::{MenuContent, MenuContentProps};
-        use gpui::{Styled, div, px};
+        use PointerEvent::*;
+        use gpui::{Styled, div};
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        let veto_at = Rc::new(Cell::new(0));
         let events = Rc::new(RefCell::new(Vec::new()));
         let veto = Rc::new(Cell::new(None));
         let sub = |key: &'static str, first, last| {
+            let trace = trace.clone();
+            let veto_at = veto_at.clone();
             let events = events.clone();
             let veto = veto.clone();
             MenuItem::submenu(
@@ -1175,6 +1204,30 @@ impl Siblings {
             )
             .on_submenu_open_change(move |open, details| {
                 events.borrow_mut().push((key, open, details.reason));
+                if modal.is_some() && details.reason != Reason::Imperative {
+                    let event = match (details.reason, &details.event) {
+                        (Reason::TriggerHover, Some(InputEvent::MouseMove(e))) if open => {
+                            HoverOpen(key, e.position)
+                        }
+                        (Reason::TriggerPress, Some(InputEvent::Click(_))) if open => {
+                            PressOpen(key)
+                        }
+                        (Reason::SubmenuSwitch, Some(InputEvent::MouseMove(e))) => {
+                            Switch(key, Some(e.position))
+                        }
+                        (Reason::SubmenuSwitch, None) => Switch(key, None),
+                        (Reason::OutsidePress, Some(InputEvent::MouseDown(_))) => Outside(key),
+                        (Reason::ParentClose, None) => Close(key, Reason::ParentClose),
+                        _ => panic!(
+                            "unexpected proposal {:?} {:?}",
+                            details.reason, details.event
+                        ),
+                    };
+                    trace.borrow_mut().push(event);
+                    if trace.borrow().len() == veto_at.get() {
+                        details.cancel();
+                    }
+                }
                 if veto.get() == Some((key, open)) {
                     details.cancel();
                 }
@@ -1190,6 +1243,26 @@ impl Siblings {
             Menu::from_options(
                 "File",
                 MenuOptions {
+                    modal,
+                    on_action: Some(Rc::new({
+                        let trace = trace.clone();
+                        move |value, _| {
+                            trace.borrow_mut().push(Action(value.to_string()));
+                            None
+                        }
+                    })),
+                    on_open_change: Some(Rc::new({
+                        let trace = trace.clone();
+                        let veto_at = veto_at.clone();
+                        move |open, details| {
+                            if !open {
+                                trace.borrow_mut().push(Close("File", details.reason));
+                                if trace.borrow().len() == veto_at.get() {
+                                    details.cancel();
+                                }
+                            }
+                        }
+                    })),
                     presentation,
                     controller: Some(root.clone()),
                     items: std::iter::once(MenuItem::action("Root", "Root").into())
@@ -1213,6 +1286,8 @@ impl Siblings {
         let first = view.read(|_, _, cx| root.submenu(&["File", "a"], cx).unwrap());
         let second = view.read(|_, _, cx| root.submenu(&["File", "b"], cx).unwrap());
         let mut tree = Self {
+            trace,
+            veto_at,
             view,
             first,
             second,
@@ -1595,4 +1670,307 @@ fn agent_selects_in_the_focused_branch_and_reports_only_its_ancestors(cx: &mut T
             .unwrap();
     });
     assert_eq!(path.take(), ["File", "a", "Save"]);
+}
+
+impl Siblings {
+    fn popovers(cx: &mut TestAppContext, modal: MenubarModal, earlier: &str, keep: bool) -> Self {
+        let mut t = Self::configured(cx, keep, false, Presentation::Popover, Some(modal));
+        let (first, later) = if earlier == "a" {
+            (&t.first, "b")
+        } else {
+            (&t.second, "a")
+        };
+        request(&mut t.view, first, MenuInitialFocus::Last);
+        t.write(earlier, true);
+        t.write(later, true);
+        t
+    }
+
+    fn point(&mut self, key: &str) -> Point<Pixels> {
+        self.view.read(|menu, _, cx| match key {
+            // Use the exposed strips regardless of which sibling paints last.
+            "Archive" | "Send" => {
+                let a = self.first.popup_element(cx).unwrap().bounds;
+                let b = self.second.popup_element(cx).unwrap().bounds;
+                let upper = point(a.center().x, a.top() + px(5.));
+                let lower = point(b.center().x, b.bottom() - px(5.));
+                assert!(!a.contains(&lower) && !b.contains(&upper));
+                if key == "Archive" { upper } else { lower }
+            }
+            "outside" => point(px(600.), px(400.)),
+            _ => {
+                let row = menu.action_row(&["File", key]).unwrap();
+                menu.state.geometry.borrow()[&row].center()
+            }
+        })
+    }
+
+    fn hover(&mut self, key: &str) -> Point<Pixels> {
+        let at = self.point(key);
+        self.view.hover(at);
+        at
+    }
+
+    fn rest(&mut self, ms: u64) {
+        self.view
+            .context()
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        self.view.context().run_until_parked();
+        self.view
+            .context()
+            .update(|window, cx| window.draw(cx).clear(cx));
+    }
+}
+
+#[gpui::test]
+fn leaving_a_sibling_clears_only_the_departing_popover_highlight(cx: &mut TestAppContext) {
+    for keep in [false, true] {
+        for earlier in ["a", "b"] {
+            let mut t = Siblings::popovers(cx, MenubarModal::None, earlier, keep);
+            let a = earlier == "a";
+            let first = if a { "Archive" } else { "Send" };
+            let second = if a { "Send" } else { "Archive" };
+            t.hover(second);
+            t.check([true; 2], [true; 2], Some(second));
+            t.check_highlights([
+                Some("Root"),
+                Some(if a { "Save" } else { "Archive" }),
+                Some("Send"),
+            ]);
+            t.view.keys(if a { "up" } else { "down" });
+            t.check([true; 2], [true; 2], Some(if a { "Print" } else { "Save" }));
+            t.hover(first);
+            t.check([true; 2], [true; 2], Some(first));
+            t.check_highlights([Some("Root"), a.then_some("Archive"), (!a).then_some("Send")]);
+            t.hover("outside");
+            t.check([true; 2], [true; 2], None);
+            t.check_highlights([Some("Root"), None, None]);
+            t.view.keys("down");
+            t.check(
+                [true; 2],
+                [true; 2],
+                Some(if a { "Archive" } else { "Print" }),
+            );
+            assert!(t.trace.take().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn parent_hover_arbitrates_before_highlight_and_ignores_stationary_moves(cx: &mut TestAppContext) {
+    use PointerEvent::Switch;
+    for earlier in ["a", "b"] {
+        for modal in [MenubarModal::None, MenubarModal::Full] {
+            for veto in 0..=2 {
+                let mut t = Siblings::popovers(cx, modal, earlier, false);
+                let exempt = t.hover("a");
+                t.check([true; 2], [true; 2], Some("a"));
+                assert!(t.trace.take().is_empty());
+                t.view.keys("down");
+                assert_eq!(t.trace.take(), [Switch("a", None)]);
+                t.view.hover(exempt);
+                t.check([true; 2], [true; 2], Some("b"));
+                t.view.hover(exempt + point(px(5.), px(0.)));
+                t.check([true; 2], [true; 2], Some("a"));
+                t.veto_at.set(veto);
+                let root = t.hover("Root");
+                t.rest(99);
+                assert!(t.trace.borrow().is_empty());
+                t.rest(1);
+                let expected = [Switch("a", Some(root)), Switch("a", None)];
+                assert_eq!(t.trace.take(), expected[..if veto == 1 { 1 } else { 2 }]);
+                t.check(
+                    [true; 2],
+                    [true; 2],
+                    Some(if veto == 0 { "Root" } else { "a" }),
+                );
+                t.view.hover(root);
+                assert!(t.trace.take().is_empty());
+                if veto == 0 {
+                    let next = root + point(px(4.), px(0.));
+                    t.view.hover(next);
+                    assert_eq!(t.trace.take(), [Switch("a", Some(next))]);
+                    let other = t.hover("b");
+                    assert_eq!(
+                        t.trace.take(),
+                        [Switch("a", Some(other)), Switch("a", None)]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn entering_the_other_popup_cancels_the_parent_safe_area(cx: &mut TestAppContext) {
+    let mut t = Siblings::popovers(cx, MenubarModal::None, "a", true);
+    t.hover("a");
+    t.hover("b");
+    t.rest(90);
+    // Reading the accessibility tree would advance another two frames.
+    t.check_highlights([Some("a"), Some("Save"), None]);
+    t.hover("Send");
+    t.rest(120);
+    assert!(t.trace.take().is_empty());
+    t.check_highlights([Some("a"), Some("Save"), Some("Send")]);
+    t.check([true; 2], [true; 2], Some("Send"));
+}
+
+#[gpui::test]
+fn popover_presses_stop_at_the_first_layer_containing_the_target(cx: &mut TestAppContext) {
+    use PointerEvent::{Action, Close, Outside};
+    use Reason::{ItemPress, OutsidePress, ParentClose};
+    use gpui::{Modifiers, MouseButton};
+    for (first, last, early_item, late_item) in
+        [("a", "b", "Archive", "Send"), ("b", "a", "Send", "Archive")]
+    {
+        for modal in [
+            MenubarModal::None,
+            MenubarModal::Pointer,
+            MenubarModal::Full,
+        ] {
+            for key in [first, last, early_item, late_item, "Root", "outside"] {
+                for veto in [false, true] {
+                    let mut t = Siblings::popovers(cx, modal, first, true);
+                    let at = t.hover(key);
+                    t.rest(150);
+                    t.trace.take();
+                    let mut expected = Vec::new();
+                    if key != last && key != late_item {
+                        expected.push(Outside(last));
+                        if key == "Root" || key == "outside" {
+                            expected.push(Outside(first));
+                        }
+                    }
+                    let trigger = key == first || key == last;
+                    let consumed = modal != MenubarModal::None && !expected.is_empty();
+                    let closes = key == "outside" || (!trigger && !consumed);
+                    let root_reason = if key == "outside" {
+                        OutsidePress
+                    } else {
+                        ItemPress
+                    };
+                    if veto {
+                        t.veto_at.set(if key == "outside" {
+                            4
+                        } else if trigger || consumed {
+                            1
+                        } else {
+                            2
+                        });
+                    }
+                    let mut close = vec![Close("a", ParentClose)];
+                    if !veto || key == "outside" {
+                        close.push(Close("File", root_reason));
+                    }
+                    if !veto {
+                        close.extend([Close("a", ParentClose), Close("b", ParentClose)]);
+                    }
+                    if key == "outside" {
+                        expected.extend(close.clone());
+                    }
+                    t.view
+                        .context()
+                        .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+                    assert_eq!(t.trace.take(), expected, "{first} {key} {modal:?} down");
+                    t.view
+                        .context()
+                        .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+                    t.view.settle();
+                    let mut expected = Vec::new();
+                    if closes && key != "outside" {
+                        expected.push(Action(key.to_string()));
+                        expected.extend(close);
+                    }
+                    assert_eq!(t.trace.take(), expected, "{first} {key} {modal:?} up");
+                    assert_eq!(t.view.read(|menu, _, _| menu.is_open()), !closes || veto);
+                    if trigger {
+                        t.check([true; 2], [true; 2], Some(key));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_closed_trigger_checks_siblings_again_on_press_and_after_the_delay(cx: &mut TestAppContext) {
+    use PointerEvent::{HoverOpen, Outside, PressOpen, Switch};
+    for press in [false, true] {
+        for accept in [false, true] {
+            for veto in 0..=3 {
+                let mut t = Siblings::configured(
+                    cx,
+                    false,
+                    false,
+                    Presentation::Popover,
+                    Some(MenubarModal::None),
+                );
+                t.write("a", true);
+                // The down proposal precedes the third switch on a click.
+                t.veto_at.set(if press && veto == 3 { 4 } else { veto });
+                let at = t.hover("b");
+                let mut expected = vec![Switch("a", Some(at))];
+                if veto != 1 {
+                    expected.push(Switch("a", None));
+                }
+                if press {
+                    t.view.context().simulate_click(at, gpui::Modifiers::none());
+                    expected.extend([Outside("a"), Switch("a", None)]);
+                    if veto != 3 {
+                        expected.push(PressOpen("b"));
+                    }
+                }
+                let opened = press && accept && veto != 3;
+                if opened {
+                    t.write("b", true);
+                }
+                let focus = if press || veto == 0 || veto == 3 {
+                    "b"
+                } else {
+                    "Root"
+                };
+                t.check_highlights([Some(focus), None, None]);
+                assert_eq!(*t.trace.borrow(), expected);
+                t.rest(110);
+                if veto != 1 && !opened {
+                    expected.push(Switch("a", None));
+                    if press || veto != 3 {
+                        expected.push(HoverOpen("b", at));
+                        if accept {
+                            t.write("b", true);
+                        }
+                    }
+                }
+                assert_eq!(
+                    t.trace.take(),
+                    expected,
+                    "press {press} veto {veto} accept {accept}"
+                );
+                t.check_highlights([Some(focus), None, None]);
+                t.check(
+                    [true; 2],
+                    [true, accept && (press || matches!(veto, 0 | 2))],
+                    Some(focus),
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_brief_owner_open_cancels_the_pending_sibling_hover(cx: &mut TestAppContext) {
+    let mut t = Siblings::configured(
+        cx,
+        false,
+        false,
+        Presentation::Popover,
+        Some(MenubarModal::None),
+    );
+    t.hover("b");
+    t.write("b", true);
+    t.write("b", false);
+    t.rest(110);
+    assert!(t.trace.take().is_empty());
 }

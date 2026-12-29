@@ -482,13 +482,31 @@ impl Menu {
     }
 
     pub(super) fn propose_child_open(
-        &self,
+        &mut self,
         id: usize,
         reason: ChangeReason,
         options: MenuOpenOptions,
         pointer: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        // Every new opening checks siblings at the time of the request,
+        // even if a prior hover already asked them to close.
+        let parent = self.rows[id].parent;
+        let siblings: Vec<_> = items(self.children_of(parent))
+            .filter(|&other| self.child_open(other))
+            .collect();
+        for sibling in siblings {
+            if !self.close_child(
+                sibling,
+                ChangeReason::SubmenuSwitch,
+                None,
+                None,
+                FocusReturn::Skip,
+                cx,
+            ) {
+                return false;
+            }
+        }
         let node = self.node(id);
         // Siblings have agreed to switch. Like the root, keep this request
         // even if onOpenChange cancels it and the owner opens later.
@@ -555,21 +573,6 @@ impl Menu {
             options.focus
         };
         if opening {
-            let siblings: Vec<_> = items(self.children_of(parent))
-                .filter(|&other| self.child_open(other))
-                .collect();
-            for sibling in siblings {
-                if !self.close_child(
-                    sibling,
-                    ChangeReason::SubmenuSwitch,
-                    None,
-                    None,
-                    FocusReturn::Skip,
-                    cx,
-                ) {
-                    return false;
-                }
-            }
             if !self.propose_child_open(id, reason, options, false, cx) {
                 return false;
             }
@@ -669,6 +672,14 @@ impl Menu {
     // Highlight is local to a menu. Only the active row owns virtual focus.
     pub(super) fn panel_highlight(&self, parent: Option<usize>) -> Option<usize> {
         parent.map_or(self.root_highlight, |id| self.node(id).highlight.get())
+    }
+
+    pub(super) fn clear_panel_highlight(&mut self, panel: PanelId) -> bool {
+        match panel {
+            Root => self.root_highlight.take(),
+            Child(id) => self.node(id).highlight.take(),
+        }
+        .is_some()
     }
 
     pub(super) fn set_active(&mut self, item: usize) {

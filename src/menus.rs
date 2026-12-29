@@ -112,6 +112,7 @@ fn suggestion_popup(trigger: Bounds<Pixels>, content: impl IntoElement) -> impl 
 
 mod external_trigger;
 mod outside_press;
+mod pointer;
 mod submenu;
 mod trigger;
 mod trigger_release;
@@ -1033,6 +1034,7 @@ pub struct Menu {
     trail: Vec<usize>,
     sheet_covers: Vec<SheetCover>,
     panel_input: HashMap<PanelId, PanelInput>,
+    pointer: pointer::Pointer,
     active: Option<usize>,
     // With no active row, distinguish a focused panel from a hover
     // preview (None), which the forward arrow can still enter.
@@ -1726,12 +1728,21 @@ impl Menu {
             return true;
         }
         let covered = self.covered_in_sheet(id);
+        let parent = self.parent_panel(id);
         if !open {
             self.commit_child_close(id);
         } else {
+            // An owner can open and close a child before the hover delay
+            // expires. The original move must not reopen it afterwards.
+            if self
+                .submenu_hover
+                .as_ref()
+                .is_some_and(|(row, _)| self.parent_panel(*row) == parent)
+            {
+                self.submenu_hover = None;
+            }
             self.node(id).open.set(true);
         }
-        let parent = self.parent_panel(id);
         if self.is_open()
             && self.panel_input.contains_key(&parent)
             && items(self.panel(parent)).any(|row| row == id)
@@ -2079,6 +2090,7 @@ impl Menu {
 
             trail: Vec::new(),
             sheet_covers: Vec::new(),
+            pointer: pointer::Pointer::default(),
             panel_input: HashMap::from([(Root, PanelInput::default())]),
             active: None,
             focused_popup: Some(Root),
@@ -2964,6 +2976,7 @@ impl Menu {
     }
 
     fn reset_panel_input(&mut self, pointer: bool) {
+        self.pointer.reset();
         self.panel_input.insert(
             Root,
             PanelInput {
@@ -3009,6 +3022,7 @@ impl Menu {
             .filter(|&row| self.in_branch(Child(row), Child(id)))
             .collect();
         for row in removed {
+            self.pointer.remove(Child(row));
             self.panel_input.remove(&Child(row));
             measured.remove(&Child(row));
             if self.focused_popup == Some(Child(row)) {
@@ -3183,7 +3197,13 @@ impl Menu {
         }
     }
 
-    fn hover_row(&mut self, id: usize, window: &Window, cx: &mut Context<Self>) {
+    fn hover_row(
+        &mut self,
+        id: usize,
+        event: &gpui::MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let parent = self.parent_panel(id);
         if !self.is_open()
             || !self.panel_input.contains_key(&parent)
@@ -3192,7 +3212,7 @@ impl Menu {
             return;
         }
         let child = self.open_panel_child(parent);
-        if child == Some(id) {
+        if self.resolved_sheet && child == Some(id) {
             self.submenu_aim.take();
             self.submenu_rest.take();
             return;
@@ -3202,9 +3222,17 @@ impl Menu {
         } else {
             MenubarOrientation::Vertical
         };
-        if self.submenu_aim.as_mut().is_some_and(|(trigger, aim)| {
-            child == Some(*trigger) && aim.contains(window.mouse_position(), axis)
-        }) {
+        if child.is_some_and(|child| child != id)
+            && self
+                .submenu_aim
+                .as_ref()
+                .is_some_and(|(trigger, _)| self.parent_panel(*trigger) == parent)
+            && self
+                .submenu_aim
+                .as_mut()
+                .is_some_and(|(_, aim)| aim.contains(event.position, axis))
+        {
+            let event = event.clone();
             let delay = cx.background_executor().timer(Duration::from_millis(100));
             self.submenu_rest = Some((
                 id,
@@ -3218,7 +3246,7 @@ impl Menu {
                                     bounds.contains(&window.mouse_position())
                                 });
                             if still_hovered {
-                                menu.hover_row(id, window, cx);
+                                menu.hover_row(id, &event, window, cx);
                             }
                         });
                 }),
@@ -3227,14 +3255,25 @@ impl Menu {
         }
         self.submenu_aim.take();
         self.submenu_rest.take();
-        if self.refuses_submenu_close(parent, ChangeReason::SubmenuSwitch, None, cx) {
+        if child != Some(id)
+            && self.refuses_submenu_close(
+                parent,
+                ChangeReason::SubmenuSwitch,
+                Some(InputEvent::MouseMove(event.clone())),
+                cx,
+            )
+        {
             return;
         }
+        // A controlled child can still be open when highlight checks it again.
+        if self.active != Some(id) || self.panel_highlight(self.rows[id].parent) != Some(id) {
+            self.focus_item(parent, id, cx);
+        }
         self.submenu_hover = None;
-        self.set_active(id);
         let item = &self.rows[id].item;
         // A sheet drills in only on an explicit press.
         if !self.resolved_sheet && matches!(item.kind, MenuItemKind::Submenu(_)) && !item.disabled {
+            let event = event.clone();
             let delay = cx.background_executor().timer(self.submenu_delay);
             self.submenu_hover = Some((
                 id,
@@ -3244,7 +3283,7 @@ impl Menu {
                         if this.is_open()
                             && this.panel_input.contains_key(&parent)
                             && !this.child_open(id)
-                            && this.active == Some(id)
+                            && this.pointer.on_row(id)
                             && !this.rows[id].item.disabled
                             && this.propose_child_open(
                                 id,
@@ -3252,6 +3291,7 @@ impl Menu {
                                 crate::menu::MenuOpenOptions {
                                     focus: MenuInitialFocus::None,
                                     reason: Some(MenuPayloadChangeReason::TriggerHover),
+                                    event: Some(InputEvent::MouseMove(event)),
                                     ..Default::default()
                                 },
                                 true,
@@ -3310,15 +3350,8 @@ impl Menu {
             self.back_to_parent(id, ChangeReason::TriggerPress, event, cx);
             return;
         }
-        let closing_panel = if already_open { Child(id) } else { parent };
-        if self.refuses_submenu_close(
-            closing_panel,
-            ChangeReason::SubmenuSwitch,
-            event.clone(),
-            cx,
-        ) || submenu
-            && !already_open
-            && !self.propose_child_open(
+        if submenu && !already_open {
+            if !self.propose_child_open(
                 id,
                 ChangeReason::TriggerPress,
                 crate::menu::MenuOpenOptions {
@@ -3333,11 +3366,18 @@ impl Menu {
                 },
                 source == MenuSource::Pointer,
                 cx,
+            ) || self.rows[id].controlled_open == Some(false)
+            {
+                return;
+            }
+        } else if (source != MenuSource::Pointer || self.resolved_sheet)
+            && self.refuses_submenu_close(
+                if already_open { Child(id) } else { parent },
+                ChangeReason::SubmenuSwitch,
+                event.clone(),
+                cx,
             )
         {
-            return;
-        }
-        if submenu && self.rows[id].controlled_open == Some(false) {
             return;
         }
         self.submenu_hover = None;
@@ -3958,7 +3998,6 @@ impl Menu {
     ) -> Vec<gpui::AnyElement> {
         let opener = inline.as_ref().and_then(|_| self.open_panel_child(key));
         let visible = opener.map_or(SheetRows::All, |id| self.inline_rows(id));
-        let hover = (!inert).then(crate::popups::HoverMove::default);
         let mut groups = vec![(0, None, Vec::new())];
         for (index, row) in rows.iter().enumerate() {
             match row {
@@ -4003,7 +4042,7 @@ impl Menu {
                         _ => None,
                     };
                     if item.map_or(!visible.isolated(), |id| visible.shows(id)) {
-                        children.push(self.render_row(row, index, hover.as_ref(), cx));
+                        children.push(self.render_row(row, index, inert, cx));
                     }
                     if item == opener && opener.is_some_and(|id| self.panel_visible(Child(id))) {
                         children.extend(inline.take());
@@ -4011,26 +4050,16 @@ impl Menu {
                 }
             }
         }
-        let mut content = groups.pop().expect("menu rows").2;
-        if let Some(hover) = hover {
-            content.push(
-                gpui::canvas(|_, _, _| (), move |_, (), w, _| hover.watch(w))
-                    .absolute()
-                    .size_0()
-                    .into_any_element(),
-            );
-        }
-        content
+        groups.pop().expect("menu rows").2
     }
 
     fn render_row(
         &self,
         entry: &PanelRow,
         index: usize,
-        hover: Option<&crate::popups::HoverMove>,
+        inert: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let inert = hover.is_none();
         let id = match entry {
             PanelRow::GroupStart(_) | PanelRow::GroupEnd => {
                 unreachable!("groups render in render_rows")
@@ -4131,44 +4160,16 @@ impl Menu {
                             mark_disabled_item(tree.parent_node(), pending);
                         })
                     })
-                    .when_some(hover.cloned(), |d, hover| {
-                        d.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                            if *hovered {
-                                // A context popup or a sheet that just navigated
-                                // can put another row under a stationary pointer.
-                                if !this.is_context_menu()
-                                    && !this.resolved_sheet
-                                    && !hover.canceled(window)
-                                {
-                                    this.hover_row(id, window, cx);
-                                }
-                            } else {
-                                this.leave_submenu_trigger(id, window.mouse_position());
-                                if this
-                                    .submenu_hover
-                                    .as_ref()
-                                    .is_some_and(|(row, _)| *row == id)
-                                {
-                                    this.submenu_hover = None;
-                                }
-                            }
-                        }))
-                        .on_mouse_move(cx.listener(
+                    .when(!inert, |d| {
+                        d.on_mouse_move(cx.listener(
                             move |this, event: &gpui::MouseMoveEvent, window, cx| {
-                                // The panel records the new point after this row.
-                                // Moving within a submenu trigger restarts its delay.
-                                let moved = (this.is_context_menu() || this.resolved_sheet)
-                                    && this.panel_input.get(&this.parent_panel(id)).is_some_and(
-                                        |panel| {
-                                            panel.last != Some(event.position)
-                                                || this.active.is_none()
-                                        },
-                                    );
-                                if !window.default_prevented()
-                                    && (this.submenu_aim.is_some() || moved)
-                                {
-                                    this.hover_row(id, window, cx);
-                                }
+                                this.pointer_move(
+                                    this.parent_panel(id),
+                                    Some(id),
+                                    event,
+                                    window,
+                                    cx,
+                                );
                             },
                         ))
                     })
@@ -4208,8 +4209,19 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.resolved_sheet && matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_)) {
-            self.focus.focus(window, cx);
+        if matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_)) {
+            if self.resolved_sheet {
+                self.focus.focus(window, cx);
+            } else {
+                // A click focuses the trigger even if the opening is vetoed.
+                if click.is_some() && self.active != Some(id) {
+                    self.set_active(id);
+                    cx.notify();
+                }
+                if self.child_open(id) {
+                    return;
+                }
+            }
         }
         if let Some(click) = click {
             let event = if self.resolved_sheet && window.last_input_was_touch() {
@@ -4270,6 +4282,7 @@ impl Menu {
         if self.contains_pointer(event.position, Some(event.button)) {
             return;
         }
+        self.press_above(None, event, window, cx);
         let modal = self.effective_modal();
         let input = Self::outside_input(event, window);
         let mode = if self.on_inline_trigger(event.position)
@@ -4457,7 +4470,7 @@ impl Menu {
             .as_ref()
             .map_or_else(div, |parts| (parts.content)(self.content_state(key)))
             .id(("menu-panel", self.panel_anchor(key)))
-            .map(|panel| PanelInput::bind(panel, cx, move |menu| menu.panel_input.get_mut(&key)))
+            .map(|panel| Self::bind_panel_input(panel, key, cx))
             .role(Role::Menu)
             .aria_label(if key == Root {
                 self.content_props
@@ -4561,7 +4574,7 @@ impl Menu {
         let state = self.state.clone();
         let release = state.clone();
         let shell = crate::popups::hidden_surface(div().id(("menu-arrow", self.panel_anchor(key))))
-            .map(|el| PanelInput::bind(el, cx, move |menu| menu.panel_input.get_mut(&key)))
+            .map(|el| Self::bind_panel_input(el, key, cx))
             .occlude()
             .capture_any_mouse_up(move |event, _, _| release.hit(event, ReleaseTarget::Panel));
         Some(Box::new(move |side| {
@@ -5073,6 +5086,7 @@ impl Render for Menu {
                 .on_key_down(cx.listener(|this, event, window, cx| {
                     this.key_down(event, false, window, cx);
                 }))
+                .child(self.watch_pointer(cx))
                 .children(panels);
             if let Some(dialog) = dialog {
                 dialog.push(group);
@@ -6184,7 +6198,7 @@ mod tests {
             let export = menu.action_row(&["File", "export"]).unwrap();
             let copy = menu.action_row(&["File", "copy"]).unwrap();
             let active = menu.active;
-            menu.hover_row(copy, window, cx);
+            menu.hover_row(copy, &gpui::MouseMoveEvent::default(), window, cx);
             assert_eq!(menu.active, active);
             menu.activate(export, MenuSource::Pointer, None, cx);
             assert_eq!(menu.trail, [share]);
@@ -6798,7 +6812,15 @@ mod tests {
                         Bounds::new(point(200., 100.), gpui::size(px(160.), px(200.))),
                     ),
                 ));
-                menu.hover_row(2, window, cx);
+                menu.hover_row(
+                    2,
+                    &gpui::MouseMoveEvent {
+                        position: window.mouse_position(),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
             })
         });
         cx.run_until_parked();
