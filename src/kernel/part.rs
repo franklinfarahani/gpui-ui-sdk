@@ -174,7 +174,7 @@ impl PartHandle {
     }
 
     /// Listens for new committed props until the subscription is dropped.
-    pub fn on_props(&self, listener: impl Fn() + 'static) -> Subscription {
+    pub(crate) fn on_props(&self, listener: impl Fn() + 'static) -> Subscription {
         self.props_listeners
             .borrow_mut()
             .subscribe(move |()| listener())
@@ -1189,7 +1189,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
 
     /// Resolves the slot for one part. `None` when the part isn't present.
     #[must_use]
-    pub fn part(&self, context: &PartContext<P, Props>) -> Option<RenderedPart<V>> {
+    pub(crate) fn part(&self, context: &PartContext<P, Props>) -> Option<RenderedPart<V>> {
         if !(self.requires_scope)(&context.instance, &context.around) {
             return None;
         }
@@ -1533,7 +1533,7 @@ impl Handlers {
 }
 
 /// One part of this frame: its state, and the props its element takes.
-pub struct RenderedPart<V> {
+pub(crate) struct RenderedPart<V> {
     name: SharedString,
     attrs: Attrs,
     state: V,
@@ -1564,17 +1564,22 @@ impl<V> RenderedPart<V> {
     }
 
     /// The state that styles and children see.
-    pub fn state(&self) -> &V {
+    pub(crate) fn state(&self) -> &V {
         &self.state
     }
 
     /// The part's accessibility properties.
-    pub fn attrs(&self) -> &Attrs {
+    #[cfg(test)]
+    pub(crate) fn attrs(&self) -> &Attrs {
         &self.attrs
     }
 
     /// Splits the part into its state and the props for its element.
-    pub fn into_props(self, id: Option<ElementId>, children: Vec<AnyElement>) -> (V, PartProps) {
+    pub(crate) fn into_props(
+        self,
+        id: Option<ElementId>,
+        children: Vec<AnyElement>,
+    ) -> (V, PartProps) {
         let props = PartProps {
             #[cfg(debug_assertions)]
             lease: Weak::new(),

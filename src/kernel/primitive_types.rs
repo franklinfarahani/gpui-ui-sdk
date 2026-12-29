@@ -239,9 +239,19 @@ impl<P: Primitive> Default for WithFeatures<P> {
 }
 
 impl<P: Primitive, G> WithFeatures<P, G> {
-    /// Associates the factory with a generic declaration.
+    /// Associates the factory with a [`PrimitiveGeneric`] declaration.
+    /// Give the result a [`WithGeneric`] type to infer the declaration's arguments.
+    ///
+    /// ```compile_fail,E0308
+    /// # use gpui_ui_sdk::kernel::{Primitive, WithFeatures, WithGeneric};
+    /// fn invalid<P: Primitive>(factory: WithFeatures<P>) -> WithGeneric<P, String> {
+    ///     factory.with_generic()
+    /// }
+    /// ```
     #[must_use]
-    pub fn with_generic<D>(self) -> WithGeneric<P, D> {
+    pub fn with_generic<T, U, Options, State, Props, Defaults>(
+        self,
+    ) -> WithGeneric<P, PrimitiveGeneric<T, U, Options, State, Props, Defaults>> {
         WithFeatures {
             options: self.options,
             slots: self.slots,

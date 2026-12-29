@@ -248,7 +248,8 @@ export function memberPool(
   byId: ReadonlyMap<number, RustItem>,
   membersByOwner: ReadonlyMap<number, RustItem[]>,
 ) {
-  const pool: RustItem[] = [...(membersByOwner.get(owner.id) ?? [])]
+  // Re-exports have the same id. Prefer the route the caller actually named.
+  const pool = (membersByOwner.get(owner.id) ?? []).filter(member => member.owner === owner.path)
   // Component state often names another component's alias for a shared state.
   // Follow the chain while retaining specialization of the outer part.
   const visited = new Set([owner.id])
@@ -257,7 +258,7 @@ export function memberPool(
   while (target && !visited.has(target.id)) {
     visited.add(target.id)
     for (const member of membersByOwner.get(target.id) ?? []) {
-      if (!member.spec || member.spec === spec) pool.push(member)
+      if (member.spec === undefined || member.spec === spec) pool.push(member)
     }
     target = byId.get(target.id)?.target
     spec ??= target?.spec
@@ -272,22 +273,38 @@ export function surfaceKey(item: RustItem) {
 }
 
 /** A forced addition only covers the named definition at that public route. */
-export function unpairedItems(
+export function checkSurface(
   items: RustItem[],
   mapped: Set<string>,
   additions: {path: string; kind: string; spec?: string}[],
 ) {
-  const exceptions = new Set(additions.map(({ path, kind, spec }) =>
-    `${path}${spec ? `<${spec}>` : ""} [${kind}]`))
-  return items.filter(item => !mapped.has(surfaceKey(item)) && !exceptions.has(surfaceKey(item)))
+  const errors: string[] = []
+  const definitions = new Map<string, number>()
+  for (const item of items) {
+    const key = surfaceKey(item)
+    if (definitions.has(key) && definitions.get(key) !== item.id) {
+      errors.push(`ambiguous public definitions: ${key}`)
+    }
+    definitions.set(key, item.id)
+  }
+  const exceptions = new Set<string>()
+  for (const { path, kind, spec } of additions) {
+    const key = `${path}${spec ? `<${spec}>` : ""} [${kind}]`
+    if (!definitions.has(key)) errors.push(`missing addition: ${key}`)
+    else if (mapped.has(key)) errors.push(`already mapped: ${key}`)
+    else if (exceptions.has(key)) errors.push(`duplicate addition: ${key}`)
+    else exceptions.add(key)
+  }
+  const extras = items.filter(item => !mapped.has(surfaceKey(item)) && !exceptions.has(surfaceKey(item)))
+  return { extras, errors }
 }
 
-/** Renderer is a second public route to a specific upstream export. Check the
+/** A second public route must resolve to the same upstream export. Check the
  * rustdoc identity, and only carry over members already mapped on that owner. */
-export function rendererExports(items: RustItem[], sources: RustItem[], mapped: Set<string>) {
+export function entryExports(entry: string, items: RustItem[], sources: RustItem[], mapped: Set<string>) {
   const exports = new Map<number, RustItem[]>()
   for (const item of items) {
-    if (!item.path.startsWith("renderer::")) continue
+    if (!item.path.startsWith(`${entry}::`)) continue
     const id = item.ownerId ?? item.id
     if (!exports.has(id)) exports.set(id, [])
     exports.get(id)!.push(item)
@@ -303,7 +320,7 @@ export function rendererExports(items: RustItem[], sources: RustItem[], mapped: 
   for (const source of sources) {
     const routes = exports.get(source.id) ?? []
     const top = routes.find(item => item.ownerId === undefined &&
-      item.kind === source.kind && item.path === `renderer::${source.name}`)
+      item.kind === source.kind && item.path === `${entry}::${source.name}`)
     if (!top) {
       missing.push(source.path)
       continue

@@ -5,14 +5,14 @@ mod agent;
 pub use agent::AccordionAgentBinding;
 
 use crate::{
-    disclosure::{PendingReason, bind_panel, create_pending_reason, focus_pressed_trigger},
+    disclosure::{PendingReason, create_pending_reason, focus_pressed_trigger},
     kernel::{
         Attrs, Change, ChangeDetails, ChangeReason, Controller, EventDetails, Focusable,
         InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, PropSpec, Scope, Selects,
         SlotDefinition, SlotFactory, StatePatch, create_change, create_controller, dispatch,
         elements, selects,
     },
-    motion::{PanelOpening, PanelOptions},
+    motion::{PanelOpening, PanelOptions, bind_panel},
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
 use gpui::{AnyElement, App, Role, SharedString, Window};

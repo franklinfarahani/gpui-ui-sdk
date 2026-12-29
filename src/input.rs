@@ -163,7 +163,6 @@ pub struct InputOptions {
     name: Option<SharedString>,
     form: Option<SharedString>,
     placeholder: Option<SharedString>,
-    auto_complete: Option<SharedString>,
     r#type: InputType,
     field: FieldProps,
     embedded: bool,
@@ -182,7 +181,6 @@ impl std::fmt::Debug for InputOptions {
             .field("name", &self.name)
             .field("form", &self.form)
             .field("placeholder", &self.placeholder)
-            .field("auto_complete", &self.auto_complete)
             .field("type", &self.r#type)
             .field("field", &self.field)
             .finish_non_exhaustive()
@@ -785,14 +783,6 @@ impl Input {
     pub fn placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         let placeholder = placeholder.into();
         self.set(|options| options.placeholder = Some(placeholder))
-    }
-
-    /// The kind of value, such as `username`, for autofill. GPUI has no
-    /// autofill, so it is kept and not used.
-    #[must_use]
-    pub fn auto_complete(self, auto_complete: impl Into<SharedString>) -> Self {
-        let auto_complete = auto_complete.into();
-        self.set(|options| options.auto_complete = Some(auto_complete))
     }
 
     /// What kind of text it takes, which its validation checks. Upstream

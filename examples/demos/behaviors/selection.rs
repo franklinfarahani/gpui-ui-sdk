@@ -5,7 +5,7 @@ use gpui::{App, Toggled, Window, accesskit::Role, div, prelude::*, px};
 use gpui_ui_sdk::{
     kernel::{
         Attrs, ChangeOptions, Focusable, PartContext, Primitive, PrimitiveContext, SlotDefinition,
-        SlotFactory,
+        SlotFactory, StatePatch,
     },
     parts::{PartElement, PartSpec},
     selection::{SelectionModel, SelectionOptions, create_selection},
@@ -43,7 +43,9 @@ impl Primitive for FileSelection {
             SelectionOptions {
                 key: |files| files,
                 set: Rc::new(move |files, _| {
-                    store.update(vec!["files"], false, |selected| *selected = files);
+                    let mut patch = StatePatch::default();
+                    patch.set("files", |selected| selected, files);
+                    store.set(patch, false);
                     true
                 }),
                 order: Rc::new(|| FILES.into_iter().map(str::to_owned).collect()),

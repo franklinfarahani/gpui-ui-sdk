@@ -25,7 +25,7 @@ impl Disclosure {
     }
 
     pub(super) fn controlled(self, request: impl Fn(bool) + 'static) -> Self {
-        let mut options = (*self.primitive.options()).clone();
+        let mut options = (*self.primitive.context().options()).clone();
         options.open = Some(self.is_open());
         options.on_open_change = Some(Rc::new(move |open, _| request(open)));
         self.primitive.set_options(options);
@@ -37,7 +37,7 @@ impl Disclosure {
     }
 
     pub(super) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        let mut options = (*self.primitive.options()).clone();
+        let mut options = (*self.primitive.context().options()).clone();
         options.open = Some(open);
         self.primitive.set_options(options);
         cx.notify();

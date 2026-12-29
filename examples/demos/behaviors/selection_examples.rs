@@ -8,7 +8,7 @@ use gpui::{App, SharedString, Window, accesskit::Role, div, prelude::*, px, rgb}
 use gpui_ui_sdk::{
     kernel::{
         Attrs, ChangeOptions, ChangeReason, Focusable, InputEvent, PartContext, Primitive,
-        PrimitiveContext, Scope, SlotDefinition, SlotFactory,
+        PrimitiveContext, Scope, SlotDefinition, SlotFactory, StatePatch,
     },
     parts::{PartElement, PartSpec},
     selection::{SelectionModel, SelectionOptions, create_selection},
@@ -181,7 +181,9 @@ impl Primitive for Picker {
                             |name| format!("Chose {name}"),
                         ));
                     }
-                    store.update(vec!["selected"], false, |state| state.selected = selected);
+                    let mut patch = StatePatch::<State, _>::default();
+                    patch.set("selected", |s| &mut s.selected, selected);
+                    store.set(patch, false);
                     true
                 }),
                 order: Rc::new(move || {
@@ -213,9 +215,56 @@ impl Primitive for Picker {
 
 impl Picker {
     fn clear(&self) {
-        self.context
-            .store()
-            .update(vec!["selected"], false, |state| state.selected.clear());
+        let mut patch = StatePatch::<State, _>::default();
+        patch.set("selected", |s| &mut s.selected, Vec::new());
+        self.context.store().set(patch, false);
+    }
+
+    fn apply_to_selection(&self, action: &str) {
+        let store = self.context.store();
+        let State {
+            selected,
+            mut starred,
+            mut roles,
+            ..
+        } = store.get();
+        if selected.is_empty() {
+            return;
+        }
+        let mut patch = StatePatch::<State, _>::default();
+        match action {
+            "Star" => {
+                if selected.iter().all(|name| starred.contains(name)) {
+                    starred.retain(|name| !selected.contains(name));
+                } else {
+                    for name in selected {
+                        if !starred.contains(&name) {
+                            starred.push(name);
+                        }
+                    }
+                }
+                patch.set("starred", |s| &mut s.starred, starred);
+            }
+            "Share Photos" => {
+                patch.set("shared", |s| &mut s.shared, selected.len());
+                patch.set("selected", |s| &mut s.selected, Vec::new());
+            }
+            "Make Admin" | "Make Member" => {
+                let role = if action == "Make Admin" {
+                    "Admin"
+                } else {
+                    "Member"
+                };
+                for (index, (name, _)) in ROSTER.iter().enumerate() {
+                    if selected.iter().any(|key| key == *name) {
+                        roles[index] = role;
+                    }
+                }
+                patch.set("roles", |s| &mut s.roles, roles);
+            }
+            _ => return,
+        }
+        store.set(patch, false);
     }
 
     fn delete(&self, cx: &mut App) {
@@ -435,49 +484,7 @@ impl PartSpec for Action {
                 "Restore Files" => {
                     *api.kept.borrow_mut() = FILES.iter().map(|(name, _)| *name).collect()
                 }
-                other => {
-                    api.context
-                        .store()
-                        .update(vec!["selected"], false, |state| {
-                            if state.selected.is_empty() {
-                                return;
-                            }
-                            match other {
-                                "Star" => {
-                                    let clear = state
-                                        .selected
-                                        .iter()
-                                        .all(|name| state.starred.contains(name));
-                                    if clear {
-                                        state.starred.retain(|name| !state.selected.contains(name));
-                                    } else {
-                                        for name in &state.selected {
-                                            if !state.starred.contains(name) {
-                                                state.starred.push(name.clone());
-                                            }
-                                        }
-                                    }
-                                }
-                                "Share Photos" => {
-                                    state.shared = state.selected.len();
-                                    state.selected.clear();
-                                }
-                                "Make Admin" | "Make Member" => {
-                                    let role = if other == "Make Admin" {
-                                        "Admin"
-                                    } else {
-                                        "Member"
-                                    };
-                                    for (index, (name, _)) in ROSTER.iter().enumerate() {
-                                        if state.selected.iter().any(|key| key == *name) {
-                                            state.roles[index] = role;
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        });
-                }
+                other => api.apply_to_selection(other),
             }
             api.context.notify(cx);
         })
@@ -585,7 +592,35 @@ pub(super) fn example<const KIND: u8>(scene: Scene) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use gpui::TestAppContext;
+    use gpui_ui_sdk::kernel::define_primitive;
+
+    #[test]
+    fn selection_actions_report_the_fields_they_write_in_one_patch() {
+        for (scene, action, keys) in [
+            (Scene::Files, "Star", vec!["starred"]),
+            (Scene::Members, "Make Admin", vec!["roles"]),
+            (Scene::Gallery, "Share Photos", vec!["shared", "selected"]),
+        ] {
+            let picker = define_primitive::<Picker>().create("picker", scene);
+            let store = picker.context().store();
+            let mut patch = StatePatch::<State, _>::default();
+            patch.set(
+                "selected",
+                |s| &mut s.selected,
+                vec![scene.items()[2].0.to_owned()],
+            );
+            store.set(patch, false);
+            let writes = Rc::new(RefCell::new(Vec::new()));
+            let _listener = store.subscribe({
+                let writes = writes.clone();
+                move |update| writes.borrow_mut().push(update.changed.clone())
+            });
+            picker.apply_to_selection(action);
+            assert_eq!(*writes.borrow(), [keys]);
+        }
+    }
 
     #[gpui::test]
     fn selection_space_toggles_a_plan_and_enter_continues(cx: &mut TestAppContext) {

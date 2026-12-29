@@ -246,7 +246,6 @@ fn share_panel(
     };
     let email = Input::new()
         .r#type(InputType::Email)
-        .auto_complete("off")
         .form("invite-people")
         .aria_label("Email address")
         .placeholder("Add people by email")

@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Overrides, Row } from "./api-map/map"
-import { buildRustdoc, memberPool, publicItems, readRustdoc, rendererExports, rustdocPath, surfaceKey, unpairedItems, type RustItem } from "./api-map/rust"
+import { buildRustdoc, memberPool, publicItems, readRustdoc, entryExports, rustdocPath, surfaceKey, checkSurface, type RustItem } from "./api-map/rust"
 
 const repo = resolve(import.meta.dir, "..")
 const args = Bun.argv.slice(2)
@@ -27,7 +27,7 @@ const option = (name: string) => {
   return at >= 0 ? args[at + 1] : undefined
 }
 
-const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as { rows: Row[]; renderer: string[]; layers: { layer: number; modules: string[] }[] }
+const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as { rows: Row[]; renderer: string[]; drawer: string[]; layers: { layer: number; modules: string[] }[] }
 const overrides = JSON.parse(readFileSync(resolve(import.meta.dir, "api-overrides.json"), "utf8")) as Overrides
 const baselinePath = resolve(import.meta.dir, "api-baseline.json")
 
@@ -195,13 +195,16 @@ for (const item of rust) {
   if (owner && owner.id === item.ownerId) accounted.add(surfaceKey(owner))
 }
 
-const rendererIds = new Set(map.renderer)
-const renderer = rendererExports(rust, results
-  .filter(result => result.status === "present" && rendererIds.has(result.row.id))
-  .flatMap(result => result.hits), accounted)
-for (const key of renderer.keys) accounted.add(key)
+const missingExports: string[] = []
+for (const entry of ["renderer", "drawer"] as const) {
+  const ids = new Set(map[entry])
+  const sources = results.filter(result => result.status === "present" && ids.has(result.row.id))
+  const routes = entryExports(entry, rust, sources.flatMap(result => result.hits), accounted)
+  for (const key of routes.keys) accounted.add(key)
+  for (const path of routes.missing) missingExports.push(`${entry} re-export of ${path}`)
+}
 
-const extras = unpairedItems(rust, accounted, overrides.additions)
+const { extras, errors } = checkSurface(rust, accounted, overrides.additions)
 
 const layerOf = new Map<number, Result[]>()
 for (const result of results) {
@@ -281,12 +284,22 @@ if (option("list")) {
 
 console.log(lines.join("\n"))
 
-if (renderer.missing.length) {
-  console.error("Missing renderer re-exports or different definitions:", renderer.missing)
+if (missingExports.length) {
+  console.error("Missing re-exports or different definitions:", missingExports)
   process.exit(1)
 }
 
-if (flag("write-baseline")) {
+let failed = false
+if (missingAliases.size) {
+  failed = true
+  console.log(`\nFAIL ${missingAliases.size} Rust items lack their upstream name as a doc alias. List: --list aliases. Fix: --write-aliases`)
+}
+if (errors.length) {
+  console.error("Invalid public surface or addition rules:", errors)
+  process.exit(1)
+}
+
+if (flag("write-baseline") && !failed) {
   const baseline = {
     schema: 2,
     summary: { present: totalPresent, total: totalRows, extra: extraPaths.length },
@@ -298,11 +311,6 @@ if (flag("write-baseline")) {
   process.exit(0)
 }
 
-let failed = false
-if (missingAliases.size) {
-  failed = true
-  console.log(`\nFAIL ${missingAliases.size} Rust items lack their upstream name as a doc alias. List: --list aliases. Fix: --write-aliases`)
-}
 if (flag("strict")) {
   const missing = results.filter((entry) => entry.status === "missing" || entry.status === "misplaced").length
   if (missing || extras.length) {

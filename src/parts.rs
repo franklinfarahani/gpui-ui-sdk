@@ -513,7 +513,7 @@ impl<S: PartSpec> PartElement<S> {
     /// Only on a broken internal invariant: props are shared only once the part
     /// renders, after its builder calls.
     #[must_use]
-    pub fn map_props(mut self, change: impl FnOnce(&mut S::Props)) -> Self {
+    pub(crate) fn map_props(mut self, change: impl FnOnce(&mut S::Props)) -> Self {
         change(Rc::get_mut(&mut self.props).expect("props are shared only once rendering"));
         self
     }
@@ -1017,7 +1017,7 @@ pub fn use_instance<P: Primitive>(
 mod tests;
 
 /// A component whose root is itself a part, such as a checkbox or a button.
-pub trait RootPart: PartSpec<Props = ()> {
+pub(crate) trait RootPart: PartSpec<Props = ()> {
     /// Reads what is around the root, such as a field, into its options.
     fn prepare(_: &mut <Self::Primitive as Primitive>::Options, _: &Scope) {}
 
@@ -1039,14 +1039,13 @@ pub trait RootPart: PartSpec<Props = ()> {
 
 /// A component whose root is a part. It takes children, styles and listeners
 /// like a `div`.
-#[derive(IntoElement)]
-pub struct Root<S: RootPart> {
+pub struct Root<S: PartSpec<Props = ()>> {
     id: ElementId,
     pub(crate) options: <S::Primitive as Primitive>::Options,
     part: PartElement<S>,
 }
 
-impl<S: RootPart> std::fmt::Debug for Root<S> {
+impl<S: PartSpec<Props = ()>> std::fmt::Debug for Root<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Root")
             .field("id", &self.id)
@@ -1054,7 +1053,7 @@ impl<S: RootPart> std::fmt::Debug for Root<S> {
     }
 }
 
-impl<S: RootPart> Root<S> {
+impl<S: PartSpec<Props = ()>> Root<S> {
     #[track_caller]
     pub(crate) fn make(options: <S::Primitive as Primitive>::Options) -> Self {
         Self {
@@ -1170,6 +1169,22 @@ impl NamedRoot {
             ElementId::Name(name) => Some(Self(window.window_handle().window_id(), name.clone())),
             _ => None,
         }
+    }
+}
+
+// Only built-in roots run the adapter's preparation and layout hooks.
+impl<S: RootPart> IntoElement for Root<S> {
+    type Element = gpui::ViewElement<Self>;
+
+    #[track_caller]
+    fn into_element(self) -> Self::Element {
+        gpui::ViewElement::new(self)
+    }
+
+    #[track_caller]
+    #[inline(never)]
+    fn into_any_element(self) -> AnyElement {
+        self.into_element().into_any()
     }
 }
 

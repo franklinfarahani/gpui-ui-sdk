@@ -28,7 +28,7 @@ use gpui::SharedString;
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no default item key",
     label = "upstream `itemKey` reads this value's `value` or `id`",
-    note = "implement `ItemKey` for `{Self}` to return its `value` or `id`, or pass `item_to_value`"
+    note = "implement `ItemKey` for `{Self}` to return its `value` or `id`, even when supplying `item_to_value`"
 )]
 pub trait ItemKey {
     /// The key: an object's `value` or `id`, or the value as a string.

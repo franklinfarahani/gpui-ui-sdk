@@ -376,6 +376,14 @@
   "tree::TreeGeneric",
   "trigger-menu::TriggerMenuGeneric"
  ],
+ "drawer": [
+  "motion::SheetPhysics",
+  "motion::SnapPoint",
+  "motion::sheetPhysics",
+  "popups::DrawerDriver",
+  "popups::DrawerKeyframes",
+  "popups::DrawerSide"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",

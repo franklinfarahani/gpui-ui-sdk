@@ -245,13 +245,13 @@ impl Primitive for Toggle {
                         });
                     }))
                     .press(|part, _, _, _| {
-                        part.instance
-                            .store()
-                            .update(vec!["pressed"], false, |state| {
-                                if !state.disabled {
-                                    state.pressed = !state.pressed;
-                                }
-                            });
+                        let store = part.instance.context().store();
+                        let state = store.get();
+                        if !state.disabled {
+                            let mut patch = StatePatch::<ToggleState, _>::default();
+                            patch.set("pressed", |s| &mut s.pressed, !state.pressed);
+                            store.set(patch, false);
+                        }
                     }),
             )
             .slot(

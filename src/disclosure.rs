@@ -9,7 +9,7 @@ use web_time::Instant;
 
 use gpui::{App, FocusHandle, Window};
 
-pub use crate::motion::{PanelBinding, bind_panel, supports_hidden_until_found};
+use crate::motion::PanelBinding;
 
 /// The source of a controlled change while its acknowledgement is pending.
 #[derive(Debug)]

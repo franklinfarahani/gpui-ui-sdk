@@ -11,7 +11,6 @@ use crate::{
         Cause, ChangeDetails, ChangeOptions, ChangeReason, EventDetails, InputEvent, PropKind,
         PropSchema, dispatch,
     },
-    motion::SheetPhysics,
     platform::PhysicalSide,
     popups::{
         self, DialogModal, Modal, PopupChangeOptions, PopupController, PopupOpenOptions,
@@ -41,7 +40,7 @@ pub use crate::{
         DialogTitle as DrawerTitle, DialogTrigger as DrawerTrigger,
         DialogTriggerProps as DrawerTriggerProps, DialogTriggerState as DrawerTriggerState,
     },
-    motion::SnapPoint,
+    motion::{SHEET_PHYSICS, SheetPhysics, SnapPoint},
     popups::{DrawerDriver, DrawerKeyframes, DrawerSide},
 };
 pub(crate) use model::Model;

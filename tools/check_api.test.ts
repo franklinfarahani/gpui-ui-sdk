@@ -6,7 +6,7 @@ import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { memberPool, type RustItem } from "./api-map/rust"
+import { checkSurface, memberPool, entryExports, surfaceKey, type RustItem } from "./api-map/rust"
 import type { Row } from "./api-map/map"
 
 const fixture = resolve(import.meta.dir, "api-map/fixtures/raw-ident/rustdoc.json")
@@ -89,8 +89,6 @@ test("the toast region and its individual roots have separate state", () => {
   expect(row("ToastRegionState.toasts")?.rust.owners).toEqual(["ToastRegionState"])
 })
 
-import { rendererExports, surfaceKey, unpairedItems } from "./api-map/rust"
-
 test("an addition is confined to a single definition, kind and module", () => {
   const item = (path: string, kind: RustItem["kind"], id: number): RustItem =>
     ({ id, path, kind, name: path.split("::").at(-1)!, aliases: [] })
@@ -104,12 +102,12 @@ test("an addition is confined to a single definition, kind and module", () => {
     item("kernel::Selects::reader", "method", 7),
     item("kernel::Selects::extra", "method", 8),
   ]
-  const extra = unpairedItems(items, new Set(), [
+  const { extras } = checkSurface(items, new Set(), [
     { path: "select::ItemPart", kind: "struct" },
     { path: "kernel::Selects", kind: "struct" },
     { path: "kernel::Selects::reader", kind: "method" },
   ])
-  expect(extra.map(item => item.id)).toEqual([2, 3, 4, 5, 8])
+  expect(extras.map(item => item.id)).toEqual([2, 3, 4, 5, 8])
 })
 
 test("a matched method leaves other specializations and unrelated public routes visible", () => {
@@ -119,8 +117,8 @@ test("a matched method leaves other specializations and unrelated public routes 
   }
   const specialized = { ...method, id: 2, spec: 4, specPath: "checks::CheckState" }
   const alias = { ...method, path: "other::Toggle::toggle" }
-  const extra = unpairedItems([method, specialized, alias], new Set([surfaceKey(method)]), [])
-  expect(extra).toEqual([specialized, alias])
+  const { extras } = checkSurface([method, specialized, alias], new Set([surfaceKey(method)]), [])
+  expect(extras).toEqual([specialized, alias])
   expect(surfaceKey({...specialized, id: 123, spec: 456})).toEqual(surfaceKey(specialized))
 })
 
@@ -134,9 +132,49 @@ test("renderer requires the original definition and only accounts for mapped mem
   const member = { ...field, owner: alias.path, path: "renderer::Row::label" }
   const extra = { ...member, id: 3, name: "extra", path: "renderer::Row::extra" }
   const mapped = new Set([surfaceKey(source), surfaceKey(field)])
-  expect(rendererExports([{...alias, id: 4}], [source], mapped).missing).toEqual([source.path])
-  expect(rendererExports([], [source], mapped).missing).toEqual([source.path])
-  const result = rendererExports([source, alias, field, member, extra], [source], mapped)
+  expect(entryExports("renderer", [{...alias, id: 4}], [source], mapped).missing).toEqual([source.path])
+  expect(entryExports("renderer", [], [source], mapped).missing).toEqual([source.path])
+  const result = entryExports("renderer", [source, alias, field, member, extra], [source], mapped)
   expect(result.missing).toEqual([])
   expect([...result.keys]).toEqual([surfaceKey(alias), surfaceKey(member)])
+})
+
+test("an addition must have one unmapped definition and one rule", () => {
+  const rule = { path: "kernel::ItemKey::is_null_item", kind: "method" } as const
+  const method = { ...rule, name: "is_null_item", owner: "kernel::ItemKey", ownerId: 3, id: 1, aliases: [] }
+  const check = (items: RustItem[], mapped: string[] = [], additions = [rule]) =>
+    checkSurface(items, new Set(mapped), additions).errors
+  expect(check([method])).toEqual([])
+  const key = surfaceKey(method)
+  expect(check([])).toEqual([`missing addition: ${key}`])
+  expect(check([method], [key])).toEqual([`already mapped: ${key}`])
+  expect(check([method], [], [rule, rule])).toEqual([`duplicate addition: ${key}`])
+  expect(check([method, { ...method, id: 2 }])).toEqual([`ambiguous public definitions: ${key}`])
+})
+
+test("member lookup keeps direct re-exports separate and honors specialization id zero", () => {
+  const owner: RustItem = { id: 1, path: "kernel::WithFeatures", name: "WithFeatures", kind: "struct", aliases: [] }
+  const method: RustItem = {
+    id: 2, ownerId: 1, owner: owner.path, path: "kernel::WithFeatures::create",
+    name: "create", kind: "method", aliases: [],
+  }
+  const other = { ...method, path: "renderer::WithFeatures::create", owner: "renderer::WithFeatures" }
+  const members = new Map([[1, [other, method]]])
+  expect(memberPool(owner, new Map(), members)).toEqual([method])
+  const alias = { ...owner, id: 3, target: { id: 1, spec: 4 } }
+  members.set(1, [{ ...method, spec: 0 }])
+  expect(memberPool(alias, new Map(), members)).toEqual([])
+})
+
+test("the Drawer entry requires its own re-export of the sheet physics definition", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  expect(api.drawer).toContain("motion::SheetPhysics")
+  const source: RustItem = {
+    id: 1, name: "SheetPhysics", kind: "struct", path: "motion::SheetPhysics", aliases: [],
+  }
+  const other = { ...source, path: "renderer::SheetPhysics" }
+  const drawer = { ...source, path: "drawer::SheetPhysics" }
+  const mapped = new Set([surfaceKey(source)])
+  expect(entryExports("drawer", [source, other], [source], mapped).missing).toEqual([source.path])
+  expect(entryExports("drawer", [source, drawer], [source], mapped).keys).toEqual(new Set([surfaceKey(drawer)]))
 })

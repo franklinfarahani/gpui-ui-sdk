@@ -79,7 +79,6 @@ pub(crate) fn field_with_input(
                         .name(name)
                         .required(required)
                         .r#type(input_type)
-                        .auto_complete(hints.auto_complete.unwrap_or("off"))
                         .placeholder(placeholder)
                         .w_full()
                         .border_1()

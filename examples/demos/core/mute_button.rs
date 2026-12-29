@@ -2,7 +2,7 @@
 use gpui::{App, BoxShadow, Toggled, Window, accesskit::Role, div, prelude::*, px};
 use gpui_ui_sdk::{
     kernel::{
-        Attrs, Focusable, PartContext, Primitive, PrimitiveContext, SlotDefinition, SlotFactory,
+        Attrs, Focusable, PartContext, Primitive, PrimitiveContext, SlotDefinition, SlotFactory, StatePatch,
     },
     parts::{PartElement, PartSpec},
 };
@@ -11,9 +11,10 @@ struct MuteButton(PrimitiveContext<Self>);
 
 impl MuteButton {
     fn toggle(&self, cx: &mut App) {
-        self.0
-            .store()
-            .update(vec!["muted"], false, |muted| *muted = !*muted);
+        let store = self.0.store();
+        let mut patch = StatePatch::default();
+        patch.set("muted", |muted| muted, !store.get());
+        store.set(patch, false);
         self.0.notify(cx);
     }
 }

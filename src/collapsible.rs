@@ -2,13 +2,13 @@
 //! GPUI uses native focus handles and application search in place of HTML IDs and browser find.
 
 use crate::{
-    disclosure::{PendingReason, bind_panel, create_pending_reason, focus_pressed_trigger},
+    disclosure::{PendingReason, create_pending_reason, focus_pressed_trigger},
     kernel::{
         Attrs, Cause, Change, ChangeDetails, ChangeSource, Controller, EventDetails, Focusable,
         InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, Scope, SlotDefinition,
         SlotFactory, StatePatch, create_change, create_controller,
     },
-    motion::{PanelBinding, PanelOpening, PanelOptions},
+    motion::{PanelBinding, PanelOpening, PanelOptions, bind_panel},
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
 use gpui::{AnyElement, App, Entity, IntoElement, Role, SharedString, Window};

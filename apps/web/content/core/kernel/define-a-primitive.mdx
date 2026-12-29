@@ -53,7 +53,7 @@ Use the part handle for focus and measured bounds once the part is mounted.
 
 ### Cleaning up the Instance
 
-Return a `Subscription` from a slot's bind callback to tie cleanup to that binding. Use `PrimitiveContext::when_kept` for work that should run while the whole instance is kept. Its cleanup runs when the instance releases the last keep.
+Return a `Subscription` from a slot's bind callback to tie cleanup to that binding. For work tied to each kept instance, call `watch` on its factory. Return a cleanup subscription from the watcher and keep the observer guard for as long as you want to track instances. Use `PrimitiveContext::on_destroy` for cleanup that runs once when an instance is destroyed.
 
 ## Reading Parts in the Api
 

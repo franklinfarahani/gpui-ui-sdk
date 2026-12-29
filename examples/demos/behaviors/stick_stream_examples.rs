@@ -452,7 +452,6 @@ impl Stream {
                             .text_sm()
                             .name(if assistant { "question" } else { "comment" })
                             .aria_label(if assistant { "Message" } else { "Comment" })
-                            .auto_complete("off")
                             .placeholder(if assistant {
                                 "Ask a follow-up"
                             } else {

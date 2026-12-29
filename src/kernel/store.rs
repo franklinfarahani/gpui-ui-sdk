@@ -325,7 +325,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
 
     /// Returns a version that advances for writes that can change a whole render.
     #[must_use]
-    pub fn renders(&self) -> u64 {
+    pub(crate) fn renders(&self) -> u64 {
         self.0.borrow().renders
     }
 
@@ -376,7 +376,12 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
 
     /// Applies a patch and reports whether state changed. Supply the keys changed
     /// by the patch. Pass an empty list to invalidate all parts.
-    pub fn update(&self, changed: Vec<K>, delivered: bool, patch: impl FnOnce(&mut S)) -> bool {
+    pub(crate) fn update(
+        &self,
+        changed: Vec<K>,
+        delivered: bool,
+        patch: impl FnOnce(&mut S),
+    ) -> bool {
         if !delivered {
             self.land_followed(&changed);
         }
@@ -406,7 +411,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
     }
 
     /// Invalidates all parts without changing state.
-    pub fn touch(&self) {
+    pub(crate) fn touch(&self) {
         self.notify(self.held(), Vec::new(), false);
     }
 
@@ -451,7 +456,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
     }
 
     /// Subscribes after component listeners, skipping writes whose keys are all in `skip`.
-    pub fn subscribe_skipping(
+    pub(crate) fn subscribe_skipping(
         &self,
         skip: Vec<K>,
         listener: impl Fn(&StoreUpdate<S, K>) + 'static,

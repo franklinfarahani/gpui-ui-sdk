@@ -10,7 +10,7 @@ use gpui_ui_sdk::{
     },
     kernel::{
         Attrs, Focusable, PartContext, Primitive, PrimitiveContext, PropKind, PropSchema,
-        SlotDefinition, SlotFactory,
+        SlotDefinition, SlotFactory, StatePatch,
     },
     parts::{PartElement, PartSpec},
 };
@@ -37,13 +37,16 @@ struct Reactions {
 
 impl Reactions {
     fn toggle(&self, key: &SharedString, cx: &mut App) {
-        self.context.store().update(vec!["picked"], false, |state| {
-            if let Some(index) = state.picked.iter().position(|picked| picked == key) {
-                state.picked.remove(index);
-            } else {
-                state.picked.push(key.clone());
-            }
-        });
+        let store = self.context.store();
+        let mut picked = store.get().picked;
+        if let Some(index) = picked.iter().position(|item| item == key) {
+            picked.remove(index);
+        } else {
+            picked.push(key.clone());
+        }
+        let mut patch = StatePatch::<ReactionsState, _>::default();
+        patch.set("picked", |s| &mut s.picked, picked);
+        store.set(patch, false);
         self.context.notify(cx);
     }
 }
@@ -67,7 +70,9 @@ impl Primitive for Reactions {
                 RovingFocusKey {
                     get: Rc::new(move || read.get().focused),
                     set: Rc::new(move |focused| {
-                        write.update(vec!["focused"], false, |state| state.focused = focused);
+                        let mut patch = StatePatch::<ReactionsState, _>::default();
+                        patch.set("focused", |s| &mut s.focused, focused);
+                        write.set(patch, false);
                     }),
                 },
             );
@@ -111,7 +116,8 @@ impl<const STEP: u8> PartSpec for ReactionsRoot<STEP> {
             .roles(&[Role::Toolbar])
             .keys(&[])
             .attrs(|_, root| Attrs {
-                role: (*root.instance.options() == Presentation::Toolbar).then_some(Role::Toolbar),
+                role: (*root.instance.context().options() == Presentation::Toolbar)
+                    .then_some(Role::Toolbar),
                 ..Attrs::default()
             })
     }

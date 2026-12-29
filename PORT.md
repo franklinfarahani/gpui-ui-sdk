@@ -79,6 +79,46 @@ keys and delivery flags. For every write, use `Store::subscribe`. These paths
 replace the Rust-only `Store::select`, `Store::select_keys` and
 `Store::select_with_update` projection helpers.
 
+Read options and state through `instance.context().options()` and
+`instance.context().store()`. Replace `Store::update` with a `StatePatch` and
+call `Store::set` once. Name each field in the patch so subscribers hear
+which values changed. Pass `false` for a normal application write.
+
+```rust
+use gpui_ui_sdk::kernel::{StatePatch, Store};
+
+let store = Store::new(false, []);
+let mut patch = StatePatch::default();
+patch.set("muted", |muted| muted, !store.get());
+store.set(patch, false);
+assert!(store.get());
+```
+
+Use `renderer::render_version` to read a primitive's render count and
+`renderer::subscribe` for filtered part updates. To draw a change outside
+the store, call `PrimitiveContext::notify` with the GPUI app context. This
+redraws the owning views without sending a store event. The adapter handles
+view attachment and props notifications. Observe kept instances through
+`WithFeatures::watch` and release each instance's resources in its returned guard.
+When attaching generic metadata, give the result of `factory.with_generic()`
+the type `WithGeneric<P, Declaration>` where `Declaration` names a
+`PrimitiveGeneric` specialization. The primitive and its slots still determine
+the Rust types accepted by the component.
+
+For custom roots, implement `parts::PartSpec` with `standalone` or use
+`parts::use_instance` to retain an instance in a GPUI render. Supply typed
+props to `PartElement::with_props` at construction. The built-in root hooks
+and the intermediate `RenderedPart` are private. Use `instance.part` with
+`renderer::attrs` and `renderer::part_state` for inspection. Use the element's
+`render` callback to apply the mounted `PartProps` to a custom host.
+
+Import `PanelBinding`, `bind_panel` and `supports_hidden_until_found` from
+`motion`. The `drawer` module re-exports the sheet physics presets and type,
+snap points, drivers, sides and keyframes.
+
+Remove `Input::auto_complete` calls. GPUI has no browser autofill service.
+Hosts that support autofill can read `forms::InputHints::auto_complete`.
+
 Custom controls receive the field's validation state in `kernel::Attrs::invalid`.
 When constructing `Attrs` with an exhaustive struct literal, supply `invalid`
 or use `..Default::default()`. Applying the part props sets AccessKit's invalid

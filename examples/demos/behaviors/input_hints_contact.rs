@@ -144,8 +144,6 @@ impl Render for Delivery {
                         let input = input.default_value(initial);
                         match key {
                             "name" => input.controller(&full_name),
-                            "street" => input.auto_complete("address-line1"),
-                            "city" => input.auto_complete("address-level2"),
                             _ => input,
                         }
                     },

@@ -274,8 +274,7 @@ fn sign_in(_: &mut Window, _: &mut App) -> AnyElement {
                         Input::new()
                             .r#type(InputType::Email)
                             .name("email")
-                            .required(true)
-                            .auto_complete("username"),
+                            .required(true),
                     ),
                 )),
         )

@@ -9,11 +9,11 @@ Adapted from <Upstream path="apps/docs/content/docs/react/custom-parts.mdx">UI S
 
 ## Write a Root Part
 
-Implement RootPart for the part that owns the primitive. Define options, state and the slot factory in the primitive implementation.
+Define options, state and the slot factory on your `Primitive`. Implement `PartSpec` for the root and return its initial options from `standalone`. Build the element with `PartElement::with_props`. The [Mute button](/core/build-a-component/) shows a root with no child parts.
 
 ## Connect a Child Part
 
-Define a PartSpec with typed props and a state projection. Its key identifies the child within its scope.
+Define a `PartSpec` with typed props and a state projection. Its key identifies the child within its scope.
 
 ## Merge Props
 

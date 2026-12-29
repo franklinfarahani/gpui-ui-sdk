@@ -20,7 +20,7 @@ Choose the purpose of a field with `input_hints`. For example, a card number nee
 
 The previews describe the keyboard below each field. Number pads omit the Return label. The checkout runs locally and takes no payment.
 
-The phone and autofill instructions in the captions describe the original browser examples. GPUI stores the requested autofill purpose as metadata. These previews cannot fill a saved address, read a text message or choose the phone keyboard.
+The phone and autofill instructions in the captions describe the original browser examples. The returned `InputHints` includes an autofill purpose for hosts that support it. These previews cannot fill a saved address, read a text message or choose the phone keyboard.
 
 ## What It Does
 
@@ -42,12 +42,12 @@ Choose a kind by what the person will type. Pass `InputHintOptions::default()` t
 
 ### Spread It on a Field
 
-Apply the settings your host supports. The shared field builder passes the autofill purpose to `Input` and uses the other hints to describe the keyboard.
+Apply the settings your host supports. The shared field builder sets the input type for validation and uses the hints to describe the keyboard. GPUI has no browser autofill service.
 
 <Snippet
   file="examples/demos/behaviors/hint_fields.rs"
   item="fn field_with_input"
-  line=".auto_complete("
+  line=".r#type(input_type)"
 />
 
 Here is how the five fields choose their hints. Press Tab to move through them. Pressing Enter leaves the current field in place.
@@ -76,9 +76,12 @@ The label describes the action. The application handles the key. Checkout checks
 
 ## Replace a Hint
 
-Start with the closest kind. Checkout uses `Numeric` and replaces the default `off` autofill setting with the purpose of each card field.
+Start with the closest kind. For a host with autofill, replace the default `off` setting on a numeric field with the purpose of the card field.
 
-<Snippet file="examples/demos/behaviors/input_hints_checkout.rs" item="fn autocomplete" />
+```rust
+let mut hints = input_hints(InputHintKind::Numeric, InputHintOptions::default());
+hints.auto_complete = Some("cc-number");
+```
 
 ## Keep the Field's Own Checks
 

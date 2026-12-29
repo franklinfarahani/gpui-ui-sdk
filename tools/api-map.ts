@@ -41,18 +41,20 @@ const layers = [...byLayer]
   .sort((a, b) => a[0] - b[0])
   .map(([layer, modules]) => ({ layer, modules: modules.sort() }))
 
+const reexports = (entry: string) => surface.items
+  .filter(item => item.module !== entry && item.entries.includes(`./${entry}`))
+  .map(item => `${item.module}::${item.name}`)
+  .sort()
+
 const map = {
   schema: 1,
   upstream: { package: surface.package, version: surface.version, commit, entries: surface.entries },
   layers,
   cycles: layering.cycles,
   brokenEdges: layering.broken,
-  // The renderer entry re-exports symbols from the defining modules.
-  // A matching name alone cannot establish that both routes lead to one item.
-  renderer: surface.items
-    .filter(item => item.entries.includes("./renderer"))
-    .map(item => `${item.module}::${item.name}`)
-    .sort(),
+  // Both entries expose definitions from other modules under their own paths.
+  renderer: reexports("renderer"),
+  drawer: reexports("drawer"),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

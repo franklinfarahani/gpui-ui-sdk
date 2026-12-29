@@ -1519,16 +1519,6 @@
       "reason": "design.md forced adaptations: no File in Rust, so cropImage returns bytes, type and name"
     },
     {
-      "path": "image::ImageRotation",
-      "kind": "enum",
-      "reason": "design.md forced adaptations: the numeric union 0 | 90 | 180 | 270 becomes enum variants"
-    },
-    {
-      "path": "image::ImageSource",
-      "kind": "enum",
-      "reason": "design.md forced adaptations: no Blob, URL or canvas, so a source is bytes, a path or a decoded image"
-    },
-    {
       "path": "forms::FileRejectionReason::Other",
       "kind": "variant",
       "reason": "Upstream reasons are `FileRejectionReason | (string & {})`. A Rust enum can't also be any string, so the open half is a variant"
@@ -1674,11 +1664,6 @@
       "reason": "design.md forced adaptations: GPUI listeners take distinct event types. Each event and its handler share an enum variant"
     },
     {
-      "path": "kernel::RenderedPart",
-      "kind": "struct",
-      "reason": "design.md forced adaptations: GPUI rebuilds elements each frame. The rendered attributes, handlers and public state have a shorter lifetime than the persistent Part"
-    },
-    {
       "path": "kernel::ListSnapshotKind",
       "kind": "enum",
       "reason": "design.md forced adaptations: Rust cannot inspect arbitrary option keys or infer controlled versus data list identity from a schema at runtime"
@@ -1779,16 +1764,6 @@
       "reason": "design.md forced adaptations: GPUI part callbacks need typed access to the context, store and options across render passes"
     },
     {
-      "path": "kernel::PrimitiveInstance::store",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI part callbacks need typed access to the context, store and options across render passes"
-    },
-    {
-      "path": "kernel::PrimitiveInstance::options",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI part callbacks need typed access to the context, store and options across render passes"
-    },
-    {
       "path": "kernel::PrimitiveInstance::is_destroyed",
       "kind": "method",
       "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
@@ -1867,11 +1842,6 @@
       "path": "kernel::SlotDefinition::occludes",
       "kind": "method",
       "reason": "design.md forced adaptations: GPUI applies roles, focus, scrolling and hit testing through element methods instead of DOM attributes and CSS"
-    },
-    {
-      "path": "kernel::SlotDefinition::part",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI needs a per-frame projection of a persistent part to construct its element"
     },
     {
       "path": "kernel::WithFeatures::create",
@@ -1962,11 +1932,6 @@
       "path": "focus::RovingFocus::pointer_down",
       "kind": "method",
       "reason": "design.md forced adaptations: GPUI registers pointer listeners for one painted frame, so the adapter forwards presses that interrupt pending focus"
-    },
-    {
-      "path": "focus::FocusRecovery::record_focus",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI needs explicit native handles and binding lifecycle to track and recover focus across frames"
     },
     {
       "path": "focus::FocusRecovery::unbind",
@@ -2769,16 +2734,6 @@
       "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
     },
     {
-      "path": "meter::NumberFormat::Custom",
-      "kind": "variant",
-      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
-    },
-    {
-      "path": "meter::NumberFormat::Options",
-      "kind": "variant",
-      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
-    },
-    {
       "path": "progress::Indicator",
       "kind": "struct",
       "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
@@ -2792,16 +2747,6 @@
       "path": "progress::Value",
       "kind": "struct",
       "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
-    },
-    {
-      "path": "progress::NumberFormat::Custom",
-      "kind": "variant",
-      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
-    },
-    {
-      "path": "progress::NumberFormat::Options",
-      "kind": "variant",
-      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
     },
     {
       "path": "gauge::Reading",

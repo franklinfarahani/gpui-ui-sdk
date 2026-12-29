@@ -21,17 +21,8 @@ enum Mask {
 }
 
 impl Mask {
-    fn autocomplete(self) -> &'static str {
-        match self {
-            Self::Card => "cc-number",
-            Self::Expiry => "cc-exp",
-            Self::Code => "cc-csc",
-        }
-    }
-
     fn bind(self, input: Input, controller: InputController, forward: Rc<Cell<bool>>) -> Input {
         input
-            .auto_complete(self.autocomplete())
             .on_value_change(move |raw, details, window, cx| {
                 let Some(editor) = controller.editor() else {
                     return;

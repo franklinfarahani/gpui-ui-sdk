@@ -317,13 +317,16 @@ impl<P: Primitive> PrimitiveContext<P> {
     }
 
     /// Names the GPUI view that `notify` redraws.
-    pub fn attach(&self, view: EntityId) {
+    pub(crate) fn attach(&self, view: EntityId) {
         self.0.view.set(Some(view));
     }
 
     /// Starts external work whenever the renderer keeps this instance.
     /// The returned cleanup runs on release or destruction.
-    pub fn when_kept<C: FnOnce() + 'static>(&self, mut start: impl FnMut() -> Option<C> + 'static) {
+    pub(crate) fn when_kept<C: FnOnce() + 'static>(
+        &self,
+        mut start: impl FnMut() -> Option<C> + 'static,
+    ) {
         self.0.lifecycle.add(Box::new(move || {
             start().map(|cleanup| Box::new(cleanup) as Cleanup)
         }));
@@ -511,12 +514,12 @@ impl<P: Primitive> PrimitiveInstance<P> {
     }
 
     /// The state shared by the instance's parts.
-    pub fn store(&self) -> &Store<P::State, P::Key> {
+    pub(crate) fn store(&self) -> &Store<P::State, P::Key> {
         self.context.store()
     }
 
     /// The options the renderer supplied most recently.
-    pub fn options(&self) -> Rc<P::Options> {
+    pub(crate) fn options(&self) -> Rc<P::Options> {
         self.context.options()
     }
 
