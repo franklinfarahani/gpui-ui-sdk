@@ -116,6 +116,7 @@ mod submenu;
 mod trigger;
 mod trigger_release;
 mod trigger_shortcuts;
+use submenu::{SheetCover, SheetRows};
 pub use trigger::*;
 use trigger_release::{Target as ReleaseTarget, TriggerPress};
 
@@ -477,8 +478,7 @@ struct MeasuredPanel {
     owner: usize,
     bounds: Option<Bounds<Pixels>>,
     position: Rc<crate::menu::MenuPosition>,
-    // An inline child replaces all rows in its parent except its opener.
-    inline_opener: Option<usize>,
+    rows: SheetRows,
 }
 
 #[derive(Debug)]
@@ -619,7 +619,7 @@ fn step(indices: &[usize], current: Option<usize>, forward: bool, wrap: bool) ->
 
 // Each open panel tracks moves in its own content. A keyboard-driven
 // submenu can stay outlined while the pointer rests in its parent.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct PanelInput {
     pointer: bool,
     last: Option<Point<Pixels>>,
@@ -1020,6 +1020,7 @@ pub struct Menu {
     root: usize,
     state: Rc<MenuState>,
     trail: Vec<usize>,
+    sheet_covers: Vec<SheetCover>,
     panel_input: Vec<PanelInput>,
     escape_requested: Option<usize>,
     active: Option<usize>,
@@ -1713,6 +1714,7 @@ impl Menu {
             return true;
         }
         row.controlled_open = Some(open);
+        let covered = self.covered_in_sheet(id);
         if !open {
             self.commit_child_close(id);
         } else {
@@ -1725,25 +1727,30 @@ impl Menu {
             && (open || self.trail.get(depth) == Some(&id))
         {
             self.escape_requested = None;
-            // A parent row can still hold focus when an owner opens
-            // or closes a child. Only discard rows leaving the trail.
-            if self.keyboard_depth() > depth {
-                let previous = self.node(self.trail[depth]).previous.take();
-                if let Some(previous) = previous {
-                    self.restore_parent(previous, cx);
-                } else {
-                    self.active = None;
-                    self.popup_depth = Some(depth);
-                }
-            }
-            self.truncate_trail(depth);
             if open {
                 // Focus can move between the proposal and this write.
-                self.remember_parent_row(id);
+                if !self.cover_sheet_sibling(depth, id) {
+                    if self.keyboard_depth() > depth {
+                        self.return_from_child(depth, self.trail[depth], cx);
+                    }
+                    self.remember_parent_row(id);
+                }
+                self.truncate_trail(depth);
                 let focus = self.push_owner_submenu(id);
                 self.show_open_children();
-                if self.focus_panel(depth + 1, focus, cx) {
+                if !self.panel_visible(depth + 1) {
+                    self.highlight_retained_child(id, focus, cx);
+                } else if self.focus_panel(depth + 1, focus, cx) {
                     self.defer_panel_focus(Some(id), cx);
+                }
+            } else {
+                let leaving = self.keyboard_depth() > depth;
+                self.truncate_trail(depth);
+                if self.resolved_sheet {
+                    self.show_open_children();
+                }
+                if leaving {
+                    self.return_from_child(depth, id, cx);
                 }
             }
             if self.resolved_sheet {
@@ -1757,7 +1764,16 @@ impl Menu {
                 pending.map_or(MenuInitialFocus::None, |p| p.focus),
                 cx,
             );
-        } else if self.content_props.keep_mounted {
+        } else if covered || self.content_props.keep_mounted {
+            // If a direct owner write hid the focused row and no other
+            // panel took focus, the covered child can still return it.
+            if covered
+                && self.active.is_none()
+                && self.popup_depth.is_none()
+                && let Some(previous) = self.node(id).previous.take()
+            {
+                self.restore_parent(previous, cx);
+            }
             cx.notify();
         }
         true
@@ -1770,11 +1786,7 @@ impl Menu {
     }
 
     fn show_open_children(&mut self) {
-        loop {
-            let Some(id) = items(self.panel(self.trail.len())).find(|&id| self.child_open(id))
-            else {
-                break;
-            };
+        while let Some(id) = self.open_panel_child(self.trail.len()) {
             self.push_owner_submenu(id);
         }
     }
@@ -2051,6 +2063,7 @@ impl Menu {
             root,
 
             trail: Vec::new(),
+            sheet_covers: Vec::new(),
             panel_input: vec![PanelInput::default()],
             escape_requested: None,
             active: None,
@@ -2416,7 +2429,26 @@ impl Menu {
             self.escape_requested = Some(id);
         }
         // Core focuses the opener even when its owner declines or delays.
-        self.focus_opener(id);
+        if self.panel_rows(depth).shows(id) {
+            self.focus_opener(id);
+        } else {
+            // A second drill-in can hide even its own trigger. Core still
+            // highlights it, after asking the first registered open sibling.
+            let first = items(self.panel(depth)).find(|&row| self.child_open(row));
+            if first.is_none_or(|row| {
+                row == id
+                    || self.close_child(
+                        row,
+                        ChangeReason::SubmenuSwitch,
+                        None,
+                        None,
+                        FocusReturn::Skip,
+                        cx,
+                    )
+            }) {
+                self.set_highlight(id);
+            }
+        }
         self.search.reset();
         cx.notify();
     }
@@ -2433,7 +2465,15 @@ impl Menu {
             let trigger = self.trail[depth];
             self.truncate_trail(depth);
             self.panel_input.truncate(depth + 1);
-            self.set_active(trigger);
+            if self.resolved_sheet {
+                self.show_open_children();
+            }
+            if self.panel_rows(depth).shows(trigger) {
+                self.set_active(trigger);
+            } else {
+                self.active = None;
+                self.popup_depth = Some(depth);
+            }
             self.escape_requested = None;
             self.search.reset();
             cx.notify();
@@ -2549,6 +2589,7 @@ impl Menu {
             }
             self.submenu_hover = None;
             self.trail.clear();
+            self.sheet_covers.clear();
             self.active = None;
             self.popup_depth = Some(0);
             self.reveal_row = None;
@@ -2935,10 +2976,9 @@ impl Menu {
 
     fn push_submenu(&mut self, id: usize, pointer: bool) {
         self.node(id).open.set(true);
-        if self.resolved_sheet
-            && let Some(parent) = self.state.measured.borrow_mut().get_mut(self.trail.len())
-        {
-            parent.inline_opener = Some(id);
+        let rows = self.inline_rows(id);
+        if let Some(parent) = self.state.measured.borrow_mut().get_mut(self.trail.len()) {
+            parent.rows = rows;
         }
         if self.resolved_sheet
             && self
@@ -2950,6 +2990,9 @@ impl Menu {
         }
         self.trail.push(id);
         self.reset_panel_input(self.trail.len(), pointer);
+        if let Some(input) = self.node(id).covered_input.take() {
+            self.panel_input[self.trail.len()] = input;
+        }
     }
 
     fn content_state(&self, depth: usize) -> MenuContentState {
@@ -3546,9 +3589,8 @@ impl Menu {
     }
 
     fn visible_items(&self, depth: usize) -> impl DoubleEndedIterator<Item = usize> + '_ {
-        items(self.panel(depth)).filter(move |id| {
-            !self.resolved_sheet || self.trail.get(depth).is_none_or(|opener| opener == id)
-        })
+        let rows = self.panel_rows(depth);
+        items(self.panel(depth)).filter(move |&id| rows.shows(id))
     }
 
     // Keys on the popup itself resume from that panel's last highlight.
@@ -3557,9 +3599,8 @@ impl Menu {
         self.active.or_else(|| {
             let depth = self.popup_depth?;
             let parent = depth.checked_sub(1).map(|index| self.trail[index]);
-            self.panel_highlight(parent).filter(|id| {
-                !self.resolved_sheet || self.trail.get(depth).is_none_or(|opener| opener == id)
-            })
+            self.panel_highlight(parent)
+                .filter(|&id| self.panel_rows(depth).shows(id))
         })
     }
 
@@ -3586,6 +3627,16 @@ impl Menu {
             return;
         }
         let stroke = &event.keystroke;
+        // A sheet can hide the focused row without focusing another panel.
+        // Only layer dismissal remains available until focus returns.
+        if !button
+            && self.resolved_sheet
+            && self.active.is_none()
+            && self.popup_depth.is_none()
+            && stroke.key != "escape"
+        {
+            return;
+        }
         let current = self.current_row();
         let depth = self.keyboard_depth();
         if !button {
@@ -3841,6 +3892,7 @@ impl Menu {
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
         let opener = inline.as_ref().map(|_| self.trail[depth]);
+        let visible = opener.map_or(SheetRows::All, |id| self.inline_rows(id));
         let hover = (!inert).then(crate::popups::HoverMove::default);
         let mut groups = vec![(0, None, Vec::new())];
         for (index, row) in rows.iter().enumerate() {
@@ -3854,13 +3906,13 @@ impl Menu {
                 }
                 PanelRow::GroupEnd => {
                     let (index, label, children) = groups.pop().expect("matching menu group start");
-                    if opener.is_some() && children.is_empty() {
+                    if visible.isolated() && children.is_empty() {
                         continue;
                     }
                     let group = div()
                         .flex()
                         .flex_col()
-                        .when_some(label.filter(|_| opener.is_none()), |group, label| {
+                        .when_some(label.filter(|_| !visible.isolated()), |group, label| {
                             let heading = self.parts.as_ref().map_or_else(
                                 || div().child(label.clone()),
                                 |parts| (parts.group_label)(label.clone()),
@@ -3880,16 +3932,17 @@ impl Menu {
                     groups.last_mut().expect("menu group parent").2.push(group);
                 }
                 row => {
-                    // Keep only the expanded trigger, its group ancestry and
-                    // the inline submenu. Siblings have no hit or focus targets.
-                    if let Some(id) = opener
-                        && !matches!(row, PanelRow::Item(row) if *row == id)
-                    {
-                        continue;
-                    }
                     let children = &mut groups.last_mut().expect("menu row parent").2;
-                    children.push(self.render_row(row, index, depth, hover.as_ref(), cx));
-                    children.extend(inline.take());
+                    let item = match row {
+                        PanelRow::Item(id) => Some(*id),
+                        _ => None,
+                    };
+                    if item.map_or(!visible.isolated(), |id| visible.shows(id)) {
+                        children.push(self.render_row(row, index, depth, hover.as_ref(), cx));
+                    }
+                    if item == opener && opener.is_some() && self.panel_visible(depth + 1) {
+                        children.extend(inline.take());
+                    }
                 }
             }
         }
@@ -4814,25 +4867,24 @@ impl Render for Menu {
             // prepaint supplies a replacement for the same panel.
             {
                 let mut measured = self.state.measured.borrow_mut();
-                measured.truncate(self.trail.len() + 1);
-                for depth in 0..=self.trail.len() {
+                let count = (0..=self.trail.len())
+                    .take_while(|&depth| self.panel_visible(depth))
+                    .count();
+                measured.truncate(count);
+                for depth in 0..count {
                     let owner = self.panel_anchor(depth);
-                    let inline_opener = self
-                        .trail
-                        .get(depth)
-                        .copied()
-                        .filter(|_| self.resolved_sheet);
+                    let rows = self.panel_rows(depth);
                     if let Some(panel) = measured.get_mut(depth)
                         && panel.owner == owner
                     {
-                        panel.inline_opener = inline_opener;
+                        panel.rows = rows;
                     } else {
                         measured.truncate(depth);
                         measured.push(MeasuredPanel {
                             owner,
                             bounds: None,
                             position: Rc::default(),
-                            inline_opener,
+                            rows,
                         });
                     }
                 }
@@ -5111,11 +5163,15 @@ impl Control for Menu {
             state.actions.push("setOpen");
         }
         if self.is_open() {
-            let panel = self.panel(self.trail.len());
-            state.items = items(panel)
+            let depth = self.trail.len();
+            state.items = self
+                .visible_items(depth)
                 .map(|id| self.rows[id].item.label.to_string())
                 .collect();
-            if items(panel).any(|id| !self.rows[id].item.disabled) {
+            if self
+                .visible_items(depth)
+                .any(|id| !self.rows[id].item.disabled)
+            {
                 state.actions.push("select");
             }
         }
@@ -5178,7 +5234,7 @@ impl Menu {
             }
             ("select", [arg]) if self.is_open() => {
                 let depth = self.trail.len();
-                let rows: Vec<_> = items(self.panel(depth)).collect();
+                let rows: Vec<_> = self.visible_items(depth).collect();
                 let choices: Vec<_> = rows
                     .iter()
                     .map(|&id| {

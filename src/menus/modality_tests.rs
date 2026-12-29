@@ -191,3 +191,33 @@ fn controlled_submenu_retains_hover_until_the_owner_opens_it(cx: &mut TestAppCon
     assert_eq!(observed.mode(1), Some("keyboard"));
     assert_eq!(highlighted(&mut menu).as_deref(), Some("find-next"));
 }
+
+#[gpui::test]
+fn closing_a_hover_preview_resumes_from_the_parent_highlight(cx: &mut TestAppContext) {
+    let (mut menu, observed) = fixture(
+        cx,
+        vec![
+            MenuItem::submenu(
+                "find",
+                "Find",
+                vec![MenuItem::action("find-next", "Find next").into()],
+            )
+            .into(),
+            MenuItem::action("undo", "Undo").into(),
+        ],
+    );
+    menu.click(observed.center("trigger"), Modifiers::none());
+    move_on(&mut menu, observed.center("find"));
+    menu.context()
+        .executor()
+        .advance_clock(Duration::from_millis(150));
+    menu.settle();
+    assert!(observed.bounds.borrow().contains_key("find-next"));
+    assert_eq!(highlighted(&mut menu), None);
+    menu.root().clone().update(menu.context(), |menu, cx| {
+        assert!(menu.set_controlled_submenu_open(&["Edit", "find"], false, cx));
+    });
+    menu.settle();
+    key(&mut menu, "down");
+    assert_eq!(highlighted(&mut menu).as_deref(), Some("undo"));
+}

@@ -1134,3 +1134,250 @@ fn an_explicit_close_reason_does_not_suppress_return_to_the_parent_row(cx: &mut 
         m.check(&["root"], Some("Root action"));
     }
 }
+
+type SiblingEvent = (&'static str, bool, Reason);
+
+struct Siblings {
+    view: Mounted<Menu>,
+    first: MenuController,
+    second: MenuController,
+    events: Rc<RefCell<Vec<SiblingEvent>>>,
+}
+
+impl Siblings {
+    fn new(cx: &mut TestAppContext, keep: bool, reverse: bool) -> Self {
+        use crate::menu::{MenuContent, MenuContentProps};
+        use gpui::{Styled, div, px};
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let sub = |key: &'static str, first, last| {
+            let events = events.clone();
+            MenuItem::submenu(
+                key,
+                key,
+                vec![
+                    MenuItem::action(first, first).into(),
+                    MenuItem::action(last, last).into(),
+                ],
+            )
+            .on_submenu_open_change(move |open, details| {
+                events.borrow_mut().push((key, open, details.reason));
+                if key == "a" && open {
+                    details.cancel();
+                }
+            })
+            .into()
+        };
+        let mut entries = [sub("a", "Archive", "Save"), sub("b", "Print", "Send")];
+        if reverse {
+            entries.reverse();
+        }
+        let root = create_menu_controller();
+        let mut view = mount(cx, |window, cx| {
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    presentation: Presentation::Sheet,
+                    controller: Some(root.clone()),
+                    items: std::iter::once(MenuItem::action("Root", "Root").into())
+                        .chain(entries)
+                        .collect(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .content(MenuContent::new(
+                MenuContentProps {
+                    keep_mounted: keep,
+                    ..Default::default()
+                },
+                |_| div().w(px(140.)),
+            ))
+        });
+        view.context().update(|w, _| w.activate_window());
+        view.settle();
+        let first = view.read(|_, _, cx| root.submenu(&["File", "a"], cx).unwrap());
+        let second = view.read(|_, _, cx| root.submenu(&["File", "b"], cx).unwrap());
+        let mut tree = Self {
+            view,
+            first,
+            second,
+            events,
+        };
+        tree.write("a", false);
+        tree.write("b", false);
+        request(&mut tree.view, &root, MenuInitialFocus::First);
+        tree
+    }
+
+    fn write(&mut self, key: &str, open: bool) {
+        self.view
+            .root()
+            .clone()
+            .update(self.view.context(), |menu, cx| {
+                assert!(menu.set_controlled_submenu_open(&["File", key], open, cx));
+            });
+        self.view.settle();
+    }
+
+    fn check(&mut self, triggers: [bool; 2], panels: [bool; 2], focused: Option<&str>) {
+        self.view.read(|_, _, cx| {
+            let children = [&self.first, &self.second];
+            assert_eq!(children.map(|c| c.trigger_element(cx).is_some()), triggers);
+            assert_eq!(children.map(|c| c.popup_element(cx).is_some()), panels);
+            for child in children {
+                if let Some(panel) = child.popup_element(cx) {
+                    assert!(panel.bounds.size.height > gpui::px(0.));
+                    assert!(child.tree_contains(panel.bounds.center(), cx));
+                }
+            }
+        });
+        let tree = self.view.accessibility_tree().unwrap();
+        let label = tree["active_descendant_focus"]
+            .as_str()
+            .and_then(|row| tree["nodes"][row]["aria"]["label"].as_str());
+        assert_eq!(label, focused);
+    }
+}
+
+#[gpui::test]
+fn sheet_siblings_restore_the_covered_item_or_popup_and_route_the_next_key(
+    cx: &mut TestAppContext,
+) {
+    use MenuInitialFocus::{Last, Popup};
+    for keep in [false, true] {
+        for reverse in [false, true] {
+            for (first, second) in [(Last, Last), (Last, Popup), (Popup, Last)] {
+                let mut t = Siblings::new(cx, keep, reverse);
+                request(&mut t.view, &t.first, first);
+                assert!(!t.first.is_open());
+                t.write("a", true);
+                let saved = (first == Last).then_some("Save");
+                t.check([true, false], [true, false], saved);
+                request(&mut t.view, &t.second, second);
+                t.check([true, false], [true, false], saved);
+                assert_eq!(
+                    t.events.take(),
+                    [
+                        ("a", true, Reason::Imperative),
+                        ("a", false, Reason::SubmenuSwitch),
+                        ("b", true, Reason::Imperative),
+                    ]
+                );
+                t.write("b", true);
+                assert!(t.first.is_open() && t.second.is_open());
+                t.check(
+                    [false, false],
+                    [false, !keep],
+                    (!keep && second == Last).then_some("Send"),
+                );
+                t.write("b", false);
+                assert!(t.first.is_open() && !t.second.is_open());
+                t.check([true, false], [true, false], saved);
+                assert!(t.events.borrow().is_empty());
+                t.view.keys("down");
+                t.check([true, false], [true, false], Some("Archive"));
+                t.view.keys("left");
+                t.check([true, false], [true, false], Some("a"));
+                assert_eq!(t.events.take(), [("a", false, Reason::EscapeKey)]);
+                t.write("a", false);
+                t.check([true, true], [false, false], Some("a"));
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn closing_a_covered_sheet_sibling_keeps_the_newer_panel_and_its_focus(cx: &mut TestAppContext) {
+    for keep in [false, true] {
+        for reverse in [false, true] {
+            let mut t = Siblings::new(cx, keep, reverse);
+            request(&mut t.view, &t.first, MenuInitialFocus::Last);
+            t.write("a", true);
+            request(&mut t.view, &t.second, MenuInitialFocus::Last);
+            t.write("b", true);
+            t.events.take();
+            t.write("a", false);
+            assert!(!t.first.is_open() && t.second.is_open());
+            t.check([false, true], [false, true], (!keep).then_some("Send"));
+            t.view.keys("down");
+            t.check([false, true], [false, true], (!keep).then_some("Print"));
+            t.view.keys("left");
+            t.check([false, true], [false, true], (!keep).then_some("b"));
+            if keep {
+                assert!(t.events.borrow().is_empty());
+            } else {
+                assert_eq!(t.events.take(), [("b", false, Reason::EscapeKey)]);
+            }
+            t.write("b", false);
+            t.check(
+                [true, true],
+                [false, false],
+                Some(if keep { "Root" } else { "b" }),
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn sheet_siblings_opened_directly_keep_navigation_in_the_parent(cx: &mut TestAppContext) {
+    for keep in [false, true] {
+        for close_top in [false, true] {
+            let mut t = Siblings::new(cx, keep, false);
+            t.write("a", true);
+            t.write("b", true);
+            t.check([false, false], [false, !keep], None);
+            t.write(if close_top { "b" } else { "a" }, false);
+            let shown = [close_top, !close_top];
+            let trigger = if close_top { "a" } else { "b" };
+            t.check(shown, shown, None);
+            t.view.keys("down left");
+            t.check(shown, shown, Some(trigger));
+            assert!(t.events.borrow().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn sheet_owner_write_without_a_focus_request_releases_the_covered_focus(cx: &mut TestAppContext) {
+    for keep in [false, true] {
+        for close_top in [false, true] {
+            let mut t = Siblings::new(cx, keep, false);
+            request(&mut t.view, &t.first, MenuInitialFocus::Last);
+            t.write("a", true);
+            t.write("b", true);
+            t.view.keys("down");
+            t.check([false, false], [false, !keep], None);
+            t.write(if close_top { "b" } else { "a" }, false);
+            let shown = [close_top, !close_top];
+            t.check(shown, shown, Some(if close_top { "Save" } else { "Root" }));
+            t.write(if close_top { "a" } else { "b" }, false);
+            t.check([true, true], [false, false], Some("Root"));
+        }
+    }
+}
+
+#[gpui::test]
+fn sheet_back_cannot_focus_a_hidden_trigger_and_asks_the_first_open_child(cx: &mut TestAppContext) {
+    for reverse in [false, true] {
+        for key in ["left", "escape"] {
+            let mut t = Siblings::new(cx, false, reverse);
+            request(&mut t.view, &t.first, MenuInitialFocus::Last);
+            t.write("a", true);
+            request(&mut t.view, &t.second, MenuInitialFocus::Last);
+            t.write("b", true);
+            t.events.take();
+            t.view.keys(key);
+            t.check([false, false], [false, true], Some("Send"));
+            let mut expected = vec![("b", false, Reason::EscapeKey)];
+            if !reverse {
+                expected.push(("a", false, Reason::SubmenuSwitch));
+            }
+            assert_eq!(t.events.take(), expected);
+            t.write("b", false);
+            t.check([true, false], [true, false], None);
+            t.view.keys("down");
+            t.check([true, false], [true, false], Some("a"));
+        }
+    }
+}
