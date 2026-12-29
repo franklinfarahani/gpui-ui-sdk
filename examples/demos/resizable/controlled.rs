@@ -1,4 +1,6 @@
-use super::{ResizableOptions, SplitStyle, details, named_split};
+use super::{
+    EDITOR_FILES, EDITOR_PAGE, ResizableOptions, format_layout, panel, panel_props, split,
+};
 use crate::shared::{log, styles};
 use gpui::div;
 use gpui::{App, Context, Render, Window, prelude::*};
@@ -28,7 +30,7 @@ impl Render for Layout {
                         })
                 }),
             ))
-            .child(named_split(
+            .child(split(
                 ResizableOptions {
                     layout: Some(self.0.clone()),
                     on_layout_change: Some(Rc::new(move |sizes, details| {
@@ -38,7 +40,11 @@ impl Render for Layout {
                         app.spawn(async move |cx| {
                             cx.update(|cx| {
                                 let _ = view.update(cx, |view, cx| {
-                                    log(format!("{sizes:?} ({reason:?})"));
+                                    let previous = format_layout(&view.0);
+                                    let next = format_layout(&sizes);
+                                    if next != previous {
+                                        log(format!("{next} ({reason:?})"));
+                                    }
                                     view.0 = sizes;
                                     cx.notify();
                                 });
@@ -48,13 +54,35 @@ impl Render for Layout {
                     })),
                     ..Default::default()
                 },
-                details(),
-                ["Files", "Editor"],
-                SplitStyle::PanelSize,
+                panel(panel_props("files", None, 20.), EDITOR_FILES),
+                panel(panel_props("editor", None, 20.), EDITOR_PAGE),
+                "Resize files",
+                false,
             ))
     }
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_keyed_state("resizable-controlled", cx, |_, _| Layout(vec![30., 70.]))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::{complete_key, mount, nodes, press};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn editor_controls_apply_owner_layout_and_accept_splitter_proposals(cx: &mut TestAppContext) {
+        let view = mount("resizable/controlled", cx);
+        assert_eq!(nodes("Splitter", view)[0]["numeric_value"], 30.);
+        press("tab", view);
+        complete_key("enter", view);
+        assert_eq!(nodes("Splitter", view)[0]["numeric_value"], 50.);
+        press("tab", view);
+        complete_key("enter", view);
+        assert_eq!(nodes("Splitter", view)[0]["numeric_value"], 30.);
+        press("tab", view);
+        complete_key("right", view);
+        assert_eq!(nodes("Splitter", view)[0]["numeric_value"], 31.);
+    }
 }

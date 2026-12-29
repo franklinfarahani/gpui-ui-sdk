@@ -1,16 +1,16 @@
 ---
 title: Resizable
-description: Split a space into panels with pointer and keyboard resizing.
+description: Resize, collapse, and save native panel layouts with pointer and keyboard controls.
 ---
 
-import { Fields, Methods, Specs } from "@/components/Api";
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
-A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/resizable.mdx">UI SDK Resizable page</Upstream> at <Revision of="upstream" />.
+Adapted from <Upstream path="apps/docs/content/docs/react/components/resizable.mdx">UI SDK’s Resizable guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
-Place `ResizablePanel` and `ResizableHandle` elements in a `Resizable` group. Give every panel a stable ID. Handles move space between neighboring panels while respecting their bounds.
+Use a resizable group to let people size panes of a layout, such as a file list beside an editor. Drag a handle or use the keyboard to move space between the panels.
 
 <Demo
   name="resizable/basic"
@@ -19,23 +19,58 @@ Place `ResizablePanel` and `ResizableHandle` elements in a `Resizable` group. Gi
 
 ## Installation
 
-Import the component and its parts from `gpui_ui_sdk::resizable`.
+Add `gpui-ui-sdk` to your Cargo dependencies and import the root and parts from `gpui_ui_sdk::resizable`.
 
 ## Composition
 
-Interleave panel and handle parts in a Resizable group.
+Place a `ResizableHandle` between two `ResizablePanel` children of a `Resizable` root. Give the group an extent along its axis, each panel a stable ID, and each separator an accessible name such as “Resize files.” A panel can contain another group with its own axis and handles.
 
 ## Usage
 
-Use one stable identifier for each panel.
+```rust
+use gpui::{IntoElement, prelude::*, px};
+use gpui_ui_sdk::resizable::{Resizable, ResizableHandle, ResizablePanel, ResizablePanelProps};
+
+fn editor_split() -> impl IntoElement {
+    Resizable::new()
+        .flex()
+        .w_full()
+        .h(px(240.))
+        .child(
+            ResizablePanel::with_props(ResizablePanelProps {
+                id: "files".into(),
+                default_size: Some(30.0.into()),
+                ..Default::default()
+            })
+            .child("Files"),
+        )
+        .child(
+            ResizableHandle::new()
+                .aria_label("Resize files")
+                .w_2()
+                .h_full(),
+        )
+        .child(ResizablePanel::new("editor").child("Editor"))
+}
+```
+
+The Editor gets the remaining 70% of the space available to panels. The handle takes its own space.
 
 ## Build Your Own
 
-Use native panel children and style grip content independently. Groups can nest.
+Use the native parts as your unstyled foundation. Compose them inside your own view or expose them under application names while keeping their behavior and state.
+
+```rust
+use gpui_ui_sdk::resizable::{
+    Resizable as SplitView, ResizableHandle as SplitViewDivider, ResizablePanel as SplitViewPane,
+};
+```
+
+Each pane receives its computed size from the group, and the divider retains its keyboard and pointer handling. See [Parts and Composition](/gpui/parts-and-composition/) for more on composing native parts.
 
 ## Vertical
 
-Set the axis to `ResizableOrientation::Vertical` and render the group as a column.
+Set `orientation` to `ResizableOrientation::Vertical`, lay out the group as a column, and give it a height. ArrowUp and ArrowDown move the separator.
 
 <Demo
   name="resizable/vertical"
@@ -44,7 +79,7 @@ Set the axis to `ResizableOrientation::Vertical` and render the group as a colum
 
 ## Handle
 
-Give the separator its sizing and grip appearance.
+Give the separator a visible size and optionally place a grip inside it. Double-click a separator to restore its initial boundary or toggle an adjacent collapsible panel.
 
 <Demo
   name="resizable/handle"
@@ -53,7 +88,7 @@ Give the separator its sizing and grip appearance.
 
 ## Collapsible
 
-Configure a minimum expanded size and a smaller collapsed size.
+Set `collapsible` and configure the expanded minimum with `min_size`. The panel can collapse to `collapsed_size`, which defaults to zero. Drag across the midpoint between the minimum and collapsed sizes, press Enter on the handle, double-click it, or use the controller. Enter restores the previous expanded size.
 
 <Demo
   name="resizable/collapsible"
@@ -62,7 +97,7 @@ Configure a minimum expanded size and a smaller collapsed size.
 
 ## Sizes in Pixels
 
-Use `gpui::px` for constraints that stay fixed as the container changes.
+Set panel sizes with `ResizableSize::Percent`, `ResizableSize::Pixels`, or `ResizableSize::Rems`. A percentage is relative to the space shared by the panels. Use `gpui::px` for fixed pixel constraints and rems for constraints relative to the window’s rem size. A layout change caused by remeasurement reports `Resize`.
 
 <Demo
   name="resizable/sizes"
@@ -71,7 +106,7 @@ Use `gpui::px` for constraints that stay fixed as the container changes.
 
 ## Default Layout
 
-Supply initial percentages in panel order.
+Supply `default_layout` as one initial percentage per panel in mounted order. Otherwise the group uses each panel’s `default_size` and divides the rest among panels without a size.
 
 <Demo
   name="resizable/default-layout"
@@ -80,7 +115,7 @@ Supply initial percentages in panel order.
 
 ## Controlled
 
-Supply `layout` and update it after accepting a proposal.
+Supply `layout` as one percentage per panel in mounted order, for a total of 100. Apply proposals from `on_layout_change` to your state and render the resulting layout back to the group. Use `details.cancel()` to veto a proposal. Each proposal carries a [reason](#reasons).
 
 <Demo
   name="resizable/controlled"
@@ -89,7 +124,7 @@ Supply `layout` and update it after accepting a proposal.
 
 ## Saving on Complete
 
-Persist a layout in the commit callback, after the interaction settles.
+`on_layout_change` can run repeatedly during a drag or across repeated key presses. Save in `on_layout_commit`, which receives the accepted final layout on release or after an immediate action such as collapse or reset. Escape during a drag restores the starting layout without committing.
 
 <Demo
   name="resizable/complete"
@@ -98,7 +133,7 @@ Persist a layout in the commit callback, after the interaction settles.
 
 ## Persistence
 
-A stable auto-save id identifies the layout across mounts.
+Set `auto_save_id` to save a layout on commit and restore it on mount. Give panels stable IDs. The group keeps layouts for distinct ordered sets of panel IDs. The default backend uses the application’s local storage, as [Preferences](/components/preferences/) does for a single value. This preview connects the storage callbacks to the browser’s local storage.
 
 <Demo
   name="resizable/persistence"
@@ -107,16 +142,18 @@ A stable auto-save id identifies the layout across mounts.
 
 ## Storage
 
-A supplied storage backend can narrow the persistence lifetime. This demo uses an in-memory window-local entry.
+Supply a `ResizableStorage` with `get_item` and `set_item` callbacks to choose where layouts live. The group passes the key from `resizable_storage_key(auto_save_id)` and serializes the layouts for you. This preview uses browser session storage. The desktop example uses application session storage.
 
 <Demo
   name="resizable/storage"
-  caption="Resize Messages and return to the demo in the same window. The supplied storage keeps the committed width in this window."
+  caption="Resize Messages, then reload. The width comes back in this tab, but not in a new one."
 />
+
+For an application that already has saved sizes before mounting a group, pass them as `default_layout` or use the corresponding panel `default_size` values. That also lets the application choose initial sizes while preparing a custom storage backend.
 
 ## Controller
 
-Use external panel ids to collapse, expand, resize or read the layout.
+Create a controller with `create_resizable_controller()`, keep it in the owner, and pass a clone through `ResizableOptions::controller`. Read the mounted layout with `get_layout()`, or collapse, expand, and resize a panel by its ID or zero-based index. Controller changes report `Imperative` by default.
 
 <Demo
   name="resizable/controller"
@@ -125,7 +162,7 @@ Use external panel ids to collapse, expand, resize or read the layout.
 
 ## Step Size
 
-Set separate ordinary and large key steps in percentage points.
+Set `step` for the arrow keys and `large_step` for Shift with an arrow. Defaults are 1 and 10 percentage points.
 
 <Demo
   name="resizable/keyboard"
@@ -134,7 +171,7 @@ Set separate ordinary and large key steps in percentage points.
 
 ## Disabled
 
-Disable a particular handle or the whole group.
+Set `ResizableHandleProps::disabled` to lock one boundary, or `ResizableOptions::disabled` to lock every boundary. A disabled field group also disables its splitters. Disabled handles leave the tab order.
 
 <Demo
   name="resizable/disabled"
@@ -143,7 +180,7 @@ Disable a particular handle or the whole group.
 
 ## Custom Rendering
 
-A panel renderer can display the current size or collapsed state.
+Use `with_state` on each part for state-dependent children or styling. A panel can show its current size and collapsed state. A handle can change its grip while hovering or dragging.
 
 <Demo
   name="resizable/render"
@@ -152,27 +189,27 @@ A panel renderer can display the current size or collapsed state.
 
 ## Styling
 
-Style panels and separators independently.
+Set the group’s flex direction and extent, and give the handle a width or height, depending on the axis. You can style the handle with GPUI’s `focus_visible` treatment and with the handle’s live `hovering` and `dragging` state.
 
 ### ResizablePanel [#styling-resizablepanel]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The root applies panel sizes from the layout. Use `ResizablePanelState::size` to style panel contents or display the current percentage.
 
 ## Data Attributes
 
-Native parts expose state to their render callbacks and to GPUI accessibility.
+Native parts expose typed state in `with_state` and publish splitter semantics through GPUI accessibility.
 
 ### Resizable [#data-attributes-resizable]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The root reports the axis, disabled state, drag state, and current layout.
 
 ### ResizablePanel [#data-attributes-resizablepanel]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+Panels report the axis, current size, and whether they are collapsible or collapsed.
 
 ### ResizableHandle [#data-attributes-resizablehandle]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+Handles report the group axis and their disabled, dragging, and hovering state.
 
 ## API Reference
 
@@ -190,27 +227,38 @@ Use the part state in `with_state` to style the corresponding GPUI element.
 
 ### State
 
+<Fields file="src/resizable.rs" name="ResizableState" />
+
 <Fields file="src/resizable.rs" name="ResizablePanelState" />
+
+<Fields file="src/resizable.rs" name="ResizableHandleState" />
 
 ### Reasons
 
 Read the typed reason in the layout event details.
 
+<Variants file="src/resizable.rs" name="ResizableLayoutChangeReason" />
+
 ### Controller
+
+Each write accepts optional reason and input event overrides through `ResizableChangeOptions`. It returns `false` if the group is detached, the write makes no change, or the change is canceled.
 
 <Methods file="src/resizable.rs" of="ResizableController" />
 
 ### Events
 
-`on_layout_change` receives proposals and can veto them. `on_layout_commit` receives the accepted final layout.
+| Callback           | Receives                                                                      |
+| ------------------ | ----------------------------------------------------------------------------- |
+| `on_layout_change` | The proposed layout and mutable change details for accepting or canceling it. |
+| `on_layout_commit` | The accepted final layout and the details of the completed interaction.       |
 
 ## Accessibility
 
-The handle exposes a native splitter with its current value.
+The handle exposes a focusable splitter with its current percentage, allowed range, and orientation across the group. Use `.aria_label(...)` to give it an accessible name. A panel collapsed to zero removes its contents from keyboard navigation and the accessibility tree.
 
 ### Keyboard
 
-Arrow keys follow the axis. Shift uses the large step. Home and End go to the limits, and Enter toggles a collapsible panel.
+Arrow keys follow the group’s axis. Shift with an arrow uses the large step. Home and End go to the limits, and Enter toggles a collapsible panel. A panel at its minimum passes any remaining movement to the next panel unless a disabled boundary blocks it.
 
 ### Tested Behavior
 
@@ -218,7 +266,11 @@ Arrow keys follow the axis. Shift uses the large step. Home and End go to the li
   file="src/resizable/tests.rs"
   only={[
     "saved_layout_restores_only_for_the_same_panel_order",
+    "mounted_panels_keep_sizes_by_id_across_reorder_and_replacement",
+    "resizable_pointer_clamps_cancels_and_commits_once",
+    "repeated_splitter_keys_commit_one_observation_on_release",
     "controlled_splitter_commits_only_when_owner_applies_latest_drag",
     "disabling_group_or_handle_finishes_drag_and_saves_new_bounds_once",
+    "resizable_native_arrows_follow_axis_and_rtl",
   ]}
 />

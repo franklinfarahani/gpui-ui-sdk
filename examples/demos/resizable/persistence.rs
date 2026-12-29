@@ -1,14 +1,25 @@
-use super::{ResizableOptions, SplitStyle, details, named_split};
+use super::{ResizableOptions, panel, panel_props, split};
 use gpui::{App, IntoElement, Window};
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    named_split(
+    split(
         ResizableOptions {
-            auto_save_id: Some("persistent-demo".into()),
+            auto_save_id: Some("docs-persistence".into()),
+            #[cfg(target_arch = "wasm32")]
+            storage: Some(super::browser_storage(|window| {
+                window.local_storage().ok().flatten()
+            })),
             ..Default::default()
         },
-        details(),
-        ["Outline", "Article"],
-        SplitStyle::Plain,
+        panel(
+            panel_props("docs-sidebar", Some(30.), 20.),
+            &["Outline", "Introduction", "Installation", "Usage"],
+        ),
+        panel(
+            panel_props("docs-content", None, 30.),
+            &["Introduction", "Last edited by Wren Takahashi"],
+        ),
+        "Resize outline",
+        false,
     )
 }

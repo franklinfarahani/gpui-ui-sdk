@@ -1,24 +1,27 @@
-use super::{Resizable, ResizableHandle, ResizableOptions, ResizablePanel};
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
+use super::{ResizableOptions, frame, group, handle, panel, panel_props};
+use gpui::{App, Window, prelude::*};
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
-    let panel = |id, label| ResizablePanel::new(id).child(div().p_2().child(label));
-    Resizable::with_options(ResizableOptions {
-        default_layout: Some(vec![25., 35., 40.]),
-        ..Default::default()
-    })
-    .flex()
-    .h(px(145.))
-    .w_full()
-    .border_1()
-    .border_color(colors.line)
-    .child(panel("folders", "Folders"))
-    .child(ResizableHandle::new().w_2().h_full().bg(colors.line))
-    .child(panel("messages", "Messages"))
-    .child(ResizableHandle::new().w_2().h_full().bg(colors.line))
-    .child(panel("reading", "Reading pane"))
+    frame(
+        group(ResizableOptions {
+            default_layout: Some(vec![25., 35., 40.]),
+            ..Default::default()
+        })
+        .child(panel(
+            panel_props("folders", None, 15.),
+            &["Mail", "Inbox", "Drafts", "Sent"],
+        ))
+        .child(handle("Resize folders", false, false, false))
+        .child(panel(
+            panel_props("messages", None, 15.),
+            &["Inbox", "Hollis Grant", "Inès Moreau", "Kofi Mensah"],
+        ))
+        .child(handle("Resize inbox", false, false, false))
+        .child(panel(
+            panel_props("reading", None, 15.),
+            &["Quarterly report", "From Hollis Grant"],
+        )),
+    )
 }
 
 #[cfg(test)]
@@ -31,6 +34,12 @@ mod tests {
         let view = mount("resizable/default-layout", cx);
         let splitters = nodes("Splitter", view);
         assert_eq!(splitters.len(), 2);
-        assert_eq!(splitters[0]["numeric_value"], 25.);
+        for (title, value) in [("Resize folders", 25.), ("Resize inbox", 35.)] {
+            let splitter = splitters
+                .iter()
+                .find(|node| node["label"] == title)
+                .unwrap();
+            assert_eq!(splitter["numeric_value"], value);
+        }
     }
 }

@@ -1,15 +1,15 @@
 //! Upstream `components/resizable/resizable.ts`.
 //! Compose `Resizable::new()` with `ResizablePanel` and `ResizableHandle`.
 //! GPUI supplies logical pixels, focus, drag events and measured panel order.
-//! The app renders the panel percentages supplied by the slots. Layout storage defaults
+//! Panel flex bases follow the layout, while the app supplies the axis and styling. Storage defaults
 //! to the SDK's local store, since a native window has no browser storage.
 
 use crate::{
     drag_and_drop::{BindDragOptions, DragBinding, DragEnd, bind_drag},
     kernel::{
         Attrs, Cause, ChangeDetails, ChangeOptions, ChangeSource, Controller, EventDetails,
-        Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance,
-        PropKind, PropSchema, Scope, SlotDefinition, SlotFactory, create_controller, dispatch,
+        Focusable, InputEvent, Primitive, PrimitiveContext, PrimitiveInstance, PropKind,
+        PropSchema, Scope, SlotDefinition, SlotFactory, create_controller, dispatch,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
     storage::{ValueStorage, create_local_storage},
@@ -86,6 +86,39 @@ impl ResizableSize {
             Self::Pixels(_) => None,
         }
         .filter(|value| value.is_finite())
+    }
+}
+
+/// The panel ID or zero-based position accepted by Resizable commands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResizablePanelTarget {
+    /// A stable panel ID, even when panels move.
+    Id(SharedString),
+    /// Position in the current group, in document order.
+    Index(usize),
+}
+
+impl From<usize> for ResizablePanelTarget {
+    fn from(index: usize) -> Self {
+        Self::Index(index)
+    }
+}
+
+impl From<SharedString> for ResizablePanelTarget {
+    fn from(id: SharedString) -> Self {
+        Self::Id(id)
+    }
+}
+
+impl From<String> for ResizablePanelTarget {
+    fn from(id: String) -> Self {
+        Self::Id(id.into())
+    }
+}
+
+impl<T: AsRef<str> + ?Sized> From<&T> for ResizablePanelTarget {
+    fn from(id: &T) -> Self {
+        Self::Id(id.as_ref().to_owned().into())
     }
 }
 
@@ -309,6 +342,7 @@ struct Drag {
     origin: Pixels,
     initial: Vec<f32>,
     event: InputEvent,
+    release: Option<InputEvent>,
 }
 
 struct WindowWatch;
@@ -323,7 +357,8 @@ struct PendingCommit {
 #[derive(Debug, PartialEq)]
 struct MountGeometry {
     panels: Vec<Rc<ResizablePanelProps>>,
-    locks: Vec<bool>,
+    handles: BTreeMap<SharedString, (usize, bool)>,
+    ids: Vec<SharedString>,
     space: Pixels,
     rem: Pixels,
 }
@@ -333,7 +368,6 @@ struct MountGeometry {
 pub struct ResizableApi {
     ctx: PrimitiveContext<Self>,
     owner: Rc<RefCell<Weak<PrimitiveInstance<Self>>>>,
-    handles: RefCell<BTreeMap<SharedString, bool>>,
     panel_ids: RefCell<Vec<SharedString>>,
     started: RefCell<Vec<f32>>,
     mount_geometry: RefCell<Option<MountGeometry>>,
@@ -403,9 +437,13 @@ impl Primitive for ResizableApi {
         let ending = owner.clone();
         let binding = bind_drag(BindDragOptions {
             cancel_on_escape: true,
-            threshold: px(3.),
             on_move: Some(Box::new(move |sample, _, cx| {
                 if let Some(instance) = moving.borrow().upgrade() {
+                    if let Some(drag) = instance.drag.borrow_mut().as_mut()
+                        && !matches!(drag.event, InputEvent::TouchDrag(_))
+                    {
+                        drag.event = InputEvent::MouseMove(sample.event);
+                    }
                     instance.drag_to(gpui::point(sample.x, sample.y), cx);
                 }
             })),
@@ -422,7 +460,6 @@ impl Primitive for ResizableApi {
         Self {
             ctx: ctx.clone(),
             owner,
-            handles: RefCell::default(),
             panel_ids: RefCell::default(),
             started: RefCell::default(),
             mount_geometry: RefCell::default(),
@@ -479,6 +516,13 @@ impl ResizableApi {
     #[must_use]
     #[doc(alias = "getLayout")]
     pub fn get_layout(&self) -> Vec<f32> {
+        self.requested
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.applied_layout())
+    }
+
+    fn applied_layout(&self) -> Vec<f32> {
         self.ctx.store().get().state.layout
     }
 
@@ -494,7 +538,7 @@ impl ResizableApi {
             return false;
         };
         if by_agent() {
-            let current = self.current_layout();
+            let current = self.get_layout();
             if current.len() != next.len() {
                 return false;
             }
@@ -520,7 +564,7 @@ impl ResizableApi {
     /// Resizes a panel, moving the adjacent handle.
     pub fn resize(
         &self,
-        id: &str,
+        id: impl Into<ResizablePanelTarget>,
         size: impl Into<ResizableSize>,
         options: ResizableChangeOptions,
         cx: &mut App,
@@ -535,18 +579,28 @@ impl ResizableApi {
     }
 
     /// Requests collapse of a collapsible panel.
-    pub fn collapse(&self, id: &str, options: ResizableChangeOptions, cx: &mut App) -> bool {
+    pub fn collapse(
+        &self,
+        id: impl Into<ResizablePanelTarget>,
+        options: ResizableChangeOptions,
+        cx: &mut App,
+    ) -> bool {
         self.set_collapsed(id, true, options, by_agent(), cx)
     }
 
     /// Restores a panel's size before it collapsed.
-    pub fn expand(&self, id: &str, options: ResizableChangeOptions, cx: &mut App) -> bool {
+    pub fn expand(
+        &self,
+        id: impl Into<ResizablePanelTarget>,
+        options: ResizableChangeOptions,
+        cx: &mut App,
+    ) -> bool {
         self.set_collapsed(id, false, options, by_agent(), cx)
     }
 
     fn set_collapsed(
         &self,
-        id: &str,
+        id: impl Into<ResizablePanelTarget>,
         collapsed: bool,
         options: ResizableChangeOptions,
         respect_locks: bool,
@@ -559,7 +613,7 @@ impl ResizableApi {
         let Some(closed) = limit.collapsed else {
             return false;
         };
-        if self.is_collapsed(id) == collapsed {
+        if self.is_collapsed(index) == collapsed {
             return false;
         }
         let size = if collapsed {
@@ -567,7 +621,7 @@ impl ResizableApi {
         } else {
             self.restored
                 .borrow()
-                .get(id)
+                .get(&self.panel_ids.borrow()[index])
                 .copied()
                 .or(limit.default)
                 .unwrap_or(limit.min)
@@ -579,7 +633,7 @@ impl ResizableApi {
     /// Whether a panel is at its collapsed size.
     #[must_use]
     #[doc(alias = "isCollapsed")]
-    pub fn is_collapsed(&self, id: &str) -> bool {
+    pub fn is_collapsed(&self, id: impl Into<ResizablePanelTarget>) -> bool {
         self.index(id).is_some_and(|index| {
             self.get_layout()
                 .get(index)
@@ -587,11 +641,12 @@ impl ResizableApi {
         })
     }
 
-    fn index(&self, id: &str) -> Option<usize> {
-        self.panel_ids
-            .borrow()
-            .iter()
-            .position(|key| key.as_ref() == id)
+    fn index(&self, panel: impl Into<ResizablePanelTarget>) -> Option<usize> {
+        let ids = self.panel_ids.borrow();
+        match panel.into() {
+            ResizablePanelTarget::Index(i) => (i < ids.len()).then_some(i),
+            ResizablePanelTarget::Id(id) => ids.iter().position(|key| key == &id),
+        }
     }
     fn resize_index(
         &self,
@@ -619,7 +674,14 @@ impl ResizableApi {
         };
         let limits = self.limits.borrow();
         for (boundary, delta) in candidates.into_iter().flatten() {
-            let candidate = transfer_locked(&sizes, &limits, &locks, boundary, delta, 1.);
+            let candidate = transfer_locked(
+                &sizes,
+                &limits,
+                &locks,
+                boundary,
+                delta,
+                if target_collapsed.is_some() { 1. } else { 0.5 },
+            );
             if (candidate[index] - size).abs() + 0.000001 < (next[index] - size).abs() {
                 next = candidate;
             }
@@ -647,7 +709,7 @@ impl ResizableApi {
         commit: bool,
         cx: &mut App,
     ) -> bool {
-        let current = self.current_layout();
+        let current = self.get_layout();
         if layout::same(&next, &current) {
             return false;
         }
@@ -671,8 +733,7 @@ impl ResizableApi {
             reason: options.reason.unwrap_or(default),
         };
         self.pending_commit.borrow_mut().take();
-        let next_requested = opts.layout.is_some().then(|| next.clone());
-        let prior = self.requested.replace(next_requested);
+        let prior = self.requested.replace(Some(next.clone()));
         if opts.on_layout_change.as_ref().is_some_and(|listen| {
             dispatch(&next, details.clone(), |sizes, details| {
                 listen(sizes, details)
@@ -681,7 +742,9 @@ impl ResizableApi {
             self.requested.replace(prior);
             return false;
         }
+        self.remember(&current, &next);
         if opts.layout.is_none() {
+            self.requested.take();
             self.write_layout(next, cx);
         }
         if commit {
@@ -689,13 +752,6 @@ impl ResizableApi {
         }
         true
     }
-    fn current_layout(&self) -> Vec<f32> {
-        self.requested
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| self.get_layout())
-    }
-
     fn finish_interaction(
         &self,
         initial: Vec<f32>,
@@ -703,7 +759,7 @@ impl ResizableApi {
         cx: &mut App,
     ) {
         let asked = self.requested.borrow_mut().take();
-        let applied = self.get_layout();
+        let applied = self.applied_layout();
         if self.ctx.options().layout.is_some()
             && asked
                 .as_ref()
@@ -734,26 +790,35 @@ impl ResizableApi {
     fn finish_pending(&self, cx: &mut App) {
         let pending = self.pending_commit.borrow_mut().take();
         if let Some(pending) = pending {
-            let applied = self.get_layout();
+            let applied = self.applied_layout();
             if !layout::same(&pending.initial, &applied) {
                 self.commit(applied, pending.details, cx);
             }
         }
     }
 
-    fn write_layout(&self, next: Vec<f32>, cx: &mut App) {
-        let previous = self.get_layout();
-        for ((id, limit), (&before, &after)) in self
+    fn remember(&self, previous: &[f32], next: &[f32]) {
+        let drag = self.drag.borrow();
+        for (index, ((id, limit), (&before, &after))) in self
             .panel_ids
             .borrow()
             .iter()
             .zip(self.limits.borrow().iter())
-            .zip(previous.iter().zip(&next))
+            .zip(previous.iter().zip(next))
+            .enumerate()
         {
             if !limit.is_collapsed(before) && limit.is_collapsed(after) {
-                self.restored.borrow_mut().insert(id.clone(), before);
+                let expanded = drag
+                    .as_ref()
+                    .and_then(|drag| drag.initial.get(index))
+                    .copied()
+                    .filter(|&size| !limit.is_collapsed(size))
+                    .unwrap_or(before);
+                self.restored.borrow_mut().insert(id.clone(), expanded);
             }
         }
+    }
+    fn write_layout(&self, next: Vec<f32>, cx: &mut App) {
         self.ctx
             .store()
             .update(vec!["layout"], false, |store| store.state.layout = next);
@@ -769,7 +834,12 @@ impl ResizableApi {
             let mut saved = Self::saved(&storage, &key, cx);
             saved.insert(
                 self.storage_ids(),
-                sizes.iter().map(|x| (x * 1000.).round() / 1000.).collect(),
+                serde_json::json!(
+                    sizes
+                        .iter()
+                        .map(|x| (x * 1000.).round() / 1000.)
+                        .collect::<Vec<_>>()
+                ),
             );
             if let Ok(json) = serde_json::to_string(&saved) {
                 storage.set_item(&key, json, cx);
@@ -779,7 +849,11 @@ impl ResizableApi {
             listener(&sizes, details);
         }
     }
-    fn saved(storage: &ResizableStorage, key: &str, cx: &App) -> BTreeMap<String, Vec<f32>> {
+    fn saved(
+        storage: &ResizableStorage,
+        key: &str,
+        cx: &App,
+    ) -> serde_json::Map<String, serde_json::Value> {
         storage
             .get_item(key, cx)
             .and_then(|json| serde_json::from_str(&json).ok())
@@ -811,29 +885,39 @@ impl ResizableApi {
         else {
             return;
         };
-        let extent = parts
-            .all("root")
-            .first()
-            .and_then(|part| part.bounds())
-            .map_or(px(0.), |bounds| options.orientation.extent(bounds));
-        let handles = parts.all("handle");
-        let thickness = handles
+        // Bounds are GPUI's committed frame data. Reading them does not
+        // trigger a layout pass. Exclude gutters, padding and handle widths.
+        let measured = panels
             .iter()
-            .filter_map(|handle| handle.bounds())
+            .filter_map(|part| part.bounds())
             .map(|bounds| options.orientation.extent(bounds))
             .fold(px(0.), |a, b| a + b);
-        let space = (extent - thickness).max(px(0.));
-        let locks = handles
-            .iter()
-            .map(|handle| {
-                handle
-                    .props::<ResizableHandleProps>()
-                    .is_some_and(|props| props.disabled)
-            })
-            .collect();
+        let space = if measured > px(0.) {
+            measured
+        } else {
+            self.space.get()
+        };
+
+        // A separator belongs to the preceding panel, even if the group
+        // omits some separators or lays the panels out in reverse.
+        let mut ordered = parts.all("handle");
+        ordered.extend(panels.iter().cloned());
+        crate::kernel::in_document_order(&mut ordered);
+        let mut count = 0;
+        let mut handles = BTreeMap::new();
+        for part in ordered {
+            if let Some(handle) = part.props::<ResizableHandleProps>() {
+                if count > 0 && count < ids.len() {
+                    handles.insert(part.key().clone(), (count - 1, handle.disabled));
+                }
+            } else {
+                count += 1;
+            }
+        }
         let geometry = MountGeometry {
             panels: props,
-            locks,
+            ids: ids.clone(),
+            handles,
             space,
             rem,
         };
@@ -855,16 +939,37 @@ impl ResizableApi {
             .iter()
             .map(|props| Constraints::of(props, space, rem))
             .collect::<Vec<_>>();
+        let handles_changed = self
+            .mount_geometry
+            .borrow()
+            .as_ref()
+            .is_none_or(|old| old.handles != geometry.handles);
+        if prev.hover.as_ref().is_some_and(|key| {
+            options.disabled
+                || geometry
+                    .handles
+                    .get(key)
+                    .is_none_or(|(_, disabled)| *disabled)
+        }) {
+            self.ctx
+                .store()
+                .update(vec!["hover"], false, |store| store.hover = None);
+        }
         self.mount_geometry.replace(Some(geometry));
-        let old = self.get_layout();
+        let old = self.applied_layout();
         let old_ids = self.panel_ids.replace(ids.clone());
         let initial = old_ids != ids;
-        let defaults = layout::defaults(&limits);
         let old_limits = self.limits.replace(limits.clone());
         let owner_changed = self.owner_layout.replace(options.layout.clone()) != options.layout;
-        let requested = if let Some(controlled) = &options.layout {
-            controlled.clone()
-        } else if initial || old.is_empty() {
+        // A controlled layout belongs to the matching panel count. Until it
+        // fits, a mount follows the normal saved, carried and default order.
+        let controlled = options
+            .layout
+            .as_ref()
+            .filter(|sizes| sizes.len() == ids.len());
+        let next = if let Some(owner) = controlled.filter(|_| initial || owner_changed) {
+            owner.clone()
+        } else if initial {
             let saved = options.auto_save_id.as_ref().and_then(|id| {
                 Self::saved(
                     &options.storage.clone().unwrap_or_default(),
@@ -872,25 +977,39 @@ impl ResizableApi {
                     cx,
                 )
                 .remove(&self.storage_ids())
-                .filter(|layout| {
-                    layout.len() == limits.len() && layout.iter().all(|size| size.is_finite())
-                })
+                .and_then(|entry| serde_json::from_value::<Vec<f32>>(entry).ok())
+                .and_then(|layout| constrain(layout, &limits))
             });
-            saved
-                .or_else(|| {
-                    old_ids
-                        .is_empty()
-                        .then(|| options.default_layout.clone())
-                        .flatten()
-                })
-                .unwrap_or_else(|| layout::carry(&old_ids, &old, &ids, &limits))
+            saved.unwrap_or_else(|| {
+                let defaults = layout::defaults(&limits);
+                let seed = if old_ids.is_empty() {
+                    options
+                        .default_layout
+                        .clone()
+                        .unwrap_or_else(|| defaults.clone())
+                } else {
+                    layout::carry(&old_ids, &old, &ids, &limits)
+                };
+                constrain(seed, &limits)
+                    .or_else(|| constrain(defaults, &limits))
+                    .unwrap_or_default()
+            })
+        } else if limits != old_limits {
+            constrain(self.get_layout(), &limits).unwrap_or_else(|| old.clone())
         } else {
             old.clone()
         };
-        let next = constrain(requested, &limits)
-            .unwrap_or_else(|| constrain(defaults, &limits).unwrap_or_default());
         if initial {
             self.started.replace(next.clone());
+            self.keyboard.take();
+            self.pending_commit.take();
+            if self.drag.take().is_some() {
+                self.binding.stop();
+                self.ctx.store().update(vec!["drag"], false, |store| {
+                    store.active = None;
+                    store.state.dragging = false;
+                });
+            }
         }
         if options_changed {
             self.ctx.store().update(vec!["options"], false, |store| {
@@ -899,7 +1018,8 @@ impl ResizableApi {
             });
             self.ctx.notify(cx);
         }
-        if initial || owner_changed {
+        if initial || (owner_changed && controlled.is_some()) {
+            self.requested.take();
             if !layout::same(&next, &old) {
                 self.write_layout(next, cx);
             }
@@ -915,39 +1035,19 @@ impl ResizableApi {
             self.requested.borrow_mut().take();
         }
         self.refresh_ranges(cx);
+        if initial || handles_changed || limits != old_limits {
+            self.ctx.notify(cx);
+        }
     }
 
     fn boundary(&self, key: &str) -> Option<usize> {
-        let handles = self.ctx.parts().all("handle");
-        let index = handles.iter().position(|p| p.key().as_ref() == key)?;
-        let panels = self.ctx.parts().all("panel");
-        let axis = self.ctx.options().orientation;
-        if let Some(bounds) = handles[index].bounds()
-            && let Some(panel_bounds) = panels
-                .iter()
-                .map(|part| part.bounds())
-                .collect::<Option<Vec<_>>>()
-        {
-            let value = axis.coordinate(bounds.center());
-            let descending = self.reverse_axis();
-            let before = panel_bounds
-                .iter()
-                .filter(|bounds| {
-                    let relative = axis.coordinate(bounds.center()) - value;
-                    if descending {
-                        relative > px(0.)
-                    } else {
-                        relative < px(0.)
-                    }
-                })
-                .count();
-            return before
-                .checked_sub(1)
-                .filter(|index| index + 1 < panels.len());
-        }
-        (index + 1 < self.get_layout().len()).then_some(index)
+        self.mount_geometry
+            .borrow()
+            .as_ref()?
+            .handles
+            .get(key)
+            .map(|&(index, _)| index)
     }
-
     fn reverse_axis(&self) -> bool {
         let parts = self.ctx.parts().all("panel");
         let axis = self.ctx.options().orientation;
@@ -962,19 +1062,12 @@ impl ResizableApi {
 
     fn locked(&self, count: usize) -> Vec<bool> {
         let mut locked = vec![false; count.saturating_sub(1)];
-        for (index, handle) in self
-            .ctx
-            .parts()
-            .all("handle")
-            .iter()
-            .take(locked.len())
-            .enumerate()
-        {
-            #[cfg(test)]
-            self.lock_reads.set(self.lock_reads.get() + 1);
-            locked[index] = handle
-                .props::<ResizableHandleProps>()
-                .is_some_and(|props| props.disabled);
+        if let Some(geometry) = self.mount_geometry.borrow().as_ref() {
+            for &(index, disabled) in geometry.handles.values() {
+                #[cfg(test)]
+                self.lock_reads.set(self.lock_reads.get() + 1);
+                locked[index] |= disabled;
+            }
         }
         locked
     }
@@ -991,7 +1084,7 @@ impl ResizableApi {
     }
 
     fn refresh_ranges(&self, cx: &mut App) {
-        let sizes = self.get_layout();
+        let sizes = self.applied_layout();
         let ranges = all_handle_bounds(&sizes, &self.limits.borrow(), &self.locked(sizes.len()));
         if self.ctx.store().get().ranges != ranges {
             self.ctx
@@ -1001,9 +1094,75 @@ impl ResizableApi {
         }
     }
 
-    fn begin(&self, key: &SharedString, position: gpui::Point<Pixels>, event: InputEvent) -> bool {
+    fn hit_handle(
+        &self,
+        at: gpui::Point<Pixels>,
+        reach: Pixels,
+    ) -> Option<Rc<crate::kernel::PartHandle>> {
+        let opts = self.ctx.options();
+        if opts.disabled {
+            return None;
+        }
+        self.ctx
+            .parts()
+            .all("handle")
+            .into_iter()
+            .filter_map(|handle| {
+                let bounds = handle.bounds()?;
+                let pad = ((reach - opts.orientation.extent(bounds)) / 2.).max(px(0.));
+                if !bounds.dilate(pad).contains(&at)
+                    || bounds.size == gpui::Size::default()
+                    || handle.props::<ResizableHandleProps>()?.disabled
+                    || self.boundary(handle.key()).is_none()
+                {
+                    return None;
+                }
+                let dx = (bounds.left() - at.x)
+                    .max(at.x - bounds.right())
+                    .max(px(0.));
+                let dy = (bounds.top() - at.y)
+                    .max(at.y - bounds.bottom())
+                    .max(px(0.));
+                Some((f32::from(dx).hypot(f32::from(dy)), handle))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, handle)| handle)
+    }
+
+    fn cursor(&self, key: &str) -> gpui::CursorStyle {
+        use gpui::CursorStyle::*;
+        let store = self.ctx.store().get();
+        let limits = self.boundary(key).and_then(|i| {
+            let &(min, max) = store.ranges.get(i)?;
+            let &now = store.state.layout.get(i)?;
+            Some((now <= min + 1e-6, now >= max - 1e-6))
+        });
+        let (min, max) = limits.unwrap_or_default();
+        match store.state.orientation {
+            ResizableOrientation::Vertical if min == max => ResizeUpDown,
+            ResizableOrientation::Vertical if min => ResizeDown,
+            ResizableOrientation::Vertical => ResizeUp,
+            ResizableOrientation::Horizontal if min == max => ResizeLeftRight,
+            ResizableOrientation::Horizontal if min != self.reverse_axis() => ResizeRight,
+            ResizableOrientation::Horizontal => ResizeLeft,
+        }
+    }
+
+    fn begin(
+        &self,
+        key: &SharedString,
+        position: gpui::Point<Pixels>,
+        event: InputEvent,
+        cx: &mut App,
+    ) -> bool {
         if self.ctx.options().disabled
-            || self.handles.borrow().get(key).copied().unwrap_or(false)
+            || self
+                .ctx
+                .parts()
+                .get("handle", key)
+                .and_then(|handle| handle.props::<ResizableHandleProps>())
+                .is_none_or(|handle| handle.disabled)
+            || self.space.get() <= px(0.)
             || self.drag.borrow().is_some()
         {
             return false;
@@ -1020,7 +1179,13 @@ impl ResizableApi {
             origin: self.ctx.options().orientation.coordinate(position),
             initial: self.get_layout(),
             event,
+            release: None,
         }));
+        self.ctx.store().update(vec!["drag"], false, |store| {
+            store.active = Some(key.clone());
+            store.state.dragging = true;
+        });
+        self.ctx.notify(cx);
         true
     }
 
@@ -1033,7 +1198,6 @@ impl ResizableApi {
         }
         let initial = drag.initial.clone();
         let boundary = drag.boundary;
-        let key = drag.handle.clone();
         let event = drag.event.clone();
         let distance = self.ctx.options().orientation.coordinate(position) - drag.origin;
         drop(details);
@@ -1041,10 +1205,6 @@ impl ResizableApi {
             f32::from(distance) / f32::from(space) * if self.reverse_axis() { -100. } else { 100. };
         let next = self.transfer(&initial, boundary, delta, 0.5);
         let next = constrain(next, &self.limits.borrow()).unwrap_or_else(|| initial.clone());
-        self.ctx.store().update(vec!["drag"], false, |store| {
-            store.active = Some(key);
-            store.state.dragging = true;
-        });
         self.propose(
             next,
             ChangeOptions {
@@ -1088,65 +1248,57 @@ impl ResizableApi {
             store.active = None;
             store.state.dragging = false;
         });
-        if !canceled {
-            let current = self.current_layout();
-            let next = constrain(current, &self.limits.borrow());
-            if let Some(next) = next {
-                self.propose(
-                    next,
-                    ChangeOptions {
-                        event: Some(drag.event.clone()),
-                        ..Default::default()
-                    },
-                    ResizableLayoutChangeReason::Drag,
-                    false,
-                    cx,
-                );
-            }
+        // GPUI counts presses, including the first press after a canceled
+        // drag. Only an actual second click should reset the boundary.
+        if !canceled
+            && matches!(&drag.event, InputEvent::MouseDown(press) if press.click_count == 2)
+            && let Some(InputEvent::MouseUp(release)) = &drag.release
+            && release.click_count == 2
+        {
+            self.reset_handle(drag.boundary, InputEvent::MouseUp(release.clone()), cx);
+            self.ctx.notify(cx);
+            return;
         }
-        self.complete(
-            drag.initial,
-            canceled,
-            ResizableLayoutChangeReason::Drag,
-            Some(drag.event),
-            cx,
-        );
-    }
-
-    fn complete(
-        &self,
-        initial: Vec<f32>,
-        canceled: bool,
-        reason: ResizableLayoutChangeReason,
-        event: Option<InputEvent>,
-        cx: &mut App,
-    ) {
-        if canceled {
+        let event = drag.release.unwrap_or(drag.event);
+        let restore = canceled
+            && !matches!(&event, InputEvent::TouchDrag(event) if event.phase == gpui::TouchPhase::Cancelled);
+        let target = if restore {
+            drag.initial.clone()
+        } else {
+            self.get_layout()
+        };
+        let reason = ResizableLayoutChangeReason::Drag;
+        if let Some(next) = constrain(target, &self.limits.borrow()) {
             self.propose(
-                initial,
+                next,
                 ChangeOptions {
-                    event,
+                    event: Some(event.clone()),
                     ..Default::default()
                 },
                 reason,
                 false,
                 cx,
             );
-            self.requested.borrow_mut().take();
-        } else {
-            let source = event
-                .as_ref()
-                .map_or(ChangeSource::Keyboard, InputEvent::source);
-            self.finish_interaction(
-                initial,
-                EventDetails {
-                    source,
-                    event,
-                    reason,
-                },
-                cx,
-            );
         }
+        self.complete(drag.initial, reason, event, cx);
+    }
+
+    fn complete(
+        &self,
+        initial: Vec<f32>,
+        reason: ResizableLayoutChangeReason,
+        event: InputEvent,
+        cx: &mut App,
+    ) {
+        self.finish_interaction(
+            initial,
+            EventDetails {
+                source: event.source(),
+                event: Some(event),
+                reason,
+            },
+            cx,
+        );
         self.ctx.notify(cx);
     }
 
@@ -1162,7 +1314,7 @@ impl ResizableApi {
         {
             return;
         }
-        let sizes = self.current_layout();
+        let sizes = self.get_layout();
         let Some(start) = constrain(self.started.borrow().clone(), &self.limits.borrow()) else {
             return;
         };
@@ -1202,16 +1354,13 @@ impl ResizableApi {
         let opts = self.ctx.options();
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
-        if mods.alt || mods.control || mods.platform || mods.function {
-            return false;
-        }
         let large = opts.large_step.unwrap_or(10.);
         let step = if mods.shift {
             large
         } else {
             opts.step.unwrap_or(1.)
         };
-        let initial = self.current_layout();
+        let initial = self.get_layout();
         let limit = self.limits.borrow().get(boundary).copied();
         let delta = match (opts.orientation, key) {
             (Horizontal, "left") | (Vertical, "up") => -step,
@@ -1220,11 +1369,9 @@ impl ResizableApi {
                 limit.collapsed.unwrap_or(limit.min) - initial[boundary]
             }),
             (_, "end") => limit.map_or(0., |limit| limit.max - initial[boundary]),
-            (_, "pageup") => large,
-            (_, "pagedown") => -large,
             _ => return false,
         };
-        let delta = if self.reverse_axis() && matches!(key, "right" | "left" | "up" | "down") {
+        let delta = if matches!(key, "right" | "left") && self.reverse_axis() {
             -delta
         } else {
             delta
@@ -1250,13 +1397,7 @@ impl ResizableApi {
 
     fn end_key(&self, cx: &mut App) {
         if let Some((initial, event)) = self.keyboard.borrow_mut().take() {
-            self.complete(
-                initial,
-                false,
-                ResizableLayoutChangeReason::StepKey,
-                Some(event),
-                cx,
-            );
+            self.complete(initial, ResizableLayoutChangeReason::StepKey, event, cx);
         }
     }
 }
@@ -1317,26 +1458,114 @@ impl RootPart for ResizableApi {
     fn extra(instance: &Rc<PrimitiveInstance<Self>>) -> Option<gpui::AnyElement> {
         use gpui::{ParentElement as _, Styled as _};
         let weak = Rc::downgrade(instance);
+        let owner = weak.clone();
+        let surface = instance.binding.touch_handle(move |event, window, cx| {
+            let Some(api) = owner.upgrade() else {
+                return false;
+            };
+            let Some(handle) = api.hit_handle(event.start_position, px(24.)) else {
+                return false;
+            };
+            if !api.begin(
+                handle.key(),
+                event.start_position,
+                InputEvent::TouchDrag(event.clone()),
+                cx,
+            ) {
+                return false;
+            }
+            handle.focus().focus(window, cx);
+            true
+        });
         let hover = gpui::canvas(
-            |_, _, _| (),
-            move |_, (), window, _| {
-                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
-                    if phase != gpui::DispatchPhase::Capture {
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hit, window, _| {
+                if let Some(api) = weak.upgrade() {
+                    let store = api.ctx.store().get();
+                    if let Some(key) = store.active.as_ref().or(store.hover.as_ref())
+                        && !store.state.disabled
+                        && !window.last_input_was_touch()
+                    {
+                        if store.state.dragging {
+                            window.set_window_cursor_style(api.cursor(key));
+                        } else {
+                            window.set_cursor_style(api.cursor(key), &hit);
+                        }
+                    }
+                }
+                let mouse = weak.clone();
+                let area = hit.clone();
+                window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Bubble
+                        || !area.is_hovered_at(event.position, window)
+                    {
+                        return;
+                    }
+                    let Some(instance) = mouse.upgrade() else {
+                        return;
+                    };
+                    if event.button != gpui::MouseButton::Left || window.default_prevented() {
+                        return;
+                    }
+                    let Some(handle) = instance.hit_handle(event.position, px(10.)) else {
+                        return;
+                    };
+                    if instance.begin(
+                        handle.key(),
+                        event.position,
+                        InputEvent::MouseDown(event.clone()),
+                        cx,
+                    ) {
+                        if !instance.binding.press(event) {
+                            instance.end_drag(true, cx);
+                            return;
+                        }
+                        handle.focus().focus(window, cx);
+                    }
+                    window.prevent_default();
+                });
+                // The binding flushes a coalesced move before its end callback.
+                // Keep the release separate so each callback gets its own event.
+                let release = weak.clone();
+                window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, _| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && event.button == gpui::MouseButton::Left
+                        && let Some(instance) = release.upgrade()
+                        && let Some(drag) = instance.drag.borrow_mut().as_mut()
+                        && !matches!(drag.event, InputEvent::TouchDrag(_))
+                    {
+                        drag.release = Some(InputEvent::MouseUp(event.clone()));
+                    }
+                });
+                let touch = weak.clone();
+                window.on_mouse_event(move |event: &gpui::TouchDragEvent, phase, _, _| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && let Some(instance) = touch.upgrade()
+                        && let Some(drag) = instance.drag.borrow_mut().as_mut()
+                        && matches!(drag.event, InputEvent::TouchDrag(_))
+                    {
+                        let input = InputEvent::TouchDrag(event.clone());
+                        if matches!(
+                            event.phase,
+                            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+                        ) {
+                            drag.release = Some(input);
+                        } else {
+                            drag.event = input;
+                        }
+                    }
+                });
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                    if phase != gpui::DispatchPhase::Capture || event.pressed_button.is_some() {
                         return;
                     }
                     let Some(instance) = weak.upgrade() else {
                         return;
                     };
-                    let key = instance
-                        .ctx
-                        .parts()
-                        .all("handle")
-                        .into_iter()
-                        .find(|handle| {
-                            handle
-                                .bounds()
-                                .is_some_and(|bounds| bounds.contains(&event.position))
-                        })
+                    let key = hit
+                        .is_hovered_at(event.position, window)
+                        .then(|| instance.hit_handle(event.position, px(10.)))
+                        .flatten()
                         .map(|handle| handle.key().clone());
                     if key != instance.ctx.store().get().hover {
                         instance
@@ -1349,13 +1578,14 @@ impl RootPart for ResizableApi {
             },
         )
         .absolute()
-        .size_0();
+        .inset_0();
         Some(
             gpui::div()
                 .absolute()
-                .size_0()
-                .child(instance.binding.listener())
+                .inset_0()
+                .child(surface)
                 .child(hover)
+                .child(instance.binding.listener())
                 .into_any_element(),
         )
     }
@@ -1392,22 +1622,54 @@ impl PartSpec for ResizablePanelPart {
     fn key(props: &Self::Props, _: &Scope) -> SharedString {
         props.id.clone()
     }
+    fn place(
+        mount: crate::parts::Mount<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        use gpui::Styled as _;
+        let part = mount.context();
+        let default = part.props.default_size;
+        let mounted = part.instance.panel_ids.borrow().contains(part.handle.key());
+        mount
+            .style(|panel| {
+                panel.with_state(move |panel, state| {
+                    let panel = panel.min_w_0().min_h_0();
+                    if state.collapsed && layout::same(&[state.size], &[0.]) {
+                        return panel.hidden();
+                    }
+                    if mounted {
+                        return panel.flex_basis(gpui::relative(state.size / 100.));
+                    }
+                    match default {
+                        Some(ResizableSize::Percent(value)) => {
+                            panel.flex_basis(gpui::relative(value / 100.))
+                        }
+                        Some(ResizableSize::Pixels(value)) => panel.flex_basis(value),
+                        Some(ResizableSize::Rems(value)) => panel.flex_basis(gpui::rems(value)),
+                        None => panel.flex_1(),
+                    }
+                })
+            })
+            .build(window, cx)
+    }
+
     fn slot() -> SlotDefinition<ResizableApi, Self::Props, Self::State> {
         SlotDefinition::<ResizableApi, Self::Props, _>::new("panel", |store, part| {
-            let id = part.handle.key();
+            let index = part
+                .instance
+                .panel_ids
+                .borrow()
+                .iter()
+                .position(|id| id == part.handle.key());
+            let size = index
+                .and_then(|i| store.state.layout.get(i).copied())
+                .unwrap_or(0.);
             ResizablePanelState {
                 orientation: store.state.orientation,
-                size: part
-                    .instance
-                    .index(id)
-                    .and_then(|index| store.state.layout.get(index).copied())
-                    .or_else(|| {
-                        part.props
-                            .default_size
-                            .and_then(|size| size.resolve(px(0.), px(16.)))
-                    })
-                    .unwrap_or(0.),
-                collapsed: part.instance.is_collapsed(id),
+                size,
+                collapsed: index
+                    .is_some_and(|i| part.instance.limits.borrow()[i].is_collapsed(size)),
                 collapsible: part.props.collapsible,
             }
         })
@@ -1447,44 +1709,13 @@ impl PartSpec for ResizableHandlePart {
     type Props = ResizableHandleProps;
     type State = ResizableHandleState;
 
-    fn bind(
-        part: &PartContext<ResizableApi, Self::Props>,
-        _: SharedString,
-        _: &mut Window,
-        _: &mut App,
-    ) {
-        part.instance
-            .handles
-            .borrow_mut()
-            .insert(part.handle.key().clone(), part.props.disabled);
-    }
     fn place(
         mount: crate::parts::Mount<Self>,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui::AnyElement {
         use gpui::Styled as _;
-        let p = mount.context();
-        let weak = Rc::downgrade(&p.instance);
-        let key = p.handle.key().clone();
-        let focus = p.handle.focus().clone();
-        let surface = p.instance.binding.touch_handle(move |event, window, cx| {
-            let started = weak.upgrade().is_some_and(|instance| {
-                instance.begin(
-                    &key,
-                    event.start_position,
-                    InputEvent::TouchDrag(event.clone()),
-                )
-            });
-            if started {
-                focus.focus(window, cx);
-            }
-            started
-        });
-        mount
-            .style(|element| element.relative())
-            .child(surface)
-            .build(window, cx)
+        mount.style(|element| element.flex_none()).build(window, cx)
     }
     fn slot() -> SlotDefinition<ResizableApi, Self::Props, Self::State> {
         SlotDefinition::<ResizableApi, Self::Props, _>::new("handle", |store, part| {
@@ -1495,7 +1726,11 @@ impl PartSpec for ResizableHandlePart {
                 hovering: store.hover.as_ref() == Some(part.handle.key()),
             }
         })
-        .props(PropSchema::default().with("disabled", PropKind::Boolean))
+        .props(
+            PropSchema::default()
+                .with("disabled", PropKind::Boolean)
+                .with("id", PropKind::Id),
+        )
         .bind_native(|part, window, cx| {
             let owner = Rc::downgrade(&part.instance);
             let blur = window.on_focus_out(part.handle.focus(), cx, move |_, _, cx| {
@@ -1513,7 +1748,11 @@ impl PartSpec for ResizableHandlePart {
             let range = part.instance.boundary(part.handle.key()).and_then(|index| {
                 let &(min, max) = store.ranges.get(index)?;
                 let size = *store.state.layout.get(index)?;
-                Some((f64::from(min), f64::from(max), Some(f64::from(size))))
+                Some((
+                    f64::from(min.round()),
+                    f64::from(max.round()),
+                    Some(f64::from(size.round())),
+                ))
             });
             Attrs {
                 role: Some(Role::Splitter),
@@ -1524,36 +1763,13 @@ impl PartSpec for ResizableHandlePart {
             }
         })
         .focusable(|store, part| {
-            if store.state.disabled || part.props.disabled {
+            if store.state.disabled
+                || part.props.disabled
+                || part.instance.boundary(part.handle.key()).is_none()
+            {
                 Focusable::No
             } else {
                 Focusable::Tab
-            }
-        })
-        .on_mouse_down(|part, event, window, cx| {
-            if event.button != gpui::MouseButton::Left
-                || part.props.disabled
-                || part.instance.ctx.options().disabled
-            {
-                return;
-            }
-            if event.click_count == 2 {
-                if let Some(boundary) = part.instance.boundary(part.handle.key()) {
-                    part.instance
-                        .reset_handle(boundary, InputEvent::MouseDown(event.clone()), cx);
-                }
-                window.prevent_default();
-            } else if part.instance.begin(
-                part.handle.key(),
-                event.position,
-                InputEvent::MouseDown(event.clone()),
-            ) {
-                if !part.instance.binding.press(event) {
-                    part.instance.drag.borrow_mut().take();
-                    return;
-                }
-                part.handle.focus().focus(window, cx);
-                window.prevent_default();
             }
         })
         .on_key_down(|part, event, window, cx| {
@@ -1563,17 +1779,20 @@ impl PartSpec for ResizableHandlePart {
                 cx.stop_propagation();
                 return;
             }
-            if part.props.disabled || part.instance.ctx.options().disabled {
+            let mods = event.keystroke.modifiers;
+            if mods.alt
+                || mods.control
+                || mods.platform
+                || part.props.disabled
+                || part.instance.ctx.options().disabled
+            {
                 return;
             }
             if let Some(boundary) = part.instance.boundary(part.handle.key()) {
                 if event.keystroke.key == "enter" {
-                    if part
-                        .instance
-                        .toggle(boundary, InputEvent::Key(event.clone()), cx)
-                    {
-                        window.prevent_default();
-                    }
+                    part.instance
+                        .toggle(boundary, InputEvent::Key(event.clone()), cx);
+                    window.prevent_default();
                 } else if part.instance.step_handle(boundary, event, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -1629,10 +1848,10 @@ impl ResizableController {
             .instance()
             .is_some_and(|instance| instance.set_layout(layout, options, cx))
     }
-    /// Resizes a named panel.
+    /// Resizes a panel by ID or zero-based index.
     pub fn resize(
         &self,
-        id: &str,
+        id: impl Into<ResizablePanelTarget>,
         size: impl Into<ResizableSize>,
         options: ResizableChangeOptions,
         cx: &mut App,
@@ -1641,14 +1860,24 @@ impl ResizableController {
             .instance()
             .is_some_and(|instance| instance.resize(id, size, options, cx))
     }
-    /// Collapses a named panel.
-    pub fn collapse(&self, id: &str, options: ResizableChangeOptions, cx: &mut App) -> bool {
+    /// Collapses a panel by ID or zero-based index.
+    pub fn collapse(
+        &self,
+        id: impl Into<ResizablePanelTarget>,
+        options: ResizableChangeOptions,
+        cx: &mut App,
+    ) -> bool {
         self.0
             .instance()
             .is_some_and(|instance| instance.collapse(id, options, cx))
     }
     /// Restores a collapsed panel.
-    pub fn expand(&self, id: &str, options: ResizableChangeOptions, cx: &mut App) -> bool {
+    pub fn expand(
+        &self,
+        id: impl Into<ResizablePanelTarget>,
+        options: ResizableChangeOptions,
+        cx: &mut App,
+    ) -> bool {
         self.0
             .instance()
             .is_some_and(|instance| instance.expand(id, options, cx))
@@ -1656,12 +1885,14 @@ impl ResizableController {
     /// Reads a named panel's collapse state.
     #[must_use]
     #[doc(alias = "isCollapsed")]
-    pub fn is_collapsed(&self, id: &str) -> bool {
+    pub fn is_collapsed(&self, id: impl Into<ResizablePanelTarget>) -> bool {
         self.0
             .instance()
             .is_some_and(|instance| instance.is_collapsed(id))
     }
 }
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "resizable")))]
+mod assertions;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "resizable")))]
 mod tests;

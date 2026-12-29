@@ -1,10 +1,18 @@
+use super::{panel, panel_props, split};
 use gpui::{App, IntoElement, Window};
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    super::named_split(
+    split(
         Default::default(),
-        super::details(),
-        ["Channels", "General"],
-        super::SplitStyle::Grip,
+        panel(
+            panel_props("channels", Some(35.), 20.),
+            &["Channels", "general", "design", "releases"],
+        ),
+        panel(
+            panel_props("general", Some(65.), 20.),
+            &["general", "Kofi Mensah: The release notes are ready."],
+        ),
+        "Resize channels",
+        true,
     )
 }

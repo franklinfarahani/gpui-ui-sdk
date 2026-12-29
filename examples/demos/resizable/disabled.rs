@@ -1,51 +1,52 @@
-use super::{Resizable, ResizableHandle, ResizableHandleProps, ResizableOptions, ResizablePanel};
+use super::{ResizableOptions, frame, group, handle, panel, panel_props};
 use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
-use gpui_ui_sdk::toggle::{Toggle, ToggleOptions, TogglePressedState};
-use std::rc::Rc;
+use gpui::{App, Window, div, prelude::*};
+use gpui_ui_sdk::{
+    checkbox::{Checkbox, CheckboxIndicator},
+    forms::CheckedState,
+};
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let lock = window.use_state(cx, |_, _| false);
     let locked = *lock.read(cx);
-    let colors = styles::colors();
     div()
         .flex()
         .flex_col()
         .gap_2()
         .child(
-            Toggle::with_options(ToggleOptions {
-                pressed: Some(if locked {
-                    TogglePressedState::True
-                } else {
-                    TogglePressedState::False
-                }),
-                on_pressed_change: Some(Rc::new(move |pressed, _, _, cx| {
-                    lock.write(cx, pressed);
-                })),
-                ..Default::default()
-            })
-            .aria_label("Lock layout")
-            .child("Lock layout"),
+            Checkbox::new()
+                .checked(locked)
+                .on_checked_change(move |next, _, _, cx| {
+                    lock.write(cx, *next == CheckedState::Checked);
+                })
+                .aria_label("Lock layout")
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    styles::checkbox_indicator(CheckboxIndicator::new())
+                        .child(styles::check_icon()),
+                )
+                .child("Lock layout"),
         )
-        .child(
-            Resizable::with_options(ResizableOptions {
+        .child(frame(
+            group(ResizableOptions {
                 disabled: locked,
                 ..Default::default()
             })
-            .flex()
-            .h(px(132.))
-            .w_full()
-            .border_1()
-            .border_color(colors.line)
-            .child(ResizablePanel::new("pinned").p_2().child("Pinned"))
-            .child(
-                ResizableHandle::with_props(ResizableHandleProps { disabled: true })
-                    .w_2()
-                    .h_full()
-                    .bg(colors.line),
-            )
-            .child(ResizablePanel::new("inbox").p_2().child("Inbox"))
-            .child(ResizableHandle::new().w_2().h_full().bg(colors.line))
-            .child(ResizablePanel::new("message").p_2().child("Message")),
-        )
+            .child(panel(
+                panel_props("pinned", None, 15.),
+                &["Pinned", "2 notes"],
+            ))
+            .child(handle("Resize pinned", false, false, true))
+            .child(panel(
+                panel_props("inbox", None, 15.),
+                &["Inbox", "3 unread"],
+            ))
+            .child(handle("Resize inbox", false, false, false))
+            .child(panel(
+                panel_props("message", None, 15.),
+                &["Message", "From Kofi Mensah"],
+            )),
+        ))
 }

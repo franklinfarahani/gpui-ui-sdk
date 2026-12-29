@@ -1,21 +1,25 @@
-use super::{ResizableOptions, ResizablePanelProps, SplitStyle, details, named_split};
+use super::{
+    EDITOR_FILES, EDITOR_PAGE, ResizableOptions, format_layout, panel, panel_props, split,
+};
 use crate::shared::log;
 use gpui::{App, IntoElement, Window};
 use std::rc::Rc;
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    named_split(
+    split(
         ResizableOptions {
-            default_layout: Some(vec![36., 64.]),
-            on_layout_commit: Some(Rc::new(|sizes, _| log(format!("Committed {sizes:?}")))),
+            on_layout_commit: Some(Rc::new(|sizes, details| {
+                log(format!(
+                    "Saved {} ({:?})",
+                    format_layout(sizes),
+                    details.reason
+                ));
+            })),
             ..Default::default()
         },
-        ResizablePanelProps {
-            collapsible: true,
-            min_size: Some(22.0.into()),
-            ..details()
-        },
-        ["Files", "Editor"],
-        SplitStyle::Plain,
+        panel(panel_props("files", Some(40.), 20.), EDITOR_FILES),
+        panel(panel_props("editor", None, 20.), EDITOR_PAGE),
+        "Resize files",
+        false,
     )
 }

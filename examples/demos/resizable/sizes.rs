@@ -1,14 +1,23 @@
-use gpui::{App, IntoElement, Window};
+use super::{ResizablePanelProps, panel, panel_props, split};
+use gpui::{App, IntoElement, Window, px};
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
-    super::named_split(
+    split(
         Default::default(),
-        super::ResizablePanelProps {
-            min_size: Some(gpui::px(160.).into()),
-            max_size: Some(gpui::px(320.).into()),
-            ..super::details()
-        },
-        ["Docs", "Introduction"],
-        super::SplitStyle::Plain,
+        panel(
+            ResizablePanelProps {
+                default_size: Some(px(200.).into()),
+                min_size: Some(px(160.).into()),
+                max_size: Some(px(320.).into()),
+                ..panel_props("docs", None, 0.)
+            },
+            &["Docs", "Getting Started", "Components", "Guides"],
+        ),
+        panel(
+            panel_props("guide", None, 30.),
+            &["Getting Started", "Install the packages"],
+        ),
+        "Resize navigation",
+        false,
     )
 }

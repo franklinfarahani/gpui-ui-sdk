@@ -84,6 +84,9 @@ impl Render for Stage {
                 let max = if id == "carousel/pages" { 512. } else { 384. };
                 (f32::from(window.viewport_size().width) - 16.).clamp(0., max)
             }
+            id if id.starts_with("resizable/") => {
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., 448.)
+            }
             "behaviors/area"
             | "behaviors/area-picker"
             | "behaviors/area-color"

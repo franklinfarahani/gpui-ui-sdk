@@ -38,14 +38,14 @@ impl Constraints {
     }
 
     fn settle(self, target: f32, current: f32, threshold: f32) -> f32 {
-        let Some(collapsed) = self.collapsed.filter(|_| target < self.min) else {
+        let Some(collapsed) = self.collapsed.filter(|_| target < self.min - EPSILON) else {
             return target.clamp(self.min, self.max);
         };
         let span = self.min - collapsed;
-        let opens = if current <= collapsed {
-            target > collapsed + span * (1. - threshold)
+        let opens = if current <= collapsed + EPSILON {
+            target > collapsed + span * (1. - threshold) + EPSILON
         } else {
-            target >= collapsed + span * threshold
+            target >= collapsed + span * threshold - EPSILON
         };
         if opens { self.min } else { collapsed }
     }
@@ -76,11 +76,8 @@ pub(super) fn constrain(mut sizes: Vec<f32>, limits: &[Constraints]) -> Option<V
         return None;
     }
     let sum = sizes.iter().sum::<f32>();
-    if sum.abs() > EPSILON && (sum - 100.).abs() > EPSILON {
+    if sum > EPSILON && (sum - 100.).abs() > EPSILON {
         sizes.iter_mut().for_each(|value| *value *= 100. / sum);
-    } else if sum.abs() <= EPSILON && !sizes.is_empty() {
-        let mean = 100. / sizes.len() as f32;
-        sizes.fill(mean);
     }
     for (value, limit) in sizes.iter_mut().zip(limits) {
         *value = limit.settle(*value, *value, 0.5);

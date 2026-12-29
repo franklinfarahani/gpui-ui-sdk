@@ -3469,6 +3469,21 @@
       "reason": "GPUI has no DOM id to identify a panel across changes in child order and saved layouts."
     },
     {
+      "path": "resizable::ResizablePanelTarget",
+      "kind": "enum",
+      "reason": "Rust names the string or number union that selects a Resizable panel by ID or index."
+    },
+    {
+      "path": "resizable::ResizablePanelTarget::Id",
+      "kind": "variant",
+      "reason": "The string arm selects a panel by stable ID, including numeric strings."
+    },
+    {
+      "path": "resizable::ResizablePanelTarget::Index",
+      "kind": "variant",
+      "reason": "The number arm selects a panel by zero-based document position."
+    },
+    {
       "path": "resizable::ResizableSize::Percent",
       "kind": "variant",
       "reason": "Rust represents the inline axis and CSS length unions as enums with explicit units."

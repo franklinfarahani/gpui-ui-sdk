@@ -251,6 +251,31 @@ fn resizable_splitter_bounds_and_collapse_thresholds() {
     ];
     assert_eq!(transfer(&[30., 70.], &limits, 0, -15., 0.5), [20., 80.]);
     assert_eq!(transfer(&[30., 70.], &limits, 0, -20., 0.5), [5., 95.]);
+    let open = limits[1];
+    let limits = [
+        Constraints {
+            collapsed: Some(0.),
+            ..limits[0]
+        },
+        open,
+    ];
+    for (from, delta, threshold, to) in [
+        (30., -19., 0.5, 20.),
+        (30., -21., 0.5, 0.),
+        (0., 9., 0.5, 0.),
+        (0., 11., 0.5, 20.),
+        (20., -1., 1., 0.),
+        (0., 1., 1., 20.),
+        (30., 0., 0.5, 30.),
+    ] {
+        assert_eq!(
+            transfer(&[from, 100. - from], &limits, 0, delta, threshold),
+            [to, 100. - to]
+        );
+    }
+    let capped = [Constraints { max: 30., ..open }, open];
+    assert_eq!(transfer(&[30., 70.], &capped, 0, 10., 0.5), [30., 70.]);
+    assert_eq!(transfer(&[30., 70.], &capped, 1, 10., 0.5), [30., 70.]);
 }
 
 #[gpui::test]
@@ -262,7 +287,11 @@ fn resizable_pointer_clamps_cancels_and_commits_once(app: &mut TestAppContext) {
         View(ResizableOptions {
             controller: Some(controller.clone()),
             default_layout: Some(vec![50., 50.]),
+            on_layout_change: Some(Rc::new(|_, details| {
+                assert!(matches!(details.event, Some(InputEvent::MouseMove(_))));
+            })),
             on_layout_commit: Some(Rc::new(move |layout, details| {
+                assert!(matches!(details.event, Some(InputEvent::MouseUp(_))));
                 writes.borrow_mut().push((layout.to_vec(), details.reason))
             })),
             ..Default::default()
@@ -388,6 +417,15 @@ fn splitter_fits_scaled_bounds_and_collapsed_layouts() {
         constrain(vec![60., 0.], &[open, folded]),
         Some(vec![100., 0.])
     );
+    assert_eq!(
+        constrain(vec![0., 50., 50.], &[folded, open, open]),
+        Some(vec![0., 50., 50.])
+    );
+    assert_eq!(constrain(vec![0., 0.], &[open, open]), Some(vec![100., 0.]));
+    assert_eq!(
+        constrain(vec![50., 50.], &[Constraints { max: 30., ..open }, open]),
+        Some(vec![30., 70.])
+    );
     let open = Constraints { max: 70., ..open };
     assert_eq!(
         constrain(vec![100., 0.], &[open, folded]),
@@ -424,6 +462,7 @@ fn saved_layout_restores_only_for_the_same_panel_order(app: &mut TestAppContext)
     redraw(cx);
     assert!(cx.update(|_, cx| controller.set_layout(vec![70., 30.], Default::default(), cx)));
     let key = resizable_storage_key("fixture");
+    assert_eq!(key, "ui-sdk-resizable:fixture");
     let stored = saved.borrow().get(&key).unwrap().clone();
     assert_eq!(
         serde_json::from_str::<BTreeMap<String, Vec<f32>>>(&stored).unwrap(),
@@ -643,6 +682,33 @@ fn handle_bounds_match_individual_moves_with_locked_and_collapsed_panels() {
         },
         open,
     ];
+    let collapsible = Constraints {
+        min: 10.,
+        max: 60.,
+        collapsed: Some(0.),
+        ..open
+    };
+    assert_eq!(
+        layout::handle_bounds(
+            &[30., 70.],
+            &[collapsible, Constraints { min: 30., ..open }],
+            &[],
+            0
+        ),
+        (0., 60.)
+    );
+    assert_eq!(
+        layout::handle_bounds(
+            &[30., 70.],
+            &[
+                Constraints { min: 10., ..open },
+                Constraints { min: 50., ..open }
+            ],
+            &[],
+            0
+        ),
+        (10., 50.)
+    );
     let locks = [false, true];
     assert_eq!(
         all_handle_bounds(&[30., 30., 40.], &limits, &locks),
@@ -1008,6 +1074,7 @@ fn disabled_splitter_bounds_and_moves_stop_at_fixed_handles() {
     let limits = [open, floor, open, open];
     let sizes = [20., 30., 30., 20.];
     let locked = [false, true];
+    assert_eq!(transfer(&sizes, &limits, 0, 30., 0.5), [50., 20., 10., 20.]);
     assert_eq!(
         transfer_locked(&sizes, &limits, &locked, 0, 30., 0.5),
         [30., 20., 30., 20.]
@@ -1550,4 +1617,428 @@ fn explicit_and_inherited_disabling_block_resizable_drag_and_agent_layout(
         assert_eq!(controller.get_layout(), Some(vec![35., 65.]));
         assert_eq!(proposals.borrow().len(), 3);
     }
+}
+
+#[gpui::test]
+fn controlled_panel_sizes_wait_for_matching_count_and_keep_owner_values(app: &mut TestAppContext) {
+    let controller = create_resizable_controller();
+    let (view, cx) = app.add_window_view(|_, _| {
+        View(ResizableOptions {
+            controller: Some(controller.clone()),
+            layout: Some(vec![10., 90.]),
+            ..Default::default()
+        })
+    });
+    redraw(cx);
+    assert_eq!(controller.get_layout(), Some(vec![10., 90.]));
+    view.update(cx, |v, cx| {
+        v.0.layout = Some(vec![30., 40., 30.]);
+        cx.notify();
+    });
+    redraw(cx);
+    assert_eq!(controller.get_layout(), Some(vec![10., 90.]));
+}
+
+#[gpui::test]
+fn a_bad_storage_entry_does_not_erase_other_panel_sets(app: &mut TestAppContext) {
+    let data = Rc::new(RefCell::new(SharedString::from(
+        r#"{"first,second":[35,65],"another":null,"a,b":[40,60]}"#,
+    )));
+    let read = data.clone();
+    let write = data.clone();
+    let controller = create_resizable_controller();
+    let (_, cx) = app.add_window_view(|_, _| {
+        View(ResizableOptions {
+            controller: Some(controller.clone()),
+            auto_save_id: Some("editor".into()),
+            storage: Some(ResizableStorage::new(
+                move |_, _| Some(read.borrow().clone()),
+                move |_, value, _| {
+                    write.replace(value);
+                    true
+                },
+            )),
+            ..Default::default()
+        })
+    });
+    redraw(cx);
+    assert_eq!(controller.get_layout(), Some(vec![35., 65.]));
+    cx.update(|_, cx| assert!(controller.resize("first", 45., Default::default(), cx)));
+    let saved: serde_json::Value = serde_json::from_str(&data.borrow()).unwrap();
+    assert_eq!(saved["a,b"], serde_json::json!([40, 60]));
+    assert_eq!(saved["first,second"][0].as_f64(), Some(45.));
+}
+
+fn collapsible_group(controller: &ResizableController) -> Dynamic {
+    Dynamic {
+        options: ResizableOptions {
+            controller: Some(controller.clone()),
+            default_layout: Some(vec![40., 60.]),
+            ..Default::default()
+        },
+        minimum: 20.0.into(),
+        width: px(208.),
+        collapsed: Some(0.0.into()),
+        handle_disabled: false,
+    }
+}
+
+#[gpui::test]
+fn collapsed_drag_remembers_the_start_and_ignores_unrelated_keys(app: &mut TestAppContext) {
+    let controller = create_resizable_controller();
+    let (_, cx) = app.add_window_view(|_, _| collapsible_group(&controller));
+    redraw(cx);
+    let handle = controller
+        .0
+        .instance()
+        .unwrap()
+        .ctx
+        .parts()
+        .all("handle")
+        .pop()
+        .unwrap();
+    let at = handle.bounds().unwrap().center();
+    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    assert!(
+        controller
+            .0
+            .instance()
+            .unwrap()
+            .ctx
+            .store()
+            .get()
+            .state
+            .dragging
+    );
+    for offset in [-30., -80.] {
+        cx.simulate_mouse_move(
+            at + gpui::point(px(offset), px(0.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    cx.simulate_mouse_up(
+        at - gpui::point(px(80.), px(0.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    assert_eq!(controller.get_layout(), Some(vec![0., 100.]));
+    assert!(controller.is_collapsed(0));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(controller.get_layout(), Some(vec![40., 60.]));
+    for key in ["ctrl-enter", "alt-enter", "cmd-enter", "pageup", "pagedown"] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(controller.get_layout(), Some(vec![40., 60.]), "{key}");
+    }
+}
+
+#[gpui::test]
+fn escape_restores_with_live_bounds_and_commits_the_difference_once(app: &mut TestAppContext) {
+    let controller = create_resizable_controller();
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let recorded = commits.clone();
+    let (view, cx) = app.add_window_view(|_, _| {
+        let mut group = collapsible_group(&controller);
+        group.options.on_layout_commit = Some(Rc::new(move |layout, _| {
+            recorded.borrow_mut().push(layout.to_vec())
+        }));
+        group
+    });
+    redraw(cx);
+    let at = controller.0.instance().unwrap().ctx.parts().all("handle")[0]
+        .bounds()
+        .unwrap()
+        .center();
+    let end = at + gpui::point(px(60.), px(0.));
+    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    view.update(cx, |v, cx| {
+        v.minimum = 50.0.into();
+        cx.notify();
+    });
+    redraw(cx);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    assert_eq!(controller.get_layout(), Some(vec![50., 50.]));
+    assert_eq!(*commits.borrow(), [vec![50., 50.]]);
+}
+
+#[gpui::test]
+fn native_panel_flex_uses_the_measured_content_box_and_padded_handle(app: &mut TestAppContext) {
+    struct Padded(ResizableController);
+    impl Render for Padded {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Resizable::with_options(ResizableOptions {
+                controller: Some(self.0.clone()),
+                ..Default::default()
+            })
+            .flex()
+            .w(px(222.))
+            .h(px(80.))
+            .px(px(10.))
+            .child(ResizablePanel::with_props(ResizablePanelProps {
+                id: "start".into(),
+                default_size: Some(px(60.).into()),
+                min_size: Some(ResizableSize::Rems(1.)),
+                ..Default::default()
+            }))
+            .child(ResizableHandle::new().w(px(2.)).h_full())
+            .child(ResizablePanel::new("end"))
+        }
+    }
+    let controller = create_resizable_controller();
+    let (_, cx) = app.add_window_view(|_, _| Padded(controller.clone()));
+    redraw(cx);
+    let api = controller.0.instance().unwrap();
+    let widths = || {
+        api.ctx
+            .parts()
+            .all("panel")
+            .iter()
+            .map(|p| p.bounds().unwrap().size.width)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(widths(), [px(60.), px(140.)]);
+    assert_eq!(controller.get_layout(), Some(vec![30., 70.]));
+    let at =
+        api.ctx.parts().all("handle")[0].bounds().unwrap().center() + gpui::point(px(4.), px(0.));
+    let end = at + gpui::point(px(2.), px(0.));
+    cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    redraw(cx);
+    assert_eq!(widths(), [px(62.), px(138.)]);
+    assert!(cx.update(|_, cx| controller.resize(1, px(80.), Default::default(), cx)));
+    redraw(cx);
+    assert_eq!(widths(), [px(120.), px(80.)]);
+    assert!(!cx.update(|_, cx| controller.resize(2, px(50.), Default::default(), cx)));
+}
+
+#[gpui::test]
+fn host_touch_cancel_keeps_the_last_move_unlike_escape(app: &mut TestAppContext) {
+    let controller = create_resizable_controller();
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let seen = commits.clone();
+    let (_, cx) = app.add_window_view(|_, _| {
+        View(ResizableOptions {
+            controller: Some(controller.clone()),
+            on_layout_commit: Some(Rc::new(move |layout, details| {
+                seen.borrow_mut().push((layout.to_vec(), details.source))
+            })),
+            ..Default::default()
+        })
+    });
+    redraw(cx);
+    let at = controller.0.instance().unwrap().ctx.parts().all("handle")[0]
+        .bounds()
+        .unwrap()
+        .center();
+    for (phase, x) in [
+        (gpui::TouchPhase::Started, 8.),
+        (gpui::TouchPhase::Moved, 28.),
+        (gpui::TouchPhase::Cancelled, 28.),
+    ] {
+        cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            phase,
+            position: at + gpui::point(px(x), px(0.)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    assert_eq!(controller.get_layout(), Some(vec![60., 40.]));
+    assert_eq!(*commits.borrow(), [(vec![60., 40.], ChangeSource::Touch)]);
+}
+
+#[gpui::test]
+fn simultaneous_bounds_make_one_proposal_and_drag_veto_keeps_the_owner_layout(
+    app: &mut TestAppContext,
+) {
+    struct BoundsGroup {
+        options: ResizableOptions,
+        changed: bool,
+    }
+    impl Render for BoundsGroup {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Resizable::with_options(self.options.clone())
+                .flex()
+                .w(px(208.))
+                .h(px(60.))
+                .child(ResizablePanel::with_props(ResizablePanelProps {
+                    id: "a".into(),
+                    min_size: Some(if self.changed { 40. } else { 10. }.into()),
+                    ..Default::default()
+                }))
+                .child(ResizableHandle::new().w(px(8.)).h_full())
+                .child(ResizablePanel::with_props(ResizablePanelProps {
+                    id: "b".into(),
+                    max_size: self.changed.then_some(50.0.into()),
+                    ..Default::default()
+                }))
+        }
+    }
+    for dragging in [false, true] {
+        let controller = create_resizable_controller();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let log = events.clone();
+        let (view, cx) = app.add_window_view(|_, _| BoundsGroup {
+            options: ResizableOptions {
+                controller: Some(controller.clone()),
+                default_layout: dragging.then_some(vec![20., 80.]),
+                layout: (!dragging).then_some(vec![20., 80.]),
+                on_layout_change: Some(Rc::new(move |sizes, details| {
+                    log.borrow_mut().push((sizes.to_vec(), details.reason));
+                    if dragging {
+                        details.cancel();
+                    }
+                })),
+                on_layout_commit: Some(Rc::new(|_, _| panic!("unaccepted layout committed"))),
+                ..Default::default()
+            },
+            changed: false,
+        });
+        redraw(cx);
+        let at = controller.0.instance().unwrap().ctx.parts().all("handle")[0]
+            .bounds()
+            .unwrap()
+            .center();
+        if dragging {
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        }
+        view.update(cx, |v, cx| {
+            v.changed = true;
+            cx.notify();
+            assert!(events.borrow().is_empty());
+        });
+        redraw(cx);
+        let reason = if dragging {
+            assert!(events.borrow().is_empty());
+            cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+            ResizableLayoutChangeReason::Drag
+        } else {
+            ResizableLayoutChangeReason::Resize
+        };
+        redraw(cx);
+        assert_eq!(*events.borrow(), [(vec![50., 50.], reason)]);
+        assert_eq!(controller.get_layout(), Some(vec![20., 80.]));
+    }
+}
+
+#[gpui::test]
+fn zero_size_collapsed_pane_leaves_tab_order_until_expanded(app: &mut TestAppContext) {
+    struct Pane {
+        controller: ResizableController,
+        action: gpui::FocusHandle,
+    }
+    impl Render for Pane {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Resizable::with_options(ResizableOptions {
+                controller: Some(self.controller.clone()),
+                ..Default::default()
+            })
+            .flex()
+            .w(px(208.))
+            .h(px(60.))
+            .child(
+                ResizablePanel::with_props(ResizablePanelProps {
+                    id: "tools".into(),
+                    collapsible: true,
+                    min_size: Some(20.0.into()),
+                    ..Default::default()
+                })
+                .child(
+                    div()
+                        .id("action")
+                        .track_focus(&self.action)
+                        .role(Role::Button)
+                        .aria_label("Pane action")
+                        .size(px(20.)),
+                ),
+            )
+            .child(
+                ResizableHandle::new()
+                    .w(px(8.))
+                    .h_full()
+                    .aria_label("Resize tools"),
+            )
+            .child(ResizablePanel::new("editor"))
+        }
+    }
+    let controller = create_resizable_controller();
+    let (view, cx) = app.add_window_view(|_, cx| Pane {
+        controller: controller.clone(),
+        action: cx.focus_handle().tab_stop(true),
+    });
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    let action = view.read_with(cx, |view, _| view.action.clone());
+    let handle = controller.0.instance().unwrap().ctx.parts().all("handle")[0]
+        .focus()
+        .clone();
+    for collapsed in [false, true, false] {
+        cx.update(|_, cx| {
+            if collapsed {
+                assert!(controller.collapse(0, Default::default(), cx));
+            } else if controller.is_collapsed("tools") {
+                assert!(controller.expand(0, Default::default(), cx));
+            }
+        });
+        redraw(cx);
+        cx.update(|window, cx| {
+            handle.focus(window, cx);
+            window.focus_next(cx);
+            assert_eq!(action.is_focused(window), !collapsed);
+        });
+    }
+}
+
+#[gpui::test]
+fn second_press_can_drag_and_only_an_unmoved_double_click_resets(app: &mut TestAppContext) {
+    let controller = create_resizable_controller();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    let (_, cx) = app.add_window_view(|_, _| {
+        View(ResizableOptions {
+            controller: Some(controller.clone()),
+            on_layout_commit: Some(Rc::new(move |sizes, details| {
+                log.borrow_mut().push((sizes.to_vec(), details.reason))
+            })),
+            ..Default::default()
+        })
+    });
+    redraw(cx);
+    for offset in [20., 0.] {
+        let start = controller.0.instance().unwrap().ctx.parts().all("handle")[0]
+            .bounds()
+            .unwrap()
+            .center();
+        let end = start + gpui::point(px(offset), px(0.));
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: start,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        assert_eq!(calls.borrow().len(), usize::from(offset == 0.));
+        if offset != 0. {
+            cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        }
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: end,
+            button: MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: 2,
+        });
+        redraw(cx);
+    }
+    assert_eq!(
+        *calls.borrow(),
+        [
+            (vec![60., 40.], ResizableLayoutChangeReason::Drag),
+            (vec![50., 50.], ResizableLayoutChangeReason::HandleReset)
+        ]
+    );
 }

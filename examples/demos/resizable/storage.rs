@@ -1,30 +1,31 @@
-use super::{ResizableOptions, SplitStyle, details, named_split};
-use crate::shared::log;
-use gpui::{App, Window, prelude::*};
-use gpui_ui_sdk::resizable::ResizableStorage;
-use std::{cell::RefCell, rc::Rc};
+use super::{ResizableOptions, panel, panel_props, split};
+use gpui::{App, IntoElement, Window};
+#[cfg(not(target_arch = "wasm32"))]
+use gpui_ui_sdk::{resizable::ResizableStorage, storage::create_session_storage};
 
-pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let storage = window.use_state(cx, |_, _| {
-        let saved = Rc::new(RefCell::new(None));
-        let read = saved.clone();
-        ResizableStorage::new(
-            move |_, _| read.borrow().clone(),
-            move |key, value, _| {
-                log(format!("Saved {key}: {value}"));
-                saved.replace(Some(value));
-                true
-            },
-        )
-    });
-    named_split(
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+    #[cfg(target_arch = "wasm32")]
+    let storage = super::browser_storage(|window| window.session_storage().ok().flatten());
+    #[cfg(not(target_arch = "wasm32"))]
+    let storage = ResizableStorage::new(
+        |key, cx| create_session_storage(key.to_owned()).get(cx),
+        |key, value, cx| create_session_storage(key.to_owned()).set(value, cx),
+    );
+    split(
         ResizableOptions {
-            auto_save_id: Some("preview".into()),
-            storage: Some(storage.read(cx).clone()),
+            auto_save_id: Some("docs-storage".into()),
+            storage: Some(storage),
             ..Default::default()
         },
-        details(),
-        ["Messages", "Conversation"],
-        SplitStyle::Plain,
+        panel(
+            panel_props("session-chats", Some(35.), 20.),
+            &["Messages", "Inès Moreau", "Kofi Mensah", "Wren Takahashi"],
+        ),
+        panel(
+            panel_props("session-thread", None, 20.),
+            &["Inès Moreau", "Can we move the review to Friday?"],
+        ),
+        "Resize messages",
+        false,
     )
 }

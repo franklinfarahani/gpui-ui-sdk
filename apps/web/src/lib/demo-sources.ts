@@ -163,6 +163,27 @@ examples(
 
 examples(
   [
+    "basic",
+    "collapsible",
+    "complete",
+    "controlled",
+    "controller",
+    "default-layout",
+    "disabled",
+    "handle",
+    "keyboard",
+    "persistence",
+    "render",
+    "rtl",
+    "sizes",
+    "storage",
+    "vertical",
+  ].map((name) => `resizable/${name}`),
+  "resizable/mod",
+);
+
+examples(
+  [
     "demo",
     "inline",
     "auto-highlight",
