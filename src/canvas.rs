@@ -35,6 +35,14 @@ pub struct CanvasRect {
     pub bottom: f64,
 }
 
+impl CanvasRect {
+    fn finite(self) -> bool {
+        [self.left, self.top, self.right, self.bottom]
+            .into_iter()
+            .all(f64::is_finite)
+    }
+}
+
 impl From<ResizeBox> for CanvasRect {
     fn from(rect: ResizeBox) -> Self {
         Self {
@@ -114,10 +122,7 @@ impl std::fmt::Debug for ViewportOptions {
 #[doc(alias = "createViewport")]
 pub fn create_viewport(options: ViewportOptions) -> CanvasViewport {
     CanvasViewport {
-        viewport: options
-            .key
-            .as_ref()
-            .map_or_else(Viewport::default, |key| (key.read)()),
+        viewport: Viewport::default(),
         pointers: Default::default(),
         gesture: None,
         panning: false,
@@ -190,39 +195,6 @@ impl Viewport {
             x: point.x.mul_add(self.zoom, self.x),
             y: point.y.mul_add(self.zoom, self.y),
         }
-    }
-
-    /// Sets the bounded scale while keeping the canvas point under the
-    /// surface-local pixel anchor fixed. Returns whether the viewport changed.
-    pub(crate) fn zoom_to(
-        &mut self,
-        zoom: f64,
-        anchor: Point,
-        min_zoom: f64,
-        max_zoom: f64,
-    ) -> bool {
-        if !zoom.is_finite() || !anchor.finite() {
-            return false;
-        }
-        let Some(target) = Self::checked(self.offset(), zoom, min_zoom, max_zoom) else {
-            return false;
-        };
-        let zoom = target.zoom;
-        if zoom == self.zoom {
-            return false;
-        }
-        let canvas = self.to_canvas(anchor);
-        let next = Point {
-            x: canvas.x.mul_add(-zoom, anchor.x),
-            y: canvas.y.mul_add(-zoom, anchor.y),
-        };
-        if !next.finite() {
-            return false;
-        }
-        self.x = next.x;
-        self.y = next.y;
-        self.zoom = zoom;
-        true
     }
 }
 
@@ -302,6 +274,7 @@ pub struct ViewportChange {
 
 #[derive(Clone, Copy, Debug)]
 struct ViewportGesture {
+    press: Point,
     center: Point,
     distance: f64,
     viewport: Viewport,
@@ -365,8 +338,8 @@ impl CanvasViewport {
     /// Converts a canvas point to window-relative pixels.
     #[must_use]
     pub fn to_screen(&self, point: Point) -> Point {
-        let surface = self.surface();
         let local = self.get().to_screen(point);
+        let surface = self.surface();
         Point {
             x: local.x + surface.x,
             y: local.y + surface.y,
@@ -386,7 +359,14 @@ impl CanvasViewport {
     /// The part of the canvas currently visible.
     #[must_use]
     pub fn visible(&self) -> CanvasRect {
-        self.rect_of(self.surface())
+        let view = self.get();
+        let surface = self.surface();
+        CanvasRect {
+            left: -view.x / view.zoom,
+            top: -view.y / view.zoom,
+            right: (surface.width - view.x) / view.zoom,
+            bottom: (surface.height - view.y) / view.zoom,
+        }
     }
 
     /// Replaces the transform while keeping the configured zoom limits.
@@ -417,11 +397,19 @@ impl CanvasViewport {
         anchor: Option<Point>,
         details: impl Into<Details>,
     ) -> Option<ViewportChange> {
+        let view = self.get();
         let local = self.anchor(anchor);
         let (min, max) = self.zoom_limits();
-        let mut next = self.get();
-        next.zoom_to(zoom, local, min, max).then_some(())?;
-        self.apply(next, details.into())
+        let zoom = Viewport::checked(view.offset(), zoom, min, max)?.zoom;
+        let scale = zoom / view.zoom;
+        self.set_viewport(
+            Viewport {
+                x: local.x - (local.x - view.x) * scale,
+                y: local.y - (local.y - view.y) * scale,
+                zoom,
+            },
+            details,
+        )
     }
 
     /// Multiplies zoom around a window point, defaulting to the surface center.
@@ -442,16 +430,16 @@ impl CanvasViewport {
         max_zoom: Option<f64>,
         details: impl Into<Details>,
     ) -> Option<ViewportChange> {
-        let rect = ResizeBox::from(rect.into());
-        if !rect.valid() {
+        let rect = rect.into();
+        if !rect.finite() {
             return None;
         }
         let padding = padding.unwrap_or_else(|| ViewportPadding::uniform(32.));
         let surface = self.surface();
         let room_x = surface.width - padding.left - padding.right;
         let room_y = surface.height - padding.top - padding.bottom;
-        let width = rect.width.max(1.);
-        let height = rect.height.max(1.);
+        let width = (rect.right - rect.left).max(1.);
+        let height = (rect.bottom - rect.top).max(1.);
         let zoom = (room_x / width)
             .min(room_y / height)
             .min(max_zoom.unwrap_or(1.));
@@ -459,8 +447,8 @@ impl CanvasViewport {
         let zoom = Viewport::checked(Point::default(), zoom, min_zoom, max_zoom)?.zoom;
         self.set_viewport(
             Viewport {
-                x: padding.left + room_x / 2. - (rect.x + width / 2.) * zoom,
-                y: padding.top + room_y / 2. - (rect.y + height / 2.) * zoom,
+                x: padding.left + room_x / 2. - (rect.left + width / 2.) * zoom,
+                y: padding.top + room_y / 2. - (rect.top + height / 2.) * zoom,
                 zoom,
             },
             details,
@@ -474,17 +462,16 @@ impl CanvasViewport {
         padding: Option<ViewportPadding>,
         details: impl Into<Details>,
     ) -> Option<ViewportChange> {
-        let rect = ResizeBox::from(rect.into());
-        if !rect.valid() {
+        let rect = rect.into();
+        if !rect.finite() {
             return None;
         }
+        let zoom = self.get().zoom;
+        let seen = self.visible();
         let pad = padding.unwrap_or_else(|| ViewportPadding::uniform(24.));
-        let view = self.get();
-        let left = view.to_screen(rect.origin());
-        let right = view.to_screen(rect.end());
         let shift = |low: f64, high: f64, start: f64, end: f64| {
             if high - low > end - start {
-                (start + end - low - high) / 2.
+                (start + end) / 2. - (low + high) / 2.
             } else if low < start {
                 start - low
             } else if high > end {
@@ -493,10 +480,19 @@ impl CanvasViewport {
                 0.
             }
         };
-        let surface = self.surface();
         let delta = Point {
-            x: shift(left.x, right.x, pad.left, surface.width - pad.right),
-            y: shift(left.y, right.y, pad.top, surface.height - pad.bottom),
+            x: shift(
+                rect.left,
+                rect.right,
+                seen.left + pad.left / zoom,
+                seen.right - pad.right / zoom,
+            ) * zoom,
+            y: shift(
+                rect.top,
+                rect.bottom,
+                seen.top + pad.top / zoom,
+                seen.bottom - pad.bottom / zoom,
+            ) * zoom,
         };
         if delta == Point::default() {
             return None;
@@ -652,7 +648,10 @@ impl CanvasViewport {
         let dx = center.x - gesture.center.x;
         let dy = center.y - gesture.center.y;
         self.panning |= self.pointers.len() > 1
-            || dx.abs().max(dy.abs()) >= f64::from(crate::drag_and_drop::DRAG_THRESHOLD);
+            || (screen.x - gesture.press.x)
+                .abs()
+                .max((screen.y - gesture.press.y).abs())
+                >= f64::from(crate::drag_and_drop::DRAG_THRESHOLD);
         if self.pointers.len() > 1 && gesture.distance > 0. {
             let (min, max) = self.zoom_limits();
             let zoom = Viewport::checked(
@@ -662,12 +661,15 @@ impl CanvasViewport {
                 max,
             )?
             .zoom;
-            let canvas = gesture.viewport.to_canvas(self.local(gesture.center));
-            let center = self.local(center);
+            let surface = self.surface();
+            let canvas = gesture.viewport.to_canvas(Point {
+                x: gesture.center.x - surface.x,
+                y: gesture.center.y - surface.y,
+            });
             self.set_viewport(
                 Viewport {
-                    x: center.x - canvas.x * zoom,
-                    y: center.y - canvas.y * zoom,
+                    x: center.x - surface.x - canvas.x * zoom,
+                    y: center.y - surface.y - canvas.y * zoom,
                     zoom,
                 },
                 Details {
@@ -710,10 +712,9 @@ impl CanvasViewport {
     }
 
     fn zoom_limits(&self) -> (f64, f64) {
-        (
-            self.options.min_zoom.as_ref().map_or(0.1, |get| get()),
-            self.options.max_zoom.as_ref().map_or(4., |get| get()),
-        )
+        let max = self.options.max_zoom.as_ref().map_or(4., |get| get());
+        let min = self.options.min_zoom.as_ref().map_or(0.1, |get| get());
+        (min, max)
     }
 
     fn local(&self, screen: Point) -> Point {
@@ -758,6 +759,9 @@ impl CanvasViewport {
         self.gesture = self
             .pointer_geometry()
             .map(|(center, distance)| ViewportGesture {
+                // Contact changes rebase the transform, but click suppression still
+                // measures movement from the first press of the whole gesture.
+                press: self.gesture.map_or(center, |gesture| gesture.press),
                 center,
                 distance,
                 viewport: self.get(),
@@ -808,6 +812,102 @@ mod tests {
         assert_eq!(resumed.reason, ViewportReason::Drag);
         assert_eq!(resumed.viewport.x, pinch.viewport.x + 1.);
         assert!(view.pointer_up(2));
+    }
+
+    #[test]
+    fn visible_reads_one_live_transform_and_surface_per_snapshot() {
+        let reads = Rc::new(Cell::new(0));
+        let measures = Rc::new(Cell::new(0));
+        let view = create_viewport(ViewportOptions {
+            key: Some(ViewportKey::new(
+                {
+                    let reads = reads.clone();
+                    move || {
+                        reads.set(reads.get() + 1);
+                        Viewport {
+                            x: 10.,
+                            y: -4.,
+                            zoom: 2.,
+                        }
+                    }
+                },
+                |_| unreachable!(),
+            )),
+            surface: Some(Rc::new({
+                let measures = measures.clone();
+                move || {
+                    let n = measures.get();
+                    measures.set(n + 1);
+                    Some(ResizeBox {
+                        x: 50.,
+                        y: 15.,
+                        width: 100. + f64::from(n) * 20.,
+                        height: 80.,
+                    })
+                }
+            })),
+            ..Default::default()
+        });
+        assert_eq!(reads.get(), 0);
+        for right in [45., 55.] {
+            assert_eq!(
+                view.visible(),
+                CanvasRect {
+                    left: -5.,
+                    top: 2.,
+                    right,
+                    bottom: 42.
+                }
+            );
+        }
+        assert_eq!((reads.get(), measures.get()), (2, 2));
+    }
+
+    #[test]
+    fn rebasing_after_a_stationary_second_contact_keeps_the_original_click_origin() {
+        let mut view = create_viewport(surface());
+        let at = |x| Point { x, y: 10. };
+        assert!(view.pointer_down(1, at(10.), true));
+        view.pointer_move(moved(1, at(12.))).unwrap();
+        assert!(view.pointer_down(2, at(20.), true));
+        assert!(!view.pointer_up(2));
+        view.pointer_move(moved(1, at(13.))).unwrap();
+        assert_eq!(view.get().x, 3.);
+        assert!(view.pointer_up(1));
+    }
+
+    #[test]
+    fn fit_uses_one_canvas_unit_for_an_inverted_axis() {
+        let mut view = create_viewport(ViewportOptions {
+            surface: Some(Rc::new(|| {
+                Some(ResizeBox {
+                    width: 100.,
+                    height: 80.,
+                    ..Default::default()
+                })
+            })),
+            ..Default::default()
+        });
+        view.fit(
+            CanvasRect {
+                left: 20.,
+                right: 10.,
+                top: 5.,
+                bottom: 45.,
+            },
+            Some(ViewportPadding::default()),
+            None,
+            ChangeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            view.get(),
+            Viewport {
+                x: 29.5,
+                y: 15.,
+                zoom: 1.
+            }
+        );
     }
 
     #[test]

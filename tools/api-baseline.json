@@ -3,7 +3,7 @@
  "summary": {
   "present": 7539,
   "total": 7539,
-  "extra": 2114
+  "extra": 2110
  },
  "present": [
   "accordion",
@@ -7789,12 +7789,9 @@
   "canvas::CanvasViewport::pointer_up [method]",
   "canvas::CanvasViewport::rect_of [method]",
   "canvas::CanvasViewport::reveal [method]",
-  "canvas::CanvasViewport::set_space_held [method]",
-  "canvas::CanvasViewport::set_surface [method]",
   "canvas::CanvasViewport::set_viewport [method]",
   "canvas::CanvasViewport::to_canvas [method]",
   "canvas::CanvasViewport::to_screen [method]",
-  "canvas::CanvasViewport::viewport [method]",
   "canvas::CanvasViewport::visible [method]",
   "canvas::CanvasViewport::wheel [method]",
   "canvas::CanvasViewport::zoom_by [method]",
@@ -7814,7 +7811,6 @@
   "canvas::ConnectRole::Candidate [variant]",
   "canvas::ConnectRole::Source [variant]",
   "canvas::ConnectRole::Target [variant]",
-  "canvas::ViewportChange::message [method]",
   "canvas::ViewportChange::reason [field]",
   "canvas::ViewportChange::viewport [field]",
   "canvas::ViewportKey::new [method]",

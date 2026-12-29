@@ -6759,7 +6759,8 @@ fn drag_demo_tree_moves_an_entire_section(cx: &mut TestAppContext) {
 fn canvas_demo_connects_prompt_to_a_target_using_the_keyboard(cx: &mut TestAppContext) {
     let view = mount("behaviors/connect", cx);
     press("tab c right enter", view);
-    assert!(nodes("Status", view).iter().any(|node| {
+    wait(110, view);
+    assert!(nodes("Alert", view).iter().any(|node| {
         node["label"]
             .as_str()
             .is_some_and(|label| label.starts_with("Connected Prompt to "))

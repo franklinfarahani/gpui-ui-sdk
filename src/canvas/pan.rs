@@ -73,21 +73,16 @@ impl CanvasViewport {
         });
         let button = active.read(cx).button.clone();
         let pressed = button.clone();
-        let keyboard = button.clone();
         let move_view = owner.clone();
         element
             .on_key_down(
                 cx.listener(move |view, event: &gpui::KeyDownEvent, window, cx| {
                     let modifiers = event.keystroke.modifiers;
-                    if event.keystroke.key == "escape" && keyboard.take().is_some() {
-                        viewport(view).cancel();
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        cx.notify();
-                        return;
-                    }
                     if event.keystroke.key == "space"
-                        && !modifiers.modified()
+                        && !(modifiers.alt
+                            || modifiers.control
+                            || modifiers.platform
+                            || modifiers.shift)
                         && !window.default_prevented()
                         && !takes_space(view, window)
                     {

@@ -410,6 +410,42 @@ impl World {
         }
         cx.notify();
     }
+
+    fn move_pointer(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(movement) = &mut self.movement
+            && movement.pressed
+        {
+            match event.pressed_button {
+                Some(gpui::MouseButton::Left) => {
+                    movement.scale.set(self.viewport.get().zoom);
+                    movement.model.pointer_move(event.into());
+                }
+                None => {
+                    movement.pressed = false;
+                    movement.model.pointer_up(event.into());
+                    movement.announce(window, cx);
+                }
+                _ => return,
+            }
+            cx.notify();
+        } else if self.blank_press {
+            if event.pressed_button.is_none() {
+                self.cancel_drag();
+                cx.notify();
+            } else if self
+                .viewport
+                .pointer_move(gpui::PlatformInput::MouseMove(event.clone()))
+                .is_some()
+            {
+                cx.notify();
+            }
+        }
+    }
 }
 
 // The viewBox and paths come from the upstream viewport-photo example.
@@ -490,6 +526,7 @@ impl Render for World {
         let anchor = self.measure.clone();
         let initial_view = (!self.initialized).then(|| cx.weak_entity());
         let points_view = (kind == Example::Points).then(|| cx.weak_entity());
+        let moving = cx.weak_entity();
         let (item_width, item_height) = kind.item_size();
         let edges = match kind {
             Example::Org => &[
@@ -586,6 +623,16 @@ impl Render for World {
                         }
                     },
                     move |bounds, (), window, _| {
+                        let moving = moving.clone();
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase.capture() {
+                                    let _ = moving.update(cx, |this, cx| {
+                                        this.move_pointer(event, window, cx)
+                                    });
+                                }
+                            },
+                        );
                         let resolve = |x: f64, y: f64| {
                             gpui::point(
                                 bounds.origin.x + px((transform.x + x * z) as f32),
@@ -656,33 +703,6 @@ impl Render for World {
                     }
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if event.pressed_button != Some(gpui::MouseButton::Left) {
-                    if this.blank_press
-                        || this
-                            .movement
-                            .as_ref()
-                            .is_some_and(|movement| movement.pressed)
-                    {
-                        this.cancel_drag();
-                        cx.notify();
-                    }
-                    return;
-                }
-                if let Some(movement) = &mut this.movement
-                    && movement.pressed
-                {
-                    movement.scale.set(this.viewport.get().zoom);
-                    movement.model.pointer_move(event.into());
-                    cx.notify();
-                } else if this
-                    .viewport
-                    .pointer_move(gpui::PlatformInput::MouseMove(event.clone()))
-                    .is_some()
-                {
-                    cx.notify();
-                }
-            }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
@@ -1235,6 +1255,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn canvas_viewport_continues_dragging_outside_the_measured_frame(cx: &mut TestAppContext) {
+        let view = mount("behaviors/viewport", cx);
+        let frame = view.debug_bounds("viewport-frame").unwrap();
+        let start = gpui::point(frame.right() - gpui::px(12.), frame.top() + gpui::px(12.));
+        let outside = gpui::point(frame.right() + gpui::px(20.), start.y);
+        let item = view.debug_bounds("viewport-item-0").unwrap();
+        let button = gpui::MouseButton::Left;
+        let mods = gpui::Modifiers::none();
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, button, mods);
+        view.simulate_mouse_move(outside, button, mods);
+        view.simulate_mouse_up(outside, button, mods);
+        view.run_until_parked();
+        assert_eq!(
+            view.debug_bounds("viewport-item-0").unwrap().left(),
+            item.left() + outside.x - start.x,
+        );
+    }
+
+    #[gpui::test]
     fn canvas_map_focus_and_search_reveal_successive_lighthouses(cx: &mut TestAppContext) {
         let view = mount("behaviors/viewport-find", cx);
         press("tab ctrl-f", view);
@@ -1264,9 +1304,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn canvas_whiteboard_demo_cancels_drafts_on_escape_and_missing_release(
-        cx: &mut TestAppContext,
-    ) {
+    fn canvas_whiteboard_cancels_on_escape_and_commits_a_missed_release(cx: &mut TestAppContext) {
         let view = mount("behaviors/viewport-whiteboard", cx);
         gpui_ui_sdk::testing::settle(view);
         press("tab tab tab", view);
@@ -1280,7 +1318,8 @@ mod tests {
             view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
             view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
             view.run_until_parked();
-            assert_ne!(view.debug_bounds("viewport-item-0").unwrap(), before);
+            let moved = view.debug_bounds("viewport-item-0").unwrap();
+            assert_ne!(moved, before);
             if escape {
                 press("escape", view);
                 view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
@@ -1288,7 +1327,10 @@ mod tests {
                 view.simulate_mouse_move(end, None, mods);
             }
             view.run_until_parked();
-            assert_eq!(view.debug_bounds("viewport-item-0").unwrap(), before);
+            assert_eq!(
+                view.debug_bounds("viewport-item-0").unwrap(),
+                if escape { before } else { moved }
+            );
         }
     }
 }

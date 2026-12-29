@@ -6,12 +6,12 @@ use gpui::{
 use gpui_ui_sdk::{
     button::Button,
     canvas::{
-        Connect, ConnectMessage, ConnectOptions, ConnectReason, ConnectRole, connect_message,
-        create_connect,
+        Connect, ConnectMessage, ConnectOptions, ConnectRole, connect_message, create_connect,
     },
-    direct_manipulation::Point,
-    direct_manipulation::{Change, PartBounds, Pointer, Rect},
+    direct_manipulation::{AnnouncementPriority, PartBounds, Point, Pointer, Rect, ResizeBox},
     focus::{SpatialRect, nearest_in_direction},
+    kernel::InputEvent,
+    platform::{AnnounceOptions, AnnouncePriority, announce, prepare_announcements},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -211,9 +211,10 @@ struct Network {
     ports: Vec<Port>,
     links: Rc<RefCell<Links>>,
     bounds: Rc<RefCell<Vec<PartBounds>>>,
-    board_width: Rc<Cell<f64>>,
-    status: Rc<RefCell<String>>,
+    board: Rc<Cell<ResizeBox>>,
+    announcements: Rc<RefCell<Vec<(String, AnnouncePriority)>>>,
     connect: Connect,
+    dragging: bool,
     focus: Vec<FocusHandle>,
     checked: Rc<RefCell<bool>>,
     tab_stop: usize,
@@ -233,23 +234,30 @@ impl Network {
         if links.len() != count {
             *self.checked.borrow_mut() = false;
             if let Some(port) = self.ports.iter().find(|port| port.key == key) {
-                self.status.replace(match self.kind {
+                let text = match self.kind {
                     Example::Automation => format!("{} is unplugged.", port.label),
                     Example::Schema => {
                         format!("{} no longer references another table.", port.label)
                     }
-                    _ => String::new(),
-                });
+                    _ => return,
+                };
+                self.announcements
+                    .borrow_mut()
+                    .push((text, AnnouncePriority::Polite));
             }
         }
+    }
+
+    fn cancel(&mut self) {
+        self.dragging = false;
+        self.connect.cancel();
     }
 
     fn command(&mut self, from: &str, to: &str) {
         let bounds = self.bounds.borrow();
         if self.connect.start(from, &bounds) {
             self.connect.target(Some(to), &bounds);
-            self.connect
-                .commit(Change::new(ConnectReason::ConnectKey, None));
+            self.connect.commit(None);
         }
     }
 
@@ -262,9 +270,16 @@ impl Network {
         cx: &mut Context<Self>,
     ) -> bool {
         let stroke = &event.keystroke;
+        if self.dragging && stroke.key == "escape" {
+            self.cancel();
+            return true;
+        }
         let ports = self.bounds.borrow();
         if self.connect.active() {
-            let handled = self.connect.key_down(stroke, &ports);
+            let handled = self.connect.key_down(event, &ports);
+            if matches!(stroke.key.as_str(), "escape" | "tab") {
+                self.dragging = false;
+            }
             if stroke.key == "tab" {
                 return false;
             }
@@ -359,8 +374,10 @@ impl Network {
             return false;
         }
         if !self.connect.start(key, &ports) && self.kind == Example::Schema {
-            self.status
-                .replace(format!("No column can relate to {}.", port.label));
+            self.announcements.borrow_mut().push((
+                format!("No column can relate to {}.", port.label),
+                AnnouncePriority::Polite,
+            ));
         }
         true
     }
@@ -435,11 +452,14 @@ fn anchor(
         gpui::MouseButton::Left,
         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
             focus.focus(window, cx);
+            let mut pointer = Pointer::from(event);
+            pointer.prevented = window.default_prevented();
             if kind.starts_from(port)
                 && this
                     .connect
-                    .pointer_down(Pointer::from(event), port.key, &this.bounds.borrow())
+                    .pointer_down(pointer, port.key, &this.bounds.borrow())
             {
+                this.dragging = true;
                 window.prevent_default();
             }
             cx.notify();
@@ -457,10 +477,11 @@ impl Render for Network {
         let colors = styles::colors();
         let bounds = self.bounds.clone();
         let links = self.links.borrow().clone();
-        let draft = self.connect.draft().cloned();
+        let draft = self.connect.draft().map(|draft| draft.into_owned());
         let links_for_paint = links.clone();
         let kind = self.kind;
-        let board_width = self.board_width.clone();
+        let board = self.board.clone();
+        let owner = cx.weak_entity();
         let mut frame = div()
             .id("connect-frame")
             .debug_selector(|| "connect-frame".to_owned())
@@ -474,8 +495,49 @@ impl Render for Network {
             .border_color(colors.line)
             .child(
                 canvas(
-                    move |bounds, _, _| board_width.set(f64::from(bounds.size.width)),
-                    move |_, (), window, _| {
+                    move |bounds, _, _| {
+                        board.set(ResizeBox {
+                            x: f64::from(bounds.origin.x),
+                            y: f64::from(bounds.origin.y),
+                            width: f64::from(bounds.size.width),
+                            height: f64::from(bounds.size.height),
+                        });
+                    },
+                    move |board, (), window, _| {
+                        let moving = owner.clone();
+                        let releasing = owner.clone();
+                        window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, _, cx| {
+                            if phase.capture() {
+                                let _ = moving.update(cx, |this, cx| {
+                                    if this.dragging {
+                                        let pointer = Pointer::from(event);
+                                        if event.pressed_button == Some(gpui::MouseButton::Left) {
+                                            this.connect.pointer_move(pointer);
+                                        } else if event.pressed_button.is_none() {
+                                            this.dragging = false;
+                                            this.connect.pointer_up(
+                                                pointer,
+                                                InputEvent::MouseMove(event.clone()),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+                            if phase.capture() && event.button == gpui::MouseButton::Left {
+                                let _ = releasing.update(cx, |this, cx| {
+                                    if std::mem::take(&mut this.dragging) {
+                                        this.connect.pointer_up(
+                                            Pointer::from(event),
+                                            InputEvent::MouseUp(event.clone()),
+                                        );
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        });
                         let bounds = bounds.borrow();
                         let center = |key: &str| {
                             bounds
@@ -501,7 +563,10 @@ impl Render for Network {
                             };
                             line.cubic_bezier_to(b, control_a, control_b);
                             if let Ok(path) = line.build() {
-                                window.paint_path(path, color);
+                                window.with_content_mask(
+                                    Some(gpui::ContentMask { bounds: board }),
+                                    |window| window.paint_path(path, color),
+                                );
                             }
                         };
                         for (from, to) in links_for_paint {
@@ -527,30 +592,6 @@ impl Render for Network {
                 .top_0()
                 .left_0()
                 .size_full(),
-            )
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if this.connect.active() {
-                    if event.pressed_button.is_none() {
-                        this.connect.pointer_up(Pointer::from(event));
-                    } else {
-                        this.connect.pointer_move(Pointer::from(event));
-                    }
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                    this.connect.pointer_up(Pointer::from(event));
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up_out(
-                gpui::MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                    this.connect.pointer_up(Pointer::from(event));
-                    cx.notify();
-                }),
             );
         for (index, port) in self.ports.iter().copied().enumerate() {
             if kind == Example::Automation && port.output && port.key != "order-out" {
@@ -745,7 +786,7 @@ impl Render for Network {
                         styles::button(Button::new(), false)
                             .child("Cancel")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.connect.cancel();
+                                this.cancel();
                                 cx.notify();
                             })),
                     ),
@@ -784,7 +825,7 @@ impl Render for Network {
                         styles::button(Button::new(), false)
                             .child("Start over")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.connect.cancel();
+                                this.cancel();
                                 this.links.borrow_mut().clear();
                                 *this.checked.borrow_mut() = false;
                                 cx.notify();
@@ -859,14 +900,17 @@ impl Render for Network {
                     .child(result),
             );
         }
-        let status = self.status.borrow().clone();
-        shell.child(
-            div()
-                .id("connect-status")
-                .role(gpui::Role::Status)
-                .aria_label(status.clone())
-                .child(status),
-        )
+        for (text, priority) in self.announcements.take() {
+            announce(
+                text,
+                AnnounceOptions {
+                    priority,
+                    window: Some(window.window_handle()),
+                },
+                cx,
+            );
+        }
+        shell.child(prepare_announcements(window, cx))
     }
 }
 
@@ -890,22 +934,38 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         let policy_links = state.clone();
         let checked = Rc::new(RefCell::new(false));
         let reset_checked = checked.clone();
-        let status = Rc::new(RefCell::new(String::new()));
-        let announce = status.clone();
-        let board_width = Rc::new(Cell::new(0.));
-        let radius_board_width = board_width.clone();
+        let announcements = Rc::new(RefCell::new(Vec::new()));
+        let pending = announcements.clone();
+        let board = Rc::new(Cell::new(ResizeBox::default()));
+        let radius_board = board.clone();
+        let point_board = board.clone();
         let connect = create_connect(ConnectOptions {
             can_connect: Some(Box::new(move |from, to| {
                 kind.can_connect(from, to, &policy, &policy_links.borrow())
             })),
             label: Some(Box::new(move |key| label(&labels, key))),
+            point: matches!(kind, Example::Automation | Example::Schema | Example::Match).then(
+                || {
+                    Box::new(move |point: Point| {
+                        let board = point_board.get();
+                        Point {
+                            x: point.x.clamp(board.x, board.x + board.width),
+                            y: point.y.clamp(board.y, board.y + board.height),
+                        }
+                    }) as Box<dyn Fn(Point) -> Point>
+                },
+            ),
             radius: match kind {
                 Example::Patch => Some(Box::new(|| 48.)),
-                Example::Match => Some(Box::new(move || radius_board_width.get() / 4.)),
+                Example::Match => Some(Box::new(move || radius_board.get().width / 4.)),
                 _ => None,
             },
-            announce: Some(Box::new(move |message, _| {
-                announce.replace(message);
+            announce: Some(Box::new(move |message, priority| {
+                let priority = match priority {
+                    AnnouncementPriority::Assertive => AnnouncePriority::Assertive,
+                    AnnouncementPriority::Polite => AnnouncePriority::Polite,
+                };
+                pending.borrow_mut().push((message, priority));
             })),
             message: Some(Box::new(move |message, label| match (kind, message) {
                 (Example::Match, ConnectMessage::Start(from)) => {
@@ -963,8 +1023,8 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         let mut subscriptions =
             vec![
                 cx.observe_window_activation(window, |this: &mut Network, window, cx| {
-                    if !window.is_window_active() && this.connect.active() {
-                        this.connect.cancel();
+                    if !window.is_window_active() && (this.dragging || this.connect.active()) {
+                        this.cancel();
                         cx.notify();
                     }
                 }),
@@ -972,7 +1032,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         subscriptions.extend(focus.iter().map(|handle| {
             cx.on_blur(handle, window, |this: &mut Network, _, cx| {
                 if this.connect.draft().is_some_and(|draft| draft.keyboard) {
-                    this.connect.cancel();
+                    this.cancel();
                     cx.notify();
                 }
             })
@@ -986,10 +1046,11 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         Network {
             kind,
             bounds: Rc::new(RefCell::new(bounds)),
-            board_width,
+            board,
             links: state,
-            status,
+            announcements,
             connect,
+            dragging: false,
             focus,
             ports,
             checked,
@@ -1029,13 +1090,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn canvas_flow_clears_the_snap_target_when_drag_leaves_the_board(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::{focused, mount};
+        let view = mount("behaviors/connect", cx);
+        let start = view.debug_bounds("connect-port-prompt").unwrap().center();
+        let target = view.debug_bounds("connect-port-answer").unwrap().center();
+        let frame = view.debug_bounds("connect-frame").unwrap();
+        let outside = point(target.x, frame.bottom() + px(50.));
+        let button = gpui::MouseButton::Left;
+        let mods = gpui::Modifiers::none();
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, button, mods);
+        view.simulate_mouse_move(target, button, mods);
+        view.simulate_mouse_move(outside, button, mods);
+        view.simulate_mouse_up(outside, button, mods);
+        view.run_until_parked();
+        assert_ne!(focused(view)["description"], "Connected to Answer.");
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, button, mods);
+        view.simulate_mouse_move(target, button, mods);
+        view.simulate_mouse_move(outside, None, mods);
+        view.run_until_parked();
+        assert_eq!(focused(view)["description"], "Connected to Answer.");
+    }
+
+    #[gpui::test]
     fn canvas_patch_snaps_forty_pixels_short_then_unplugs(cx: &mut gpui::TestAppContext) {
         use crate::tests::{focused, mount, nodes};
         let view = mount("behaviors/connect-patch", cx);
         drag(view, "connect-port-mic", "connect-port-2", -40.);
         assert_eq!(focused(view)["description"], "Into Channel 2.");
+        view.executor()
+            .advance_clock(std::time::Duration::from_millis(110));
+        view.run_until_parked();
         assert!(
-            nodes("Status", view)
+            nodes("Alert", view)
                 .iter()
                 .any(|node| node["label"] == "Mic into Channel 2.")
         );

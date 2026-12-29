@@ -486,6 +486,14 @@ fn preview_scrubs_through_options_and_keeps_only_on_release_or_confirmation() {
     assert_eq!(preview.value().as_deref(), Some("blue"));
 }
 
+fn connection_key(stroke: &'static str) -> gpui::KeyDownEvent {
+    gpui::KeyDownEvent {
+        keystroke: key(stroke),
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
 #[test]
 fn connect_uses_directional_navigation_and_radius_snapping() {
     let ports = [
@@ -512,21 +520,21 @@ fn connect_uses_directional_navigation_and_radius_snapping() {
     assert!(connect.start("out", &ports));
     assert_eq!(connect.role("out"), Some(ConnectRole::Source));
     assert_eq!(connect.role("east.in"), Some(ConnectRole::Candidate));
-    assert!(connect.key_down(&key("down"), &ports));
-    assert!(connect.key_down(&key("left"), &ports));
+    assert!(connect.key_down(&connection_key("down"), &ports));
+    assert!(connect.key_down(&connection_key("left"), &ports));
     assert_eq!(connect.role("south.in"), Some(ConnectRole::Target));
     assert_eq!(
         connect.draft().unwrap().point(),
         Point { x: 50.0, y: 100.0 }
     );
-    assert!(connect.key_down(&key("right"), &ports));
-    assert!(connect.key_down(&key("enter"), &ports));
+    assert!(connect.key_down(&connection_key("right"), &ports));
+    assert!(connect.key_down(&connection_key("enter"), &ports));
     assert!(!connect.active());
 
     connect.pointer_down(pointer(100.0, 50.0), "out", &ports);
     connect.pointer_move(pointer(272.0, 50.0));
     assert_eq!(connect.role("east.in"), Some(ConnectRole::Target));
-    assert!(connect.pointer_up(pointer(272.0, 50.0)));
+    assert!(connect.pointer_up(pointer(272.0, 50.0), None));
     assert_eq!(
         *connections.borrow(),
         [
@@ -557,7 +565,7 @@ fn connect_escape_clears_roles_without_committing() {
     assert!(connect.start("out", &ports));
     assert_eq!(connect.role("out"), Some(ConnectRole::Source));
     assert_eq!(connect.role("in"), Some(ConnectRole::Candidate));
-    assert!(connect.key_down(&key("escape"), &ports));
+    assert!(connect.key_down(&connection_key("escape"), &ports));
     assert!(connect.draft().is_none());
     assert_eq!(connect.role("out"), None);
 }
@@ -573,7 +581,7 @@ fn connect_pointer_abort_clears_the_draft_and_blocks_stale_release() {
     let commits = Rc::new(RefCell::new(Vec::new()));
     let connected = commits.clone();
     let mut connect = create_connect(ConnectOptions {
-        draft: Some(Box::new(move |draft| {
+        draft: Some(record_draft(move |draft| {
             observed.borrow_mut().push(draft.cloned())
         })),
         connect: Some(Box::new(move |from, to, _| {
@@ -594,18 +602,18 @@ fn connect_pointer_abort_clears_the_draft_and_blocks_stale_release() {
     connect.pointer_move(sample(1, 35.));
     assert_eq!(connect.role("in"), Some(ConnectRole::Target));
     assert!(!connect.pointer_down(sample(2, 35.), "in", &ports));
-    assert!(!connect.pointer_up(sample(2, 35.)));
+    assert!(!connect.pointer_up(sample(2, 35.), None));
     connect.cancel();
     assert!(!connect.active());
     assert_eq!(writes.borrow().last(), Some(&None));
     assert_eq!(connect.role("out"), None);
     connect.pointer_move(sample(1, 35.));
-    assert!(!connect.pointer_up(sample(1, 35.)));
+    assert!(!connect.pointer_up(sample(1, 35.), None));
     assert!(commits.borrow().is_empty());
 
     assert!(connect.pointer_down(sample(1, 5.), "out", &ports));
     connect.pointer_move(sample(1, 35.));
-    assert!(connect.pointer_up(sample(1, 35.)));
+    assert!(connect.pointer_up(sample(1, 35.), None));
     assert_eq!(
         commits.borrow().as_slice(),
         [("out".to_owned(), "in".to_owned())]

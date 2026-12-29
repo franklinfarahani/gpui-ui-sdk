@@ -25,7 +25,7 @@ Use one controller for the diagram and submit the committed pair to the applicat
 
 ### Keep the Draft in State
 
-Read `ConnectDraft` while rendering, or publish it to an owning state field using the draft callback. The draft carries the source key, an optional target, the current endpoint coordinates and whether the draft started from the keyboard. Keep committed connections separately so canceling a draft leaves the diagram intact.
+Read the loose line with `connect.draft()`. To store it in your own state, supply a `direct_manipulation::DraftKey<ConnectDraft>` whose `read` and `write` callbacks use the same field. The controller reads that field again for navigation, rendering and confirmation. The draft carries the source key, an optional target, the current endpoint coordinates and whether the draft started from the keyboard. Keep committed connections separately so canceling a draft leaves the diagram intact.
 
 ### Add the Behavior
 
@@ -33,9 +33,9 @@ Construct the controller with endpoint filtering, a commit callback and optional
 
 ### Connect the Ports
 
-Give each jack or card a stable key. Measure the hit regions as `PartBounds` in window pixels. On a source press, call `pointer_down` with the source key and current bounds. Route moves and releases to the same controller, including releases outside the board. Use `pointer_cancel` when the host reports a canceled pointer. Use `cancel` when the surface loses activation.
+Give each jack or card a stable key. Measure the hit regions as `PartBounds` in window pixels. On a source press, call `pointer_down` with the source key and current bounds. Keep routing moves and releases outside the board until the gesture ends. Calling `commit` clears the draft but leaves the pointer captured. Pass the release sample and the original `InputEvent` to `pointer_up`. If the next mouse move reports no button down, use that move as the release. Use `pointer_cancel` when the host reports a canceled pointer. Use `cancel` when the surface loses activation.
 
-Forward key events to `key_down` first. If the controller consumes the event, stop propagation and prevent the default action where applicable. Keep Tab available to the host for traversal.
+Forward the full `gpui::KeyDownEvent` to `key_down` first. If the controller consumes the event, stop propagation and prevent the default action where applicable. Keep Tab available to the host for traversal.
 
 ### Draw the Line
 
@@ -80,7 +80,7 @@ Call `cancel` to clear an unfinished connection.
 
 ## Respond to a Connection
 
-Update the diagram in the `connect` callback and return whether the proposal was accepted. The change details carry the reason and any originating pointer or key event. The patch bay adds a new cable or removes it when the exact pair is already patched.
+Update the diagram in the `connect` callback and return whether the proposal was accepted. `ConnectChange` carries the reason and an optional `kernel::InputEvent`. The controller clears the draft before calling you. You can write a new draft from the callback, even if you reject the connection. The patch bay adds a new cable or removes it when the exact pair is already patched.
 
 ## What's Read Out
 
@@ -134,7 +134,7 @@ The controller belongs to `gpui_ui_sdk::canvas`.
 | `ConnectOptions` field         | Behavior                                                                             |
 | ------------------------------ | ------------------------------------------------------------------------------------ |
 | `slot`                         | Identify the parts to measure as ports.                                              |
-| `draft`                        | Publish the loose line or clear it before committing.                                |
+| `draft`                        | Read and write the loose line in the owner’s state.                                  |
 | `connect`                      | Accept or reject the proposed source and target pair.                                |
 | `can_connect`                  | Filter targets. By default every other port is eligible.                             |
 | `point`                        | Convert window pixels to the drawing coordinate system.                              |

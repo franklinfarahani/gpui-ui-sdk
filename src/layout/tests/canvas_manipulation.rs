@@ -4,9 +4,10 @@ use super::{
 };
 use crate::canvas::{Connect, ConnectRole};
 use crate::direct_manipulation::{PartBounds, Pointer, Rect};
+use crate::kernel::InputEvent;
 use crate::selection::{Lasso, LassoDraft};
 use gpui::{
-    Bounds, Context, CursorStyle, Div, FocusHandle, InteractiveElement, Keystroke, MouseButton,
+    Bounds, Context, CursorStyle, Div, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton,
     Pixels, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, point, px,
     rgb, size,
 };
@@ -40,12 +41,12 @@ impl CanvasManipulation {
         }
     }
 
-    pub(super) fn pointer_up(&mut self, event: Pointer) {
+    pub(super) fn pointer_up(&mut self, event: Pointer, input: InputEvent) {
         if let Some(lasso) = &mut self.lasso {
             lasso.pointer_up(event);
         }
         if let Some(connect) = &mut self.connect {
-            connect.pointer_up(event);
+            connect.pointer_up(event, input);
         }
     }
 
@@ -282,7 +283,10 @@ impl CanvasView {
                         }
                         self.finish_resize(cx);
                     } else {
-                        self.manipulation.pointer_up(sample(event.position));
+                        self.manipulation.pointer_up(
+                            sample(event.position),
+                            InputEvent::TouchDrag(event.clone()),
+                        );
                     }
                 }
                 TouchPhase::Cancelled => {
@@ -366,13 +370,14 @@ impl CanvasView {
             .is_some_and(|lasso| lasso.pointer_down(event, as_rect(self.surface.get()), &items))
     }
 
-    pub(super) fn connection_key(&mut self, stroke: &Keystroke) -> bool {
+    pub(super) fn connection_key(&mut self, event: &KeyDownEvent) -> bool {
         let ports = self.measured_ports();
         self.manipulation.connect.as_mut().is_some_and(|connect| {
-            if connect.pointer_active() && !matches!(stroke.key.as_str(), "escape" | "tab") {
+            if connect.pointer_active() && !matches!(event.keystroke.key.as_str(), "escape" | "tab")
+            {
                 return false;
             }
-            connect.key_down(stroke, &ports)
+            connect.key_down(event, &ports)
         })
     }
 
@@ -932,6 +937,19 @@ mod tests {
                 Some(create_connect(ConnectOptions {
                     can_connect: Some(Box::new(|_, to| to.ends_with(".in"))),
                     connect: Some(Box::new(move |from, to, change| {
+                        use crate::kernel::InputEvent;
+                        match (change.reason, change.event) {
+                            (ConnectReason::ConnectKey, Some(InputEvent::Key(key))) => {
+                                assert_eq!(key.keystroke.key, "enter")
+                            }
+                            (ConnectReason::Drag, Some(InputEvent::MouseUp(up))) => {
+                                assert_eq!(up.button, MouseButton::Left)
+                            }
+                            (ConnectReason::Drag, Some(InputEvent::TouchDrag(end))) => {
+                                assert_eq!(end.phase, gpui::TouchPhase::Ended)
+                            }
+                            other => panic!("unexpected connection input {other:?}"),
+                        }
                         values
                             .borrow_mut()
                             .push((from.to_owned(), to.to_owned(), change.reason));
@@ -959,7 +977,10 @@ mod tests {
         cx.simulate_keystrokes("enter");
         view.read_with(cx, |view, _| {
             let connect = view.connection().unwrap();
-            assert!(connect.draft().unwrap().keyboard);
+            let draft = connect.draft().unwrap();
+            assert!(draft.keyboard);
+            assert_eq!(draft.from, "out");
+            assert_eq!(draft.to, None);
             assert_eq!(connect.role("out"), Some(ConnectRole::Source));
             assert_eq!(connect.role("east.in"), Some(ConnectRole::Candidate));
         });

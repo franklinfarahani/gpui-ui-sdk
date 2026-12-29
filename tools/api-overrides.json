@@ -2859,6 +2859,21 @@
       "reason": "Rust names the stateful object returned by the factory separately from its options and geometry."
     },
     {
+      "path": "canvas::ConnectChange",
+      "kind": "struct",
+      "reason": "Rust names the inline details passed to commit and the connection callback."
+    },
+    {
+      "path": "canvas::ConnectChange::reason",
+      "kind": "field",
+      "reason": "The inline connection details require the drag or connect-key reason."
+    },
+    {
+      "path": "canvas::ConnectChange::event",
+      "kind": "field",
+      "reason": "The optional event in connection details carries the original GPUI input."
+    },
+    {
       "path": "canvas::ConnectMessage::Cancel",
       "kind": "variant",
       "reason": "Rust needs a named representation for the inline port role, message and viewport change unions."

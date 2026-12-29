@@ -424,7 +424,10 @@ impl gpui::Render for CanvasView {
                 return;
             }
             if event.button == gpui::MouseButton::Left && this.manipulation.pointer_active() {
-                this.manipulation.pointer_up(event.into());
+                this.manipulation.pointer_up(
+                    event.into(),
+                    crate::kernel::InputEvent::MouseUp(event.clone()),
+                );
                 cx.notify();
                 cx.stop_propagation();
             } else if this.pan_button == Some(event.button) {
@@ -573,9 +576,10 @@ impl gpui::Render for CanvasView {
                     this.cancel(cx);
                     cx.stop_propagation();
                 } else if this.manipulation.connection_active() {
-                    if this.connection_key(stroke) {
+                    if this.connection_key(event) {
                         cx.notify();
                         if stroke.key != "tab" {
+                            window.prevent_default();
                             cx.stop_propagation();
                         }
                     }
@@ -1030,6 +1034,8 @@ fn native_space_pan_takes_primary_press_from_focused_handle(cx: &mut gpui::TestA
     });
     assert!(view.read_with(cx, |view, _| view.viewport.is_panning()));
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    assert!(!view.read_with(cx, |view, _| view.resize.press.is_some()));
+    cx.simulate_keystrokes("escape");
     cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
     cx.simulate_event(KeyUpEvent { keystroke: space });
@@ -1043,6 +1049,9 @@ fn native_space_pan_takes_primary_press_from_focused_handle(cx: &mut gpui::TestA
     assert_eq!(rect, initial);
     assert_eq!(offset, Point { x: 30., y: -10. });
     assert!(!panning);
+    cx.simulate_mouse_down(end, MouseButton::Left, Modifiers::default());
+    assert!(view.read_with(cx, |view, _| view.resize.press.is_some()));
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
 }
 
 #[gpui::test]
@@ -1655,6 +1664,49 @@ fn viewport_zoom_keys_zoom_in_out_and_reset(cx: &mut gpui::TestAppContext) {
         matches!(&changes.borrow()[0].event, Some(gpui::PlatformInput::KeyDown(e)) if e.is_held)
     );
     assert_eq!(*messages.borrow(), [1.25, 1., 1.25, 1.]);
+}
+
+#[gpui::test]
+fn viewport_zoom_announces_the_owner_value_and_preserves_corrections_on_refusal(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::canvas::ViewportKey;
+    use std::{cell::Cell, rc::Rc};
+
+    let state = Rc::new(Cell::new(Viewport::default()));
+    let read = state.clone();
+    let write = state.clone();
+    let announced = Rc::new(Cell::new(None));
+    let formatted = announced.clone();
+    let mut canvas = create_viewport(ViewportOptions {
+        key: Some(ViewportKey::new(
+            move || read.get(),
+            |_| panic!("custom setter owns the write"),
+        )),
+        set: Some(Rc::new(move |mut next, change| {
+            assert_eq!(change.reason, ViewportReason::ZoomKey);
+            let first = write.get().zoom == 1.;
+            next.zoom = if first { 1.2 } else { 1.4 };
+            write.set(next);
+            first
+        })),
+        message: Some(Rc::new(move |zoom| {
+            formatted.set(Some(zoom));
+            format!("{zoom}x")
+        })),
+        ..Default::default()
+    });
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let event = gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("=").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    for (expected, message) in [(1.2, Some(1.2)), (1.4, None)] {
+        cx.update(|window, cx| assert!(canvas.keydown(&event, None, window, cx)));
+        assert_eq!(canvas.get().zoom, expected);
+        assert_eq!(announced.take(), message);
+    }
 }
 
 #[test]

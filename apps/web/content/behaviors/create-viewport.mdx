@@ -110,7 +110,7 @@ Provide a native Find input and reveal each result. GPUI leaves browser Find to 
 
 ## Respond to a Change
 
-With a `ViewportKey`, the default writer stores each change. Supply `set` to decide whether to accept a proposal and publish the transform yourself. Return `false` to refuse it. Zoom announcements use the scale that `get()` reads back from the owner.
+With a `ViewportKey`, the default writer stores each change. Supply `set` to decide whether to accept a proposal and publish the transform yourself. Return `false` to refuse it. A value you write to the owner during the callback survives either answer. Zoom announcements use the scale that `get()` reads back from the owner.
 
 The setter receives the proposed transform and a `ViewportChange`. Its `reason` identifies wheel, drag, pinch, zoom key, focus, search or an imperative operation. Its optional `event` preserves the originating `gpui::PlatformInput`.
 
@@ -164,12 +164,12 @@ The viewport controller belongs to `gpui_ui_sdk::canvas`.
 
 Pass a `ViewportReason` or `ChangeOptions::default()` to movement commands. The default is `Imperative` except for `reveal`, which uses `FocusIn`.
 
-| `CanvasViewport` methods                       | Behavior                                                                                                                                                                                            |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get`, `set_viewport`                          | Read or replace the transform. Identical proposals skip the setter.                                                                                                                                 |
-| `to_canvas`, `to_screen`, `rect_of`, `visible` | Convert a point or a measured box, or read the visible world rectangle.                                                                                                                             |
-| `pan_by`, `zoom_by`, `zoom_to`                 | Pan by window pixels, multiply the scale or set it around an optional window point.                                                                                                                 |
-| `fit`, `reveal`                                | Center a box with 32 pixels of padding and maximum scale 1 by default, or pan just enough to reveal it with 24 pixels of padding.                                                                   |
-| `wheel`, `pinch`, `keydown`                    | Route native events. Pass the window to `wheel` and the window and app to `keydown`.                                                                                                                |
-| `pointer_down`, `pointer_move`, `pointer_up`   | Use ID zero for mouse presses and the native ID for touches. Forward a mouse move or touch as `PlatformInput`. Release or cancel one ID at a time. Suppress the click if `pointer_up` returns true. |
-| `bind_pan`, `is_panning`, `cancel`             | Bind Space and middle-button gestures, read the grab state and clear gestures on focus loss.                                                                                                        |
+| `CanvasViewport` methods                       | Behavior                                                                                                                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `get`, `set_viewport`                          | Read or replace the transform. Identical proposals skip the setter.                                                                                                                                          |
+| `to_canvas`, `to_screen`, `rect_of`, `visible` | Convert a point or a measured box, or read the visible world rectangle.                                                                                                                                      |
+| `pan_by`, `zoom_by`, `zoom_to`                 | Pan by window pixels, multiply the scale or set it around an optional window point.                                                                                                                          |
+| `fit`, `reveal`                                | Center a box with 32 pixels of padding and maximum scale 1 by default, or pan just enough to reveal it with 24 pixels of padding.                                                                            |
+| `wheel`, `pinch`, `keydown`                    | Route native events. Pass the window to `wheel` and the window and app to `keydown`.                                                                                                                         |
+| `pointer_down`, `pointer_move`, `pointer_up`   | Use ID zero for mouse presses and the native ID for touches. Forward a mouse move or touch as `PlatformInput`. Release or cancel one ID at a time. Suppress the click if the last `pointer_up` returns true. |
+| `bind_pan`, `is_panning`, `cancel`             | Bind Space and middle-button gestures, read the grab state and clear gestures on focus loss.                                                                                                                 |
