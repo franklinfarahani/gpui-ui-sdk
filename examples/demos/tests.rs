@@ -6732,15 +6732,88 @@ fn canvas_demos_mount_all_viewports_and_networks(cx: &mut TestAppContext) {
     }
 }
 
+fn focus_carousel_viewport(view: &mut VisualTestContext) {
+    press("tab", view);
+    // The Previous control is positioned before the viewport in side layouts.
+    if focused(view)["label"] == "Previous slide" {
+        press("tab", view);
+    }
+    assert_eq!(focused(view)["label"], "Slides");
+}
+
 #[gpui::test]
 fn carousel_demo_advances_the_focused_viewport(cx: &mut TestAppContext) {
     let view = mount("carousel/basic", cx);
     view.update(|_, cx| cx.set_reduce_motion(true));
-    press("tab right", view);
-    let status = nodes("Status", view);
+    let visible = |view: &mut VisualTestContext, item| {
+        let viewport = view.debug_bounds("carousel-viewport").unwrap();
+        let slide = view.debug_bounds(item).unwrap();
+        viewport.contains(&slide.center())
+    };
+    assert!(visible(view, "carousel-item-1"));
+    focus_carousel_viewport(view);
+    press("right", view);
+    assert!(visible(view, "carousel-item-2"));
+    press("left", view);
+    assert!(visible(view, "carousel-item-1"));
+}
+
+#[gpui::test]
+fn carousel_controller_pages_to_the_last_slide(cx: &mut TestAppContext) {
+    let view = mount("carousel/controller", cx);
+    view.update(|_, cx| cx.set_reduce_motion(true));
+    click("carousel-last-slide", view);
+    let viewport = view.debug_bounds("carousel-viewport").unwrap();
+    let last = view.debug_bounds("carousel-item-5").unwrap();
+    assert!(viewport.contains(&last.center()));
+}
+
+#[gpui::test]
+fn carousel_progress_reports_the_page_at_rest(cx: &mut TestAppContext) {
+    let view = mount("carousel/progress", cx);
+    view.update(|_, cx| cx.set_reduce_motion(true));
+    focus_carousel_viewport(view);
+    press("right", view);
+    assert!(LOGGED.take().iter().any(|line| line == "Rested on slide 2"));
+    assert_eq!(nodes("ProgressIndicator", view)[0]["numeric_value"], 25.);
+}
+
+#[gpui::test]
+fn carousel_thumbnails_follow_gallery_selection_and_drive_it(cx: &mut TestAppContext) {
+    let view = mount("carousel/thumbnails", cx);
+    view.update(|_, cx| cx.set_reduce_motion(true));
+    focus_carousel_viewport(view);
+    let is_pressed = |view: &mut VisualTestContext, label: &str| {
+        nodes("Button", view)
+            .iter()
+            .any(|node| node["label"] == label && node["toggled"] == "True")
+    };
+    assert!(is_pressed(view, "Dunes"));
+    press("end", view);
+    let strip = view.debug_bounds("carousel-thumbnails-viewport").unwrap();
+    let last = view.debug_bounds("carousel-thumbnail-6").unwrap();
+    assert!(strip.contains(&last.center()));
+    assert!(is_pressed(view, "Harbor"));
+    click("carousel-thumbnail-3", view);
+    assert!(is_pressed(view, "Glacier"));
+    let gallery = view.debug_bounds("carousel-gallery-viewport").unwrap();
+    let glacier = view.debug_bounds("carousel-item-Glacier").unwrap();
+    assert!(gallery.contains(&glacier.center()));
+}
+
+#[gpui::test]
+fn carousel_render_keeps_focus_when_next_becomes_a_link(cx: &mut TestAppContext) {
+    let view = mount("carousel/render", cx);
+    view.update(|_, cx| cx.set_reduce_motion(true));
+    focus_carousel_viewport(view);
+    press("right right right right tab tab", view);
+    assert_eq!(focused(view)["label"], "Next");
+    complete_key("enter", view);
+    assert_eq!(focused(view)["label"], "See all photos");
     assert!(
-        status.iter().any(|node| node["label"] == "Page 2"),
-        "{status:?}"
+        nodes("Link", view)
+            .iter()
+            .any(|node| node["label"] == "See all photos")
     );
 }
 

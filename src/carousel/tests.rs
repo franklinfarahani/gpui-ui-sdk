@@ -1,5 +1,7 @@
 use super::*;
 
+mod upstream;
+
 fn pages(
     items: &[(SharedString, f32, f32)],
     extent: f32,
@@ -105,30 +107,23 @@ fn loop_cannot_go_back_until_the_first_measurement() {
     });
     assert_eq!(state.page, 1);
     assert_eq!(state.page_count, None);
-    assert!(state.can_next);
-    assert!(!state.can_previous);
+    assert!(state.root().can_next);
+    assert!(!state.root().can_previous);
 }
 
 #[test]
-fn grouped_carousel_wraps_and_clamps_after_resize() {
-    let mut options = CarouselOptions {
-        r#loop: true,
-        ..Default::default()
-    };
-    let mut state = CarouselState {
+fn grouped_carousel_wraps_only_with_multiple_pages() {
+    let mut state = CarouselStore {
         page: 1,
         page_count: Some(2),
+        looping: true,
         ..Default::default()
     };
-    let looping = project(&options, state);
-    assert!(looping.can_previous && looping.can_next);
-    options.r#loop = false;
-    assert!(!project(&options, state).can_previous);
-    state.page = 2;
+    assert!(state.root().can_previous && state.root().can_next);
+    state.looping = false;
+    assert!(!state.root().can_previous);
     state.page_count = Some(1);
-    let resized = project(&options, state);
-    assert_eq!(resized.page, 1);
-    assert!(!resized.can_next);
+    assert!(!state.root().can_next);
 }
 
 use gpui::{Context, ParentElement, Render, Styled, TestAppContext, Window, div, px};
@@ -919,9 +914,11 @@ fn native_loop_keeps_the_active_slide_in_view_when_rotating(cx: &mut TestAppCont
         });
     };
     assert_slide_at_top(visual, "One");
+    assert_eq!(controller.get_progress(), 0.);
     visual.update(|_, app| assert!(controller.previous(CarouselPageOptions::default(), app)));
     assert_eq!(controller.get_page(), 5);
     assert_slide_at_top(visual, "Five");
+    assert_eq!(controller.get_progress(), 4. / 5.);
 }
 
 #[test]
@@ -1042,6 +1039,7 @@ fn carousel_viewport_yields_its_tab_stop_to_a_visible_enabled_button(cx: &mut Te
         before: FocusHandle,
         after: FocusHandle,
         button_disabled: Option<bool>,
+        width: f32,
     }
 
     impl Render for TabStops {
@@ -1060,7 +1058,7 @@ fn carousel_viewport_yields_its_tab_stop_to_a_visible_enabled_button(cx: &mut Te
                         ..Default::default()
                     })
                     .child(
-                        CarouselViewport::new().w(px(100.)).h(px(60.)).child(
+                        CarouselViewport::new().w(px(self.width)).h(px(60.)).child(
                             CarouselContent::new()
                                 .flex()
                                 .flex_none()
@@ -1103,6 +1101,7 @@ fn carousel_viewport_yields_its_tab_stop_to_a_visible_enabled_button(cx: &mut Te
             before: cx.focus_handle().tab_stop(true),
             after: cx.focus_handle().tab_stop(true),
             button_disabled: None,
+            width: 100.,
         }
     });
     let root = page.root().clone();
@@ -1129,25 +1128,28 @@ fn carousel_viewport_yields_its_tab_stop_to_a_visible_enabled_button(cx: &mut Te
             .to_owned()
     };
 
-    for (disabled, expected) in [
-        (None, "viewport"),
-        (Some(true), "viewport"),
-        (Some(false), "Slide action"),
-        (Some(true), "viewport"),
-        (None, "viewport"),
-    ] {
-        root.update(page.context(), |view, cx| {
-            view.button_disabled = disabled;
-            cx.notify();
-        });
-        page.settle();
-        page.context().update(|window, cx| before.focus(window, cx));
-        page.keys("tab");
-        assert_eq!(stop(&mut page), expected, "button disabled: {disabled:?}");
-        page.keys("tab");
-        assert_eq!(stop(&mut page), "after", "button disabled: {disabled:?}");
-        page.keys("shift-tab");
-        assert_eq!(stop(&mut page), expected, "button disabled: {disabled:?}");
+    for width in [100., 125.] {
+        for (disabled, expected) in [
+            (None, "viewport"),
+            (Some(true), "viewport"),
+            (Some(false), "Slide action"),
+            (Some(true), "viewport"),
+            (None, "viewport"),
+        ] {
+            root.update(page.context(), |view, cx| {
+                view.width = width;
+                view.button_disabled = disabled;
+                cx.notify();
+            });
+            page.settle();
+            page.context().update(|window, cx| before.focus(window, cx));
+            page.keys("tab");
+            assert_eq!(stop(&mut page), expected, "button disabled: {disabled:?}");
+            page.keys("tab");
+            assert_eq!(stop(&mut page), "after", "button disabled: {disabled:?}");
+            page.keys("shift-tab");
+            assert_eq!(stop(&mut page), expected, "button disabled: {disabled:?}");
+        }
     }
 }
 
@@ -1195,4 +1197,254 @@ fn horizontal_rtl_groups_from_the_right_even_with_an_incomplete_page() {
         physical_groups(&measured_slides(&items), view),
         vec![0..1, 1..3, 3..5]
     );
+}
+
+struct LiveCarousel(CarouselOptions, usize);
+
+impl Render for LiveCarousel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        Carousel::new(self.0.clone()).child(
+            CarouselViewport::new().size(px(100.)).child(
+                CarouselContent::new()
+                    .flex()
+                    .flex_none()
+                    .w(px(100. * self.1 as f32))
+                    .children((0..self.1).map(|i| {
+                        CarouselItem::new(i.to_string())
+                            .size(px(100.))
+                            .child(i.to_string())
+                    })),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn resize_offers_a_cancelable_change_and_disabled_forgets_geometry(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let options = CarouselOptions {
+        controller: Some(controller.clone()),
+        default_page: 5,
+        on_page_change: Some(Rc::new({
+            let reasons = reasons.clone();
+            move |page, details| {
+                reasons.borrow_mut().push((page, details.reason));
+                details.cancel();
+            }
+        })),
+        ..Default::default()
+    };
+    let (view, visual) = cx.add_window_view(|_, _| LiveCarousel(options, 4));
+    crate::testing::settle(visual);
+    assert_eq!(controller.get_page(), 4);
+    assert!(reasons.borrow().is_empty());
+    view.update(visual, |view, cx| {
+        view.1 = 3;
+        cx.notify();
+    });
+    crate::testing::settle(visual);
+    assert_eq!(
+        reasons.borrow().as_slice(),
+        [(3, CarouselPageChangeReason::ContentResize)]
+    );
+    assert_eq!(controller.get_page(), 4);
+    view.update(visual, |view, cx| {
+        view.0.disabled = true;
+        cx.notify();
+    });
+    crate::testing::settle(visual);
+    assert_eq!(controller.get_page_count(), None);
+    assert_eq!(controller.get_progress(), 0.);
+    assert!(controller.can_next());
+    view.update(visual, |view, cx| {
+        view.0.disabled = false;
+        cx.notify();
+    });
+    crate::testing::settle(visual);
+    assert_eq!(controller.get_page_count(), Some(3));
+    assert_eq!(controller.get_page(), 3);
+    assert_eq!(controller.get_progress(), 1.);
+    assert_eq!(reasons.borrow().len(), 1);
+    view.update(visual, |view, cx| {
+        view.1 = 0;
+        cx.notify();
+    });
+    crate::testing::settle(visual);
+    assert_eq!(controller.get_page_count(), None);
+}
+
+#[gpui::test]
+fn user_paging_stops_playback_before_a_canceled_or_same_page_request(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let options = CarouselOptions {
+        controller: Some(controller.clone()),
+        on_playing_change: Some(Rc::new({
+            let events = events.clone();
+            move |playing, details| {
+                if !playing {
+                    assert_eq!(details.reason, CarouselPlayingChangeReason::NextPress);
+                    events.borrow_mut().push("stop");
+                }
+            }
+        })),
+        on_page_change: Some(Rc::new({
+            let events = events.clone();
+            move |_, details| {
+                events.borrow_mut().push("page");
+                details.cancel();
+            }
+        })),
+        ..Default::default()
+    };
+    let (_, visual) = cx.add_window_view(|_, _| LiveCarousel(options, 3));
+    crate::testing::settle(visual);
+    for same_page in [false, true] {
+        visual.update(|_, cx| {
+            assert!(controller.play(Default::default(), cx));
+            let request = CarouselPageOptions {
+                reason: Some(CarouselPageChangeReason::NextPress),
+                event: None,
+            };
+            if same_page {
+                assert!(!controller.set_page(1, request, cx));
+            } else {
+                assert!(!controller.next(request, cx));
+            }
+        });
+        assert!(!controller.is_playing());
+        assert_eq!(controller.get_page(), 1);
+    }
+    assert_eq!(*events.borrow(), ["stop", "page", "stop"]);
+}
+
+#[gpui::test]
+fn wheel_moves_only_the_enabled_axis_and_reports_one_rest(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let rests = Rc::new(RefCell::new(Vec::new()));
+    let options = CarouselOptions {
+        controller: Some(controller.clone()),
+        on_page_change_complete: Some(Rc::new({
+            let rests = rests.clone();
+            move |page| rests.borrow_mut().push(page)
+        })),
+        on_page_change: Some(Rc::new(|_, details| {
+            assert!(matches!(details.event, Some(InputEvent::Scroll(_))));
+        })),
+        ..Default::default()
+    };
+    let (view, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        LiveCarousel(options, 4)
+    });
+    crate::testing::settle(visual);
+    let wheel = |shift| gpui::ScrollEvent {
+        position: gpui::point(px(40.), px(40.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-80.))),
+        modifiers: gpui::Modifiers {
+            shift,
+            ..Default::default()
+        },
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    };
+    visual.simulate_event(wheel(false));
+    assert_eq!(controller.get_progress(), 0.);
+    visual.simulate_event(wheel(true));
+    assert!((controller.get_progress() - 80. / 300.).abs() < 0.001);
+    visual.executor().advance_clock(Duration::from_millis(120));
+    crate::testing::settle(visual);
+    assert_eq!(controller.get_page(), 2);
+    assert_eq!(rests.borrow().as_slice(), [2]);
+    view.update(visual, |view, cx| {
+        view.0.drag = false;
+        cx.notify();
+    });
+    crate::testing::settle(visual);
+    visual.simulate_event(wheel(true));
+    visual.executor().advance_clock(Duration::from_millis(120));
+    crate::testing::settle(visual);
+    assert_eq!(controller.get_progress(), 1. / 3.);
+    assert_eq!(rests.borrow().as_slice(), [2]);
+}
+
+#[gpui::test]
+fn reverse_entry_skips_a_raw_gpui_control_inside_a_peek(cx: &mut TestAppContext) {
+    use gpui::InteractiveElement;
+    struct Outside {
+        buttons: [gpui::FocusHandle; 2],
+        after: gpui::FocusHandle,
+    }
+    impl Render for Outside {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let buttons = self.buttons.clone();
+            div()
+                .child(Carousel::new(CarouselOptions::default()).child(
+                    CarouselViewport::new().w(px(125.)).h(px(60.)).child(
+                        CarouselContent::new().w(px(200.)).flex_none().children(
+                            buttons.into_iter().enumerate().map(|(i, focus)| {
+                                CarouselItem::new(i.to_string())
+                                    .size(px(100.))
+                                    .child(div().id(i).track_focus(&focus).size_full())
+                            }),
+                        ),
+                    ),
+                ))
+                .child(div().id("after").track_focus(&self.after).size(px(10.)))
+        }
+    }
+    let mut page = crate::testing::mount(cx, |_, cx| Outside {
+        buttons: [
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        ],
+        after: cx.focus_handle().tab_stop(true),
+    });
+    let after = page.read(|view, _, _| view.after.clone());
+    page.context().update(|window, cx| {
+        window.activate_window();
+        after.focus(window, cx);
+    });
+    page.settle();
+    page.keys("shift-tab");
+    page.settle();
+    assert!(page.read(|view, window, _| view.buttons[0].is_focused(window)));
+}
+
+#[gpui::test]
+fn swipe_forwards_the_release_and_updates_subscribers_at_rest(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let released = Rc::new(Cell::new(false));
+    let options = CarouselOptions {
+        controller: Some(controller.clone()),
+        on_page_change: Some(Rc::new({
+            let released = released.clone();
+            move |_, details| {
+                assert_eq!(details.reason, CarouselPageChangeReason::Swipe);
+                assert!(matches!(details.event, Some(InputEvent::MouseUp(_))));
+                released.set(true);
+            }
+        })),
+        ..Default::default()
+    };
+    let mut page = crate::testing::mount(cx, |_, cx| {
+        cx.set_reduce_motion(true);
+        LiveCarousel(options, 4)
+    });
+    let last = Rc::new(Cell::new(0.));
+    let _listener = controller.subscribe({
+        let controller = controller.clone();
+        let last = last.clone();
+        move || last.set(controller.get_progress())
+    });
+    page.drag(
+        gpui::point(px(90.), px(40.)),
+        gpui::point(px(10.), px(40.)),
+        Default::default(),
+    );
+    page.settle();
+    assert!(released.get());
+    assert_eq!(controller.get_page(), 2);
+    assert_eq!(last.get(), 1. / 3.);
 }

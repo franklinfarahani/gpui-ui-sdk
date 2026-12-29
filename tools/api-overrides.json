@@ -5769,6 +5769,11 @@
       "reason": "foundation/canvas/connect.ts uses a DOM drag session that listens for pointercancel. GPUI owners route cancellation by pointer identity so another contact cannot end the active connection."
     },
     {
+      "path": "carousel::CarouselStore",
+      "kind": "struct",
+      "reason": "The public Primitive::State associated type holds loop and disabled settings separately from the root slot's derived navigation state."
+    },
+    {
       "path": "carousel::CarouselViewportProps",
       "kind": "struct",
       "reason": "Carousel viewport props carry scroll padding to native page placement. GPUI has no computed CSS scroll-padding."

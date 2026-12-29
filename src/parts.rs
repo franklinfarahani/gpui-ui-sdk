@@ -82,6 +82,9 @@ impl Provide for Rc<PartHandle> {
     }
 }
 
+// Inert subtrees can still paint (for example a partially visible slide).
+pub(crate) struct SkipTabStops;
+
 // Native bindTabStop. GPUI's tab map is private and includes descendants
 // only when they paint. Count their painted lifetimes in the nearest region,
 // so a cached view keeps its stop but a hidden or clipped view loses it.
@@ -91,6 +94,9 @@ struct TabRegion {
 }
 
 pub(crate) fn paint_tab_stop(window: &mut Window, cx: &mut App) {
+    if Scope::current().find::<SkipTabStops>().is_some() {
+        return;
+    }
     let Some(region) = Scope::current().find::<gpui::Entity<TabRegion>>() else {
         return;
     };
@@ -683,6 +689,10 @@ pub struct Mount<S: PartSpec> {
 pub(crate) struct HiddenFromAccessibility;
 
 impl<S: PartSpec> Mount<S> {
+    pub(crate) fn tracked_scroll(&self) -> Option<gpui::ScrollHandle> {
+        self.element.scroll.clone()
+    }
+
     pub(crate) fn translate(mut self, x: f32, y: f32) -> Self {
         self.translation = (x, y);
         self
@@ -803,6 +813,11 @@ impl<S: PartSpec> Mount<S> {
         }
         if element.attrs.description.is_some() {
             props.attrs_mut().description = element.attrs.description;
+        }
+        if let Some((_, stop)) = &mut props.focus
+            && context.around.find::<SkipTabStops>().is_some()
+        {
+            *stop = false;
         }
         let tab_stop =
             props.focus.as_ref().map(|(_, tab)| *tab).or_else(|| {

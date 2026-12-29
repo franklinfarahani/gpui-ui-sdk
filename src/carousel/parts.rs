@@ -6,7 +6,7 @@ use gpui::{AnyElement, InteractiveElement, IntoElement, StatefulInteractiveEleme
 
 type Context<P> = PartContext<CarouselApi, P>;
 
-fn enabled<P>(_: &CarouselState, part: &Context<P>) -> bool {
+fn enabled<P>(_: &CarouselStore, part: &Context<P>) -> bool {
     !part.instance.options().disabled
 }
 
@@ -16,6 +16,39 @@ fn directional_key(key: &str, rtl: bool) -> &str {
         (true, "right") => "left",
         _ => key,
     }
+}
+
+fn skip_peeks(api: &CarouselApi, shift: bool, window: &mut Window, cx: &mut App) -> bool {
+    // GPUI has no inert flag for a painted subtree. During viewport
+    // traversal, skip the tab stops of slides that are only peeking in.
+    let partial: Vec<_> = api
+        .context
+        .parts()
+        .all("item")
+        .into_iter()
+        .filter(|slide| slide_visibility(api, slide.key()) == (true, false))
+        .collect();
+    if partial.is_empty() {
+        return false;
+    }
+    let mut visited = vec![window.focused(cx)];
+    loop {
+        if shift {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        let next = window.focused(cx);
+        if visited.contains(&next)
+            || !partial
+                .iter()
+                .any(|slide| slide.focus().contains_focused(window, cx))
+        {
+            break;
+        }
+        visited.push(next);
+    }
+    true
 }
 
 fn key_down(
@@ -34,35 +67,8 @@ fn key_down(
         && !event.keystroke.modifiers.control
         && !event.keystroke.modifiers.platform
     {
-        // GPUI has no inert flag for a painted subtree. During viewport
-        // traversal, skip the tab stops of slides that are only peeking in.
-        let partial: Vec<_> = api
-            .context
-            .parts()
-            .all("item")
-            .into_iter()
-            .filter(|slide| slide_visibility(api, slide.key()) == (true, false))
-            .collect();
-        if partial.is_empty() {
+        if !skip_peeks(api, event.keystroke.modifiers.shift, window, cx) {
             return;
-        }
-        let shift = event.keystroke.modifiers.shift;
-        let mut visited = vec![window.focused(cx)];
-        loop {
-            if shift {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
-            let next = window.focused(cx);
-            if visited.contains(&next)
-                || !partial
-                    .iter()
-                    .any(|slide| slide.focus().contains_focused(window, cx))
-            {
-                break;
-            }
-            visited.push(next);
         }
         window.prevent_default();
         cx.stop_propagation();
@@ -85,50 +91,50 @@ fn key_down(
         .all("item")
         .into_iter()
         .find(|slide| slide.focus().contains_focused(window, cx));
-    let consumed = match (
+    let state = api.context.store().get();
+    let next = match (
         directional_key(event.keystroke.key.as_str(), options.horizontal_rtl()),
         options.orientation,
     ) {
         ("right", CarouselOrientation::Horizontal) | ("down", CarouselOrientation::Vertical) => {
-            api.next(details, cx)
+            state.step(true)
         }
         ("left", CarouselOrientation::Horizontal) | ("up", CarouselOrientation::Vertical) => {
-            api.previous(details, cx)
+            state.step(false)
         }
-        ("home", _) => api.set_page(1, details, cx),
-        ("end", _) => api
-            .get_page_count()
-            .is_some_and(|page| api.set_page(page, details, cx)),
-        _ => false,
+        ("home", _) => 1,
+        ("end", _) => state.page_count.unwrap_or(1),
+        _ => return,
     };
-    if consumed {
-        if let Some(focused) = focused_slide {
-            let incoming = {
-                let geometry = api.geometry.borrow();
-                geometry
-                    .pages
-                    .get(api.get_page().saturating_sub(1))
-                    .and_then(|page| {
-                        let index = if options.horizontal_rtl() {
-                            page.0.end - 1
-                        } else {
-                            page.0.start
-                        };
-                        geometry.items.get(index)
-                    })
-                    .and_then(|(key, _, _)| api.context.parts().get("item", key))
-            };
-            if let Some(incoming) = incoming.filter(|incoming| !Rc::ptr_eq(incoming, &focused)) {
-                incoming.focus().focus(window, cx);
-            }
+    window.prevent_default();
+    cx.stop_propagation();
+    if api.set_page(next, details, cx)
+        && let Some(focused) = focused_slide
+    {
+        let incoming = {
+            let geometry = api.geometry.borrow();
+            geometry
+                .pages
+                .get(api.get_page().saturating_sub(1))
+                .and_then(|page| {
+                    let index = if options.horizontal_rtl() {
+                        page.0.end - 1
+                    } else {
+                        page.0.start
+                    };
+                    geometry.items.get(index)
+                })
+                .and_then(|(key, _, _)| api.context.parts().get("item", key))
+        };
+        if let Some(incoming) = incoming.filter(|incoming| !Rc::ptr_eq(incoming, &focused)) {
+            incoming.focus().focus(window, cx);
         }
-        window.prevent_default();
-        cx.stop_propagation();
     }
 }
 
 fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) -> DragBinding {
     let moved = Rc::downgrade(instance);
+    let begin = moved.clone();
     let ended = moved.clone();
     let samples = Rc::new(RefCell::new(crate::motion::create_velocity_tracker(
         Default::default(),
@@ -139,22 +145,25 @@ fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) ->
     bind_drag(BindDragOptions {
         threshold: crate::drag_and_drop::DRAG_THRESHOLD,
         cancel_on_escape: true,
+        on_start: Some(Box::new(move |_, _, _| {
+            let Some(api) = begin.upgrade() else {
+                return false;
+            };
+            if !api.options().drag || api.options().disabled {
+                return false;
+            }
+            api.motion.set(None);
+            api.wheel_task.borrow_mut().take();
+            api.drag.set(Some((api.position(), api.get_page())));
+            api.context.store().touch();
+            true
+        })),
         on_move: Some(Box::new(move |sample, _, cx| {
             let Some(api) = moved.upgrade() else {
                 return;
             };
-            api.motion.set(None);
-            if !api.options().drag || api.options().disabled {
+            let Some((start, _)) = api.drag.get() else {
                 return;
-            }
-            let start = match api.drag.get() {
-                Some((start, _)) => start,
-                None => {
-                    api.wheel_task.borrow_mut().take();
-                    let start = api.position();
-                    api.drag.set(Some((start, api.get_page())));
-                    start
-                }
             };
             let now = cx.background_executor().now();
             let first = started.get().unwrap_or(now);
@@ -171,9 +180,14 @@ fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) ->
             let Some(api) = ended.upgrade() else {
                 return;
             };
-            let Some((_, start)) = api.drag.take() else {
+            let drag = api.drag.take();
+            let Some((_, start)) = drag else {
+                api.release_event.take();
+                origin.take();
+                samples.borrow_mut().reset();
                 return;
             };
+            api.context.store().touch();
             let tracker =
                 samples.replace(crate::motion::create_velocity_tracker(Default::default()));
             let velocity = origin.take().map_or(0., |first| {
@@ -186,7 +200,10 @@ fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) ->
                 )
             });
             match end {
-                DragEnd::Canceled(_) => api.scroll_to(start),
+                DragEnd::Canceled(_) => {
+                    api.release_event.take();
+                    api.scroll_to(start);
+                }
                 DragEnd::Released(_) => api.release_drag(velocity, cx),
             }
             api.context.notify(cx);
@@ -195,12 +212,32 @@ fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) ->
     })
 }
 
-fn clock_frame(
+pub(super) fn clock_frame(
     instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if instance.first_mount.replace(false)
+        && cx.reduce_motion()
+        && instance.options().playing.is_none()
+        && instance.is_playing()
+    {
+        let weak = Rc::downgrade(instance);
+        cx.defer(move |cx| {
+            if let Some(api) = weak
+                .upgrade()
+                .filter(|api| !api.is_destroyed() && api.options().playing.is_none())
+            {
+                api.context
+                    .store()
+                    .update(vec!["playing"], false, |state| state.playing = false);
+                api.context.notify(cx);
+            }
+        });
+        return;
+    }
     if !instance.is_playing() || instance.options().disabled {
+        instance.paused.set(false);
         instance.clock.borrow_mut().reset();
         return;
     }
@@ -208,8 +245,7 @@ fn clock_frame(
     let visible = instance
         .context
         .parts()
-        .all("viewport")
-        .first()
+        .first("root")
         .and_then(|part| part.bounds())
         .is_some_and(|bounds| {
             let screen = window.viewport_size();
@@ -218,12 +254,20 @@ fn clock_frame(
                 && bounds.origin.x + bounds.size.width > gpui::px(0.)
                 && bounds.origin.y + bounds.size.height > gpui::px(0.)
         });
-    if !window.is_window_active()
+    let paused = !window.is_window_active()
         || !window.is_visible()
         || !visible
-        || instance.paused.get()
-        || instance.drag.get().is_some()
-    {
+        || instance.hovered.get()
+        || instance.drag.get().is_some();
+    if instance.paused.replace(paused) != paused {
+        let weak = Rc::downgrade(instance);
+        cx.defer(move |_| {
+            if let Some(api) = weak.upgrade().filter(|api| !api.is_destroyed()) {
+                api.context.store().touch();
+            }
+        });
+    }
+    if paused {
         instance.clock.borrow_mut().wait(now);
         return;
     }
@@ -244,6 +288,7 @@ fn clock_frame(
                     return;
                 }
                 if instance.is_playing()
+                    && instance.get_page_count().is_some()
                     && window.is_window_active()
                     && window.is_visible()
                     && !instance.paused.get()
@@ -276,8 +321,8 @@ pub(super) fn wheel_matches(
     };
     let (x, y) = if shift && x == 0. { (y, 0.) } else { (x, y) };
     match axis {
-        CarouselOrientation::Horizontal => x.abs() > 0. && x.abs() >= y.abs(),
-        CarouselOrientation::Vertical => y.abs() > 0. && y.abs() >= x.abs(),
+        CarouselOrientation::Horizontal => x != 0.,
+        CarouselOrientation::Vertical => y != 0.,
     }
 }
 
@@ -291,12 +336,24 @@ fn wheel(
     if !wheel_matches(event.delta, event.modifiers.shift, options.orientation) {
         return;
     }
-    if !options.drag {
-        window.prevent_default();
+    if !options.drag || window.default_prevented() {
         return;
     }
+    // GPUI otherwise redirects a vertical wheel to a horizontal scroller
+    // and does not honor prevent_default for its own overflow adjustment.
+    let delta = event.delta.pixel_delta(window.line_height());
+    let along = if event.modifiers.shift && delta.x == gpui::px(0.) {
+        f32::from(delta.y)
+    } else {
+        instance.scalar(delta)
+    };
     instance.motion.set(None);
+    instance.set_position(instance.position() - along);
+    instance.context.notify(cx);
+    window.prevent_default();
+    cx.stop_propagation();
     let weak = Rc::downgrade(instance);
+    let event = event.clone();
     let quiet = cx.background_executor().timer(Duration::from_millis(120));
     instance
         .wheel_task
@@ -307,7 +364,7 @@ fn wheel(
                     api.wheel_task.borrow_mut().take();
                     let options = api.options();
                     if !options.disabled && options.drag && api.drag.get().is_none() {
-                        api.settle_scroll(CarouselPageChangeReason::Scroll, cx);
+                        api.settle_scroll(event, cx);
                     }
                 }
             });
@@ -324,12 +381,17 @@ impl PartSpec for ViewportPart {
     fn slot() -> SlotDefinition<CarouselApi, CarouselViewportProps, CarouselViewportState> {
         SlotDefinition::new(
             "viewport",
-            |state: &CarouselState, part: &Context<CarouselViewportProps>| CarouselViewportState {
+            |state: &CarouselStore, part: &Context<CarouselViewportProps>| CarouselViewportState {
                 orientation: state.orientation,
                 dragging: part.instance.drag.get().is_some(),
             },
         )
-        .scrolls()
+        .roles(&[Role::ScrollView])
+        .attrs(|state: &CarouselStore, _| Attrs {
+            // GPUI needs a role to expose the focused viewport to AccessKit.
+            role: (!state.disabled).then_some(Role::ScrollView),
+            ..Default::default()
+        })
         .focusable(|state, part| {
             if enabled(state, part) {
                 Focusable::Tab
@@ -342,10 +404,24 @@ impl PartSpec for ViewportPart {
     fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let instance = mount.context().instance.clone();
         let api = instance.api();
+        if (!instance.options().drag || instance.options().disabled)
+            && let Some(binding) = api.binding.get()
+        {
+            binding.cancel(window, cx);
+        }
+        if instance.options().disabled {
+            return mount.build(window, cx);
+        }
+        // A supplied GPUI handle lets the app reveal a slide directly.
+        let scroll = mount
+            .tracked_scroll()
+            .unwrap_or_else(|| mount.context().handle.scroll().clone());
+        api.tracked_scroll.replace(Some(scroll.clone()));
         if api.motion.get().is_some() {
             window.request_animation_frame();
         }
         let weak = Rc::downgrade(&instance);
+        let release = weak.clone();
         let mount = mount.child(
             gpui::canvas(
                 move |_, _, cx| {
@@ -359,34 +435,36 @@ impl PartSpec for ViewportPart {
                         });
                     }
                 },
-                |_, (), _, _| {},
+                move |_, (), window, _| {
+                    // DragBinding reports only a position. Capture the original
+                    // release before the binding consumes it.
+                    let mouse = release.clone();
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, _| {
+                        if phase.capture()
+                            && event.button == gpui::MouseButton::Left
+                            && let Some(api) = mouse.upgrade()
+                            && api.drag.get().is_some()
+                        {
+                            api.release_event
+                                .replace(Some(InputEvent::MouseUp(event.clone())));
+                        }
+                    });
+                    window.on_mouse_event(move |event: &gpui::TouchDragEvent, phase, _, _| {
+                        if phase.capture()
+                            && event.phase == gpui::TouchPhase::Ended
+                            && let Some(api) = release.upgrade()
+                            && api.drag.get().is_some()
+                        {
+                            api.release_event
+                                .replace(Some(InputEvent::TouchDrag(event.clone())));
+                        }
+                    });
+                },
             )
             .absolute()
             .inset_0(),
         );
-        if api.first_mount.replace(false)
-            && cx.reduce_motion()
-            && instance.options().playing.is_none()
-        {
-            let weak = Rc::downgrade(&instance);
-            cx.defer(move |cx| {
-                if let Some(api) = weak.upgrade() {
-                    let mut state = api.context.store().get();
-                    state.playing = false;
-                    api.context.store().set(state_patch(state), false);
-                    api.context.notify(cx);
-                }
-            });
-        } else {
-            clock_frame(&instance, window, cx);
-        }
-        if instance.options().disabled {
-            return mount.build(window, cx);
-        }
-        let mount = mount.style(|part| match instance.options().orientation {
-            CarouselOrientation::Horizontal => part.overflow_x_scroll(),
-            CarouselOrientation::Vertical => part.overflow_y_scroll(),
-        });
+        let mount = mount.style(|part| part.overflow_hidden().track_scroll(&scroll));
         let mount = if instance.options().drag {
             let binding = instance
                 .binding
@@ -395,21 +473,37 @@ impl PartSpec for ViewportPart {
             mount
                 .child(binding.touch_handle(|_, _, _| true))
                 .child(binding.listener())
-                .style(|part| binding.keyboard(binding.handle(part)))
+                .style(|part| {
+                    let owner = Rc::downgrade(&instance);
+                    let press = binding.clone();
+                    binding.keyboard(part.on_mouse_down(
+                        gpui::MouseButton::Left,
+                        move |event, window, _| {
+                            // A GPUI focusable slide prevents the default on mouse
+                            // down to keep its parent from taking focus. It can
+                            // still start a drag, unlike a nested text editor.
+                            if !window.last_input_was_touch()
+                                && (!window.default_prevented()
+                                    || owner.upgrade().is_some_and(|api| {
+                                        api.context
+                                            .parts()
+                                            .all("item")
+                                            .iter()
+                                            .any(|slide| slide.focus().is_focused(window))
+                                    }))
+                            {
+                                let _ = press.press(event);
+                            }
+                        },
+                    ))
+                })
         } else {
             mount
         };
         let weak = Rc::downgrade(&instance);
-        let hover = weak.clone();
         mount
             .style(|part| {
-                part.on_hover(move |hovered, _, cx| {
-                    if let Some(instance) = hover.upgrade() {
-                        instance.paused.set(*hovered);
-                        instance.context.notify(cx);
-                    }
-                })
-                .on_scroll(move |event, window, cx| {
+                part.on_scroll(move |event, window, cx| {
                     if let Some(api) = weak.upgrade() {
                         wheel(&api, event, window, cx);
                     }
@@ -455,18 +549,29 @@ impl PartSpec for ContentPart {
     type Props = ();
     type State = CarouselContentState;
     fn slot() -> SlotDefinition<CarouselApi, (), CarouselContentState> {
-        SlotDefinition::new("content", |state: &CarouselState, _| CarouselContentState {
+        SlotDefinition::new("content", |state: &CarouselStore, _| CarouselContentState {
             orientation: state.orientation,
         })
-        .role(Role::Group)
+        .roles(&[Role::Group])
+        .attrs(|state: &CarouselStore, _| Attrs {
+            role: (!state.disabled).then_some(Role::Group),
+            ..Default::default()
+        })
     }
     fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let playing = mount.context().instance.is_playing();
+        let vertical =
+            mount.context().instance.options().orientation == CarouselOrientation::Vertical;
         if mount.context().instance.options().disabled {
             return mount.build(window, cx);
         }
         mount
             .style(|part| {
+                let part = if vertical {
+                    part.flex().flex_col()
+                } else {
+                    part.flex()
+                };
                 part.a11y_synthetic_children(move |tree| content_live(tree.parent_node(), playing))
             })
             .build(window, cx)
@@ -498,13 +603,23 @@ impl PartSpec for ItemPart {
     type Primitive = CarouselApi;
     type Props = SharedString;
     type State = CarouselItemState;
+    fn provide(part: &Context<SharedString>) -> crate::kernel::Scope {
+        if slide_visibility(&part.instance, &part.props).0 {
+            part.around
+                .clone()
+                .with(Rc::new(crate::parts::SkipTabStops))
+        } else {
+            part.around.clone()
+        }
+    }
+
     fn key(props: &SharedString, _: &crate::kernel::Scope) -> SharedString {
         props.clone()
     }
     fn slot() -> SlotDefinition<CarouselApi, SharedString, CarouselItemState> {
         SlotDefinition::new(
             "item",
-            |state: &CarouselState, part: &Context<SharedString>| {
+            |state: &CarouselStore, part: &Context<SharedString>| {
                 let geometry = part.instance.geometry.borrow();
                 let offset = part.instance.position();
                 let Some((index, (_, left, right))) = geometry
@@ -535,9 +650,45 @@ impl PartSpec for ItemPart {
                 }
             },
         )
-        .role(Role::Group)
+        .props(PropSchema::default().with("id", PropKind::Id))
+        .roles(&[Role::Group])
+        .attrs(|state, part| {
+            if state.disabled {
+                return Attrs::default();
+            }
+            let items = &part.instance.geometry.borrow().items;
+            let label = items
+                .iter()
+                .position(|(key, _, _)| key == &*part.props)
+                .map(|i| {
+                    let n = if part.instance.options().horizontal_rtl() {
+                        items.len() - i
+                    } else {
+                        i + 1
+                    };
+                    format!("{n} of {}", items.len()).into()
+                });
+            Attrs {
+                role: Some(Role::Group),
+                label,
+                ..Default::default()
+            }
+        })
         .focusable(|_, _| Focusable::Programmatic)
         .bind_native(|part, window, cx| {
+            let owner = Rc::downgrade(&part.instance);
+            // Arbitrary GPUI children can register their own tab stops outside
+            // the SDK. Also skip these when Tab enters from outside the viewport.
+            let key = part.handle.key().clone();
+            let handle = part.handle.focus().clone();
+            let enter = window.on_focus_in(part.handle.focus(), cx, move |window, cx| {
+                if let Some(api) = owner.upgrade()
+                    && !handle.is_focused(window)
+                    && slide_visibility(&api, &key) == (true, false)
+                {
+                    skip_peeks(&api, api.tab_backwards.get(), window, cx);
+                }
+            });
             let owner = Rc::downgrade(&part.instance);
             let blur = window.on_focus_out(part.handle.focus(), cx, move |_, window, cx| {
                 if let Some(api) = owner.upgrade() {
@@ -545,7 +696,7 @@ impl PartSpec for ItemPart {
                     window.refresh();
                 }
             });
-            Subscription::new(move || drop(blur))
+            Subscription::new(move || drop((enter, blur)))
         })
     }
     fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -609,6 +760,15 @@ impl PartSpec for ItemPart {
             mount.child(cover)
         } else {
             mount
+        };
+        let mount = if options.disabled {
+            mount
+        } else {
+            mount.style(|part| {
+                part.flex_shrink_0().a11y_synthetic_children(|tree| {
+                    tree.parent_node().set_role_description("slide");
+                })
+            })
         };
         let child = mount
             .translate(translation.0, translation.1)
@@ -732,14 +892,14 @@ macro_rules! step {
                 props.controller.as_ref().map(|controller| &controller.0)
             }
             fn slot() -> SlotDefinition<CarouselApi, Self::Props, Self::State> {
-                SlotDefinition::new($slot, |state: &CarouselState, _| CarouselStepState {
-                    disabled: !state.$getter,
+                SlotDefinition::new($slot, |state: &CarouselStore, _| CarouselStepState {
+                    disabled: !state.root().$getter,
                 })
                 .present(enabled)
                 .role(Role::Button)
                 .focusable(|_, _| Focusable::Tab)
                 .attrs(|state, _| Attrs {
-                    disabled: !state.$getter,
+                    disabled: !state.root().$getter,
                     ..Default::default()
                 })
                 .press(|part, press, _, cx| {
@@ -793,9 +953,10 @@ impl PartSpec for PlayTogglePart {
     fn slot() -> SlotDefinition<CarouselApi, Self::Props, Self::State> {
         SlotDefinition::new(
             "play-toggle",
-            |state: &CarouselState, part: &Context<CarouselControlProps>| CarouselPlayToggleState {
+            |state: &CarouselStore, part: &Context<CarouselControlProps>| CarouselPlayToggleState {
                 playing: state.playing,
-                paused: part.instance.paused.get(),
+                paused: state.playing
+                    && (part.instance.paused.get() || part.instance.drag.get().is_some()),
             },
         )
         .present(enabled)
@@ -882,7 +1043,7 @@ fn indicator_key(
     else {
         return;
     };
-    let next = match directional_key(key.key.as_str(), part.instance.options().horizontal_rtl()) {
+    let next = match directional_key(key.key.as_str(), part.instance.options().rtl) {
         "home" => 0,
         "end" => indicators.len() - 1,
         "left" | "up" => (index + indicators.len() - 1) % indicators.len(),
@@ -916,7 +1077,7 @@ impl PartSpec for IndicatorGroupPart {
         props.controller.as_ref().map(|controller| &controller.0)
     }
     fn slot() -> SlotDefinition<CarouselApi, Self::Props, Self::State> {
-        SlotDefinition::new("indicator-group", |state: &CarouselState, _| {
+        SlotDefinition::new("indicator-group", |state: &CarouselStore, _| {
             CarouselIndicatorGroupState {
                 page: state.page,
                 page_count: state.page_count,
@@ -969,7 +1130,7 @@ impl PartSpec for IndicatorPart {
             .map_or_else(SharedString::default, |page| page.to_string().into())
     }
     fn slot() -> SlotDefinition<CarouselApi, Self::Props, Self::State> {
-        SlotDefinition::new("indicator", |state: &CarouselState, part| {
+        SlotDefinition::new("indicator", |state: &CarouselStore, part| {
             let page = indicator_page(part);
             CarouselIndicatorState {
                 page,
@@ -982,6 +1143,11 @@ impl PartSpec for IndicatorPart {
                     .page_count
                     .is_none_or(|count| indicator_page(part) <= count)
         })
+        .props(
+            PropSchema::default()
+                .with("id", PropKind::Id)
+                .with("page", PropKind::Number),
+        )
         .role(Role::Tab)
         .on_key_down(indicator_key)
         .focusable(|state, part| {

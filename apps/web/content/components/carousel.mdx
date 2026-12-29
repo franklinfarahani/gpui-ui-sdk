@@ -9,6 +9,8 @@ import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/react/components/carousel.mdx">UI SDK’s Carousel guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
+Use a carousel for a set of slides such as product photos or featured stories. Readers can page with controls or arrow keys, and scroll or drag the slides directly.
+
 <Demo
   name="carousel/basic"
   height={345}
@@ -17,19 +19,41 @@ Adapted from <Upstream path="apps/docs/content/docs/react/components/carousel.md
 
 ## Installation
 
-Enable the SDK’s carousel feature and import the native parts from `gpui_ui_sdk::carousel`.
+Add `gpui-ui-sdk` to your Cargo dependencies. Carousel is available with the default features.
 
 ## Composition
 
 Use `Carousel` as the root. Put a `CarouselContent` with keyed `CarouselItem` children inside `CarouselViewport`. Place step buttons and indicators under the root or connect them to a controller.
 
+Give the root an accessible label such as “Featured products.” Label icon-only controls and use stable keys to identify slides as their content changes.
+
 ## Usage
 
-Give every slide a stable key and a measurable size. Configure the axis and page size with `CarouselOptions`.
+```rust
+use gpui::{IntoElement, prelude::*, px};
+use gpui_ui_sdk::carousel::{
+    Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselOptions,
+    CarouselPrevious, CarouselViewport,
+};
+
+fn featured_slides() -> impl IntoElement {
+    Carousel::new(CarouselOptions::default())
+        .aria_label("Featured")
+        .child(
+            CarouselViewport::new().w(px(240.)).child(
+                CarouselContent::new().flex().flex_none().w(px(480.))
+                    .child(CarouselItem::new("first").w(px(240.)).flex_none().child("First slide"))
+                    .child(CarouselItem::new("second").w(px(240.)).flex_none().child("Second slide")),
+            ),
+        )
+        .child(CarouselPrevious::new().child("Previous"))
+        .child(CarouselNext::new().child("Next"))
+}
+```
 
 ## Vertical
 
-Set vertical orientation and lay out the content in a column so the measured slide order follows the vertical axis.
+Set `orientation` to `CarouselOrientation::Vertical`, give the viewport a height, and lay out the slides in a column. Up and Down page through the viewport.
 
 <Demo
   name="carousel/vertical"
@@ -39,7 +63,7 @@ Set vertical orientation and lay out the content in a column so the measured sli
 
 ## Loop
 
-Enable looping when either end should wrap to the opposite side. The measured pages determine the loop range.
+Set `r#loop` to wrap between the first and last pages. Lay out the slides with even gaps and enough content for a page on either side of the current one. A shorter strip can still wrap by scrolling back to the opposite end.
 
 <Demo
   name="carousel/loop"
@@ -49,7 +73,7 @@ Enable looping when either end should wrap to the opposite side. The measured pa
 
 ## Align
 
-Use the Start, Center or End alignment to position each measured page in the available viewport.
+Use `CarouselAlign::Start` (the default), `Center` or `End` to position each measured page in the viewport. Centered slides narrower than the viewport can show their neighbors at either side. At the ends, positions stay within the scroll range. Use `CarouselViewport::scroll_padding(start, end)` to inset the snap positions without adding layout space to the slides.
 
 <Demo
   name="carousel/align"
@@ -59,7 +83,7 @@ Use the Start, Center or End alignment to position each measured page in the ava
 
 ## Default Page
 
-`default_page` is one-based and establishes the initial page for an uncontrolled carousel.
+`default_page` establishes the initial page for an uncontrolled carousel and defaults to 1.
 
 <Demo
   name="carousel/default-page"
@@ -69,17 +93,17 @@ Use the Start, Center or End alignment to position each measured page in the ava
 
 ## Indicators
 
-Use a named `CarouselIndicatorGroup` with one `CarouselIndicator` per visible page. Each indicator represents a one-based page.
+Use a named `CarouselIndicatorGroup` with one `CarouselIndicator` per slide. Indicators beyond the measured page count are hidden. An indicator's one-based page is inferred from its order, or can be set with `.page(page)`. The selected indicator is the group's Tab stop.
 
 <Demo
   name="carousel/indicators"
-  height={345}
+  height={370}
   caption="Choose a named indicator, then use arrows, Home, and End to move between them."
 />
 
 ## Pages
 
-Choose a fixed number of slides per page or use automatic grouping from the measured layout.
+Use `slides_per_page` to choose a fixed number of slides per page or use `CarouselSlidesPerPage::Auto` to group slides that fit together in the measured layout. Pages that cannot reach separate positions at the end merge into the last page.
 
 <Demo
   name="carousel/pages"
@@ -93,33 +117,33 @@ Use a second carousel for the strip and connect its thumbnail controls to the ga
 
 <Demo
   name="carousel/thumbnails"
-  height={345}
+  height={420}
   caption="Choose a thumbnail to change the gallery, or scroll either strip."
 />
 
 ## Autoplay
 
-Configure the interval and render `CarouselPlayToggle`. Native assistive focus and host visibility participate in the playback policy.
+Use `default_playing` to start autoplay and `interval` to set its delay (five seconds by default). Label `CarouselPlayToggle` from its `playing` state. Playback stops when keyboard focus enters or a reader changes the page, and pauses on hover, during a drag or when the host is inactive or the viewport is outside the window. Reduced motion suppresses automatic startup.
 
 <Demo
   name="carousel/autoplay"
-  height={345}
+  height={395}
   caption="Start or stop rotation. Hover to pause it, or move keyboard focus inside to stop it. The console logs each change and why."
 />
 
 ## Progress
 
-Read scroll progress from the controller and draw it within the viewport or next to the page controls. The completion callback reports the page at rest.
+Read `CarouselController::get_progress()` to draw progress from zero at the first page to one at the last. The loop reports progress around its cycle. Use `on_page_change_complete` to act on the page once the motion settles. The browser guide's CSS variables are specific to its DOM renderer.
 
 <Demo
   name="carousel/progress"
-  height={345}
+  height={370}
   caption="Move through the slides. The progress bar follows the scroll position, and the console logs the slide it rests on."
 />
 
 ## Controlled
 
-Pass `page` to control selection and publish an accepted page in `on_page_change`. The details carry reason and cancellation.
+Pass `page` to control selection and publish an accepted page in `on_page_change`. Call `details.cancel()` to reject the change. An unchanged controlled value also keeps the current page. The root state reports `page_count` once measured, plus `can_previous` and `can_next`.
 
 <Demo
   name="carousel/controlled"
@@ -129,29 +153,29 @@ Pass `page` to control selection and publish an accepted page in `on_page_change
 
 ## Paging from Anywhere
 
-Retain one `CarouselController` and connect external Previous, Next or Play Toggle parts to it.
+Create one `CarouselController` with `create_carousel_controller()` and connect the root and external Previous, Next, Indicator Group or Play Toggle parts to it. Use `subscribe` to observe state and attachment changes. Keep the returned subscription alive while the listener is needed and drop it to unsubscribe.
 
 <Demo
   name="carousel/controller"
-  height={345}
+  height={400}
   caption="Use the controls outside the carousel to change its page."
 />
 
 ## Swipes and Drags
 
-Enable native pointer input with `drag`. Use `drag_free` for unsnapped motion and `skip_snaps` to allow a fast track to cross pages.
+The viewport handles native wheel and pointer input with `drag` enabled. Use `drag_free` to keep the final offset after a drag and `skip_snaps` to let a fling cross pages. A press on a peeking slide pages to it. Set `drag: false` to keep navigation through keys, controls and the controller. Reduced motion makes programmatic page changes immediate.
 
 ## Turning It Off
 
-Disable the carousel when its content should render without carousel interaction.
+Set `disabled` to show the slides as regular content. Carousel roles and paging controls are removed while disabled, and the viewport measures again when the carousel is enabled.
 
 ## Custom Rendering
 
-Use the native part’s state and render callback to present active, in-view and disabled information.
+Use a part’s render callback to draw from its typed state. Apply the supplied part properties to the element so the native behavior and semantics stay attached.
 
 <Demo
   name="carousel/render"
-  height={345}
+  height={395}
   caption="Change slides to see each slide and control describe its current state."
 />
 
@@ -209,7 +233,7 @@ Import these parts and models from `gpui_ui_sdk::carousel`.
 
 ### Carousel
 
-Construct the root with `Carousel::new(CarouselOptions)`.
+Construct the root with `Carousel::new(CarouselOptions)`. Set `page` or `default_page` for selection and `playing` or `default_playing` for rotation. Configure layout with `orientation`, `align` and `slides_per_page`. The options also take callbacks and an optional controller.
 
 ### CarouselViewport
 
@@ -245,29 +269,53 @@ Start or stop autoplay with the toggle. It can be linked to an external controll
 
 ### State
 
-Each part’s typed state can drive a custom render callback without duplicating carousel state.
+Each part’s typed state can drive a custom render callback.
+
+| State                         | Fields                                                                     |
+| ----------------------------- | -------------------------------------------------------------------------- |
+| `CarouselState`               | `page`, `page_count`, `playing`, `orientation`, `can_next`, `can_previous` |
+| `CarouselViewportState`       | `orientation`, `dragging`                                                  |
+| `CarouselContentState`        | `orientation`                                                              |
+| `CarouselItemState`           | `index`, `active`, `in_view`                                               |
+| `CarouselStepState`           | `disabled`                                                                 |
+| `CarouselIndicatorGroupState` | `page`, `page_count`                                                       |
+| `CarouselIndicatorState`      | `page`, `selected`                                                         |
+| `CarouselPlayToggleState`     | `playing`, `paused`                                                        |
 
 ### Reasons
 
-Page and playing change details distinguish native input, controls, and app commands.
+`CarouselPageChangeReason` distinguishes Previous, Next and item presses, keyboard navigation, scroll, swipe, content resize, autoplay timeout and app commands. `CarouselPlayingChangeReason` identifies input that stopped playback, focus entry, toggle presses and app commands.
 
 ### Controller
 
-`create_carousel_controller` provides connected page, playback and progress methods.
+`create_carousel_controller` provides `get_page`, `get_page_count`, `get_progress`, `can_next`, `can_previous` and `is_playing`. Use `set_page`, `next`, `previous`, `set_playing`, `play` and `pause` to request a change. Change options carry an optional reason and input event. Writes return `false` for canceled or unavailable changes.
 
 ### Events
 
-Listen to page requests, settled pages and playback changes in `CarouselOptions`.
+| Callback                  | Arguments            | When it runs                               |
+| ------------------------- | -------------------- | ------------------------------------------ |
+| `on_page_change`          | `(page, details)`    | A new page is requested.                   |
+| `on_page_change_complete` | `(page)`             | The slides come to rest on a changed page. |
+| `on_playing_change`       | `(playing, details)` | A change in playback is requested.         |
 
 ## Accessibility
 
 For horizontal right-to-left reading order, set `CarouselOptions::rtl` and lay out your slides from right to left. Left advances and Right goes back on the viewport and indicator group.
 
-Label the region, slides and controls. Group page indicators and keep their accessible names distinct.
+Label the region and controls. Slides are named by position by default, and a custom accessible name can replace that label. Slides less than half in view are kept out of normal Tab navigation. Group page indicators under an accessible name.
 
 ### Keyboard
 
-Use arrow keys on the viewport to move on the active axis. On indicators, arrows, Home and End move the active stop.
+| Key                  | Behavior                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Tab                  | Move between the viewport, visible slide controls, paging and playback controls, and the current indicator. |
+| Left / Right         | Page through a horizontal viewport. Right-to-left reading order reverses the direction.                     |
+| Up / Down            | Page through a vertical viewport.                                                                           |
+| Home / End           | Reach the first or last page from the viewport or indicators.                                               |
+| Arrows on indicators | Move the active indicator and show its page.                                                                |
+| Enter / Space        | Activate a focused control or indicator.                                                                    |
+
+Editors and widgets inside slides can handle their own arrow keys. Paging moves focus off a departing slide when necessary. Previous and Next remain focusable when the adjacent page is unavailable.
 
 ### Tested Behavior
 

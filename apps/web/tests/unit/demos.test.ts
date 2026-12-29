@@ -82,6 +82,8 @@ test("the Select page asks for every upstream demo, in order", () => {
 });
 
 test("shared demo modules are real source files behind the same example", () => {
+  expect(sharedSources("carousel/controlled")).toEqual(["examples/demos/carousel/fixtures.rs"]);
+  expect(sharedSources("carousel/rtl")).toEqual(sharedSources("carousel/controlled"));
   expect(sharedSources("behaviors/stick-comments")).toContain(
     "examples/demos/behaviors/stick_stream_examples/video.rs",
   );

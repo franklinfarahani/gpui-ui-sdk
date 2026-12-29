@@ -11,8 +11,9 @@
 
 use crate::drag_and_drop::DragBinding;
 use crate::kernel::{
-    Attrs, ChangeDetails, Controller, Focusable, InputEvent, Primitive, PrimitiveContext, PropKind,
-    PropSchema, SlotDefinition, SlotFactory, StatePatch, Subscription, create_controller,
+    Attrs, Change, ChangeDetails, ChangeSource, Controller, EventDetails, Focusable, InputEvent,
+    Primitive, PrimitiveContext, PropKind, PropSchema, SlotDefinition, SlotFactory, StatePatch,
+    Subscription, create_change, create_controller,
 };
 use crate::parts::{PartElement, PartSpec, Root, RootPart};
 use gpui::{App, Role, SharedString, Window};
@@ -377,6 +378,7 @@ struct Measurement {
     pages: Vec<Page>,
     track: Option<(Track, LoopView)>,
     extent: f32,
+    maximum: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -427,6 +429,8 @@ impl RotationClock {
 #[derive(Debug)]
 pub struct CarouselApi {
     context: PrimitiveContext<Self>,
+    page: Change<CarouselStore, &'static str, usize>,
+    playing: Change<CarouselStore, &'static str, bool>,
     geometry: RefCell<Measurement>,
     pending_measure: Cell<bool>,
     motion: Cell<Option<Transition>>,
@@ -434,7 +438,12 @@ pub struct CarouselApi {
     rotation: Cell<usize>,
     offsets: RefCell<std::collections::HashMap<SharedString, f32>>,
     drag: Cell<Option<(f32, usize)>>,
+    release_event: RefCell<Option<InputEvent>>,
+    last_position: Cell<f32>,
     binding: std::cell::OnceCell<DragBinding>,
+    tab_backwards: Cell<bool>,
+    hovered: Cell<bool>,
+    tracked_scroll: RefCell<Option<gpui::ScrollHandle>>,
     paused: Cell<bool>,
     clock: RefCell<RotationClock>,
     first_mount: Cell<bool>,
@@ -444,7 +453,7 @@ pub struct CarouselApi {
 impl Primitive for CarouselApi {
     const NAME: &'static str = "carousel";
     type Options = CarouselOptions;
-    type State = CarouselState;
+    type State = CarouselStore;
     type Key = &'static str;
     fn options() -> PropSchema {
         PropSchema::default()
@@ -488,18 +497,35 @@ impl Primitive for CarouselApi {
     }
 
     fn state(options: &Self::Options) -> Self::State {
-        project(
-            options,
-            CarouselState {
-                page: options.default_page.max(1),
-                playing: options.default_playing,
-                ..Default::default()
-            },
-        )
+        CarouselStore {
+            page: options.page.unwrap_or(options.default_page).max(1),
+            playing: options.playing.unwrap_or(options.default_playing),
+            orientation: options.orientation,
+            looping: options.r#loop,
+            disabled: options.disabled,
+            ..Default::default()
+        }
     }
+
     fn setup(context: &PrimitiveContext<Self>) -> Self {
+        let page = create_change(
+            context.store().clone(),
+            "page",
+            |s| &s.page,
+            |s, value| s.page = value,
+        );
+        let playing = create_change(
+            context.store().clone(),
+            "playing",
+            |s| &s.playing,
+            |s, value| s.playing = value,
+        );
+        page.sync(context.options().page);
+        playing.sync(context.options().playing);
         Self {
             context: context.clone(),
+            page,
+            playing,
             geometry: RefCell::default(),
             pending_measure: Cell::new(false),
             motion: Cell::new(None),
@@ -507,72 +533,117 @@ impl Primitive for CarouselApi {
             rotation: Cell::new(0),
             offsets: RefCell::default(),
             drag: Cell::new(None),
+            release_event: RefCell::default(),
+            last_position: Cell::default(),
             binding: std::cell::OnceCell::new(),
+            tab_backwards: Cell::new(false),
+            hovered: Cell::new(false),
+            tracked_scroll: RefCell::default(),
             paused: Cell::new(false),
             clock: RefCell::default(),
             first_mount: Cell::new(true),
             wheel_task: RefCell::default(),
         }
     }
-    fn project(options: &Self::Options, state: &Self::State) -> StatePatch<Self::State, Self::Key> {
-        state_patch(project(options, *state))
+    fn project(options: &Self::Options, _: &Self::State) -> StatePatch<Self::State, Self::Key> {
+        let mut patch: StatePatch<CarouselStore, _> = StatePatch::default();
+        patch.set("orientation", |s| &mut s.orientation, options.orientation);
+        patch.set("loop", |s| &mut s.looping, options.r#loop);
+        patch.set("disabled", |s| &mut s.disabled, options.disabled);
+        if options.disabled {
+            patch.set("pageCount", |s| &mut s.page_count, None);
+        }
+        if let Some(page) = options.page {
+            patch.set("page", |s| &mut s.page, page);
+        }
+        if let Some(playing) = options.playing {
+            patch.set("playing", |s| &mut s.playing, playing);
+        }
+        patch
+    }
+
+    fn sync(&self, previous: &CarouselOptions, context: &PrimitiveContext<Self>) {
+        let options = context.options();
+        self.page.sync(options.page);
+        self.playing.sync(options.playing);
+        if previous.page != options.page
+            || previous.playing != options.playing
+            || previous.disabled != options.disabled
+        {
+            self.clock.borrow_mut().reset();
+        }
+        if previous.disabled != options.disabled
+            || previous.orientation != options.orientation
+            || previous.rtl != options.rtl
+        {
+            self.reset_viewport();
+        } else if previous.drag && !options.drag {
+            self.wheel_task.borrow_mut().take();
+            self.scroll_to(self.get_page());
+        }
+        if previous.drag != options.drag
+            || previous.drag_free != options.drag_free
+            || previous.skip_snaps != options.skip_snaps
+            || previous.interval != options.interval
+            || previous.align != options.align
+            || previous.slides_per_page != options.slides_per_page
+            || previous.rtl != options.rtl
+        {
+            context.store().touch();
+        }
     }
 }
 
-fn project(options: &CarouselOptions, mut state: CarouselState) -> CarouselState {
-    state.orientation = options.orientation;
-    state.playing = options.playing.unwrap_or(state.playing);
-    state.page = options
-        .page
-        .unwrap_or(state.page)
-        .clamp(1, state.page_count.unwrap_or(usize::MAX).max(1));
-    state.can_next = !options.disabled
-        && state
-            .page_count
-            .is_none_or(|count| count > 1 && (options.r#loop || state.page < count));
-    state.can_previous = !options.disabled
-        && state.page_count.map_or(state.page > 1, |count| {
-            count > 1 && (options.r#loop || state.page > 1)
-        });
-    state
+/// Primitive state used to derive the root and controls from the same page change.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CarouselStore {
+    page: usize,
+    page_count: Option<usize>,
+    playing: bool,
+    orientation: CarouselOrientation,
+    looping: bool,
+    disabled: bool,
 }
 
-fn state_patch(state: CarouselState) -> StatePatch<CarouselState, &'static str> {
-    let mut patch: StatePatch<CarouselState, &'static str> = StatePatch::default();
-    patch.set("page", |s| &mut s.page, state.page);
-    patch.set("page_count", |s| &mut s.page_count, state.page_count);
-    patch.set("playing", |s| &mut s.playing, state.playing);
-    patch.set("orientation", |s| &mut s.orientation, state.orientation);
-    patch.set("can_next", |s| &mut s.can_next, state.can_next);
-    patch.set("can_previous", |s| &mut s.can_previous, state.can_previous);
-    patch
+impl CarouselStore {
+    fn step(&self, forward: bool) -> usize {
+        let next = if forward {
+            self.page.saturating_add(1)
+        } else {
+            self.page.saturating_sub(1)
+        };
+        if next >= 1 && self.page_count.is_none_or(|count| next <= count) {
+            next
+        } else if self.looping
+            && let Some(count @ 2..) = self.page_count
+        {
+            if next < 1 { count } else { 1 }
+        } else {
+            self.page
+        }
+    }
+
+    fn root(&self) -> CarouselState {
+        CarouselState {
+            page: self.page,
+            page_count: self.page_count,
+            playing: self.playing,
+            orientation: self.orientation,
+            can_next: self.step(true) != self.page,
+            can_previous: self.step(false) != self.page,
+        }
+    }
 }
 
-type ChangeListener<T, R> = dyn Fn(T, &mut ChangeDetails<R, InputEvent>);
-
-fn canceled<T: Copy, R>(
-    value: T,
-    reason: R,
-    event: Option<InputEvent>,
-    callback: Option<&ChangeListener<T, R>>,
-) -> bool {
-    use crate::kernel::{ChangeSource, EventDetails, dispatch};
+fn interaction<R>(reason: R, event: Option<InputEvent>) -> EventDetails<R, InputEvent> {
     let source = event
         .as_ref()
         .map_or(ChangeSource::Programmatic, InputEvent::source);
-    dispatch(
-        &value,
-        EventDetails {
-            reason,
-            event,
-            source,
-        },
-        |_, details| {
-            if let Some(call) = callback {
-                call(value, details);
-            }
-        },
-    )
+    EventDetails {
+        reason,
+        event,
+        source,
+    }
 }
 
 impl CarouselApi {
@@ -595,38 +666,53 @@ impl CarouselApi {
     #[doc(alias = "getProgress")]
     pub fn get_progress(&self) -> f32 {
         let geometry = self.geometry.borrow();
-        if let Some((track, view)) = &geometry.track {
-            let rtl = self.context.options().horizontal_rtl();
-            let pages = track.pages(*view, self.rotation.get());
-            if let Some((_, origin)) = if rtl { pages.last() } else { pages.first() } {
-                let direction = if rtl { -1. } else { 1. };
-                return (direction * (self.position() - origin) / track.length()).rem_euclid(1.);
+        let rtl = self.context.options().horizontal_rtl();
+        let position = if rtl {
+            geometry.maximum - self.position()
+        } else {
+            self.position()
+        };
+        if geometry.track.is_none() {
+            return if geometry.maximum > 0. {
+                (position / geometry.maximum).clamp(0., 1.)
+            } else {
+                0.
+            };
+        }
+        // A page is one equal segment of the cycle, even with unequal slide widths.
+        let mut visual: Vec<_> = self
+            .current_pages()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (_, at))| (index, if rtl { geometry.maximum - at } else { at }))
+            .collect();
+        visual.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let step = visual
+            .partition_point(|(_, at)| *at <= position + 0.5)
+            .saturating_sub(1);
+        let (index, from) = visual[step];
+        let fraction = visual.get(step + 1).map_or(0., |(_, to)| {
+            if *to > from {
+                ((position - from) / (to - from)).clamp(0., 1.)
+            } else {
+                0.
             }
-        }
-        let Some((_, end)) = geometry.pages.last() else {
-            return 0.;
-        };
-        let Some((_, start)) = geometry.pages.first() else {
-            return 0.;
-        };
-        if (end - start).abs() < f32::EPSILON {
-            return 0.;
-        }
-        ((self.position() - start) / (end - start)).clamp(0., 1.)
+        });
+        ((index as f32 + fraction) / visual.len() as f32).fract()
     }
 
     /// Whether paging forward is possible.
     #[must_use]
     #[doc(alias = "canNext")]
     pub fn can_next(&self) -> bool {
-        self.context.store().get().can_next
+        self.context.store().get().root().can_next
     }
 
     /// Whether paging backward is possible.
     #[must_use]
     #[doc(alias = "canPrevious")]
     pub fn can_previous(&self) -> bool {
-        self.context.store().get().can_previous
+        self.context.store().get().root().can_previous
     }
 
     /// Whether autoplay is enabled.
@@ -644,33 +730,29 @@ impl CarouselApi {
     /// Requests a page and scrolls to it.
     #[doc(alias = "setPage")]
     pub fn set_page(&self, page: usize, options: CarouselPageOptions, cx: &mut App) -> bool {
-        let current = self.context.options();
         let page = page.clamp(1, self.get_page_count().unwrap_or(usize::MAX).max(1));
-        if current.disabled || page == self.get_page() {
-            return false;
-        }
         let reason = options.reason.unwrap_or_default();
-        let event = options.event;
-        if canceled(
-            page,
-            reason,
-            event.clone(),
-            current.on_page_change.as_deref(),
-        ) {
-            return false;
-        }
-        if let Some(reason) = playing_reason(reason) {
+        if let Some(reason) = playing_reason(reason)
+            && self.is_playing()
+        {
             self.pause(
                 CarouselPlayingOptions {
                     reason: Some(reason),
-                    event,
+                    event: options.event.clone(),
                 },
                 cx,
             );
         }
-        if current.page.is_none() {
+        let current = self.context.options();
+        let changed =
+            self.page
+                .request(page, interaction(reason, options.event), |page, details| {
+                    if let Some(change) = &current.on_page_change {
+                        change(*page, details);
+                    }
+                });
+        if changed && current.page.is_none() && self.get_page() == page {
             self.clock.borrow_mut().reset();
-            self.write_page(page);
             if current.drag_free
                 && matches!(
                     reason,
@@ -678,40 +760,31 @@ impl CarouselApi {
                 )
             {
                 self.visual_page.set(page);
-                if reason != CarouselPageChangeReason::Swipe {
-                    self.complete_page(page);
-                }
-            } else {
+            } else if reason != CarouselPageChangeReason::ContentResize {
                 self.animate_to(page, cx);
             }
+            self.context.notify(cx);
         }
-        self.context.notify(cx);
-        true
+        changed
     }
 
     /// Pages forward.
     pub fn next(&self, options: CarouselPageOptions, cx: &mut App) -> bool {
-        if !self.can_next() {
+        let state = self.context.store().get();
+        let page = state.step(true);
+        if page == state.page {
             return false;
         }
-        let page = if self.get_page_count() == Some(self.get_page()) {
-            1
-        } else {
-            self.get_page() + 1
-        };
         self.set_page(page, options, cx)
     }
 
     /// Pages backward.
     pub fn previous(&self, options: CarouselPageOptions, cx: &mut App) -> bool {
-        if !self.can_previous() {
+        let state = self.context.store().get();
+        let page = state.step(false);
+        if page == state.page {
             return false;
         }
-        let page = if self.get_page() == 1 {
-            self.get_page_count().unwrap_or(1)
-        } else {
-            self.get_page() - 1
-        };
         self.set_page(page, options, cx)
     }
 
@@ -724,25 +797,20 @@ impl CarouselApi {
         cx: &mut App,
     ) -> bool {
         let current = self.context.options();
-        if current.disabled
-            || self.is_playing() == playing
-            || canceled(
-                playing,
-                options.reason.unwrap_or_default(),
-                options.event,
-                current.on_playing_change.as_deref(),
-            )
-        {
-            return false;
+        let changed = self.playing.request(
+            playing,
+            interaction(options.reason.unwrap_or_default(), options.event),
+            |playing, details| {
+                if let Some(change) = &current.on_playing_change {
+                    change(*playing, details);
+                }
+            },
+        );
+        if changed && current.playing.is_none() {
+            self.clock.borrow_mut().reset();
+            self.context.notify(cx);
         }
-        self.clock.borrow_mut().reset();
-        if current.playing.is_none() {
-            let mut state = self.context.store().get();
-            state.playing = playing;
-            self.context.store().set(state_patch(state), false);
-        }
-        self.context.notify(cx);
-        true
+        changed
     }
 
     /// Starts autoplay.
@@ -755,20 +823,23 @@ impl CarouselApi {
         self.set_playing(false, options, cx)
     }
 
-    fn write_page(&self, page: usize) {
-        let mut state = self.context.store().get();
-        state.page = page;
-        self.context
-            .store()
-            .set(state_patch(project(&self.context.options(), state)), false);
+    fn reset_viewport(&self) {
+        self.wheel_task.borrow_mut().take();
+        self.motion.set(None);
+        self.drag.set(None);
+        self.release_event.take();
+        self.last_position.set(0.);
+        self.rotation.set(0);
+        self.visual_page.set(0);
+        self.offsets.borrow_mut().clear();
+        self.geometry.take();
+        self.set_position(0.);
+        self.tracked_scroll.take();
     }
 
     fn scroll_handle(&self) -> Option<gpui::ScrollHandle> {
-        self.context
-            .parts()
-            .all("viewport")
-            .first()
-            .map(|part| part.scroll().clone())
+        self.context.parts().first("viewport")?;
+        self.tracked_scroll.borrow().clone()
     }
 
     fn scalar(&self, point: gpui::Point<gpui::Pixels>) -> f32 {
@@ -894,10 +965,18 @@ impl CarouselApi {
     }
 
     fn on_frame(&self, cx: &mut App) {
+        if self.context.options().disabled || self.context.is_destroyed() {
+            return;
+        }
         self.measure(cx);
         let page = self.get_page();
         if page != self.visual_page.get() && self.get_page_count().is_some() {
             self.animate_to(page, cx);
+            // A controlled update arrives after the old offset was painted.
+            // Even an immediate reduced-motion jump needs the next draw.
+            if self.visual_page.get() == page {
+                self.context.notify(cx);
+            }
         }
         if let Some(transition) = self.motion.get() {
             let time = cx
@@ -916,6 +995,12 @@ impl CarouselApi {
                 self.set_position(transition.target + left);
             }
             self.context.notify(cx);
+        }
+        // ScrollHandle offsets can also change outside a page request, for
+        // example when an app reveals a thumbnail or a spring advances.
+        let position = self.position();
+        if self.last_position.replace(position) != position {
+            self.context.store().touch();
         }
     }
 
@@ -948,6 +1033,9 @@ impl CarouselApi {
             .all("item")
             .into_iter()
             .filter_map(|part| {
+                if part.display_none.get() {
+                    return None;
+                }
                 let bounds = part.bounds()?;
                 let len = self.scalar(gpui::point(bounds.size.width, bounds.size.height));
                 let shift = self.item_shift(part.key()) * len;
@@ -993,25 +1081,39 @@ impl CarouselApi {
             items,
             pages,
             extent,
+            maximum,
             track,
         };
         if *self.geometry.borrow() == measured {
             return;
         }
-        let mut state = self.context.store().get();
-        state.page_count = Some(measured.pages.len());
+        let count = measured.pages.len();
+        let was_measured = self.get_page_count().is_some();
         self.rotation.set(0);
         self.offsets.borrow_mut().clear();
         self.geometry.replace(measured);
-        let projected = project(&options, state);
-        if projected.page != state.page
-            && options.page.is_none()
-            && let Some(done) = &options.on_page_change_complete
-        {
-            done(projected.page);
+        self.context
+            .store()
+            .update(vec!["pageCount"], false, |state| {
+                state.page_count = (count > 0).then_some(count);
+            });
+        if count > 0 && self.get_page() > count {
+            if was_measured {
+                self.set_page(
+                    count,
+                    CarouselPageOptions {
+                        reason: Some(CarouselPageChangeReason::ContentResize),
+                        event: None,
+                    },
+                    cx,
+                );
+            } else {
+                self.context
+                    .store()
+                    .update(vec!["page"], false, |state| state.page = count);
+            }
         }
-        self.context.store().set(state_patch(projected), false);
-        self.scroll_to(projected.page);
+        self.scroll_to(self.get_page());
         self.context.notify(cx);
     }
 
@@ -1020,6 +1122,7 @@ impl CarouselApi {
     }
 
     fn release_drag(&self, velocity: f64, cx: &mut App) {
+        let event = self.release_event.take();
         let options = self.context.options();
         let pages = self.current_pages();
         let from = self.position();
@@ -1040,7 +1143,7 @@ impl CarouselApi {
             page,
             CarouselPageOptions {
                 reason: Some(CarouselPageChangeReason::Swipe),
-                event: None,
+                event,
             },
             cx,
         );
@@ -1068,20 +1171,30 @@ impl CarouselApi {
         }
     }
 
-    fn settle_scroll(&self, reason: CarouselPageChangeReason, cx: &mut App) {
-        if let Some(nearest) = self.nearest()
-            && !self.set_page(
+    fn settle_scroll(&self, event: gpui::ScrollEvent, cx: &mut App) {
+        let Some(nearest) = self.nearest() else {
+            return;
+        };
+        let before = self.get_page();
+        if nearest != before {
+            self.set_page(
                 nearest,
                 CarouselPageOptions {
-                    reason: Some(reason),
-                    event: None,
+                    reason: Some(CarouselPageChangeReason::Scroll),
+                    event: Some(InputEvent::Scroll(event)),
                 },
                 cx,
-            )
-            && !self.context.options().drag_free
-        {
-            self.scroll_to(self.get_page());
+            );
         }
+        let page = self.get_page();
+        if self.context.options().drag_free {
+            self.visual_page.set(page);
+            self.rotate(None, false);
+            self.complete_page(page);
+        } else if before == page {
+            self.animate_to(page, cx);
+        }
+        self.context.notify(cx);
     }
 }
 
@@ -1340,14 +1453,49 @@ impl PartSpec for CarouselApi {
     type Primitive = Self;
     type Props = ();
     type State = CarouselState;
+    fn place(
+        mount: crate::parts::Mount<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        use gpui::StatefulInteractiveElement;
+        parts::clock_frame(&mount.context().instance, window, cx);
+        let disabled = mount.context().instance.options().disabled;
+        let owner = Rc::downgrade(&mount.context().instance);
+        mount
+            .style(|root| {
+                let root = if disabled {
+                    root
+                } else {
+                    root.a11y_synthetic_children(|tree| {
+                        tree.parent_node().set_role_description("carousel")
+                    })
+                };
+                root.on_hover(move |hovered, _, cx| {
+                    if let Some(instance) = owner.upgrade() {
+                        instance.hovered.set(*hovered);
+                        instance.context.notify(cx);
+                    }
+                })
+            })
+            .build(window, cx)
+    }
+
     fn slot() -> SlotDefinition<Self, (), CarouselState> {
-        SlotDefinition::new("root", |state, _| *state)
-            .role(Role::Region)
+        SlotDefinition::new("root", |state: &CarouselStore, _| state.root())
+            .roles(&[Role::Region])
+            .attrs(|state: &CarouselStore, _| Attrs {
+                role: (!state.disabled).then_some(Role::Region),
+                ..Default::default()
+            })
             .focusable(|_, _| Focusable::Programmatic)
             .bind_native(|part, window, cx| {
                 let weak = Rc::downgrade(&part.instance);
                 let focus = window.on_focus_in(part.handle.focus(), cx, move |window, cx| {
-                    if let Some(api) = weak.upgrade().filter(|_| window.last_input_was_keyboard()) {
+                    if let Some(api) = weak
+                        .upgrade()
+                        .filter(|api| !api.options().disabled && window.last_input_was_keyboard())
+                    {
                         api.pause(
                             CarouselPlayingOptions {
                                 reason: Some(CarouselPlayingChangeReason::FocusIn),
@@ -1362,7 +1510,9 @@ impl PartSpec for CarouselApi {
                     if let Some(api) = weak.upgrade() {
                         if !visible.is_visible() {
                             api.clock.borrow_mut().wait(cx.background_executor().now());
-                            api.motion.set(None);
+                            if api.motion.take().is_some() {
+                                api.scroll_to(api.get_page());
+                            }
                             if let Some(binding) = api.binding.get() {
                                 binding.cancel(window, cx);
                             }
@@ -1370,7 +1520,17 @@ impl PartSpec for CarouselApi {
                         api.context.notify(cx);
                     }
                 });
-                Subscription::new(move || drop((focus, visibility)))
+                let owner = window.window_handle();
+                let weak = Rc::downgrade(&part.instance);
+                let direction = cx.intercept_keystrokes(move |event, window, _| {
+                    if window.window_handle() == owner
+                        && event.keystroke.key == "tab"
+                        && let Some(api) = weak.upgrade()
+                    {
+                        api.tab_backwards.set(event.keystroke.modifiers.shift);
+                    }
+                });
+                Subscription::new(move || drop((focus, visibility, direction)))
             })
     }
 }

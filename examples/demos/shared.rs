@@ -80,6 +80,10 @@ impl Render for Stage {
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
+            id if id.starts_with("carousel/") => {
+                let max = if id == "carousel/pages" { 512. } else { 384. };
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., max)
+            }
             "behaviors/area"
             | "behaviors/area-picker"
             | "behaviors/area-color"

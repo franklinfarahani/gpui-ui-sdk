@@ -143,6 +143,26 @@ examples(["combobox/infinite"], "combobox/async", "combobox/variant");
 
 examples(
   [
+    "align",
+    "autoplay",
+    "basic",
+    "controlled",
+    "controller",
+    "default-page",
+    "indicators",
+    "loop",
+    "pages",
+    "progress",
+    "render",
+    "rtl",
+    "thumbnails",
+    "vertical",
+  ].map((name) => `carousel/${name}`),
+  "carousel/fixtures",
+);
+
+examples(
+  [
     "demo",
     "inline",
     "auto-highlight",
