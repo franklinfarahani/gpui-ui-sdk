@@ -1060,7 +1060,7 @@ pub struct Menu {
     options: MenuOptions,
     button_focus: FocusHandle,
     focus: FocusHandle,
-    focus_before: Option<gpui::WeakFocusHandle>,
+    origin: ReturnOrigin,
     last_allowed: Option<gpui::WeakFocusHandle>,
     pending_origin: OpenOrigin,
     root: usize,
@@ -1171,24 +1171,60 @@ impl std::fmt::Debug for Menu {
 impl EventEmitter<MenuSelection> for Menu {}
 impl EventEmitter<MenuOpenChanged> for Menu {}
 
-fn return_from_panel(
-    panel: &FocusHandle,
-    target: Option<FocusHandle>,
+// Capture the previous focus independently of its priority. A trigger can
+// disappear or stop accepting focus between opening and pointer release.
+#[derive(Clone, Default)]
+struct ReturnOrigin {
     before: Option<gpui::WeakFocusHandle>,
-    trigger: Option<FocusHandle>,
-    disabled: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let candidates = target
-        .into_iter()
-        .chain(before.and_then(|handle| handle.upgrade()));
-    if let Some(target) = crate::popups::first_return_target(candidates, Some(panel), window) {
-        target.focus(window, cx);
-    } else if let Some(trigger) = trigger.filter(|handle| handle.is_rendered(window)) {
-        trigger.focus(window, cx);
-        if disabled {
-            crate::focus::focus_past_closing_surface(&trigger, window, cx);
+    prefer_before: bool,
+}
+
+struct ReturnTrigger {
+    handle: FocusHandle,
+    focusable: bool,
+    visible: bool,
+}
+
+impl ReturnOrigin {
+    fn before(&self) -> Option<FocusHandle> {
+        self.before
+            .as_ref()
+            .and_then(gpui::WeakFocusHandle::upgrade)
+    }
+
+    fn restore(
+        &self,
+        panel: &FocusHandle,
+        target: Option<FocusHandle>,
+        trigger: Option<ReturnTrigger>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let before = self.before();
+        // GPUI can retain a focus node even when hidden() skipped its layout.
+        let button = trigger.as_ref().map(|button| button.handle.clone());
+        let defaults = if self.prefer_before {
+            [before, button]
+        } else {
+            [button, before]
+        };
+        let candidates = target
+            .into_iter()
+            .chain(defaults.into_iter().flatten())
+            .filter(|candidate| {
+                trigger.as_ref().is_none_or(|button| {
+                    *candidate != button.handle || (button.visible && button.focusable)
+                })
+            });
+        if let Some(target) = crate::popups::first_return_target(candidates, Some(panel), window) {
+            target.focus(window, cx);
+        } else if let Some(button) = trigger
+            && button.visible
+            && !button.focusable
+            && button.handle.is_rendered(window)
+        {
+            button.handle.focus(window, cx);
+            crate::focus::focus_past_closing_surface(&button.handle, window, cx);
         }
     }
 }
@@ -2159,7 +2195,7 @@ impl Menu {
             },
             button_focus,
             focus,
-            focus_before: None,
+            origin: ReturnOrigin::default(),
             last_allowed: None,
             pending_origin: OpenOrigin::default(),
             root,
@@ -2707,13 +2743,10 @@ impl Menu {
                 .pending_close
                 .as_ref()
                 .map_or(FocusReturn::Now, |close| close.restore_focus);
+            // Core records a connected trigger on close even when it cannot
+            // take focus. Actual restoration also checks visibility and disabling.
             if self.state.measured.borrow().contains_key(&Root)
-                && (self.controller_focus(&[], cx).is_some()
-                    || self
-                        .focus_before
-                        .as_ref()
-                        .and_then(gpui::WeakFocusHandle::upgrade)
-                        .is_some())
+                && (self.return_trigger(cx).is_some() || self.origin.before().is_some())
             {
                 crate::platform::mark_layer_closed(self.window.window_id(), cx);
             }
@@ -2757,38 +2790,38 @@ impl Menu {
     }
 
     fn remember_origin(&mut self, origin: OpenOrigin, window: &Window, cx: &App) {
-        if origin == OpenOrigin::Trigger {
-            return;
-        }
-        let Some(before) = window.focused(cx) else {
+        let Some(before) = window
+            .focused(cx)
+            .filter(|focus| !self.focus.contains(focus, window))
+        else {
             return;
         };
-        if self.focus.contains(&before, window)
-            || self
-                .controller_focus(&[], cx)
-                .is_some_and(|trigger| trigger.contains(&before, window))
-        {
-            return;
-        }
-        if origin == OpenOrigin::KeyDown
-            && (crate::platform::key_open_prefers_trigger(&before, window, cx)
-                || crate::popups::in_popup_content(&before, window, cx))
-        {
-            return;
-        }
-        self.focus_before = Some(before.downgrade());
+        let prefer_before = match origin {
+            OpenOrigin::Imperative => true,
+            OpenOrigin::Trigger => false,
+            OpenOrigin::KeyDown => {
+                !self
+                    .controller_focus(&[], cx)
+                    .is_some_and(|trigger| trigger.contains(&before, window))
+                    && !crate::platform::key_open_prefers_trigger(&before, window, cx)
+                    && !crate::popups::in_popup_content(&before, window, cx)
+            }
+        };
+        self.origin = ReturnOrigin {
+            before: Some(before.downgrade()),
+            prefer_before,
+        };
     }
 
-    fn return_trigger(&self, cx: &App) -> (Option<FocusHandle>, bool) {
-        let trigger = if self.external_triggers {
-            self.state.external.focus()
-        } else {
-            Some(self.inline_trigger(cx))
-        };
-        (
-            trigger,
-            !self.external_triggers && !self.trigger_focusable(),
-        )
+    fn return_trigger(&self, cx: &App) -> Option<ReturnTrigger> {
+        if self.external_triggers {
+            return self.state.external.return_trigger();
+        }
+        Some(ReturnTrigger {
+            handle: self.inline_trigger(cx),
+            focusable: self.trigger_focusable(),
+            visible: self.state.inline_trigger.bounds.get().is_some(),
+        })
     }
 
     fn restore_focus(&self, mode: FocusReturn, cx: &mut Context<Self>) {
@@ -2797,9 +2830,9 @@ impl Menu {
             self.defer_outside_return(return_on_release, setting, cx);
             return;
         }
-        let (trigger, disabled) = self.return_trigger(cx);
+        let trigger = self.return_trigger(cx);
         let panel = self.focus.clone();
-        let before = self.focus_before.clone();
+        let origin = self.origin.clone();
         let window = self.window;
         let state = Rc::downgrade(&self.state);
         cx.defer(move |cx| {
@@ -2820,28 +2853,23 @@ impl Menu {
                     Some(crate::popups::PopupFocusTarget::Handle(handle)) => Some(handle),
                     _ => None,
                 };
-                return_from_panel(&panel, target, before, trigger, disabled, window, cx);
+                origin.restore(&panel, target, trigger, window, cx);
             });
         });
     }
 
     // A key can close the menu through either the popup layer or the
     // panel. Return immediately so another key in the same dispatch
-    // reaches the button before the deferred owner-close callback runs.
+    // reaches the return target before the deferred owner-close callback runs.
     fn return_after_key(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus.is_focused(window)
             && matches!(
                 self.content_props.final_focus.as_ref(),
                 None | Some(crate::popups::PopupFocusTarget::Trigger)
             )
-            && let Some(target) = self
-                .focus_before
-                .as_ref()
-                .and_then(gpui::WeakFocusHandle::upgrade)
-                .filter(|target| target.is_rendered(window))
-                .or_else(|| self.controller_focus(&[], cx))
         {
-            target.focus(window, cx);
+            self.origin
+                .restore(&self.focus, None, self.return_trigger(cx), window, cx);
         }
     }
 
@@ -3166,7 +3194,7 @@ impl Menu {
             if !self.content_attached(Root) {
                 self.content_session = self.open_session;
             }
-            self.focus_before = None;
+            self.origin = ReturnOrigin::default();
             self.last_allowed.take();
             self.prepare_presentation();
             self.end_exit(None);

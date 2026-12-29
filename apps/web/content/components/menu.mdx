@@ -187,7 +187,9 @@ From the popup or a menu item, Tab and Shift+Tab request a `FocusOut` close for 
 
 When you call `MenuController::open` without an event, Escape returns focus to the previously focused control if it’s still available. If you use a `MenuTriggerProps::shortcut` or forward a keydown to the controller from a field on the page, Escape returns focus to that field. For a controlled menu, the field that has focus when you apply the open state gets focus back.
 
-If you press the key on the trigger or inside another menu or dialog, Escape returns focus to the trigger. When you switch menus in a Menubar, Escape takes you to the new menu’s trigger. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
+If you press the key on the trigger or inside another menu or dialog, Escape returns focus to the trigger. When you switch menus in a Menubar, Escape takes you to the new menu’s trigger.
+
+If the trigger disappears or can no longer take focus, the menu tries the control that had focus when it opened. For example, open a second menu from an item in the first and give it a separate anchor. If you hide the second trigger, Escape returns to the item while the first menu stays open. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
 
 Pressing empty space closes the menu on mouse-down. Focus returns after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
 

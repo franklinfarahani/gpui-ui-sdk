@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "return_fallback_tests.rs"]
+mod return_fallback;
+
 fn open(view: &mut Mounted<Fixture>, controller: &MenuController) -> FocusHandle {
     view.context()
         .update(|window, cx| controller.focus_trigger(window, cx));

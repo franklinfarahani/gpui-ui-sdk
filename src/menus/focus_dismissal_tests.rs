@@ -11,7 +11,17 @@ use gpui::TestAppContext;
 #[path = "outside_press_tests.rs"]
 mod outside_press;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Button {
+    Visible,
+    Hidden,
+    Disabled,
+    FocusableDisabled,
+    Removed,
+}
+
 struct Fixture {
+    button: Button,
     menu: Entity<Menu>,
     controller: MenuController,
     context_area: bool,
@@ -26,24 +36,37 @@ struct Fixture {
 
 impl Render for Fixture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let anchor = if self.context_area {
-            MenuContextTrigger::new(Default::default(), |_| div().size(px(48.))).bind(
-                "anchor",
-                &self.controller,
-                window,
-                cx,
-            )
-        } else {
-            MenuTrigger::new(Default::default(), |_| div().size(px(48.)))
+        let anchor = (self.button != Button::Removed).then(|| {
+            if self.context_area {
+                MenuContextTrigger::new(Default::default(), |_| div().size(px(48.))).bind(
+                    "anchor",
+                    &self.controller,
+                    window,
+                    cx,
+                )
+            } else {
+                MenuTrigger::new(
+                    crate::menu::MenuTriggerProps {
+                        disabled: matches!(
+                            self.button,
+                            Button::Disabled | Button::FocusableDisabled
+                        ),
+                        focusable_when_disabled: self.button == Button::FocusableDisabled,
+                        ..Default::default()
+                    },
+                    |_| div().size(px(48.)),
+                )
                 .bind("anchor", "Open menu", &self.controller, window, cx)
+                .when(self.button == Button::Hidden, |button| button.hidden())
                 .into_any_element()
-        };
+            }
+        });
         let clicks = self.clicks.clone();
         let release = self.before.clone();
 
         div()
             .child(div().track_focus(&self.before).child("Before trigger"))
-            .child(anchor)
+            .children(anchor)
             .child(div().track_focus(&self.after).child("After trigger"))
             .child(div().track_focus(&self.before_panel).child("Before panel"))
             .child(self.menu.clone())
@@ -109,6 +132,7 @@ fn fixture_with_content(
 ) -> (Mounted<Fixture>, MenuController) {
     let controller = create_menu_controller();
     let mut view = mount(cx, |window, cx| Fixture {
+        button: Button::Visible,
         menu: cx.new(|cx| {
             Menu::from_options(
                 "Detached menu",

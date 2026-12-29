@@ -69,6 +69,15 @@ impl Triggers {
         trigger.focusable.get().then(|| trigger.focus.clone())
     }
 
+    pub(super) fn return_trigger(&self) -> Option<super::ReturnTrigger> {
+        let trigger = self.active().element?;
+        Some(super::ReturnTrigger {
+            handle: trigger.focus.clone(),
+            focusable: trigger.focusable.get(),
+            visible: trigger.rendered.bounds.get().is_some(),
+        })
+    }
+
     pub(super) fn trigger_box(&self) -> Option<Rc<crate::platform::TriggerBox>> {
         Some(self.active().element?.rendered.clone())
     }

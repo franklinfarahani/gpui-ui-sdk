@@ -6,7 +6,7 @@ pub(super) struct OutsideReturn {
     content_session: u64,
     sheet: bool,
     target: Option<FocusHandle>,
-    before: Option<gpui::WeakFocusHandle>,
+    origin: ReturnOrigin,
     _fallback: Task<()>,
 }
 
@@ -26,7 +26,7 @@ impl Menu {
         let panel = self.focus.clone();
         let content_session = self.content_session;
         let sheet = self.resolved_sheet;
-        let before = self.focus_before.clone();
+        let origin = self.origin.clone();
         let state = Rc::downgrade(&self.state);
         let window = self.window;
         // The owner setter has no Window. Start observing release only
@@ -70,7 +70,7 @@ impl Menu {
                     content_session,
                     sheet,
                     target,
-                    before,
+                    origin,
                     _fallback: fallback,
                 }));
             });
@@ -97,16 +97,9 @@ impl MenuState {
             {
                 return;
             }
-            let (trigger, disabled) = menu.return_trigger(cx);
-            return_from_panel(
-                &panel,
-                request.target,
-                request.before,
-                trigger,
-                disabled,
-                window,
-                cx,
-            );
+            request
+                .origin
+                .restore(&panel, request.target, menu.return_trigger(cx), window, cx);
         });
     }
 }
