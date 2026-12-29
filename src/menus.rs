@@ -439,10 +439,10 @@ enum ActionDone {
 #[derive(Debug)]
 struct PendingAction {
     id: u64,
-    remaining: usize,
-    origin: Option<usize>,
+    remaining: Cell<usize>,
+    child: Option<Rc<Cell<u64>>>,
     session: u64,
-    completion: Option<futures_channel::oneshot::Sender<Result<(), String>>>,
+    completion: RefCell<Option<futures_channel::oneshot::Sender<Result<(), String>>>>,
 }
 
 /// A change to the open root panel.
@@ -1064,7 +1064,7 @@ pub struct Menu {
     shortcuts: HashMap<usize, (String, ShortcutPlatform)>,
     async_action: Option<MenuActionHandler>,
     async_select: HashMap<Vec<SharedString>, MenuSelectHandler>,
-    pending_actions: HashMap<ActionKey, PendingAction>,
+    pending_actions: HashMap<ActionKey, Rc<PendingAction>>,
     pending_announcements: HashMap<Option<usize>, Task<()>>,
     action_errors: HashMap<ActionKey, SharedString>,
     next_action: u64,
@@ -1234,6 +1234,9 @@ impl Menu {
         menu.state
             .open
             .set(options.open.unwrap_or(options.default_open));
+        if menu.is_open() {
+            menu.attach_children(None);
+        }
         // An initially open session starts before the first trigger binds.
         menu.prepare_presentation();
         menu.on_open_change = options.on_open_change;
@@ -1251,6 +1254,13 @@ impl Menu {
     /// Replaces the app's menu content and sets its placement options.
     #[must_use]
     pub fn content(mut self, content: crate::menu::MenuContent) -> Self {
+        if !self.is_open() && self.content_props.keep_mounted != content.props.keep_mounted {
+            if content.props.keep_mounted {
+                self.attach_children(None);
+            } else {
+                self.detach_children(None);
+            }
+        }
         self.content_props = content.props;
         self.content_arrow = content.arrow;
         if let Some(parts) = &mut self.parts {
@@ -1427,10 +1437,12 @@ impl Menu {
         if self.pending_actions.contains_key(&key) {
             return false;
         }
-        let id = self.begin_action(key.clone(), 1, key.panel(&self.rows), cx);
+        let pending = self.begin_action(key.clone(), 1, key.panel(&self.rows), cx);
         cx.spawn(async move |menu, cx| {
             let result = task.await;
-            _ = menu.update(cx, |menu, cx| menu.finish_action(key, id, result, done, cx));
+            _ = menu.update(cx, |menu, cx| {
+                menu.finish_action(key, pending, result, done, cx)
+            });
         })
         .detach();
         cx.notify();
@@ -1652,7 +1664,7 @@ impl Menu {
         let window = self.window;
         let session = self.open_session;
         let menu = cx.weak_entity();
-        let opening = child.map(|id| self.node(id).session.get());
+        let opening = child.map(|id| self.node(id).session());
         cx.defer(move |cx| {
             _ = window.update(cx, |_, window, cx| {
                 if let Some(menu) = menu.upgrade() {
@@ -1660,7 +1672,7 @@ impl Menu {
                     if menu.is_open()
                         && menu.open_session == session
                         && child.is_none_or(|id| {
-                            menu.trail.contains(&id) && Some(menu.node(id).session.get()) == opening
+                            menu.trail.contains(&id) && Some(menu.node(id).session()) == opening
                         })
                     {
                         menu.focus.clone().focus(window, cx);
@@ -1721,7 +1733,8 @@ impl Menu {
 
     /// Applies a submenu owner's open state. The path starts with the root
     /// value, followed by each submenu trigger value. Returns false for an
-    /// unknown, disabled or non-submenu row.
+    /// unknown, disabled or non-submenu row. While the parent content is
+    /// absent the value takes effect on the next mount.
     pub fn set_controlled_submenu_open(
         &mut self,
         path: &[&str],
@@ -1736,8 +1749,8 @@ impl Menu {
             return false;
         }
         row.controlled_open = Some(open);
-        // Taking ownership of an already open child keeps its mounted subtree.
-        if self.child_open(id) == open {
+        // A detached declaration has an owner value but no primitive to update.
+        if !self.node(id).attached.get() || self.child_open(id) == open {
             return true;
         }
         let covered = self.covered_in_sheet(id);
@@ -1754,7 +1767,7 @@ impl Menu {
             {
                 self.submenu_hover = None;
             }
-            self.node(id).open.set(true);
+            self.commit_child_open(id);
         }
         if (self.is_open() || self.sheet_attached())
             && self.panel_input.contains_key(&parent)
@@ -1923,7 +1936,7 @@ impl Menu {
                 if signal.await.is_ok() {
                     _ = menu.update(cx, |menu, cx| {
                         if let Some(id) = id {
-                            if menu.node(id).session.get() == session {
+                            if menu.node(id).session() == session {
                                 menu.close_child(
                                     id,
                                     ChangeReason::Imperative,
@@ -2339,7 +2352,7 @@ impl Menu {
                                 if this.resolved_sheet {
                                     this.push_submenu(id, false);
                                 } else {
-                                    this.node(id).open.set(true);
+                                    this.commit_child_open(id);
                                 }
                             }
                             if !this.resolved_sheet {
@@ -2723,11 +2736,34 @@ impl Menu {
 
     fn release_children(&mut self) {
         if !self.content_attached(Root) {
-            self.clear_descendant_highlights(None);
+            self.detach_children(None);
+        } else {
+            for index in 0..self.trail.len() {
+                let id = self.trail[index];
+                if !self.exiting_panel(Child(id)) {
+                    self.release_child_content(id);
+                }
+            }
         }
         self.trail.clear();
         self.sheet_covers.clear();
         self.panel_input.retain(|&key, _| key == Root);
+    }
+
+    fn exiting_panel(&self, key: PanelId) -> bool {
+        self.exit
+            .as_ref()
+            .is_some_and(|exit| exit.panels.iter().any(|panel| panel.panel == key))
+    }
+
+    fn end_exit(&mut self) {
+        if let Some(exit) = self.exit.take() {
+            for panel in exit.panels {
+                if let Child(id) = panel.panel {
+                    self.release_child_content(id);
+                }
+            }
+        }
     }
 
     fn begin_exit(&mut self, cx: &mut Context<Self>) {
@@ -2755,7 +2791,7 @@ impl Menu {
         let finish = cx.spawn(async move |menu, cx| {
             timer.await;
             _ = menu.update(cx, |menu, cx| {
-                menu.exit.take();
+                menu.end_exit();
                 if !menu.content_props.keep_mounted {
                     menu.release_children();
                 }
@@ -2976,7 +3012,7 @@ impl Menu {
         let changed = !was_open || self.root != index;
         if !was_open {
             self.prepare_presentation();
-            self.exit.take();
+            self.end_exit();
             self.state.arrows.borrow_mut().clear();
         }
         if changed {
@@ -2985,6 +3021,9 @@ impl Menu {
         }
         self.root = index;
         self.state.open.set(true);
+        if !was_open {
+            self.attach_children(None);
+        }
         if let Some(bar) = self.menubar_scope() {
             bar.changed(cx.entity_id(), true, cx);
         }
@@ -3043,7 +3082,6 @@ impl Menu {
     }
 
     fn remove_branch(&mut self, id: usize) {
-        let mut measured = self.state.measured.borrow_mut();
         let removed: Vec<_> = self
             .trail
             .iter()
@@ -3053,7 +3091,8 @@ impl Menu {
         for row in removed {
             self.pointer.remove(Child(row));
             self.panel_input.remove(&Child(row));
-            measured.remove(&Child(row));
+            self.state.measured.borrow_mut().remove(&Child(row));
+            self.release_child_content(row);
             if self.focused_popup == Some(Child(row)) {
                 self.focused_popup = Some(self.parent_panel(id));
             }
@@ -3082,7 +3121,7 @@ impl Menu {
     }
 
     fn push_submenu(&mut self, id: usize, pointer: bool) {
-        self.node(id).open.set(true);
+        self.commit_child_open(id);
         let parent = self.parent_panel(id);
         if let Some(panel) = self.state.measured.borrow_mut().get_mut(&parent) {
             panel.rows = self.inline_rows(id);
@@ -3594,6 +3633,7 @@ impl Menu {
             let origin = self.rows[id].parent.filter(|&id| self.child_open(id));
             let action = self.begin_action(ActionKey::Row(id), futures.len(), origin, cx);
             for future in futures {
+                let action = action.clone();
                 let done = dismiss.then(|| ActionDone::Dismiss(event.clone()));
                 cx.spawn(async move |view, cx| {
                     let result = future.await;
@@ -3608,7 +3648,7 @@ impl Menu {
     }
 
     fn panel_session(&self, panel: Option<usize>) -> u64 {
-        panel.map_or(self.open_session, |id| self.node(id).session.get())
+        panel.map_or(self.open_session, |id| self.node(id).session())
     }
 
     fn begin_action(
@@ -3617,7 +3657,7 @@ impl Menu {
         remaining: usize,
         origin: Option<usize>,
         cx: &mut Context<Self>,
-    ) -> u64 {
+    ) -> Rc<PendingAction> {
         // Each panel represents a separate core Menu. Keep even a completed
         // timer until the last action settles so overlap cannot restart it.
         let panel = key.panel(&self.rows);
@@ -3641,69 +3681,77 @@ impl Menu {
         });
         let id = self.next_action;
         self.next_action += 1;
-        self.pending_actions.insert(
-            key,
-            PendingAction {
-                id,
-                remaining,
-                origin,
-                session: self.panel_session(origin),
-                completion: None,
-            },
-        );
-        id
+        let pending = Rc::new(PendingAction {
+            id,
+            remaining: Cell::new(remaining),
+            child: origin.map(|id| self.node(id).session.borrow().clone()),
+            session: self.panel_session(origin),
+            completion: RefCell::default(),
+        });
+        self.pending_actions.insert(key, pending.clone());
+        pending
     }
 
     fn finish_action(
         &mut self,
         key: ActionKey,
-        action: u64,
+        pending: Rc<PendingAction>,
         result: Result<(), SharedString>,
         done: Option<ActionDone>,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self
-            .pending_actions
-            .get_mut(&key)
-            .filter(|pending| pending.id == action)
-        else {
-            return;
-        };
-        pending.remaining -= 1;
-        if result.is_ok() && pending.remaining != 0 {
+        // The first rejection or last success settles the whole item action.
+        let remaining = pending.remaining.get();
+        if remaining == 0 {
             return;
         }
+        if result.is_ok() && remaining > 1 {
+            pending.remaining.set(remaining - 1);
+            return;
+        }
+        pending.remaining.set(0);
         if let Some(send) = pending.completion.take() {
             let _ = send.send(result.clone().map_err(|err| err.to_string()));
         }
-        let origin = pending.origin;
-        let session = pending.session;
-        self.pending_actions.remove(&key);
-        let panel = key.panel(&self.rows);
-        if !self
+
+        // A remounted panel has a new store, even for an identical path.
+        // Only the original store can receive the pending and error updates.
+        if self
             .pending_actions
-            .keys()
-            .any(|other| other.panel(&self.rows) == panel)
+            .get(&key)
+            .is_some_and(|current| Rc::ptr_eq(current, &pending))
         {
-            self.pending_announcements.remove(&panel);
-        }
-        if let Err(error) = result {
-            // Each core menu (including each submenu) has one last error.
-            self.action_errors
-                .retain(|other, _| other.panel(&self.rows) != panel);
-            self.action_errors.insert(key, error);
+            self.pending_actions.remove(&key);
+            let panel = key.panel(&self.rows);
+            if !self
+                .pending_actions
+                .keys()
+                .any(|other| other.panel(&self.rows) == panel)
+            {
+                self.pending_announcements.remove(&panel);
+            }
             cx.notify();
-            return;
+            if let Err(error) = result {
+                self.action_errors
+                    .retain(|other, _| other.panel(&self.rows) != panel);
+                self.action_errors.insert(key, error);
+                return;
+            }
         }
 
-        // Core clears pending before checking the originating menu's session.
-        // GPUI observers can close that panel while handling the notification.
-        cx.notify();
-        if let Some(done) = done {
+        // Pending observers run before done. An actual close suppresses
+        // success, but destroying a held child leaves its close count intact.
+        if result.is_ok()
+            && let Some(done) = done
+        {
             let menu = cx.weak_entity();
             cx.defer(move |cx| {
                 let Some(menu) = menu.upgrade() else { return };
-                if menu.read(cx).panel_session(origin) != session {
+                let current = pending
+                    .child
+                    .as_ref()
+                    .map_or_else(|| menu.read(cx).open_session, |s| s.get());
+                if current != pending.session {
                     return;
                 }
                 match done {
@@ -4440,9 +4488,7 @@ impl Menu {
             let shown = if self.is_open() || self.exiting_sheet() {
                 self.panel_input.contains_key(&key) && self.panel_visible(key)
             } else {
-                self.exit
-                    .as_ref()
-                    .is_some_and(|exit| exit.panels.iter().any(|panel| panel.panel == key))
+                self.exiting_panel(key)
             };
             if shown {
                 continue;
@@ -5388,13 +5434,13 @@ impl Control for Menu {
         self.agent_action(action, args, true, cx)?;
         let Some(pending) = self
             .pending_actions
-            .values_mut()
+            .values()
             .find(|pending| pending.id == action_id)
         else {
             return Ok(None);
         };
         let (send, receive) = futures_channel::oneshot::channel();
-        pending.completion = Some(send);
+        pending.completion.replace(Some(send));
         Ok(Some(cx.spawn(async move |_, _| {
             receive
                 .await

@@ -46,7 +46,11 @@ Render `platform::prepare_announcements(window, cx)` once in the window. After a
 
 Supply child entries with `MenuItem::submenu`. The arrow toward the submenu opens it. The opposite arrow or Escape returns to the original item.
 
-For a menu named File with a submenu whose value is `share`, call `controller.submenu(&["File", "share"], cx)`. The returned controller opens and closes just that submenu. Calling `action` still runs the root command and requests closing the whole tree.
+For a menu named File with a submenu whose value is `share`, call `controller.submenu(&["File", "share"], cx)`. You can look up the controller before File opens. It accepts calls while the parent content is mounted, including during exit or while hidden with `keep_mounted`.
+
+When the parent content unmounts, the controller reports closed and pending `open` calls resolve with `Unmount`. Calls made while detached have no effect. The same controller works again on remount, with the latest `set_controlled_submenu_open` value and a fresh payload.
+
+Calling `action` on an attached submenu runs the root command and requests closing the whole tree. Use `controller.root().run_action` to run the command without requesting a close, even while the submenu is detached.
 
 Each panel keeps its own highlight. Use `MenuItemState::highlighted` to style a row and `expanded` to indicate an open submenu. If the owner delays closing a submenu after Escape, the trigger regains focus while the last child row stays highlighted.
 
@@ -63,6 +67,8 @@ If the second closes first, the first panel reappears. Focus can return to the i
 A child can cancel a parent’s close request in `on_submenu_open_change`. Calling `set_controlled_open(false, cx)` on the parent commits the close even if the child refuses.
 
 Apply `set_controlled_submenu_open` with `false` to close a controlled child too. A child left open in a hidden, retained sheet still receives outside presses. In a modal sheet, it can block a press on the parent trigger.
+
+If a child stays open until its parent unmounts it, a pending command can still request a root close when it succeeds. Close the child before unmounting it to cancel that request.
 
 Use `popup_element(cx)` to read the panel’s bounds after layout. A submenu’s `tree_contains(point, cx)` includes its own panel and descendants. Its opener belongs to the parent panel. In a sheet, only the visible portion of the scrolling content counts.
 

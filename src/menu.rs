@@ -234,7 +234,7 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "getPayload")]
     pub fn get_payload(&self) -> Option<crate::lists::Value> {
-        self.0.borrow().upgrade()?.scoped_payload(&self.1)
+        self.state()?.scoped_payload(&self.1)
     }
 
     /// Closes the menu.
@@ -259,15 +259,12 @@ impl MenuController {
         })
     }
 
-    /// Whether this menu is logically open. A controlled submenu can remain
-    /// open while its parent is closed and no child panel is visible.
+    /// Whether this menu is logically open. A hidden submenu can stay open
+    /// while its parent retains content. A detached controller returns false.
     #[must_use]
     #[doc(alias = "isOpen")]
     pub fn is_open(&self) -> bool {
-        self.0
-            .borrow()
-            .upgrade()
-            .is_some_and(|state| state.scoped_open(&self.1))
+        self.state().is_some_and(|state| state.scoped_open(&self.1))
     }
 
     /// Focuses the current trigger, including an independently bound button.
@@ -1408,9 +1405,7 @@ impl MenuController {
     #[must_use]
     #[doc(alias = "isMounted")]
     pub fn is_mounted(&self) -> bool {
-        self.0
-            .borrow()
-            .upgrade()
+        self.state()
             .is_some_and(|state| state.scoped_mounted(&self.1))
     }
 
@@ -1452,7 +1447,7 @@ impl MenuController {
     /// renderer can use a separate placement anchor.
     #[must_use]
     pub fn anchor(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
-        let state = self.0.borrow().upgrade()?;
+        let state = self.state()?;
         state.scoped_anchor(&self.1)
     }
 
@@ -1677,18 +1672,32 @@ pub struct MenuNativePart {
 }
 
 impl MenuController {
+    fn state(&self) -> Option<Rc<crate::menus::MenuState>> {
+        let state = self.0.borrow().upgrade()?;
+        state.scope_attached(&self.1).then_some(state)
+    }
+
+    pub(crate) fn binding(&self) -> std::rc::Weak<crate::menus::MenuState> {
+        self.state()
+            .as_ref()
+            .map_or_else(std::rc::Weak::new, Rc::downgrade)
+    }
+
     pub(crate) fn target(&self) -> Option<gpui::WeakEntity<Menu>> {
-        Some(self.0.borrow().upgrade()?.entity.clone())
+        Some(self.state()?.entity.clone())
     }
 
     fn entity(&self) -> Option<gpui::Entity<Menu>> {
         self.target()?.upgrade()
     }
 
-    /// Creates a scoped handle for a mounted submenu identified by its data path.
+    /// Looks up a submenu by its full data path, even before the parent opens.
+    /// The handle follows the submenu while its parent's content is mounted,
+    /// including during exit and while retained. Between mounts calls do nothing,
+    /// reads return false or None, and open results resolve with `Unmount`.
     #[must_use]
     pub fn submenu(&self, path: &[&str], cx: &gpui::App) -> Option<Self> {
-        if !self.entity()?.read(cx).is_submenu(path) {
+        if !self.root().entity()?.read(cx).is_submenu(path) {
             return None;
         }
         Some(Self(
@@ -1769,7 +1778,9 @@ impl MenuController {
         }
     }
 
-    /// Calls the root action callback without changing the open state.
+    /// Calls this menu's action callback without changing the open state.
+    /// Data submenus have no local callback. Use [`Self::root`] to call the
+    /// callback configured on the root.
     #[doc(alias = "runAction")]
     pub fn run_action(
         &self,
@@ -1777,6 +1788,9 @@ impl MenuController {
         event: Option<crate::kernel::InputEvent>,
         cx: &gpui::App,
     ) -> Option<gpui::Task<Result<(), SharedString>>> {
+        if !self.1.is_empty() {
+            return None;
+        }
         self.entity()?.read(cx).run_action(&value.into(), event)
     }
 
@@ -1796,6 +1810,8 @@ impl MenuController {
     /// the task settles. Success runs `done` after pending observers, unless
     /// the menu containing the item has closed in the meantime. Shortcut keys
     /// belong to the root. A controlled close takes effect on the owner update.
+    /// If a parent unmounts a still-open child, its pending state disappears
+    /// but an earlier successful task can still call `done`.
     ///
     /// Returns false for an unknown path, an already pending key or a detached
     /// controller.

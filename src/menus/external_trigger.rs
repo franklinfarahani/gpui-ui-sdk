@@ -415,7 +415,7 @@ impl MenuContextTrigger {
         cx: &mut App,
     ) -> gpui::AnyElement {
         let id = id.into();
-        let target = controller.0.borrow().clone();
+        let target = controller.binding();
         window.with_id(id.clone(), |window| {
             let (_, trigger) = BoundTrigger::register(&id, Kind::Context, &target, window, cx);
             let disabled = self.props.disabled;
@@ -469,7 +469,7 @@ impl MenuTrigger {
     ) -> gpui::Stateful<Div> {
         let id = id.into();
         let label = label.into();
-        let target = controller.0.borrow().clone();
+        let target = controller.binding();
         let (binding, trigger) = BoundTrigger::register(&id, Kind::Button, &target, window, cx);
         if let Some(state) = target.upgrade() {
             window.with_id(("menu-button", binding.entity_id()), |window| {
@@ -943,6 +943,20 @@ mod tests {
             controller.focus(window, cx);
             assert!(!button.focus.is_focused(window));
         });
+    }
+
+    #[gpui::test]
+    fn detached_submenu_cannot_register_an_opener_on_the_root(cx: &mut TestAppContext) {
+        let root = crate::menu::create_menu_controller();
+        let mut view = mount_external(cx, &root, Default::default());
+        assert!(view.read(|_, _, cx| root.trigger_element(cx).is_some()));
+        let child = view.read(|_, _, cx| root.submenu(&["External", "share"], cx).unwrap());
+        view.root().clone().update(view.context(), |fixture, cx| {
+            fixture.controller = child;
+            cx.notify();
+        });
+        view.settle();
+        assert!(view.read(|_, _, cx| root.trigger_element(cx).is_none()));
     }
 
     #[gpui::test]

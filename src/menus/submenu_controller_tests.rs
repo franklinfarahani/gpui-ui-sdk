@@ -14,12 +14,27 @@ use std::{
 
 fn fixture(
     cx: &mut TestAppContext,
-    mut options: MenuOptions,
+    options: MenuOptions,
 ) -> (Mounted<Menu>, MenuController, MenuController) {
+    fixture_with_retention(cx, options, false)
+}
+
+fn fixture_with_retention(
+    cx: &mut TestAppContext,
+    mut options: MenuOptions,
+    keep_mounted: bool,
+) -> (Mounted<Menu>, MenuController, MenuController) {
+    use crate::menu::{MenuContent, MenuContentProps};
     let root = create_menu_controller();
     options.controller = Some(root.clone());
     let mut view = mount(cx, |window, cx| {
-        Menu::from_options("File", options, window, cx)
+        Menu::from_options("File", options, window, cx).content(MenuContent::new(
+            MenuContentProps {
+                keep_mounted,
+                ..Default::default()
+            },
+            |_| gpui::div(),
+        ))
     });
     view.context().update(|window, _| window.activate_window());
     view.settle();
@@ -100,7 +115,7 @@ fn submenu_controller_only_closes_its_own_panel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn controlled_child_outlives_the_closed_parent_but_has_no_visible_panel(cx: &mut TestAppContext) {
+fn controlled_child_rebinds_with_the_owner_value_after_parent_unmount(cx: &mut TestAppContext) {
     for presentation in [Presentation::Popover, Presentation::Sheet] {
         let events = Rc::new(RefCell::new(Vec::new()));
         let handles = Rc::new(std::cell::OnceCell::<(MenuController, MenuController)>::new());
@@ -133,8 +148,8 @@ fn controlled_child_outlives_the_closed_parent_but_has_no_visible_panel(cx: &mut
         );
         handles.set((root.clone(), child.clone())).unwrap();
         control(&mut view, true);
-        assert!(child.is_open());
-        assert!(child.is_mounted() && !root.is_mounted());
+        assert!(!child.is_open());
+        assert!(!child.is_mounted() && !root.is_mounted());
         assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
         view.context()
             .update(|window, cx| drop(root.open(Default::default(), window, cx)));
@@ -151,16 +166,17 @@ fn controlled_child_outlives_the_closed_parent_but_has_no_visible_panel(cx: &mut
             ]
         );
         assert!(!root.is_open());
-        assert!(child.is_open());
-        assert!(child.is_mounted() && !root.is_mounted());
+        assert!(!child.is_open());
+        assert!(!child.is_mounted() && !root.is_mounted());
         assert!(child.anchor().is_none());
         assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
-        assert!(view.context().update(|_, cx| child.hide(cx)));
-        assert_eq!(events.take(), [("child", Reason::Imperative, false, true)]);
+        assert!(!view.context().update(|_, cx| child.hide(cx)));
+        assert!(events.take().is_empty());
         view.context()
             .update(|window, cx| drop(root.open(Default::default(), window, cx)));
         view.settle();
         assert!(view.read(|_, _, cx| child.popup_element(cx).is_some()));
+        assert!(child.is_open() && child.is_mounted());
         control(&mut view, false);
         assert!(!child.is_open());
         assert!(!child.is_mounted());
@@ -312,12 +328,13 @@ fn child_results_and_previous_focus_follow_the_opening_session(cx: &mut TestAppC
 
 #[gpui::test]
 fn controlled_child_waits_for_owner_and_uses_the_last_accepted_close(cx: &mut TestAppContext) {
-    let (mut view, root, child) = fixture(
+    let (mut view, root, child) = fixture_with_retention(
         cx,
         MenuOptions {
             items: vec![more().into()],
             ..Default::default()
         },
+        true,
     );
     control(&mut view, false);
     let mut result = Box::pin(view.context().update(|window, cx| {
@@ -696,7 +713,7 @@ fn child_open_while_parent_is_closed_does_not_take_focus_when_parent_appears(
             });
             assert!(view.context().update(|_, cx| root.hide(cx)));
             view.settle();
-            assert!(child.is_open());
+            assert!(!child.is_open());
         }
     }
 }
@@ -947,7 +964,7 @@ fn retained_child_can_highlight_without_taking_focus_from_the_parent(cx: &mut Te
                 );
                 assert!(m.view.context().update(|_, cx| m.root.hide(cx)));
                 m.view.settle();
-                assert!(m.child.is_open());
+                assert_eq!(m.child.is_open(), keep);
             }
             control(&mut m.view, false);
             control(&mut m.view, true);
@@ -2179,4 +2196,276 @@ fn unmount_discards_child_focus_requests_made_during_exit(cx: &mut TestAppContex
             }
         }
     }
+}
+
+#[gpui::test]
+fn eager_path_handles_only_forward_to_attached_submenus(cx: &mut TestAppContext) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let changes = Rc::new(Cell::new(0));
+    let (mut view, root, child) = fixture(
+        cx,
+        MenuOptions {
+            items: vec![
+                more()
+                    .submenu_keep_mounted(true)
+                    .on_submenu_open_change({
+                        let changes = changes.clone();
+                        move |_, d| {
+                            changes.set(changes.get() + 1);
+                            d.cancel();
+                        }
+                    })
+                    .into(),
+            ],
+            on_action: Some(Rc::new({
+                let calls = calls.clone();
+                move |value, _| {
+                    calls.borrow_mut().push(value.to_string());
+                    None
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    for _ in 0..2 {
+        view.context().update(|window, cx| {
+            assert!(root.submenu(&["File", "more"], cx).is_some());
+            assert!(child.id().is_none());
+            assert!(child.options(cx).is_none());
+            assert!(!child.set_open(true, Default::default(), window, cx));
+            assert!(!child.toggle(Default::default(), window, cx));
+            let result = child
+                .open(
+                    MenuOpenOptions {
+                        anchor: Some(point(px(25.), px(25.)).into()),
+                        payload: Some(Some("detached".into())),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+                .now_or_never()
+                .unwrap();
+            assert_eq!(result.reason, PopupResultReason::Unmount);
+            assert_eq!(child.get_payload(), None);
+            assert!(child.anchor().is_none());
+            child.action(Some("ignored".into()), None, cx);
+            drop(child.run_action("ignored", None, cx));
+            assert_eq!(changes.get(), 0);
+            child.root().action(Some("closed".into()), None, cx);
+            drop(root.open(Default::default(), window, cx));
+            assert_eq!(child.id(), root.id());
+            assert!(child.options(cx).is_some());
+            assert!(!child.is_mounted());
+            assert!(!child.toggle(Default::default(), window, cx));
+            assert_eq!(changes.replace(0), 1);
+            drop(child.run_action("local", None, cx));
+            drop(child.root().run_action("direct", None, cx));
+            child.action(Some("save".into()), None, cx);
+            assert!(!root.is_open());
+            assert_eq!(calls.take(), ["closed", "direct", "save"]);
+        });
+    }
+}
+
+#[gpui::test]
+fn held_child_results_and_aborts_follow_parent_content_lifetime(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    for presentation in [Presentation::Popover, Presentation::Sheet] {
+        for keep in [false, true] {
+            let closes = Rc::new(RefCell::new(Vec::new()));
+            let mut m = Highlights::new(
+                cx,
+                presentation,
+                keep,
+                more().on_submenu_open_change({
+                    let closes = closes.clone();
+                    move |open, d| {
+                        assert!(!open);
+                        closes.borrow_mut().push(d.reason);
+                        if d.reason != Reason::ClosePress {
+                            d.cancel();
+                        }
+                    }
+                }),
+            );
+            control(&mut m.view, true);
+            assert_eq!(m.child.is_open(), keep);
+            request(&mut m.view, &m.root, MenuInitialFocus::None);
+            let (abort, signal) = futures_channel::oneshot::channel();
+            let mut old = Box::pin(m.view.context().update(|window, cx| {
+                m.child.open(
+                    MenuOpenOptions {
+                        signal: Some(signal),
+                        payload: Some(Some("old".into())),
+                        anchor: Some(point(px(180.), px(100.)).into()),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            }));
+            m.view.settle();
+            m.view.root().clone().update(m.view.context(), |menu, cx| {
+                menu.exit_duration = Duration::from_millis(500);
+                menu.set_controlled_open(false, cx);
+            });
+            m.view.settle();
+            assert!(m.child.is_open() && m.child.is_mounted());
+            assert!(!m.view.context().update(|_, cx| m.child.hide(cx)));
+            assert_eq!(closes.take(), [Reason::ParentClose, Reason::Imperative]);
+            assert!((&mut old).now_or_never().is_none());
+            m.view
+                .context()
+                .executor()
+                .advance_clock(Duration::from_millis(550));
+            m.view.settle();
+            assert_eq!(m.child.is_open(), keep);
+            assert_eq!(m.child.is_mounted(), keep);
+            assert_eq!(m.child.get_payload(), keep.then(|| "old".into()));
+            assert_eq!(m.child.anchor().is_some(), keep);
+            if keep {
+                assert!((&mut old).now_or_never().is_none());
+            } else {
+                let closed = (&mut old).now_or_never().unwrap();
+                assert_eq!(closed.reason, PopupResultReason::Unmount);
+                assert_eq!(closed.source, crate::kernel::ChangeSource::Programmatic);
+                assert!(closed.return_value.is_none());
+            }
+            request(&mut m.view, &m.root, MenuInitialFocus::None);
+            assert!(m.child.is_open());
+            assert_eq!(m.child.get_payload(), keep.then(|| "old".into()));
+            let fresh = m
+                .view
+                .context()
+                .update(|window, cx| m.child.open(Default::default(), window, cx));
+            _ = abort.send(());
+            m.view.settle();
+            assert_eq!(
+                closes.take(),
+                if keep {
+                    vec![Reason::Imperative]
+                } else {
+                    vec![]
+                }
+            );
+            assert!(m.view.context().update(|_, cx| m.child.close(
+                MenuCloseOptions {
+                    reason: Some(Reason::ClosePress),
+                    return_value: Some("new".into()),
+                    ..Default::default()
+                },
+                cx
+            )));
+            control(&mut m.view, false);
+            let closed = fresh.now_or_never().unwrap();
+            assert_eq!(closed.return_value.as_deref(), Some("new"));
+            if keep {
+                assert_eq!(
+                    old.now_or_never().unwrap().return_value,
+                    closed.return_value
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn nested_owner_and_pending_open_follow_the_immediate_parent_content(cx: &mut TestAppContext) {
+    let path = &["File", "more", "next"];
+    for keep in [false, true] {
+        let (mut view, root, child) = fixture(
+            cx,
+            MenuOptions {
+                default_open: true,
+                items: vec![
+                    MenuItem::submenu(
+                        "more",
+                        "More",
+                        vec![
+                            MenuItem::submenu(
+                                "next",
+                                "Next",
+                                vec![MenuItem::action("save", "Save").into()],
+                            )
+                            .into(),
+                        ],
+                    )
+                    .submenu_keep_mounted(keep)
+                    .into(),
+                ],
+                ..Default::default()
+            },
+        );
+        let nested = view.read(|_, _, cx| child.submenu(path, cx).unwrap());
+        let owner = |view: &mut Mounted<Menu>, open| {
+            view.root().clone().update(view.context(), |menu, cx| {
+                assert!(menu.set_controlled_submenu_open(path, open, cx));
+            });
+            view.settle();
+        };
+        owner(&mut view, true);
+        assert_eq!(nested.is_open(), keep);
+        control(&mut view, true);
+        assert!(nested.is_open());
+        owner(&mut view, false);
+        let mut proposed = Box::pin(
+            view.context()
+                .update(|w, cx| nested.open(Default::default(), w, cx)),
+        );
+        assert!((&mut proposed).now_or_never().is_none());
+        control(&mut view, false);
+        assert!(root.is_open() && !child.is_open());
+        assert_eq!(nested.id().is_some(), keep);
+        owner(&mut view, true);
+        control(&mut view, true);
+        assert!(nested.is_mounted());
+        assert!(view.context().update(|_, cx| nested.hide(cx)));
+        owner(&mut view, false);
+        let result = proposed.now_or_never().unwrap();
+        assert_eq!(
+            result.reason,
+            if keep {
+                PopupResultReason::Closed(Reason::Imperative)
+            } else {
+                PopupResultReason::Unmount
+            }
+        );
+    }
+}
+
+#[gpui::test]
+fn remount_rebuilds_nested_sheet_covers_from_current_owners(cx: &mut TestAppContext) {
+    let submenu =
+        |key| MenuItem::submenu(key, key, vec![MenuItem::action("save", "Save").into()]).into();
+    let (mut view, _, child) = fixture(
+        cx,
+        MenuOptions {
+            default_open: true,
+            presentation: Presentation::Sheet,
+            items: vec![
+                MenuItem::submenu("more", "More", vec![submenu("first"), submenu("second")]).into(),
+            ],
+            ..Default::default()
+        },
+    );
+    let second = view.read(|_, _, cx| child.submenu(&["File", "more", "second"], cx).unwrap());
+    let owner = |view: &mut Mounted<Menu>, key, open| {
+        view.root().clone().update(view.context(), |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(&["File", "more", key], open, cx));
+        });
+        view.settle();
+    };
+    control(&mut view, true);
+    owner(&mut view, "first", true);
+    owner(&mut view, "second", true);
+    assert!(second.is_open());
+    control(&mut view, false);
+    assert!(!second.is_open());
+    owner(&mut view, "second", false);
+    control(&mut view, true);
+    assert!(!second.is_open());
+    let first = view.read(|_, _, cx| child.submenu(&["File", "more", "first"], cx).unwrap());
+    assert!(first.is_open());
+    assert!(view.read(|_, _, cx| first.popup_element(cx).is_some()));
 }

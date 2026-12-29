@@ -825,7 +825,8 @@ fn held_sheet_child_stays_inert_until_exit_and_survives_an_interrupted_close(
         settle(cx);
         check(cx, &[]);
         assert_eq!(completed.take(), [false]);
-        assert!(!root.is_mounted() && child.is_open());
+        assert!(!root.is_mounted());
+        assert_eq!(child.is_open(), keep);
         cx.update(|_, cx| {
             assert!(root.popup_element(cx).is_none());
             assert!(child.popup_element(cx).is_none());

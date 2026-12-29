@@ -10,6 +10,7 @@ pub(super) type Nodes = HashMap<Vec<SharedString>, Rc<Node>>;
 pub(super) struct Node {
     pub(super) id: usize,
     pub(super) trigger: Rc<crate::platform::TriggerBox>,
+    pub(super) attached: Cell<bool>,
     pub(super) open: Cell<bool>,
     payload: RefCell<Option<crate::lists::Value>>,
     pub(super) anchor: RefCell<Option<crate::platform::Anchor>>,
@@ -19,7 +20,8 @@ pub(super) struct Node {
     pub(super) covered_input: Cell<Option<PanelInput>>,
     pub(super) escape_requested: Cell<bool>,
     skip_return: Cell<bool>,
-    pub(super) session: Cell<u64>,
+    // A wait keeps the close count of the primitive that started it.
+    pub(super) session: RefCell<Rc<Cell<u64>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +38,10 @@ pub(super) struct PendingOpen {
 }
 
 impl Node {
+    pub(super) fn session(&self) -> u64 {
+        self.session.borrow().get()
+    }
+
     pub(super) fn new(id: usize) -> Self {
         Self {
             id,
@@ -60,6 +66,14 @@ impl Results {
 }
 
 impl MenuState {
+    pub(crate) fn scope_attached(&self, path: &[SharedString]) -> bool {
+        path.is_empty()
+            || self
+                .submenus
+                .get(path)
+                .is_some_and(|node| node.attached.get())
+    }
+
     pub(crate) fn scoped_open(&self, path: &[SharedString]) -> bool {
         if path.is_empty() {
             self.open.get()
@@ -405,17 +419,18 @@ impl Menu {
                 *target = self.node(id).previous.borrow().clone();
             }
         }
-        self.node(id)
-            .session
-            .set(self.node(id).session.get().wrapping_add(1));
+        let node = self.node(id);
+        node.session.borrow().set(node.session().wrapping_add(1));
         if self.node(id).skip_return.replace(false) {
             self.node(id).previous.take();
         }
         self.node(id).pending_open.take();
         self.node(id).highlight.take();
         self.parent_closed(Some(id));
-        if !self.keeps_child(id) {
-            self.clear_descendant_highlights(Some(id));
+        // A synchronous root close can still include a displayed popover
+        // in its exit. Release its content when the surface leaves the tree.
+        if self.resolved_sheet || (!self.trail.contains(&id) && !self.exiting_panel(Child(id))) {
+            self.release_child_content(id);
         }
         if let Some(mut results) = self.results.remove(&Some(id)) {
             let result = results.requested.take().unwrap_or(PopupResult {
@@ -628,7 +643,7 @@ impl Menu {
             if self.rows[id].controlled_open == Some(false) {
                 return true;
             }
-            self.node(id).open.set(true);
+            self.commit_child_open(id);
         } else if let Some(payload) = options.payload
             && Self::change_payload(
                 &self.node(id).payload,
@@ -772,20 +787,71 @@ impl Menu {
         }
     }
 
-    // Unmounting the content removes its descendants' item registrations.
-    // GPUI still keeps their owner state and path controllers on the entity.
-    pub(super) fn clear_descendant_highlights(&self, parent: Option<usize>) {
+    // A data row survives unmount. Its primitive exists exactly while the
+    // parent content exists, independently of the child's own popup.
+    pub(super) fn attach_children(&self, parent: Option<usize>) {
         for id in items(self.children_of(parent)) {
-            if let Some(node) = &self.rows[id].submenu {
-                node.highlight.take();
-                node.covered_input.take();
-                node.previous.take();
-                node.skip_return.set(false);
-                node.pending_open.take();
-                if node.open.get() || self.keeps_child(id) {
-                    self.clear_descendant_highlights(Some(id));
-                }
+            let Some(node) = &self.rows[id].submenu else {
+                continue;
+            };
+            if node.attached.replace(true) {
+                continue;
             }
+            node.open
+                .set(self.rows[id].controlled_open.unwrap_or(false));
+            if node.open.get() || self.keeps_child(id) {
+                self.attach_children(Some(id));
+            }
+        }
+    }
+
+    pub(super) fn commit_child_open(&self, id: usize) {
+        if !self.node(id).open.replace(true) && !self.keeps_child(id) {
+            self.attach_children(Some(id));
+        }
+    }
+
+    pub(super) fn release_child_content(&mut self, id: usize) {
+        if !self.child_open(id) && !self.keeps_child(id) {
+            self.detach_children(Some(id));
+        }
+    }
+
+    pub(super) fn detach_children(&mut self, parent: Option<usize>) {
+        // Sheet isolation belongs to the mounted siblings. On remount their
+        // owners may have closed one or both while the declarations were gone.
+        self.sheet_covers
+            .retain(|cover| self.rows[cover.owner].parent != parent);
+        let children: Vec<_> = items(self.children_of(parent))
+            .filter(|&id| self.rows[id].submenu.is_some())
+            .collect();
+        for id in children {
+            let node = self.node(id);
+            if !node.attached.replace(false) {
+                continue;
+            }
+            node.open.set(false);
+            node.highlight.take();
+            node.covered_input.take();
+            node.previous.take();
+            node.skip_return.set(false);
+            node.escape_requested.set(false);
+            node.pending_open.take();
+            node.payload.take();
+            node.anchor.take();
+            // A destroy differs from a close. Existing wait callbacks see
+            // their original close count even after this path rebinds.
+            let next = node.session().wrapping_add(1);
+            Rc::make_mut(&mut node.session.borrow_mut()).set(next);
+            // Dropping the senders settles MenuClosed as Unmount and
+            // dropping the tasks disconnects aborts from the next mount.
+            self.results.remove(&Some(id));
+            self.pending_announcements.remove(&Some(id));
+            for row in items(&self.rows[id].children) {
+                self.pending_actions.remove(&ActionKey::Row(row));
+                self.action_errors.remove(&ActionKey::Row(row));
+            }
+            self.detach_children(Some(id));
         }
     }
 

@@ -155,11 +155,21 @@ fn submenu_wait_follows_its_controlled_owner_through_parent_close(cx: &mut TestA
     assert!(view.context().update(|_, cx| root.hide(cx)));
     view.settle();
     assert!(!root.is_open());
-    assert!(child.is_open());
+    assert!(!child.is_open());
     assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
+    view.context()
+        .update(|window, cx| drop(root.open(Default::default(), window, cx)));
+    view.settle();
+    assert!(child.is_open());
+    assert!(!view.read(|_, _, cx| child.is_pending(SAVE, cx)));
+    let (finish, replacement) = wait(&mut view, &child, SAVE);
     release.send(()).unwrap();
     view.settle();
     assert!(retained.get());
+    assert!(view.read(|_, _, cx| child.is_pending(SAVE, cx)));
+    finish.send(()).unwrap();
+    view.settle();
+    assert!(replacement.get());
     assert!(!view.read(|_, _, cx| child.is_pending(SAVE, cx)));
 
     let (release, obsolete) = wait(&mut view, &child, SAVE);
@@ -511,19 +521,19 @@ fn submenu_mouse_completion_respects_child_veto_and_delayed_owner_close(cx: &mut
         view.settle();
         assert!(!view.read(|_, _, cx| root.is_pending(SAVE, cx)));
         assert_eq!(root.is_open(), veto);
-        assert!(child.is_open());
-        assert!((&mut nested).now_or_never().is_none());
+        assert_eq!(child.is_open(), veto);
         if veto {
+            assert!((&mut nested).now_or_never().is_none());
             assert_eq!(attempts.get(), 1);
             assert!((&mut result).now_or_never().is_none());
         } else {
             assert_eq!(attempts.get(), 2);
             assert_eq!(result.now_or_never().unwrap().source, ChangeSource::Mouse);
-            set_child_open(&mut view, false);
             assert_eq!(
                 nested.now_or_never().unwrap().reason,
-                PopupResultReason::Closed(Reason::ParentClose)
+                PopupResultReason::Unmount
             );
+            set_child_open(&mut view, false);
         }
     }
 }
@@ -594,4 +604,51 @@ fn prevented_submenu_selection_stays_pending_without_running_the_root_action(
     view.settle();
     assert!(!view.read(|_, _, cx| child.is_pending(SAVE, cx)));
     assert!(child.is_open() && root.is_open());
+}
+
+#[gpui::test]
+fn held_child_action_settles_against_its_original_store_after_remount(cx: &mut TestAppContext) {
+    for succeed in [true, false] {
+        let (send, task) = deferred(cx);
+        let (mut view, root, child) = menus(
+            cx,
+            MenuOptions {
+                items: vec![more(MenuItem::action("save", "Save")).into()],
+                on_action: Some(Rc::new(move |_, _| Some(task.take().unwrap()))),
+                ..Default::default()
+            },
+        );
+        set_child_open(&mut view, true);
+        let at = view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds.center());
+        view.click(at, gpui::Modifiers::none());
+        assert!(view.read(|_, _, cx| child.is_pending(SAVE, cx)));
+        assert!(view.context().update(|_, cx| root.hide(cx)));
+        view.settle();
+        assert!(!child.is_open());
+        let result = view
+            .context()
+            .update(|window, cx| root.open(Default::default(), window, cx));
+        view.settle();
+        assert!(child.is_open());
+        let (release, done) = wait(&mut view, &child, SAVE);
+        send.send(if succeed { Ok(()) } else { Err("old".into()) })
+            .unwrap();
+        view.settle();
+        if succeed {
+            // Only an actual child close suppresses the old action's callback.
+            // Its root is still the same menu and receives the close request.
+            assert!(!root.is_open());
+            let closed = result.now_or_never().unwrap();
+            assert_eq!(closed.reason, PopupResultReason::Closed(Reason::ItemPress));
+            assert_eq!(closed.source, ChangeSource::Mouse);
+        } else {
+            assert!(root.is_open());
+            assert!(view.read(
+                |menu, _, cx| child.is_pending(SAVE, cx) && menu.action_error(SAVE).is_none()
+            ));
+        }
+        release.send(()).unwrap();
+        view.settle();
+        assert!(done.get());
+    }
 }

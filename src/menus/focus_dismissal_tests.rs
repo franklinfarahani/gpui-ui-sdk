@@ -97,6 +97,16 @@ fn fixture_with_target(
     options: MenuOptions,
     target: Option<FocusHandle>,
 ) -> (Mounted<Fixture>, MenuController) {
+    fixture_with_content(cx, context_area, options, target, false)
+}
+
+fn fixture_with_content(
+    cx: &mut TestAppContext,
+    context_area: bool,
+    options: MenuOptions,
+    target: Option<FocusHandle>,
+    keep_mounted: bool,
+) -> (Mounted<Fixture>, MenuController) {
     let controller = create_menu_controller();
     let mut view = mount(cx, |window, cx| Fixture {
         menu: cx.new(|cx| {
@@ -112,6 +122,7 @@ fn fixture_with_target(
             .external_triggers()
             .content(MenuContent::new(
                 MenuContentProps {
+                    keep_mounted,
                     final_focus: Some(
                         target
                             .clone()

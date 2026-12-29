@@ -375,7 +375,7 @@ fn held_sheet_child_receives_outside_presses_only_while_attached(cx: &mut TestAp
                     details.cancel();
                 }
             });
-            let (mut view, root) = fixture(
+            let (mut view, root) = fixture_with_content(
                 cx,
                 false,
                 MenuOptions {
@@ -390,10 +390,11 @@ fn held_sheet_child_receives_outside_presses_only_while_attached(cx: &mut TestAp
                     })),
                     ..Default::default()
                 },
+                None,
+                keep,
             );
             let menu = view.read(|host, _, _| host.menu.clone());
             menu.update(view.context(), |menu, cx| {
-                menu.content_props.keep_mounted = keep;
                 assert!(menu.set_controlled_submenu_open(&["Detached menu", "more"], true, cx));
             });
             view.settle();

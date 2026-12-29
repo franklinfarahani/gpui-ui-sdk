@@ -149,11 +149,12 @@ fn submenu_payload_callbacks_and_reads_are_local_while_content_inherits_root(
         assert_eq!(child.get_payload(), None);
         drop(child.open(options(payload("Lin")), window, cx));
         assert!(child.is_open());
+        assert_eq!(child.get_payload(), payload("Lin"));
         child.action(Some("email".into()), None, cx);
         assert!(!root.is_open());
         assert!(!child.is_open());
         assert_eq!(root.get_payload(), payload("Ada"));
-        assert_eq!(child.get_payload(), payload("Lin"));
+        assert_eq!(child.get_payload(), None);
     });
     let proposed = |proposed, previous| ChildChange::Payload { proposed, previous };
     assert_eq!(

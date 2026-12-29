@@ -115,7 +115,7 @@ fn only_the_panel_and_its_ancestors_contain_a_point(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn parent_closure_releases_triggers_but_preserves_virtual_anchors(cx: &mut TestAppContext) {
+fn grandchild_loses_its_virtual_anchor_when_parent_content_unmounts(cx: &mut TestAppContext) {
     let Tree {
         mut view,
         root,
@@ -138,11 +138,12 @@ fn parent_closure_releases_triggers_but_preserves_virtual_anchors(cx: &mut TestA
     });
     view.settle();
     view.context().update(|_, cx| {
+        assert_eq!(grandchild.anchor().unwrap().origin, anchor);
         assert!(root.hide(cx));
         assert!(child.trigger_element(cx).is_none());
         assert!(child.anchor().is_none());
         assert!(grandchild.trigger_element(cx).is_none());
-        assert_eq!(grandchild.anchor().unwrap().origin, anchor);
+        assert!(grandchild.anchor().is_none());
     });
     view.settle();
     open(&mut view, &root);
