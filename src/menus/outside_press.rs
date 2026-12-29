@@ -3,11 +3,10 @@ use super::*;
 use crate::popups::PopupFocusTarget;
 
 pub(super) struct OutsideReturn {
-    panel: FocusHandle,
+    content_session: u64,
+    sheet: bool,
     target: Option<FocusHandle>,
     before: Option<gpui::WeakFocusHandle>,
-    trigger: Option<FocusHandle>,
-    disabled: bool,
     _fallback: Task<()>,
 }
 
@@ -22,11 +21,11 @@ impl Menu {
         &self,
         return_on_release: bool,
         setting: Option<PopupFocusTarget>,
-        trigger: Option<FocusHandle>,
-        disabled: bool,
         cx: &mut Context<Self>,
     ) {
         let panel = self.focus.clone();
+        let content_session = self.content_session;
+        let sheet = self.resolved_sheet;
         let before = self.focus_before.clone();
         let state = Rc::downgrade(&self.state);
         let window = self.window;
@@ -68,11 +67,10 @@ impl Menu {
                     _ => None,
                 };
                 owner.outside_return.replace(Some(OutsideReturn {
-                    panel,
+                    content_session,
+                    sheet,
                     target,
                     before,
-                    trigger,
-                    disabled,
                     _fallback: fallback,
                 }));
             });
@@ -87,17 +85,25 @@ impl MenuState {
         };
         // Release handlers can still move focus. Core also allows return
         // when the very same content has reopened and still holds focus.
+        let owner = self.entity.clone();
         window.defer(cx, move |window, cx| {
-            let panel = request.panel;
-            if page_has_focus(&panel, window, cx) {
+            let Some(owner) = owner.upgrade() else { return };
+            let menu = owner.read(cx);
+            let panel = menu.focus.clone();
+            if page_has_focus(&panel, window, cx)
+                || (panel.contains_focused(window, cx)
+                    && (menu.content_session != request.content_session
+                        || menu.resolved_sheet != request.sheet))
+            {
                 return;
             }
+            let (trigger, disabled) = menu.return_trigger(cx);
             return_from_panel(
                 &panel,
                 request.target,
                 request.before,
-                request.trigger,
-                request.disabled,
+                trigger,
+                disabled,
                 window,
                 cx,
             );

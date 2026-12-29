@@ -114,9 +114,23 @@ impl Menu {
     // An exiting panel is still measured, but cannot be the event target.
     // Check the top painted surface before its opener, which can be covered
     // by another popover. The platform stops at the first containing layer.
-    fn popover_contains(&self, id: usize, at: Point<Pixels>) -> bool {
-        if self.menubar_scope().is_some_and(|bar| bar.on_trigger(at)) {
-            return true;
+    fn popover_contains(&self, id: usize, at: Point<Pixels>, cx: &App) -> bool {
+        use crate::platform::MenuScope;
+        match self.input_scope(cx) {
+            MenuScope::Covered => return false,
+            MenuScope::PanelAndTriggers
+                if self
+                    .menubar_scope()
+                    .is_some_and(|bar| bar.contains_point(at)) =>
+            {
+                return true;
+            }
+            MenuScope::Unrestricted
+                if self.menubar_scope().is_some_and(|bar| bar.on_trigger(at)) =>
+            {
+                return true;
+            }
+            _ => {}
         }
         if !self.is_open() || !self.trail.contains(&id) {
             return false;
@@ -178,7 +192,7 @@ impl Menu {
             let hit = menu.clone();
             let contains: crate::platform::PopupContains = Rc::new(move |at, _, cx| {
                 hit.upgrade()
-                    .is_some_and(|menu| menu.read(cx).popover_contains(id, at))
+                    .is_some_and(|menu| menu.read(cx).popover_contains(id, at, cx))
             });
             contains
         });
@@ -273,7 +287,11 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = self.sheet_target(event.position);
+        let target = if matches!(self.input_scope(cx), crate::platform::MenuScope::Covered) {
+            None
+        } else {
+            self.sheet_target(event.position)
+        };
         let dismissed = self
             .child_layers
             .iter()
@@ -301,8 +319,7 @@ impl Menu {
             cx.notify();
         }
         if self.effective_modal() != Some(MenubarModal::None) {
-            window.prevent_default();
-            cx.stop_propagation();
+            self.consume_outside(event, window, cx);
         }
     }
 

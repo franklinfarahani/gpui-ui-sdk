@@ -475,6 +475,15 @@ impl MenubarApi {
         }
     }
 
+    pub(crate) fn contains_point(&self, position: Point<Pixels>) -> bool {
+        self.context
+            .parts()
+            .get("root", "")
+            .and_then(|root| root.bounds())
+            .is_some_and(|bounds| bounds.contains(&position))
+            || self.on_trigger(position)
+    }
+
     pub(crate) fn on_trigger(&self, position: Point<Pixels>) -> bool {
         self.members
             .borrow()

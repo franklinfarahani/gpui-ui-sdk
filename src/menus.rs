@@ -1091,6 +1091,9 @@ pub struct Menu {
     // A session ends on actual close, including an owner-applied close.
     // Opening can adopt work that started while waiting for the owner.
     open_session: u64,
+    // GPUI reuses one focus handle across remounts. Keep track of which
+    // opening mounted the content that can still receive a pending release.
+    content_session: u64,
     external_triggers: bool,
     results: HashMap<Option<usize>, submenu::Results>,
     pending_close: Option<PendingClose>,
@@ -2173,6 +2176,7 @@ impl Menu {
             action_errors: HashMap::new(),
             next_action: 0,
             open_session: 0,
+            content_session: 0,
             external_triggers: false,
             results: HashMap::new(),
             pending_close: None,
@@ -2733,18 +2737,25 @@ impl Menu {
             .map(|target| target.downgrade());
     }
 
-    fn restore_focus(&self, mode: FocusReturn, cx: &mut Context<Self>) {
+    fn return_trigger(&self, cx: &App) -> (Option<FocusHandle>, bool) {
         let trigger = if self.external_triggers {
             self.state.external.focus()
         } else {
             Some(self.inline_trigger(cx))
         };
+        (
+            trigger,
+            !self.external_triggers && !self.trigger_focusable(),
+        )
+    }
+
+    fn restore_focus(&self, mode: FocusReturn, cx: &mut Context<Self>) {
         let setting = self.content_props.final_focus.clone();
-        let disabled = !self.external_triggers && !self.trigger_focusable();
         if let FocusReturn::OutsidePress { return_on_release } = mode {
-            self.defer_outside_return(return_on_release, setting, trigger, disabled, cx);
+            self.defer_outside_return(return_on_release, setting, cx);
             return;
         }
+        let (trigger, disabled) = self.return_trigger(cx);
         let panel = self.focus.clone();
         let before = self.focus_before.clone();
         let window = self.window;
@@ -3112,6 +3123,9 @@ impl Menu {
         let was_open = self.is_open();
         let changed = !was_open || self.root != index;
         if !was_open {
+            if !self.content_attached(Root) {
+                self.content_session = self.open_session;
+            }
             self.focus_before = None;
             self.last_allowed.take();
             self.prepare_presentation();
@@ -3274,14 +3288,14 @@ impl Menu {
     // known, undo a move to the inert page without forcing focus into a
     // menu that opened with no focus request.
     fn shield_page_focus(&mut self, window: &mut Window, cx: &mut App) {
-        use crate::platform::{MenuFocusScope, menu_focus_scope};
-        let scope = menu_focus_scope(&self.focus, window, cx);
-        if matches!(scope, MenuFocusScope::Covered) {
+        use crate::platform::MenuScope;
+        let scope = self.input_scope(cx);
+        if matches!(scope, MenuScope::Covered | MenuScope::Unrestricted) {
             return;
         }
         let allowed = |target: &FocusHandle| {
             self.focus.contains(target, window)
-                || (matches!(scope, MenuFocusScope::PanelAndTriggers)
+                || (matches!(scope, MenuScope::PanelAndTriggers)
                     && (self
                         .controller_focus(&[], cx)
                         .is_some_and(|trigger| trigger.contains(target, window))
@@ -4445,21 +4459,35 @@ impl Menu {
         }
     }
 
+    fn input_scope(&self, cx: &App) -> crate::platform::MenuScope {
+        crate::platform::menu_scope(&self.focus, self.window.window_id(), cx)
+    }
+
     fn outside_pointer(
         &mut self,
         event: &gpui::MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.contains_pointer(event.position, Some(event.button)) {
+        if self.contains_press(event.position, event.button, cx) {
             return;
         }
         let modal = self.effective_modal();
         let input = Self::outside_input(event, window);
-        let mode = if self.on_inline_trigger(event.position)
-            || self.state.external.contains(event.position, None)
-            || crate::parts::hits_focusable_part(event.position, window, cx)
-        {
+        // Core checks the actual target of pointerdown. An inert control
+        // under the pointer is absent from that path. The active context
+        // area is still focusable even though a primary press is outside.
+        use crate::platform::MenuScope;
+        let focusable = match self.input_scope(cx) {
+            MenuScope::Covered | MenuScope::PanelOnly => false,
+            MenuScope::PanelAndTriggers => self.on_active_trigger(event.position, cx),
+            MenuScope::Unrestricted => {
+                self.on_inline_trigger(event.position)
+                    || self.state.external.contains(event.position, None)
+                    || crate::parts::hits_focusable_part(event.position, window, cx)
+            }
+        };
+        let mode = if focusable {
             FocusReturn::OutsidePress {
                 return_on_release: false,
             }
@@ -4473,6 +4501,11 @@ impl Menu {
         self.propose_close(ChangeReason::OutsidePress, Some(input), None, mode, cx);
         if modal != Some(MenubarModal::None) {
             self.consume_outside(event, window, cx);
+            // Child layers dismiss first. Only the root knows whether the
+            // owner has accepted in time to thaw the context area.
+            if modal == Some(MenubarModal::Full) && self.is_open() {
+                cx.stop_propagation();
+            }
         }
     }
 
@@ -4527,6 +4560,28 @@ impl Menu {
 
     fn is_context_menu(&self) -> bool {
         self.context_area.is_some() || self.state.external.is_context()
+    }
+
+    fn on_active_trigger(&self, position: Point<Pixels>, cx: &App) -> bool {
+        self.native_trigger(&[], cx)
+            .is_some_and(|trigger| trigger.bounds.contains(&position))
+    }
+
+    fn contains_press(&self, position: Point<Pixels>, button: MouseButton, cx: &App) -> bool {
+        use crate::platform::MenuScope;
+        match self.input_scope(cx) {
+            MenuScope::Unrestricted => self.contains_pointer(position, Some(button)),
+            MenuScope::Covered => false,
+            MenuScope::PanelOnly => self.contains_panel(&[], position),
+            MenuScope::PanelAndTriggers => {
+                self.contains_panel(&[], position)
+                    || self
+                        .menubar_scope()
+                        .is_some_and(|bar| bar.contains_point(position))
+                    || (self.on_active_trigger(position, cx)
+                        && (!self.is_context_menu() || button == MouseButton::Right))
+            }
+        }
     }
 
     fn contains_pointer(&self, position: Point<Pixels>, button: Option<MouseButton>) -> bool {
@@ -5009,7 +5064,7 @@ impl Menu {
                 let menu = menu.read(cx);
                 // An exiting modal stops dismissal below it, without consuming
                 // the press or making its former rows interactive.
-                !menu.is_open() || menu.contains_pointer(position, Some(button))
+                !menu.is_open() || menu.contains_press(position, button, cx)
             })
         });
         let menu = cx.weak_entity();
@@ -8340,6 +8395,34 @@ mod tests {
             crate::testing::settle(cx);
             cx.update(|w, _| assert!(peer.is_focused(w)));
             assert!(controller.is_open());
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_full_menu_keeps_the_whole_menubar_inside(cx: &mut TestAppContext) {
+        for modal in [
+            MenubarModal::None,
+            MenubarModal::Pointer,
+            MenubarModal::Full,
+        ] {
+            let controller = crate::menubar::create_menubar_controller();
+            let (_, cx) = bar_fixture(
+                crate::menubar::MenubarOptions {
+                    controller: Some(controller.clone()),
+                    modal,
+                    ..Default::default()
+                },
+                &[("File", "Save")],
+                cx,
+            );
+            cx.update(|window, cx| controller.focus(window, cx));
+            cx.simulate_keystrokes("down");
+            crate::testing::settle(cx);
+            assert!(controller.is_open());
+            let gap = point(px(400.), px(8.));
+            cx.simulate_mouse_down(gap, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(gap, MouseButton::Left, Modifiers::none());
+            assert_eq!(controller.is_open(), modal == MenubarModal::Full);
         }
     }
 

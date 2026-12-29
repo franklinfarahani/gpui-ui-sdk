@@ -74,7 +74,7 @@ fn outside_space_closes_on_down_and_returns_on_release(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn outside_button_skips_final_focus_even_when_the_press_is_consumed(cx: &mut TestAppContext) {
+fn only_a_targetable_outside_button_skips_final_focus(cx: &mut TestAppContext) {
     for context in [false, true] {
         for modal in [
             MenubarModal::Pointer,
@@ -103,13 +103,121 @@ fn outside_button_skips_final_focus_even_when_the_press_is_consumed(cx: &mut Tes
             };
             view.read(check);
             up(&mut view, at);
+            let released = |host: &Fixture, w: &Window, cx: &App| {
+                if modal == MenubarModal::Full {
+                    assert!(target.is_focused(w));
+                } else {
+                    check(host, w, cx);
+                }
+            };
+            view.read(released);
             advance(&mut view, 1000);
-            view.read(check);
+            view.read(released);
             view.read(|host, _, _| assert_eq!(host.clicks.get(), usize::from(hit)));
             if hit {
                 view.keys("space");
                 view.read(|host, _, _| assert_eq!(host.clicks.get(), 2));
             }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_sheet_returns_focus_after_a_press_on_an_inert_button(cx: &mut TestAppContext) {
+    for modal in [
+        None,
+        Some(MenubarModal::Full),
+        Some(MenubarModal::Pointer),
+        Some(MenubarModal::None),
+    ] {
+        let (mut view, controller) = fixture(
+            cx,
+            false,
+            MenuOptions {
+                modal,
+                presentation: crate::popups::Presentation::Sheet,
+                ..options()
+            },
+        );
+        let trigger = open(&mut view, &controller);
+        let button = view.part("outside-button").unwrap();
+        down(&mut view, button);
+        assert!(!controller.is_open());
+        view.read(|_, w, _| assert!(!trigger.is_focused(w)));
+        up(&mut view, button);
+        view.read(|host, w, _| {
+            assert_eq!(
+                trigger.is_focused(w),
+                matches!(modal, None | Some(MenubarModal::Full)),
+                "{modal:?}"
+            );
+            assert_eq!(
+                host.clicks.get(),
+                usize::from(modal == Some(MenubarModal::None))
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn an_inert_menu_cannot_intercept_an_outside_press(cx: &mut TestAppContext) {
+    for (first, other_modal) in [
+        (true, MenubarModal::None),
+        (false, MenubarModal::None),
+        (false, MenubarModal::Full),
+    ] {
+        for panel in [true, false] {
+            let changes = Rc::new(RefCell::new(Vec::new()));
+            let config = |name, modal| MenuOptions {
+                modal: Some(modal),
+                on_open_change: Some(Rc::new({
+                    let changes = changes.clone();
+                    move |open, details| {
+                        if !open {
+                            assert_eq!(details.source, ChangeSource::Mouse);
+                            changes.borrow_mut().push((name, details.reason));
+                        }
+                    }
+                })),
+                ..options()
+            };
+            let (mut view, root) = fixture(cx, false, config("root", MenubarModal::Full));
+            let other = mount_other_with_options(&mut view, config("other", other_modal));
+            for menu in if first {
+                [&root, &other]
+            } else {
+                [&other, &root]
+            } {
+                view.context()
+                    .update(|w, cx| drop(menu.open(Default::default(), w, cx)));
+                view.settle();
+            }
+            let at = view.read(|_, w, cx| {
+                let active = root.popup_element(cx).unwrap();
+                assert!(active.focus.is_focused(w));
+                let target = if panel {
+                    other.popup_element(cx)
+                } else {
+                    other.trigger_element(cx)
+                }
+                .unwrap();
+                assert!(!active.bounds.contains(&target.bounds.center()));
+                target.bounds.center()
+            });
+            down(&mut view, at);
+            let order = if first {
+                ["other", "root"]
+            } else {
+                ["root", "other"]
+            };
+            assert_eq!(
+                *changes.borrow(),
+                order.map(|name| (name, MenuOpenChangeReason::OutsidePress)),
+                "{first} {panel}"
+            );
+            up(&mut view, at);
+            assert!(!root.is_open() && !other.is_open());
+            view.read(|_, w, cx| assert!(root.trigger_element(cx).unwrap().focus.is_focused(w)));
         }
     }
 }
@@ -181,7 +289,7 @@ fn outside_release_preserves_moved_focus_and_checks_the_reopened_panel(cx: &mut 
     for destination in ["same", "other", "page", "release"] {
         let target = cx.update(|cx| cx.focus_handle());
         let (mut view, controller) =
-            fixture_with_target(cx, false, options(), Some(target.clone()));
+            fixture_with_content(cx, false, options(), Some(target.clone()), true);
         open(&mut view, &controller);
         down(&mut view, plain());
         view.read(|_, w, _| assert!(!target.is_focused(w)));
@@ -220,8 +328,58 @@ fn outside_release_preserves_moved_focus_and_checks_the_reopened_panel(cx: &mut 
 }
 
 #[gpui::test]
+fn outside_release_distinguishes_reversed_exit_from_remounted_content(cx: &mut TestAppContext) {
+    for presentation in [
+        crate::popups::Presentation::Popover,
+        crate::popups::Presentation::Sheet,
+    ] {
+        for (keep, exit_ms, wait_ms, returns) in [
+            (false, 0, 0, false),
+            (false, 320, 100, true),
+            (false, 320, 550, false),
+            (true, 320, 550, true),
+        ] {
+            let (mut view, controller) = fixture_with_content(
+                cx,
+                false,
+                MenuOptions {
+                    modal: Some(MenubarModal::Full),
+                    presentation,
+                    exit_duration: Duration::from_millis(exit_ms),
+                    ..options()
+                },
+                None,
+                keep,
+            );
+            let trigger = open(&mut view, &controller);
+            let button = view.part("outside-button").unwrap();
+            down(&mut view, button);
+            assert!(!controller.is_open());
+            advance(&mut view, wait_ms);
+            open(&mut view, &controller);
+            up(&mut view, button);
+            view.read(|host, w, cx| {
+                assert_eq!(
+                    trigger.is_focused(w),
+                    returns,
+                    "{presentation:?} {keep} {exit_ms} {wait_ms}"
+                );
+                assert_eq!(
+                    controller.popup_element(cx).unwrap().focus.is_focused(w),
+                    !returns
+                );
+                assert_eq!(host.clicks.get(), 0);
+            });
+            assert!(controller.is_open());
+        }
+    }
+}
+
+#[gpui::test]
 fn outside_return_starts_at_owner_close_and_waits_for_release_or_timeout(cx: &mut TestAppContext) {
-    for release_before_close in [false, true] {
+    for (release_before_close, frozen) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
         let target = cx.update(|cx| cx.focus_handle());
         let veto = Rc::new(Cell::new(true));
         let (mut view, controller) = fixture_with_target(
@@ -229,6 +387,7 @@ fn outside_return_starts_at_owner_close_and_waits_for_release_or_timeout(cx: &mu
             true,
             MenuOptions {
                 open: Some(false),
+                modal: frozen.then_some(MenubarModal::Full),
                 on_open_change: Some(Rc::new({
                     let veto = veto.clone();
                     move |open, details| {
@@ -251,15 +410,20 @@ fn outside_return_starts_at_owner_close_and_waits_for_release_or_timeout(cx: &mu
             menu.set_controlled_open(true, cx)
         });
         view.settle();
-        down(&mut view, plain());
+        let at = if frozen {
+            view.part("outside-button").unwrap()
+        } else {
+            plain()
+        };
+        down(&mut view, at);
         assert!(!veto.get());
-        up(&mut view, plain());
+        up(&mut view, at);
         advance(&mut view, 1000);
         assert!(controller.is_open());
         view.read(|host, w, cx| assert!(host.menu.read(cx).focus.is_focused(w)));
-        down(&mut view, plain());
+        down(&mut view, at);
         if release_before_close {
-            up(&mut view, plain());
+            up(&mut view, at);
         }
         advance(&mut view, 500);
         assert!(controller.is_open());
@@ -273,7 +437,7 @@ fn outside_return_starts_at_owner_close_and_waits_for_release_or_timeout(cx: &mu
         if release_before_close {
             advance(&mut view, 1);
         } else {
-            up(&mut view, plain());
+            up(&mut view, at);
         }
         view.read(|_, w, _| assert!(target.is_focused(w)));
     }

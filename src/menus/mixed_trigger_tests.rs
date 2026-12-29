@@ -74,16 +74,18 @@ impl Render for Fixture {
 fn mixed_triggers(
     cx: &mut TestAppContext,
     controller: &MenuController,
-    options: MenuOptions,
+    mut options: MenuOptions,
     context_first: bool,
 ) -> Mounted<Fixture> {
+    if options.items.is_empty() {
+        options.items.push(MenuItem::action("copy", "Copy").into());
+    }
     let mut view = mount(cx, |window, cx| Fixture {
         menu: cx.new(|cx| {
             Menu::from_options(
                 "Mixed triggers",
                 MenuOptions {
                     controller: Some(controller.clone()),
-                    items: vec![MenuItem::action("copy", "Copy").into()],
                     ..options
                 },
                 window,
@@ -538,6 +540,181 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
                     .is_focused(window)
             )
         });
+    }
+}
+
+#[gpui::test]
+fn context_reopen_returns_to_the_live_area_only_when_it_reuses_the_panel(cx: &mut TestAppContext) {
+    for presentation in [Presentation::Popover, Presentation::Sheet] {
+        for (exit_ms, nested) in [(0, false), (320, false), (0, true), (320, true)] {
+            let controller = create_menu_controller();
+            let mut view = mixed_triggers(
+                cx,
+                &controller,
+                MenuOptions {
+                    modal: Some(MenubarModal::Full),
+                    presentation,
+                    items: vec![
+                        MenuItem::submenu(
+                            "more",
+                            "More",
+                            vec![MenuItem::action("copy", "Copy").into()],
+                        )
+                        .into(),
+                    ],
+                    exit_duration: Duration::from_millis(exit_ms),
+                    ..Default::default()
+                },
+                false,
+            );
+            let button = view.part("mixed-button").unwrap();
+            let area = view.part("mixed-context").unwrap();
+            press(&mut view, button, MouseButton::Left);
+            let result = watch(&mut view);
+            if nested {
+                let child = view
+                    .read(|_, _, cx| controller.submenu(&["Mixed triggers", "more"], cx).unwrap());
+                view.context()
+                    .update(|w, cx| drop(child.open(Default::default(), w, cx)));
+                view.settle();
+                assert!(child.is_open());
+            }
+            view.context()
+                .simulate_mouse_down(area, MouseButton::Right, Modifiers::none());
+            view.settle();
+            let closed = result.now_or_never().unwrap();
+            assert_eq!(
+                closed.reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::OutsidePress)
+            );
+            assert_eq!(view.part("mixed-context-open"), Some(area));
+            view.read(|_, w, cx| {
+                assert!(controller.popup_element(cx).unwrap().focus.is_focused(w))
+            });
+            view.context()
+                .simulate_mouse_up(area, MouseButton::Right, Modifiers::none());
+            view.settle();
+            view.read(|_, w, cx| {
+                let reused = presentation == Presentation::Popover && exit_ms > 0;
+                let current = controller.trigger_element(cx).unwrap();
+                assert_eq!(current.bounds.center(), area);
+                assert_eq!(
+                    current.focus.is_focused(w),
+                    reused,
+                    "{presentation:?} {exit_ms}"
+                );
+                assert_eq!(
+                    controller.popup_element(cx).unwrap().focus.is_focused(w),
+                    !reused
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn full_menus_keep_only_the_selected_trigger_targetable(cx: &mut TestAppContext) {
+    for (presentation, modal, frozen) in [
+        (Presentation::Popover, Some(MenubarModal::Full), true),
+        (Presentation::Sheet, None, true),
+        (Presentation::Sheet, Some(MenubarModal::Pointer), false),
+        (Presentation::Popover, None, false),
+        (Presentation::Popover, Some(MenubarModal::None), false),
+    ] {
+        let controller = create_menu_controller();
+        let mut view = mixed_triggers(
+            cx,
+            &controller,
+            MenuOptions {
+                presentation,
+                modal,
+                ..Default::default()
+            },
+            false,
+        );
+        change(&mut view, |f| f.extra_button = true);
+        let button = view.part("mixed-button").unwrap();
+        let extra = view.part("extra").unwrap();
+        press(&mut view, button, MouseButton::Left);
+        let mut result = watch(&mut view);
+        view.context()
+            .simulate_mouse_down(extra, MouseButton::Left, Modifiers::none());
+        view.settle();
+        assert_eq!(controller.is_open(), !frozen, "{presentation:?} {modal:?}");
+        if frozen {
+            let closed = result.now_or_never().unwrap();
+            assert_eq!(
+                closed.reason,
+                PopupResultReason::Closed(MenuOpenChangeReason::OutsidePress)
+            );
+            assert_eq!(closed.source, crate::kernel::ChangeSource::Mouse);
+            assert_eq!(controller.get_payload(), Some("button".into()));
+            view.read(|_, w, cx| assert!(w.focused(cx).is_none()));
+        } else {
+            assert!((&mut result).now_or_never().is_none());
+            assert_eq!(view.part("extra-open"), Some(extra));
+        }
+        view.context()
+            .simulate_mouse_up(extra, MouseButton::Left, Modifiers::none());
+        view.settle();
+        if frozen {
+            view.read(|_, w, cx| {
+                assert!(controller.trigger_element(cx).unwrap().focus.is_focused(w))
+            });
+            press(&mut view, extra, MouseButton::Left);
+        }
+        assert_eq!(view.part("extra-open"), Some(extra));
+        press(&mut view, extra, MouseButton::Left);
+        assert!(!controller.is_open());
+    }
+}
+
+#[gpui::test]
+fn veto_keeps_the_context_area_inert_until_the_page_thaws(cx: &mut TestAppContext) {
+    for modal in [None, Some(MenubarModal::Pointer)] {
+        let controller = create_menu_controller();
+        let proposals = Rc::new(Cell::new(0));
+        let mut view = mixed_triggers(
+            cx,
+            &controller,
+            MenuOptions {
+                modal,
+                on_open_change: Some(Rc::new({
+                    let proposals = proposals.clone();
+                    move |open, details| {
+                        if !open {
+                            assert_eq!(details.reason, MenuOpenChangeReason::OutsidePress);
+                            assert!(
+                                matches!(&details.event, Some(InputEvent::MouseDown(e)) if e.button == MouseButton::Right)
+                            );
+                            proposals.set(proposals.get() + 1);
+                            details.cancel();
+                        }
+                    }
+                })),
+                ..sheet()
+            },
+            false,
+        );
+        let button = view.part("mixed-button").unwrap();
+        let area = view.part("mixed-context").unwrap();
+        press(&mut view, button, MouseButton::Left);
+        let mut result = watch(&mut view);
+        press(&mut view, area, MouseButton::Right);
+        assert_eq!(proposals.get(), 1);
+        assert!((&mut result).now_or_never().is_none());
+        assert_eq!(
+            view.part("mixed-button-open"),
+            modal.is_none().then_some(button)
+        );
+        assert_eq!(
+            view.part("mixed-context-open"),
+            modal.is_some().then_some(area)
+        );
+        assert_eq!(
+            controller.get_payload(),
+            Some(if modal.is_none() { "button" } else { "context" }.into())
+        );
     }
 }
 

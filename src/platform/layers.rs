@@ -99,9 +99,13 @@ fn point_hit(contains: Contains) -> PopupContains {
 
 type TakesEscape = Box<dyn Fn(&Window, &App) -> bool>;
 
+struct MenuInput {
+    full_panel: Option<gpui::FocusHandle>,
+    takes_escape: TakesEscape,
+}
+
 struct LayerOptions {
-    full_menu: Option<gpui::FocusHandle>,
-    takes_escape: Option<TakesEscape>,
+    menu: Option<MenuInput>,
     shield_content: bool,
     scope: Option<DialogLayer>,
     on_dismiss: OnDismiss,
@@ -127,8 +131,8 @@ impl Entry {
                 .options
                 .borrow()
                 .as_ref()
-                .and_then(|options| options.takes_escape.as_ref())
-                .is_none_or(|takes| takes(window, cx))
+                .and_then(|options| options.menu.as_ref())
+                .is_none_or(|menu| (menu.takes_escape)(window, cx))
     }
 
     fn is_dialog(&self) -> bool {
@@ -266,8 +270,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         el,
         top_layer,
         LayerOptions {
-            full_menu: None,
-            takes_escape: None,
+            menu: None,
             shield_content: false,
             scope: None,
             contains: contains.map(point_hit),
@@ -295,8 +298,10 @@ pub(crate) fn bind_popup_input(
         panel.unwrap_or_else(|| gpui::div().absolute().size_0().into_any_element()),
         false,
         LayerOptions {
-            full_menu,
-            takes_escape: Some(Box::new(takes_escape)),
+            menu: Some(MenuInput {
+                full_panel: full_menu,
+                takes_escape: Box::new(takes_escape),
+            }),
             shield_content,
             scope: None,
             contains,
@@ -321,8 +326,7 @@ pub(crate) fn bind_popup_layer(
         el,
         false,
         LayerOptions {
-            full_menu: None,
-            takes_escape: None,
+            menu: None,
             shield_content: true,
             scope: None,
             contains,
@@ -435,19 +439,16 @@ fn dismiss_on_press(entry: &Rc<Entry>, event: &MouseDownEvent, window: &mut Wind
 
 // Only a newer page-freezing layer supersedes a full Menu. An unrelated
 // nonmodal popup stays inert even when it was opened more recently.
-pub(crate) enum MenuFocusScope {
+pub(crate) enum MenuScope {
+    Unrestricted,
     Covered,
     PanelOnly,
     PanelAndTriggers,
 }
 
-pub(crate) fn menu_focus_scope(
-    panel: &gpui::FocusHandle,
-    window: &Window,
-    cx: &App,
-) -> MenuFocusScope {
+pub(crate) fn menu_scope(panel: &gpui::FocusHandle, window: WindowId, cx: &App) -> MenuScope {
     let Some(stack) = cx.try_global::<Stack>() else {
-        return MenuFocusScope::Covered;
+        return MenuScope::Unrestricted;
     };
     let mut found = false;
     for entry in stack
@@ -455,29 +456,33 @@ pub(crate) fn menu_focus_scope(
         .iter()
         .rev()
         .filter_map(Weak::upgrade)
-        .filter(|entry| entry.window == window.window_handle().window_id())
+        .filter(|entry| entry.window == window)
     {
         let options = entry.options.borrow();
         let Some(options) = options.as_ref() else {
             continue;
         };
-        if let Some(menu) = &options.full_menu {
+        if let Some(menu) = options
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.full_panel.as_ref())
+        {
             if found {
                 // The lower Menu only exempts the newer panel, not its trigger.
-                return MenuFocusScope::PanelOnly;
+                return MenuScope::PanelOnly;
             }
             if menu != panel {
-                return MenuFocusScope::Covered;
+                return MenuScope::Covered;
             }
             found = true;
         } else if !found && options.modal && options.scope.is_some() {
-            return MenuFocusScope::Covered;
+            return MenuScope::Unrestricted;
         }
     }
     if found {
-        MenuFocusScope::PanelAndTriggers
+        MenuScope::PanelAndTriggers
     } else {
-        MenuFocusScope::Covered
+        MenuScope::Unrestricted
     }
 }
 
@@ -559,8 +564,7 @@ pub(crate) fn bind_dialog_layer(
         el,
         false,
         LayerOptions {
-            full_menu: None,
-            takes_escape: None,
+            menu: None,
             shield_content: true,
             scope: Some(scope),
             modal,
@@ -736,7 +740,14 @@ impl Element for Layer {
             });
             (layered.entry.clone(), layered)
         });
-        entry.bounds.set(Some(bounds));
+        // Menu hit testing includes its measured panel. Let it reject a
+        // visible surface that a different full Menu has made inert.
+        entry.bounds.set(
+            options
+                .as_ref()
+                .is_none_or(|o| o.menu.is_none())
+                .then_some(bounds),
+        );
         if let Some(scope) = options.as_ref().and_then(|o| o.scope.as_ref()) {
             let live = cx.default_global::<Stack>().live(window_id);
             scope.order.set(

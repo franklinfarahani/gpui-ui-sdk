@@ -159,6 +159,8 @@ Popovers default to `MenubarModal::Pointer`, which consumes outside presses. Use
 
 Sheets default to `MenubarModal::Full`. This setting also blocks wheel scrolling on the page and marks the menu as modal for accessibility. The menu, its active trigger and other triggers in the same Menubar can still take focus. A second full menu can take focus above the first.
 
+A full menu keeps its active trigger and the surrounding Menubar available for pointer presses. If you bind two buttons to a standalone menu, pressing the other button dismisses the full menu. Press it again to open from that button.
+
 GPUI reports focus changes after drawing the frame. If focus moves to the blocked page, the menu restores the last eligible focus. Opening with `MenuInitialFocus::None` can leave the window without a focused control. Page controls become eligible again as soon as the menu closes, including during its exit animation.
 
 ## Submenu Delay
@@ -181,7 +183,9 @@ If you open a menu from code while another control has focus, Escape returns foc
 
 Pressing empty space closes the menu on mouse-down. Focus returns to the trigger or `final_focus` after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
 
-Pressing an SDK button, input, or menu trigger skips the return even when the menu consumes the press. GPUI reports the pointer position without identifying the control underneath. For custom GPUI controls outside the SDK, the menu can detect a focus change but may treat a blocked press as empty space.
+Pressing a focusable SDK button, input, or menu trigger outside the menu skips the return even when `MenubarModal::Pointer` consumes the press. With `MenubarModal::Full`, a press over an inert page control counts as empty space, so focus can return after release.
+
+GPUI reports the pointer position without identifying the control underneath. For custom GPUI controls outside the SDK, the menu can detect a focus change but may treat a blocked press as empty space.
 
 When the window loses focus, the menu requests a `WindowBlur` close without returning focus to the trigger or the `final_focus` target. Moving focus programmatically within the window leaves the menu open.
 
