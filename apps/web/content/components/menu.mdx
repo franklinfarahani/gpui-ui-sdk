@@ -60,7 +60,9 @@ In a sheet, close the first controlled submenu before opening its sibling to kee
 
 If the second closes first, the first panel reappears. Focus can return to the item or panel that held it. A direct owner update alone doesn’t request item focus.
 
-A child can cancel a parent close in `on_submenu_open_change`. If the child accepts but its owner keeps it open, the parent closes and hides both panels. The child's `is_open()` stays true until the owner applies `set_controlled_submenu_open` with `false`.
+A child can cancel a parent’s close request in `on_submenu_open_change`. Calling `set_controlled_open(false, cx)` on the parent commits the close even if the child refuses.
+
+Apply `set_controlled_submenu_open` with `false` to close a controlled child too. A child left open in a hidden, retained sheet still receives outside presses. In a modal sheet, it can block a press on the parent trigger.
 
 Use `popup_element(cx)` to read the panel’s bounds after layout. A submenu’s `tree_contains(point, cx)` includes its own panel and descendants. Its opener belongs to the parent panel. In a sheet, only the visible portion of the scrolling content counts.
 
@@ -182,9 +184,11 @@ The menu mounts native panels in the same window as their anchor. A menu inside 
 
 ## Animation
 
-Set `exit_duration` in `MenuOptions` to fade the closing menu. Popovers retain their open panels during the fade. A sheet closes its submenus immediately and fades the root. The closing panels cease accepting input immediately. `on_open_change_complete` reports the close once the fade finishes. Opening the menu again cancels that pending completion.
+Set `exit_duration` in `MenuOptions` to fade the closing menu. Popovers fade separately. A sheet fades as one surface, including the rows of any submenu that stays open. The fading rows stop accepting input immediately.
 
-The controller’s `is_mounted()` stays true while the popup is open or fading out. Closing panels still report their bounds. After the fade, hidden content kept with `keep_mounted` has no panel bounds and `is_mounted()` returns false.
+Reopening a sheet during the fade preserves the open child’s highlight and cancels the pending close completion. To preserve the highlight after `on_open_change_complete(false)`, keep the parent content mounted.
+
+The controller’s `is_mounted()` stays true while its popup is open or fading out. Closing panels still report their bounds. After the fade, the closed root reports `is_mounted() == false` and hidden panels have no bounds.
 
 <Demo
   name="menu/animation"

@@ -93,6 +93,41 @@ impl Menu {
         }
     }
 
+    // Neither the fading sheet nor a hidden, kept sheet has an inside
+    // target. Even a press on the root trigger is outside its children.
+    pub(super) fn press_closed_sheet(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_open() || !self.sheet_attached() {
+            return;
+        }
+        let mut children = items(self.panel(Root))
+            .filter(|&id| self.child_open(id))
+            .collect::<Vec<_>>();
+        if children.is_empty() {
+            return;
+        }
+        children.sort_by_key(|&id| self.sheet_layer_order(id));
+        let input = Self::outside_input(event, window);
+        for id in children.into_iter().rev() {
+            self.close_child(
+                id,
+                ChangeReason::OutsidePress,
+                Some(input.clone()),
+                None,
+                FocusReturn::Skip,
+                cx,
+            );
+        }
+        if self.effective_modal() != Some(MenubarModal::None) {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
     // Painted before the panels. The deepest hit runs first on bubble,
     // followed by the panel and finally this fallback for moves outside.
     pub(super) fn watch_pointer(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

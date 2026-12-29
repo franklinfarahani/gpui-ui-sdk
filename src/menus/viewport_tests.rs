@@ -659,3 +659,179 @@ fn closed_kept_sheet_uses_a_hidden_root_viewport(cx: &mut TestAppContext) {
     assert_eq!(seen.take(), Some(false));
     assert!(!painted.take());
 }
+
+#[gpui::test]
+fn held_sheet_child_stays_inert_until_exit_and_survives_an_interrupted_close(
+    cx: &mut TestAppContext,
+) {
+    for keep in [false, true] {
+        let root = create_menu_controller();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let painted = Rc::new(RefCell::new(Vec::new()));
+        let panels = Rc::new(RefCell::new(Vec::new()));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let more = MenuItem::submenu(
+                "more",
+                "More",
+                vec![
+                    MenuItem::action("archive", "Archive").into(),
+                    MenuItem::action("save", "Save").into(),
+                ],
+            )
+            .on_submenu_open_change({
+                let changes = changes.clone();
+                move |open, details| {
+                    changes.borrow_mut().push((open, details.reason));
+                    details.cancel();
+                }
+            });
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    controller: Some(root.clone()),
+                    items: vec![MenuItem::action("root", "Root action").into(), more.into()],
+                    open: Some(false),
+                    presentation: Presentation::Sheet,
+                    exit_duration: Duration::from_millis(600),
+                    on_open_change_complete: Some(Rc::new({
+                        let completed = completed.clone();
+                        move |open| completed.borrow_mut().push(open)
+                    })),
+                    on_action: Some(Rc::new(|_, _| panic!("inert item activated"))),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .parts(MenuParts {
+                item: Rc::new({
+                    let painted = painted.clone();
+                    move |state| {
+                        let painted = painted.clone();
+                        div().h(px(30.)).child(
+                            gpui::canvas(
+                                |_, _, _| (),
+                                move |_, _, _, _| {
+                                    painted
+                                        .borrow_mut()
+                                        .push((state.item.value.to_string(), state.highlighted))
+                                },
+                            )
+                            .size_full(),
+                        )
+                    }
+                }),
+                ..Default::default()
+            })
+            .content(MenuContent::new(
+                MenuContentProps {
+                    keep_mounted: keep,
+                    ..Default::default()
+                },
+                {
+                    let panels = panels.clone();
+                    move |state| {
+                        panels.borrow_mut().push((state.depth, state.open));
+                        div().w(px(200.))
+                    }
+                },
+            ))
+        });
+        cx.simulate_resize(size(px(560.), px(500.)));
+        settle(cx);
+        let child = cx.update(|w, cx| {
+            w.activate_window();
+            root.focus(w, cx);
+            root.submenu(&["File", "more"], cx).unwrap()
+        });
+        let write = |cx: &mut gpui::VisualTestContext, parent: bool, open| {
+            menu.update(cx, |menu, cx| {
+                if parent {
+                    menu.set_controlled_open(open, cx);
+                } else {
+                    assert!(menu.set_controlled_submenu_open(&["File", "more"], open, cx));
+                }
+            });
+            settle(cx);
+        };
+        let check = |cx: &mut gpui::VisualTestContext, expected: &[(&str, bool)]| {
+            painted.take();
+            panels.take();
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+            let actual = painted.take();
+            assert_eq!(
+                actual
+                    .iter()
+                    .map(|(v, h)| (v.as_str(), *h))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        };
+        let last = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                drop(child.open(
+                    MenuOpenOptions {
+                        focus: MenuInitialFocus::Last,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                ))
+            });
+            settle(cx);
+        };
+        let highlighted = [("more", false), ("archive", false), ("save", true)];
+        write(cx, false, false);
+        write(cx, true, true);
+        write(cx, false, true);
+        last(cx);
+        check(cx, &highlighted);
+        let bounds = cx.update(|w, cx| {
+            assert!(child.popup_element(cx).unwrap().focus.is_focused(w));
+            child.popup_element(cx).unwrap().bounds
+        });
+        write(cx, true, false);
+        assert_eq!(changes.take(), [(false, MenuOpenChangeReason::ParentClose)]);
+        assert!(!root.is_open() && root.is_mounted() && child.is_open());
+        check(cx, &highlighted);
+        assert_eq!(panels.take(), [(0, false), (1, true)]);
+        cx.update(|w, cx| {
+            assert!(root.trigger_element(cx).unwrap().focus.is_focused(w));
+            assert_eq!(child.popup_element(cx).unwrap().bounds, bounds);
+            assert!(child.tree_contains(bounds.center(), cx));
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(changes.borrow().is_empty());
+        write(cx, false, false);
+        check(cx, &[("root", false), ("more", false)]);
+        cx.update(|_, cx| assert!(child.popup_element(cx).is_none()));
+        last(cx);
+        assert_eq!(changes.take(), [(true, MenuOpenChangeReason::Imperative)]);
+        write(cx, false, true);
+        check(cx, &highlighted);
+        cx.update(|w, cx| {
+            assert!(root.trigger_element(cx).unwrap().focus.is_focused(w));
+            assert_eq!(child.popup_element(cx).unwrap().bounds, bounds);
+        });
+        write(cx, true, true);
+        cx.executor().advance_clock(Duration::from_millis(650));
+        settle(cx);
+        check(cx, &highlighted);
+        assert_eq!(completed.take(), [true, true]);
+        write(cx, true, false);
+        check(cx, &highlighted);
+        cx.executor().advance_clock(Duration::from_millis(650));
+        settle(cx);
+        check(cx, &[]);
+        assert_eq!(completed.take(), [false]);
+        assert!(!root.is_mounted() && child.is_open());
+        cx.update(|_, cx| {
+            assert!(root.popup_element(cx).is_none());
+            assert!(child.popup_element(cx).is_none());
+        });
+        write(cx, true, true);
+        check(cx, &[("more", false), ("archive", false), ("save", keep)]);
+        cx.update(|w, cx| assert!(root.trigger_element(cx).unwrap().focus.is_focused(w)));
+    }
+}

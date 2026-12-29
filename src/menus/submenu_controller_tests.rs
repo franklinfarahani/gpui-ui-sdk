@@ -1974,3 +1974,67 @@ fn a_brief_owner_open_cancels_the_pending_sibling_hover(cx: &mut TestAppContext)
     t.rest(110);
     assert!(t.trace.take().is_empty());
 }
+
+#[gpui::test]
+fn held_sheet_siblings_keep_press_order_and_isolate_each_other_on_remount(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    for keep in [false, true] {
+        for reverse in [false, true] {
+            for settled in [false, true] {
+                let mut tree = Siblings::new(cx, keep, false);
+                let menu = tree.view.root().clone();
+                let (first, second) = if reverse { ("b", "a") } else { ("a", "b") };
+                tree.write(first, true);
+                tree.write(second, true);
+                tree.events.take();
+                menu.update(tree.view.context(), |menu, cx| {
+                    menu.exit_duration = Duration::from_millis(500);
+                    menu.set_controlled_open(false, cx);
+                });
+                tree.view.settle();
+                assert_eq!(
+                    tree.events.take(),
+                    [
+                        ("a", false, Reason::ParentClose),
+                        ("b", false, Reason::ParentClose)
+                    ]
+                );
+                if settled {
+                    tree.view
+                        .context()
+                        .executor()
+                        .advance_clock(Duration::from_millis(550));
+                    tree.view.settle();
+                }
+                tree.view.context().simulate_mouse_down(
+                    point(px(500.), px(100.)),
+                    gpui::MouseButton::Left,
+                    Default::default(),
+                );
+                tree.view.context().simulate_mouse_up(
+                    point(px(500.), px(100.)),
+                    gpui::MouseButton::Left,
+                    Default::default(),
+                );
+                if keep || !settled {
+                    assert_eq!(
+                        tree.events.take(),
+                        [
+                            (second, false, Reason::OutsidePress),
+                            (first, false, Reason::OutsidePress)
+                        ]
+                    );
+                } else {
+                    assert!(tree.events.take().is_empty());
+                }
+                menu.update(tree.view.context(), |menu, cx| {
+                    menu.set_controlled_open(true, cx)
+                });
+                tree.view.settle();
+                tree.check([false, false], [false, false], None);
+                tree.write(second, false);
+                tree.check([!reverse, reverse], [!reverse, reverse], None);
+            }
+        }
+    }
+}

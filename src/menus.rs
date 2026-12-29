@@ -1743,7 +1743,7 @@ impl Menu {
             }
             self.node(id).open.set(true);
         }
-        if self.is_open()
+        if (self.is_open() || self.sheet_attached())
             && self.panel_input.contains_key(&parent)
             && items(self.panel(parent)).any(|row| row == id)
             && (open || self.trail.contains(&id))
@@ -1753,7 +1753,7 @@ impl Menu {
                 self.prepare_child(id);
                 let focus = self.push_owner_submenu(id);
                 self.show_open_children(Child(id));
-                if !self.panel_visible(Child(id)) {
+                if !self.is_open() || !self.panel_visible(Child(id)) {
                     self.highlight_retained_child(id, focus, cx);
                 } else if self.focus_panel(Child(id), focus, cx) {
                     self.defer_panel_focus(Some(id), cx);
@@ -1802,6 +1802,7 @@ impl Menu {
 
     fn show_open_children(&mut self, parent: PanelId) {
         if self.resolved_sheet {
+            self.remount_sheet_children(parent);
             if let Some(id) = self.open_panel_child(parent) {
                 self.push_owner_submenu(id);
                 self.show_open_children(Child(id));
@@ -2600,30 +2601,26 @@ impl Menu {
             self.begin_exit(cx);
             if self.exit.is_none() {
                 self.state.measured.borrow_mut().clear();
-            } else if self.resolved_sheet {
-                self.state
-                    .measured
-                    .borrow_mut()
-                    .retain(|&key, _| key == Root);
             }
             self.state.open.set(false);
             self.parent_closed(None);
             self.root_highlight = None;
-            if !self.content_props.keep_mounted {
-                self.clear_descendant_highlights(None);
+            // A controlled child can decline the close. Its rows still
+            // share the exiting sheet until the root actually unmounts.
+            self.active = None;
+            self.focused_popup = Some(Root);
+            if self.sheet_attached() {
+                self.prune_closed_panels(cx);
+            } else {
+                self.release_children();
             }
             self.opened_by_hover = false;
-            self.panel_input.clear();
             self.reset_panel_input(false);
             self.finish_controller_close();
             if let Some(bar) = self.menubar_scope() {
                 bar.changed(cx.entity_id(), false, cx);
             }
             self.submenu_hover = None;
-            self.trail.clear();
-            self.sheet_covers.clear();
-            self.active = None;
-            self.focused_popup = Some(Root);
             self.reveal_row = None;
             self.search.reset();
             cx.emit(MenuOpenChanged(None));
@@ -2703,6 +2700,23 @@ impl Menu {
         }
     }
 
+    fn exiting_sheet(&self) -> bool {
+        self.resolved_sheet && self.exit.is_some()
+    }
+
+    fn sheet_attached(&self) -> bool {
+        self.resolved_sheet && (self.exit.is_some() || self.content_props.keep_mounted)
+    }
+
+    fn release_children(&mut self) {
+        if !self.content_props.keep_mounted {
+            self.clear_descendant_highlights(None);
+        }
+        self.trail.clear();
+        self.sheet_covers.clear();
+        self.panel_input.retain(|&key, _| key == Root);
+    }
+
     fn begin_exit(&mut self, cx: &mut Context<Self>) {
         if self.exit_duration.is_zero() {
             return;
@@ -2711,8 +2725,7 @@ impl Menu {
             let measured = self.state.measured.borrow();
             self.surfaces()
                 .filter_map(|panel| {
-                    // A sheet's drill-in disappears immediately. The root
-                    // exits in the last measured sheet rectangle.
+                    // Inline children share the root's exit rectangle.
                     let bounds = measured.get(&panel)?.bounds?;
                     Some(MenuExitPanel {
                         panel,
@@ -2729,6 +2742,9 @@ impl Menu {
         let finish = cx.spawn(async move |menu, cx| {
             timer.await;
             _ = menu.update(cx, |menu, cx| {
+                if menu.exiting_sheet() && !menu.content_props.keep_mounted {
+                    menu.release_children();
+                }
                 menu.exit.take();
                 menu.state.measured.borrow_mut().clear();
                 if let Some(complete) = &menu.on_open_change_complete {
@@ -3076,10 +3092,14 @@ impl Menu {
     }
 
     fn content_state(&self, key: PanelId) -> MenuContentState {
+        let open = match key {
+            Child(id) if self.resolved_sheet => self.child_open(id),
+            _ => self.is_open(),
+        };
         MenuContentState {
-            modality: self.is_open().then(|| self.panel_input[&key].name()),
+            modality: open.then(|| self.panel_input[&key].name()),
             depth: self.ancestors(key).count(),
-            open: self.is_open(),
+            open,
             nested: key != Root,
             presentation: if self.resolved_sheet {
                 crate::popups::Presentation::Sheet
@@ -4372,15 +4392,22 @@ impl Menu {
             .map_or_else(div, |viewport| (viewport.0)(self.content_state(Root)))
     }
 
+    fn exit_content(&self, key: PanelId, rows: &[PanelRow], cx: &mut Context<Self>) -> gpui::Div {
+        let content = self
+            .parts
+            .as_ref()
+            .map_or_else(div, |parts| (parts.content)(self.content_state(key)));
+        let inline = self.inline_content(key, |child| {
+            self.exit_content(child, self.panel(child), cx)
+                .id(("menu-exiting-child", self.panel_anchor(child)))
+        });
+        visual_only(content).children(self.render_rows(rows, key, true, inline, cx))
+    }
+
     fn render_exit_panel(&self, panel: &MenuExitPanel, cx: &mut Context<Self>) -> gpui::AnyElement {
         let key = panel.panel;
         let depth = self.ancestors(key).count();
-        let surface = visual_only(
-            self.parts
-                .as_ref()
-                .map_or_else(div, |parts| (parts.content)(self.content_state(key))),
-        )
-        .children(self.render_rows(&panel.rows, key, true, None, cx));
+        let surface = self.exit_content(key, &panel.rows, cx);
         let id = format!(
             "menu-exiting-{}-{}",
             self.open_session,
@@ -4395,6 +4422,9 @@ impl Menu {
             // Keep the last measured position, even partway through a swipe.
             visual_only(self.sheet_viewport()).size_full().child(
                 surface
+                    .id("menu-exiting-sheet")
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll[&self.panel_anchor(Root)])
                     .absolute()
                     .top(panel.bounds.origin.y)
                     .left(panel.bounds.origin.x),
@@ -4536,8 +4566,16 @@ impl Menu {
                     .size_0(),
                 )
             });
-        let inline = self
-            .resolved_sheet
+        let inline = self.inline_content(key, |child| self.render_content(child, window, cx));
+        content.children(self.render_rows(self.panel(key), key, false, inline, cx))
+    }
+
+    fn inline_content(
+        &self,
+        key: PanelId,
+        render: impl FnOnce(PanelId) -> gpui::Stateful<gpui::Div>,
+    ) -> Option<gpui::AnyElement> {
+        self.resolved_sheet
             .then(|| self.mounted_child(key))
             .flatten()
             .map(|trigger| {
@@ -4548,10 +4586,9 @@ impl Menu {
                             state.measure_panel(Child(trigger), trigger, bounds);
                         }
                     })
-                    .child(self.render_content(Child(trigger), window, cx))
+                    .child(render(Child(trigger)))
                     .into_any_element()
-            });
-        content.children(self.render_rows(self.panel(key), key, false, inline, cx))
+            })
     }
 
     fn panel_axes(&self, key: PanelId) -> (bool, bool) {
@@ -4950,6 +4987,29 @@ impl Render for Menu {
                 }
             }
         }
+        if self.is_open() || self.exiting_sheet() {
+            // Keep the last measurement readable by app renderers until
+            // prepaint supplies a replacement for the same panel.
+            let mut measured = self.state.measured.borrow_mut();
+            measured
+                .retain(|&key, _| self.panel_input.contains_key(&key) && self.panel_visible(key));
+            for key in std::iter::once(Root).chain(self.trail.iter().copied().map(Child)) {
+                if !self.panel_visible(key) {
+                    continue;
+                }
+                let owner = self.panel_anchor(key);
+                let rows = self.panel_rows(key);
+                measured
+                    .entry(key)
+                    .or_insert_with(|| MeasuredPanel {
+                        owner,
+                        bounds: None,
+                        position: Rc::default(),
+                        rows,
+                    })
+                    .rows = rows;
+            }
+        }
         let exiting = self.exit.as_ref().map(|exit| {
             exit.panels
                 .iter()
@@ -4962,30 +5022,6 @@ impl Render for Menu {
             None
         };
         let panels = if self.is_open() {
-            // Keep the last measurement readable by app renderers until
-            // prepaint supplies a replacement for the same panel.
-            {
-                let mut measured = self.state.measured.borrow_mut();
-                measured.retain(|&key, _| {
-                    self.panel_input.contains_key(&key) && self.panel_visible(key)
-                });
-                for key in std::iter::once(Root).chain(self.trail.iter().copied().map(Child)) {
-                    if !self.panel_visible(key) {
-                        continue;
-                    }
-                    let owner = self.panel_anchor(key);
-                    let rows = self.panel_rows(key);
-                    measured
-                        .entry(key)
-                        .or_insert_with(|| MeasuredPanel {
-                            owner,
-                            bounds: None,
-                            position: Rc::default(),
-                            rows,
-                        })
-                        .rows = rows;
-                }
-            }
             self.state.arrows.borrow_mut().clear();
             let surfaces = self.surfaces().collect::<Vec<_>>();
             for &key in &surfaces {
@@ -5097,6 +5133,14 @@ impl Render for Menu {
             }
         } else {
             trigger = trigger.children(panels);
+            if self.sheet_attached() && self.open_panel_child(Root).is_some() {
+                let menu = cx.weak_entity();
+                trigger = trigger.child(crate::platform::bind_outside_press(
+                    move |event, window, cx| {
+                        _ = menu.update(cx, |menu, cx| menu.press_closed_sheet(event, window, cx));
+                    },
+                ));
+            }
         }
         if !self.external_triggers && self.context_area.is_none() {
             self.state

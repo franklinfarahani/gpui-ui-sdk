@@ -98,6 +98,7 @@ fn point_hit(contains: Contains) -> PopupContains {
 }
 
 struct LayerOptions {
+    takes_escape: bool,
     shield_content: bool,
     scope: Option<DialogLayer>,
     on_dismiss: OnDismiss,
@@ -117,6 +118,15 @@ struct Entry {
 }
 
 impl Entry {
+    fn takes_escape(&self) -> bool {
+        !self.persistent
+            && self
+                .options
+                .borrow()
+                .as_ref()
+                .is_none_or(|options| options.takes_escape)
+    }
+
     fn is_dialog(&self) -> bool {
         self.options
             .borrow()
@@ -191,7 +201,7 @@ impl NativeLayer {
             .live(self.0.window)
             .iter()
             .rev()
-            .find(|entry| !entry.persistent)
+            .find(|entry| entry.takes_escape())
             .is_some_and(|entry| Rc::ptr_eq(entry, &self.0))
     }
 
@@ -252,6 +262,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         el,
         top_layer,
         LayerOptions {
+            takes_escape: true,
             shield_content: false,
             scope: None,
             contains: contains.map(point_hit),
@@ -259,6 +270,34 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
             close_on_blur,
             dialog: false,
             on_dismiss,
+        },
+    )
+}
+
+// An inline popup can remain open under a closed ancestor. There is
+// no interactive surface or Escape target, but its outside presses still
+// participate in the window's layer order.
+#[track_caller]
+pub(crate) fn bind_outside_press(
+    on_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    use gpui::Styled;
+    layer_element(
+        gpui::div().absolute().size_0(),
+        false,
+        LayerOptions {
+            takes_escape: false,
+            shield_content: false,
+            scope: None,
+            contains: None,
+            modal: false,
+            close_on_blur: false,
+            dialog: false,
+            on_dismiss: Rc::new(move |_, event, window, cx| {
+                if let Some(InputEvent::MouseDown(event)) = event {
+                    on_press(&event, window, cx);
+                }
+            }),
         },
     )
 }
@@ -276,6 +315,7 @@ pub(crate) fn bind_popup_layer(
         el,
         false,
         LayerOptions {
+            takes_escape: true,
             shield_content: true,
             scope: None,
             contains,
@@ -464,6 +504,7 @@ pub(crate) fn bind_dialog_layer(
         el,
         false,
         LayerOptions {
+            takes_escape: true,
             shield_content: true,
             scope: Some(scope),
             modal,
@@ -491,7 +532,7 @@ fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &m
             .live(entry.window)
             .into_iter()
             .rfind(|layer| {
-                !layer.persistent
+                layer.takes_escape()
                     && layer
                         .options
                         .borrow()
@@ -696,7 +737,7 @@ impl Element for Layer {
                     .default_global::<Stack>()
                     .live(back.window)
                     .into_iter()
-                    .rfind(|layer| !layer.persistent)
+                    .rfind(|layer| layer.takes_escape())
                 else {
                     return;
                 };

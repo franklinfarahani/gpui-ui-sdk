@@ -149,6 +149,9 @@ pub(super) struct SheetCover {
     owner: usize,
     covered: usize,
     released: bool,
+    // If both panels were mounted when the first isolated its rows,
+    // its sibling content was hidden along with the sibling trigger.
+    hides_content: bool,
 }
 
 impl Menu {
@@ -165,10 +168,12 @@ impl Menu {
 
     pub(super) fn panel_visible(&self, key: PanelId) -> bool {
         !self.resolved_sheet
-            || !self.content_props.keep_mounted
-            || self
-                .ancestors(key)
-                .all(|id| !matches!(self.inline_rows(id), SheetRows::Hidden))
+            || self.ancestors(key).all(|id| {
+                !self
+                    .sheet_covers
+                    .iter()
+                    .any(|cover| cover.owner == id && !cover.released && cover.hides_content)
+            })
     }
 
     pub(super) fn panel_rows(&self, key: PanelId) -> SheetRows {
@@ -203,6 +208,40 @@ impl Menu {
         items(panel).find(|&id| self.child_open(id))
     }
 
+    // A fresh mount runs each open child's isolation in registration
+    // order. An interrupted close keeps the existing layer order, but
+    // both children are already present when the sheet shows again.
+    pub(super) fn remount_sheet_children(&mut self, parent: PanelId) {
+        let mut existing = false;
+        for cover in &mut self.sheet_covers {
+            if self.rows[cover.owner].parent.map_or(Root, Child) == parent {
+                cover.hides_content = true;
+                existing = true;
+            }
+        }
+        if existing {
+            return;
+        }
+        let mut previous = None;
+        let mut mounted = Vec::new();
+        for owner in items(self.panel(parent)).filter(|&id| self.child_open(id)) {
+            if let Some(covered) = previous {
+                mounted.push(SheetCover {
+                    owner,
+                    covered,
+                    released: false,
+                    hides_content: true,
+                });
+            }
+            previous = Some(owner);
+        }
+        self.sheet_covers.extend(mounted);
+    }
+
+    pub(super) fn sheet_layer_order(&self, id: usize) -> Option<usize> {
+        self.sheet_covers.iter().position(|cover| cover.owner == id)
+    }
+
     pub(super) fn cover_sheet_sibling(&mut self, parent: PanelId, id: usize) -> Option<usize> {
         if !self.resolved_sheet {
             return None;
@@ -219,6 +258,7 @@ impl Menu {
             owner: id,
             covered,
             released: false,
+            hides_content: self.content_props.keep_mounted,
         });
         // The sibling is still open. Keep its own return target intact and
         // remember the actual focus (which can differ from its highlight).
@@ -512,7 +552,7 @@ impl Menu {
         // even if onOpenChange cancels it and the owner opens later.
         if self.rows[id].controlled_open == Some(false)
             && (self.content_props.keep_mounted
-                || self.is_open()
+                || (self.is_open() || self.exiting_sheet())
                     && self.rows[id]
                         .parent
                         .is_none_or(|parent| self.trail.contains(&parent)))
@@ -593,7 +633,9 @@ impl Menu {
         {
             self.node(id).anchor.replace(options.anchor);
         }
-        if !self.is_open() || parent.is_some_and(|row| !self.trail.contains(&row)) {
+        if (!self.is_open() && !self.sheet_attached())
+            || parent.is_some_and(|row| !self.trail.contains(&row))
+        {
             self.highlight_retained_child(id, focus, cx);
             return true;
         }
@@ -604,7 +646,7 @@ impl Menu {
             self.show_open_children(Child(id));
         }
         let shown = self.trail.contains(&id) && self.panel_visible(Child(id));
-        if self.resolved_sheet && !shown {
+        if self.resolved_sheet && (!self.is_open() || !shown) {
             self.highlight_child(id, focus);
         } else if shown && self.focus_panel(Child(id), focus, cx) {
             self.focus.focus(window, cx);
@@ -702,7 +744,7 @@ impl Menu {
         focus: MenuInitialFocus,
         cx: &mut Context<Self>,
     ) {
-        if !self.content_props.keep_mounted {
+        if !self.content_props.keep_mounted && !self.exiting_sheet() {
             return;
         }
         self.highlight_child(id, focus);

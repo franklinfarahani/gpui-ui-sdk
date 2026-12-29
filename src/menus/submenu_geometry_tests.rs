@@ -478,3 +478,79 @@ fn taking_control_of_an_open_popover_keeps_its_existing_subtree(cx: &mut TestApp
         assert_eq!(menu.highlighted().unwrap().label.as_ref(), "Save");
     });
 }
+
+#[gpui::test]
+fn a_child_controller_can_open_in_an_exiting_sheet_without_moving_focus(cx: &mut TestAppContext) {
+    let Tree {
+        mut view,
+        root,
+        child,
+        ..
+    } = fixture(cx, Presentation::Sheet, 500, false);
+    open(&mut view, &root);
+    assert!(view.context().update(|_, cx| root.hide(cx)));
+    view.settle();
+    open(&mut view, &child);
+    view.read(|_, w, cx| {
+        assert!(!root.is_open() && root.is_mounted());
+        assert!(child.is_open() && child.popup_element(cx).is_some());
+        assert!(root.trigger_element(cx).unwrap().focus.is_focused(w));
+    });
+    assert!(view.context().update(|_, cx| child.hide(cx)));
+    view.settle();
+    view.read(|_, w, cx| {
+        assert!(!child.is_mounted() && child.popup_element(cx).is_none());
+        assert!(root.trigger_element(cx).unwrap().focus.is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn a_scrolled_sheet_keeps_the_held_child_in_place_during_exit(cx: &mut TestAppContext) {
+    let root = create_menu_controller();
+    let mut view = mount(cx, |window, cx| {
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                controller: Some(root.clone()),
+                presentation: Presentation::Sheet,
+                items: vec![
+                    MenuItem::submenu(
+                        "more",
+                        "More",
+                        (0..60)
+                            .map(|i| MenuItem::action(i.to_string(), format!("Item {i}")).into())
+                            .collect(),
+                    )
+                    .into(),
+                ],
+                exit_duration: Duration::from_millis(500),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    view.context().update(|w, _| w.activate_window());
+    view.settle();
+    open(&mut view, &root);
+    let child = view.read(|_, _, cx| root.submenu(&["File", "more"], cx).unwrap());
+    view.root().clone().update(view.context(), |menu, cx| {
+        assert!(menu.set_controlled_submenu_open(&["File", "more"], true, cx));
+    });
+    view.context().update(|w, cx| {
+        drop(child.open(
+            MenuOpenOptions {
+                focus: crate::menu::MenuInitialFocus::Last,
+                ..Default::default()
+            },
+            w,
+            cx,
+        ))
+    });
+    view.settle();
+    let before = view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds);
+    assert!(before.top() < px(0.));
+    assert!(view.context().update(|_, cx| root.hide(cx)));
+    view.settle();
+    view.read(|_, _, cx| assert_eq!(child.popup_element(cx).unwrap().bounds, before));
+}

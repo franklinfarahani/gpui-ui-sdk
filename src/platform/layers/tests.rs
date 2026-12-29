@@ -349,3 +349,17 @@ fn a_top_layer_closes_on_a_press_outside_and_not_inside(cx: &mut TestAppContext)
         [("outer", LayerDismissReason::OutsidePress)]
     );
 }
+
+#[gpui::test]
+fn an_outside_press_listener_leaves_escape_with_the_native_layer(cx: &mut TestAppContext) {
+    struct Host(NativeLayer);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            bind_outside_press(|_, _, _| panic!("unexpected outside press"))
+        }
+    }
+    let (host, cx) =
+        cx.add_window_view(|window, cx| Host(NativeLayer::push(window, cx, |_, _| false)));
+    crate::testing::settle(cx);
+    host.update(cx, |host, cx| assert!(host.0.topmost(cx)));
+}

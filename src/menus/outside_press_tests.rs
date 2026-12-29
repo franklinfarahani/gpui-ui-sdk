@@ -354,3 +354,98 @@ fn consumed_press_recognizes_native_fields_only_while_mounted(cx: &mut TestAppCo
     up(&mut view, at);
     view.read(|_, w, _| assert!(trigger.is_focused(w)));
 }
+
+#[gpui::test]
+fn held_sheet_child_receives_outside_presses_only_while_attached(cx: &mut TestAppContext) {
+    use crate::popups::Presentation;
+    use MenuOpenChangeReason::{OutsidePress, ParentClose, TriggerPress};
+
+    for keep in [false, true] {
+        for modal in [MenubarModal::None, MenubarModal::Full] {
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let child = MenuItem::submenu(
+                "more",
+                "More",
+                vec![MenuItem::action("save", "Save").into()],
+            )
+            .on_submenu_open_change({
+                let events = events.clone();
+                move |_, details| {
+                    events.borrow_mut().push(details.reason);
+                    details.cancel();
+                }
+            });
+            let (mut view, root) = fixture(
+                cx,
+                false,
+                MenuOptions {
+                    open: Some(false),
+                    modal: Some(modal),
+                    exit_duration: Duration::from_millis(500),
+                    presentation: Presentation::Sheet,
+                    items: vec![child.into()],
+                    on_open_change: Some(Rc::new({
+                        let events = events.clone();
+                        move |_, details| events.borrow_mut().push(details.reason)
+                    })),
+                    ..Default::default()
+                },
+            );
+            let menu = view.read(|host, _, _| host.menu.clone());
+            menu.update(view.context(), |menu, cx| {
+                menu.content_props.keep_mounted = keep;
+                assert!(menu.set_controlled_submenu_open(&["Detached menu", "more"], true, cx));
+            });
+            view.settle();
+            let trigger = view.read(|_, _, cx| root.trigger_element(cx).unwrap().bounds.center());
+            let outside = view.part("outside-button").unwrap();
+            let press = |view: &mut Mounted<Fixture>, point, bound: bool| {
+                let clicks = view.read(|host, _, _| host.clicks.get());
+                down(view, point);
+                up(view, point);
+                let consumed = bound && modal != MenubarModal::None;
+                let mut expected = Vec::new();
+                if bound {
+                    expected.push(OutsidePress);
+                }
+                if point == trigger && !consumed {
+                    expected.push(TriggerPress);
+                }
+                assert_eq!(
+                    events.take(),
+                    expected,
+                    "keep={keep}, modal={modal:?}, bound={bound}"
+                );
+                view.read(|host, _, _| {
+                    assert_eq!(
+                        host.clicks.get(),
+                        clicks + usize::from(point == outside && !consumed)
+                    )
+                });
+                assert!(!root.is_open());
+            };
+            press(&mut view, outside, keep);
+            menu.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(true, cx)
+            });
+            view.settle();
+            let item = view.part("menu-item-1").unwrap();
+            menu.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(false, cx)
+            });
+            view.settle();
+            assert_eq!(events.take(), [ParentClose]);
+            press(&mut view, item, true);
+            press(&mut view, outside, true);
+            advance(&mut view, 600);
+            view.settle();
+            press(&mut view, outside, keep);
+            press(&mut view, trigger, keep);
+            menu.update(view.context(), |menu, cx| {
+                assert!(menu.set_controlled_submenu_open(&["Detached menu", "more"], false, cx));
+            });
+            view.settle();
+            press(&mut view, outside, false);
+        }
+    }
+}
