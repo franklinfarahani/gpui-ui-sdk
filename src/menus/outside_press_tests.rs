@@ -898,6 +898,37 @@ mod nested {
             focus
         }
 
+        fn point_at(&mut self, panel: &MenuController) {
+            let at = self
+                .view
+                .read(|_, _, cx| panel.popup_element(cx).unwrap().bounds.center());
+            for position in [at - point(px(5.), px(0.)), at] {
+                self.view
+                    .context()
+                    .simulate_mouse_move(position, None, Default::default());
+            }
+            self.view.settle();
+        }
+
+        fn modes(&mut self) -> [Option<&'static str>; 5] {
+            self.view.read(|host, _, cx| {
+                let menu = host.menu.read(cx);
+                let mode = |path: &[&str]| {
+                    let row = menu.action_row(path).unwrap();
+                    menu.content_state(Child(row)).modality
+                };
+                [
+                    menu.content_state(PanelId::Root).modality,
+                    mode(&["Detached menu", "child"]),
+                    mode(&["Detached menu", "child", "grand"]),
+                    mode(&["Detached menu", "sibling"]),
+                    host.other
+                        .as_ref()
+                        .and_then(|other| other.read(cx).content_state(PanelId::Root).modality),
+                ]
+            })
+        }
+
         fn escape(&mut self, expected: &[Request]) {
             self.events.take();
             let result = self.view.context().update(|w, cx| {
@@ -920,6 +951,115 @@ mod nested {
     const GRAND_ESCAPE: Request = ("grand", false, EscapeKey);
     const CHILD_ESCAPE: Request = ("child", false, EscapeKey);
     const OTHER_ESCAPE: Request = ("other", false, EscapeKey);
+
+    const P: Option<&str> = Some("pointer");
+    const K: Option<&str> = Some("keyboard");
+
+    #[gpui::test]
+    fn inert_descendants_keep_their_input_until_the_ancestor_shows_again(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Popover, Presentation::Sheet] {
+            let mut t =
+                Tree::with_presentation(cx, MenubarModal::None, [true; 2], true, presentation);
+            for key in ["root", "child", "grand"] {
+                t.write(key, true);
+            }
+            let grand = t.view.read(|_, _, cx| {
+                t.root
+                    .submenu(&["Detached menu", "child", "grand"], cx)
+                    .unwrap()
+            });
+            t.point_at(&grand);
+            assert_eq!(t.modes(), [P, P, P, None, None]);
+            t.write("root", false);
+            t.page_focus();
+            t.escape(&[GRAND_ESCAPE]);
+            assert_eq!(t.modes(), [P, P, P, None, None]);
+            t.view.context().update(|w, cx| t.root.focus_trigger(w, cx));
+            t.escape(&[GRAND_ESCAPE]);
+            assert_eq!(t.modes(), [K, P, P, None, None]);
+            advance(&mut t.view, 600);
+            t.escape(&[GRAND_ESCAPE]);
+            assert_eq!(t.modes(), [None, P, P, None, None]);
+            t.write("root", true);
+            assert_eq!(t.modes(), [K, K, K, None, None]);
+            t.point_at(&grand);
+            t.write("child", false);
+            assert_eq!(t.modes(), [P, None, P, None, None]);
+            t.write("child", true);
+            assert_eq!(t.modes(), [P, K, K, None, None]);
+        }
+    }
+
+    #[gpui::test]
+    fn escape_tracks_only_the_original_menu_across_interleaved_layers(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Popover, Presentation::Sheet] {
+            for between in [true, false] {
+                let mut t =
+                    Tree::with_presentation(cx, MenubarModal::None, [true; 2], true, presentation);
+                let other = t.mount_other();
+                t.write("root", true);
+                let open_child = |t: &mut Tree| {
+                    t.write("sibling", true);
+                    let child = t.view.read(|_, _, cx| {
+                        t.root.submenu(&["Detached menu", "sibling"], cx).unwrap()
+                    });
+                    t.point_at(&child);
+                };
+                if !between {
+                    open_child(&mut t);
+                }
+                t.view
+                    .context()
+                    .update(|w, cx| drop(other.open(Default::default(), w, cx)));
+                t.view.settle();
+                t.point_at(&other);
+                if between {
+                    open_child(&mut t);
+                }
+                assert_eq!(t.modes(), [P, None, None, P, P]);
+                if between {
+                    t.view.context().update(|w, cx| other.focus_trigger(w, cx));
+                    t.escape(&[("sibling", false, EscapeKey)]);
+                    assert_eq!(t.modes(), [P, None, None, P, K]);
+                    t.expect_focus("sibling");
+                    t.escape(&[("sibling", false, EscapeKey)]);
+                    assert_eq!(t.modes(), [K, None, None, K, K]);
+                } else {
+                    t.view.context().update(|w, cx| t.root.focus_trigger(w, cx));
+                    t.escape(&[OTHER_ESCAPE]);
+                    assert_eq!(t.modes(), [K, None, None, P, None]);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn sibling_escape_observes_the_key_path_before_opener_focus_moves(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Popover, Presentation::Sheet] {
+            let mut t =
+                Tree::with_presentation(cx, MenubarModal::None, [true, false], false, presentation);
+            t.write("root", true);
+            for name in ["child", "sibling"] {
+                t.write(name, true);
+                let sub = t
+                    .view
+                    .read(|_, _, cx| t.root.submenu(&["Detached menu", name], cx).unwrap());
+                t.point_at(&sub);
+            }
+            t.page_focus();
+            t.escape(&[
+                ("sibling", false, EscapeKey),
+                ("child", false, MenuOpenChangeReason::SubmenuSwitch),
+            ]);
+            assert_eq!(t.modes(), [P, P, None, P, None]);
+            t.escape(&[CHILD_ESCAPE]);
+            if presentation == Presentation::Popover {
+                assert_eq!(t.modes(), [K, P, None, K, None]);
+            } else {
+                assert_eq!(t.modes(), [P, P, None, P, None]);
+            }
+        }
+    }
 
     #[gpui::test]
     fn escape_checks_the_immediate_parent_even_under_an_inert_root(cx: &mut TestAppContext) {

@@ -27,17 +27,88 @@ impl Pointer {
 }
 
 impl Menu {
+    // Observe the original target before the popup layers handle Escape.
+    // The recipient can belong to another Menu and can move focus on veto.
+    pub(super) fn track_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = cx.weak_entity();
+        window.use_keyed_state(("menu-input", menu.entity_id()), cx, |window, cx| {
+            let owner = window.window_handle();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if owner != window.window_handle() || !crate::kernel::modality_key(&event.keystroke)
+                {
+                    return;
+                }
+                let Some(menu) = menu.upgrade() else { return };
+                let Some(target) = menu.read(cx).key_target(window, cx) else {
+                    return;
+                };
+                menu.update(cx, |menu, cx| {
+                    menu.track_input(target, |input| input.key(&event.keystroke), cx);
+                });
+            })
+        });
+    }
+
+    fn key_target(&self, window: &Window, cx: &App) -> Option<PanelId> {
+        if self.is_open() && self.focus.contains_focused(window, cx) {
+            // Only the actual focused opener counts, never a saved highlight
+            // or a sibling that happens to be open in the same panel.
+            if let Some(id) = self.active {
+                let parent = self.parent_panel(id);
+                if self.on_trail(parent) && self.panel_rows(parent).shows(id) {
+                    return Some(if self.child_open(id) {
+                        Child(id)
+                    } else {
+                        parent
+                    });
+                }
+                return None;
+            }
+            return self
+                .focused_popup
+                .or_else(|| (!self.resolved_sheet).then(|| self.keyboard_panel()));
+        }
+        self.controller_focus(&[], cx)
+            .filter(|trigger| trigger.contains_focused(window, cx))
+            .map(|_| Root)
+    }
+
+    // Popovers paint on separate GPUI surfaces but their content still
+    // belongs to every enclosing Menu. Each tracker has its own last point.
+    fn track_input(
+        &self,
+        mut key: PanelId,
+        update: impl Fn(&mut PanelInput) -> bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        loop {
+            let slot = self.panel_input(key);
+            let mut input = slot.get();
+            changed |= update(&mut input);
+            slot.set(input);
+            let Child(id) = key else { break };
+            key = self.parent_panel(id);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     // The exposed half of the arrow belongs to the same panel.
     pub(super) fn bind_panel_input(
         panel: gpui::Stateful<gpui::Div>,
         key: PanelId,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        PanelInput::bind(panel, cx, move |menu| menu.panel_input.get_mut(&key)).on_mouse_move(
-            cx.listener(move |this, event, window, cx| {
-                this.pointer_move(key, None, event, window, cx);
-            }),
-        )
+        panel
+            .capture_any_mouse_down(cx.listener(move |menu, _, _, cx| {
+                menu.track_input(key, PanelInput::press, cx);
+            }))
+            .on_mouse_move(cx.listener(move |menu, event, window, cx| {
+                menu.pointer_move(key, None, event, window, cx);
+                menu.track_input(key, |input| input.moved(event.position), cx);
+            }))
     }
 
     // An exiting panel is still measured, but cannot be the event target.
@@ -220,7 +291,7 @@ impl Menu {
         // A press still focuses the hit row when the modal layer prevents
         // the subsequent click. In GPUI all rows share one focus handle.
         if let Some((panel, Some(id))) = target
-            && self.panel_input.contains_key(&panel)
+            && self.on_trail(panel)
             && self.panel_rows(panel).shows(id)
         {
             self.focus_opener(id);
@@ -279,10 +350,8 @@ impl Menu {
         // PanelInput records this point after the row has handled it.
         if let Some(id) = row
             && !window.default_prevented()
-            && self.panel_input.get(&panel).is_some_and(|input| {
-                input.last != Some(event.position)
-                    || self.panel_highlight(self.rows[id].parent).is_none()
-            })
+            && (self.panel_input(panel).get().last != Some(event.position)
+                || self.panel_highlight(self.rows[id].parent).is_none())
         {
             self.hover_row(id, event, window, cx);
         }

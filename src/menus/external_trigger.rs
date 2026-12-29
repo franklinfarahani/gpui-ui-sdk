@@ -1356,6 +1356,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_the_current_external_trigger_controls_keyboard_modality(cx: &mut TestAppContext) {
+        let controller = crate::menu::create_menu_controller();
+        let mode = Rc::new(Cell::new(None));
+        let mut view = mount_bound_content(
+            cx,
+            &controller,
+            MenuOptions {
+                items: vec![MenuItem::action("copy", "Copy").into()],
+                ..Default::default()
+            },
+            Some(MenuContent::new(Default::default(), {
+                let mode = mode.clone();
+                move |state| {
+                    mode.set(state.modality);
+                    div().w(px(80.))
+                }
+            })),
+        );
+        view.context().update(|w, _| w.activate_window());
+        view.settle();
+        let first = view.part("First").unwrap();
+        let second = view.part("Second").unwrap();
+        view.click(first, Modifiers::none());
+        let previous = view.read(|_, _, cx| controller.trigger_element(cx).unwrap().focus);
+        view.click(second, Modifiers::none());
+        view.context().update(|w, cx| previous.focus(w, cx));
+        view.keys("f8");
+        view.settle();
+        assert_eq!(mode.get(), Some("pointer"));
+        view.context()
+            .update(|w, cx| controller.focus_trigger(w, cx));
+        view.keys("f8");
+        view.settle();
+        assert_eq!(mode.get(), Some("keyboard"));
+    }
+
+    #[gpui::test]
     fn open_menu_arrows_refocus_without_pressing_either_trigger(cx: &mut TestAppContext) {
         use crate::kernel::ChangeSource;
         use futures_util::FutureExt;

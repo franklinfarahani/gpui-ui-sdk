@@ -34,7 +34,8 @@ pub struct MenuTriggerState {
 /// State for the menu content renderer.
 #[derive(Clone, Debug)]
 pub struct MenuContentState {
-    /// The input styling of this open panel, either "keyboard" or "pointer".
+    /// Input mode for this panel, either "keyboard" or "pointer".
+    /// It remains available during exit and clears when the panel finishes hiding.
     pub modality: Option<&'static str>,
     /// Nesting level, with zero for the root content.
     pub depth: usize,

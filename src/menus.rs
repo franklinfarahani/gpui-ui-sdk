@@ -644,6 +644,21 @@ struct PanelInput {
 }
 
 impl PanelInput {
+    fn pointer_opener(event: Option<&InputEvent>, reason: ChangeReason) -> bool {
+        let source = event.map_or(
+            crate::kernel::ChangeSource::Programmatic,
+            InputEvent::source,
+        );
+        crate::kernel::pointer_modality(source, Some(reason))
+    }
+
+    fn new(pointer: bool) -> Self {
+        Self {
+            pointer,
+            last: None,
+        }
+    }
+
     fn bind<V: 'static>(
         panel: gpui::Stateful<gpui::Div>,
         cx: &Context<V>,
@@ -1047,7 +1062,8 @@ pub struct Menu {
     // A held popover follows its anchor even when it has no painted panel.
     positions: HashMap<PanelId, Rc<crate::menu::MenuPosition>>,
     sheet_covers: Vec<SheetCover>,
-    panel_input: HashMap<PanelId, PanelInput>,
+    input: Cell<PanelInput>,
+    pending_pointer: bool,
     pointer: pointer::Pointer,
     active: Option<usize>,
     // With no active row, distinguish a focused panel from a hover
@@ -1771,7 +1787,7 @@ impl Menu {
             self.commit_child_open(id);
         }
         if (self.is_open() || self.sheet_attached())
-            && self.panel_input.contains_key(&parent)
+            && self.on_trail(parent)
             && items(self.panel(parent)).any(|row| row == id)
             && (open || self.trail.contains(&id))
         {
@@ -1800,12 +1816,8 @@ impl Menu {
             }
             cx.notify();
         } else if open {
-            let pending = self.node(id).pending_open.take();
-            self.highlight_retained_child(
-                id,
-                pending.map_or(MenuInitialFocus::None, |p| p.focus),
-                cx,
-            );
+            let pending = self.node(id).pending_focus.take();
+            self.highlight_retained_child(id, pending.unwrap_or(MenuInitialFocus::None), cx);
         } else if covered || self.content_attached(parent) {
             // If a direct owner write hid the focused row and no other
             // panel took focus, the covered child can still return it.
@@ -1822,9 +1834,9 @@ impl Menu {
     }
 
     fn push_owner_submenu(&mut self, id: usize) -> MenuInitialFocus {
-        let pending = self.node(id).pending_open.take();
-        self.push_submenu(id, pending.is_some_and(|request| request.pointer));
-        pending.map_or(MenuInitialFocus::None, |request| request.focus)
+        let pending = self.node(id).pending_focus.take();
+        self.push_submenu(id);
+        pending.unwrap_or(MenuInitialFocus::None)
     }
 
     fn show_open_children(&mut self, parent: PanelId) {
@@ -2122,7 +2134,8 @@ impl Menu {
             positions: HashMap::new(),
             sheet_covers: Vec::new(),
             pointer: pointer::Pointer::default(),
-            panel_input: HashMap::from([(Root, PanelInput::default())]),
+            input: Cell::default(),
+            pending_pointer: false,
             active: None,
             focused_popup: Some(Root),
             root_highlight: None,
@@ -2354,7 +2367,7 @@ impl Menu {
                             this.clear_children();
                             for &id in &trail {
                                 if this.resolved_sheet {
-                                    this.push_submenu(id, false);
+                                    this.push_submenu(id);
                                 } else {
                                     this.commit_child_open(id);
                                 }
@@ -2629,15 +2642,11 @@ impl Menu {
             }
             return;
         };
-        let parent = self.parent_panel(id);
         if !self.resolved_sheet && self.focused_parent(id, window) {
             // A pointer preview left focus in the parent. Its key handler
             // asks the child to close without moving focus to the opener.
             self.request_back(id, reason, event, cx);
             if !self.child_open(id) {
-                if let Some(input) = self.panel_input.get_mut(&parent) {
-                    input.pointer = false;
-                }
                 self.search.reset();
                 cx.notify();
             }
@@ -2678,7 +2687,7 @@ impl Menu {
                 self.release_children();
             }
             self.opened_by_hover = false;
-            self.reset_panel_input(false);
+            self.pointer.reset();
             self.finish_controller_close();
             if let Some(bar) = self.menubar_scope() {
                 bar.changed(cx.entity_id(), false, cx);
@@ -2784,7 +2793,6 @@ impl Menu {
         }
         self.trail.clear();
         self.sheet_covers.clear();
-        self.panel_input.retain(|&key, _| key == Root);
     }
 
     fn exiting_panel(&self, key: PanelId) -> bool {
@@ -2909,6 +2917,8 @@ impl Menu {
         if !self.has_panel(index) {
             return false;
         }
+        let pointer = matches!(placement, Placement::Context(_))
+            || PanelInput::pointer_opener(event.as_ref(), reason);
         if self.is_open() {
             if index == self.root
                 && (opener.is_some()
@@ -2935,6 +2945,7 @@ impl Menu {
             // Core records the latest request after sibling arbitration
             // but before onOpenChange, even when the owner vetoes it.
             if self.controlled_open {
+                self.pending_pointer = pointer;
                 self.pending_focus = focus;
             }
             self.state.placement.replace(placement);
@@ -2960,11 +2971,8 @@ impl Menu {
                 return false;
             }
         }
-        let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
-        self.reset_panel_input(
-            self.state.point().is_some() || crate::kernel::pointer_modality(source, Some(reason)),
-        );
         if self.is_open() || !self.controlled_open {
+            self.pending_pointer = pointer;
             self.show_root(index, focus, cx);
         }
         true
@@ -3077,12 +3085,18 @@ impl Menu {
             self.root_highlight = None;
         }
         self.root = index;
+        self.pointer.reset();
+        self.input
+            .set(PanelInput::new(std::mem::take(&mut self.pending_pointer)));
         self.state.open.set(true);
         if !was_open {
             self.layer_group =
                 format!("menu-panels-{}-{}", cx.entity_id(), self.open_session).into();
             self.attach_children(None);
             self.reset_child_escape(None);
+            for &id in &self.child_layers {
+                self.node(id).restart_input();
+            }
         }
         if let Some(bar) = self.menubar_scope() {
             bar.changed(cx.entity_id(), true, cx);
@@ -3103,20 +3117,15 @@ impl Menu {
         cx.notify();
     }
 
-    fn reset_panel_input(&mut self, pointer: bool) {
-        self.pointer.reset();
-        self.panel_input.insert(
-            Root,
-            PanelInput {
-                pointer,
-                last: None,
-            },
-        );
+    fn on_trail(&self, key: PanelId) -> bool {
+        match key {
+            Root => true,
+            Child(id) => self.trail.contains(&id),
+        }
     }
 
     fn clear_children(&mut self) {
         self.trail.clear();
-        self.panel_input.retain(|&key, _| key == Root);
         self.state
             .measured
             .borrow_mut()
@@ -3148,17 +3157,15 @@ impl Menu {
             .copied()
             .filter(|&row| self.in_branch(Child(row), Child(id)))
             .collect();
-        for row in removed {
+        for &row in &removed {
             self.pointer.remove(Child(row));
-            self.panel_input.remove(&Child(row));
             self.state.measured.borrow_mut().remove(&Child(row));
             self.release_child_content(row);
             if self.focused_popup == Some(Child(row)) {
                 self.focused_popup = Some(self.parent_panel(id));
             }
         }
-        self.trail
-            .retain(|&row| self.panel_input.contains_key(&Child(row)));
+        self.trail.retain(|row| !removed.contains(row));
     }
 
     fn enter_panel(&mut self, key: PanelId) {
@@ -3180,7 +3187,7 @@ impl Menu {
         }
     }
 
-    fn push_submenu(&mut self, id: usize, pointer: bool) {
+    fn push_submenu(&mut self, id: usize) {
         self.commit_child_open(id);
         let parent = self.parent_panel(id);
         if let Some(panel) = self.state.measured.borrow_mut().get_mut(&parent) {
@@ -3195,11 +3202,13 @@ impl Menu {
             self.focused_popup = Some(parent);
         }
         self.trail.push(id);
-        let input = self.node(id).covered_input.take().unwrap_or(PanelInput {
-            pointer,
-            last: None,
-        });
-        self.panel_input.insert(Child(id), input);
+    }
+
+    fn panel_input(&self, key: PanelId) -> &Cell<PanelInput> {
+        match key {
+            Root => &self.input,
+            Child(id) => &self.node(id).input,
+        }
     }
 
     fn content_state(&self, key: PanelId) -> MenuContentState {
@@ -3208,17 +3217,7 @@ impl Menu {
             Root => self.is_open(),
         };
         MenuContentState {
-            modality: open.then(|| {
-                self.panel_input
-                    .get(&key)
-                    .copied()
-                    .or_else(|| match key {
-                        Child(id) => self.node(id).covered_input.get(),
-                        Root => None,
-                    })
-                    .unwrap_or_default()
-                    .name()
-            }),
+            modality: (open || self.exiting_panel(key)).then(|| self.panel_input(key).get().name()),
             depth: self.ancestors(key).count(),
             open,
             nested: key != Root,
@@ -3347,7 +3346,7 @@ impl Menu {
     ) {
         let parent = self.parent_panel(id);
         if !self.is_open()
-            || !self.panel_input.contains_key(&parent)
+            || !self.on_trail(parent)
             || !self.visible_items(parent).any(|item| item == id)
         {
             return;
@@ -3422,7 +3421,7 @@ impl Menu {
                     delay.await;
                     _ = view.update_in(cx, |this, _, cx| {
                         if this.is_open()
-                            && this.panel_input.contains_key(&parent)
+                            && this.on_trail(parent)
                             && !this.child_open(id)
                             && this.pointer.on_row(id)
                             && !this.rows[id].item.disabled
@@ -3442,7 +3441,7 @@ impl Menu {
                             if this.rows[id].controlled_open == Some(false) {
                                 return;
                             }
-                            this.push_submenu(id, true);
+                            this.push_submenu(id);
                             this.show_open_children(Child(id));
                             this.active = None;
                             this.focused_popup = None;
@@ -3478,7 +3477,7 @@ impl Menu {
     ) {
         let parent = self.parent_panel(id);
         if !self.is_open()
-            || !self.panel_input.contains_key(&parent)
+            || !self.on_trail(parent)
             || !self.visible_items(parent).any(|item| item == id)
             || self.rows[id].item.disabled
             || self.pending_actions.contains_key(&ActionKey::Row(id))
@@ -3526,7 +3525,7 @@ impl Menu {
         if submenu {
             if !already_open {
                 self.prepare_child(id);
-                self.push_submenu(id, source == MenuSource::Pointer);
+                self.push_submenu(id);
                 self.show_open_children(Child(id));
             }
             if !(self.resolved_sheet && source == MenuSource::Pointer) {
@@ -3893,29 +3892,6 @@ impl Menu {
         }
         let current = self.current_row();
         let panel = self.keyboard_panel();
-        if !button {
-            // Inline content sees keys in its descendants. Its own
-            // trigger also counts as keyboard use in the open child.
-            let mut target = if self.resolved_sheet {
-                self.open_panel_child(panel).map_or(panel, Child)
-            } else {
-                panel
-            };
-            loop {
-                if self
-                    .panel_input
-                    .get_mut(&target)
-                    .is_some_and(|input| input.key(stroke))
-                {
-                    cx.notify();
-                }
-                let Child(id) = target else { break };
-                if !self.resolved_sheet {
-                    break;
-                }
-                target = self.parent_panel(id);
-            }
-        }
         let menubar = self.menubar_scope();
         // A standalone trigger handles vertical arrows even with modifiers.
         // In a menubar the bar decides which keys open a member.
@@ -4047,7 +4023,6 @@ impl Menu {
                             && self.focused_popup.is_none()) =>
                 {
                     let child = opener.map_or(panel, Child);
-                    self.panel_input.get_mut(&child).unwrap().key(stroke);
                     self.focus_panel(child, MenuInitialFocus::First, cx);
                     self.search.reset();
                 }
@@ -4520,7 +4495,7 @@ impl Menu {
                     .map(Child),
             );
             let shown = if self.is_open() || self.exiting_sheet() {
-                self.panel_input.contains_key(&key) && self.panel_visible(key)
+                self.on_trail(key) && self.panel_visible(key)
             } else {
                 self.exiting_panel(key)
             };
@@ -4930,7 +4905,7 @@ impl Menu {
             let key = Child(id);
             if !self.child_open(id)
                 || self.exiting_panel(key)
-                || (self.is_open() && self.panel_input.contains_key(&key))
+                || (self.is_open() && self.on_trail(key))
             {
                 continue;
             }
@@ -5279,8 +5254,7 @@ impl Render for Menu {
             // Keep the last measurement readable by app renderers until
             // prepaint supplies a replacement for the same panel.
             let mut measured = self.state.measured.borrow_mut();
-            measured
-                .retain(|&key, _| self.panel_input.contains_key(&key) && self.panel_visible(key));
+            measured.retain(|&key, _| self.on_trail(key) && self.panel_visible(key));
             for key in std::iter::once(Root).chain(self.trail.iter().copied().map(Child)) {
                 if !self.panel_visible(key) {
                     continue;
@@ -5302,6 +5276,9 @@ impl Render for Menu {
             window.defer(cx, move |_, cx| {
                 _ = menu.update(cx, |menu, cx| menu.follow_held_popovers(cx));
             });
+        }
+        if self.is_open() || self.exit.is_some() {
+            self.track_keys(window, cx);
         }
         let exiting = self.render_exit(window, cx);
         let shield = !self.resolved_sheet

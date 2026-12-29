@@ -16,10 +16,11 @@ pub(super) struct Node {
     pub(super) layer_generation: Cell<u64>,
     payload: RefCell<Option<crate::lists::Value>>,
     pub(super) anchor: RefCell<Option<crate::platform::Anchor>>,
-    pub(super) pending_open: Cell<Option<PendingOpen>>,
+    pub(super) pending_focus: Cell<Option<MenuInitialFocus>>,
     pub(super) previous: RefCell<Option<PreviousFocus>>,
     highlight: Cell<Option<usize>>,
-    pub(super) covered_input: Cell<Option<PanelInput>>,
+    pub(super) input: Cell<PanelInput>,
+    pointer_opener: Cell<bool>,
     pub(super) escape_requested: Cell<bool>,
     skip_return: Cell<bool>,
     // A wait keeps the close count of the primitive that started it.
@@ -33,13 +34,11 @@ pub(super) enum PreviousFocus {
     Trigger(gpui::WeakFocusHandle),
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct PendingOpen {
-    pub(super) focus: MenuInitialFocus,
-    pub(super) pointer: bool,
-}
-
 impl Node {
+    pub(super) fn restart_input(&self) {
+        self.input.set(PanelInput::new(self.pointer_opener.get()));
+    }
+
     fn raise_layer(&self) {
         self.layer_generation
             .set(self.layer_generation.get().wrapping_add(1));
@@ -264,13 +263,6 @@ impl Menu {
             return None;
         }
         let covered = self.mounted_child(parent).filter(|&row| row != id)?;
-        for &row in &self.trail {
-            if self.in_branch(Child(row), Child(covered)) {
-                self.node(row)
-                    .covered_input
-                    .set(Some(self.panel_input[&Child(row)]));
-            }
-        }
         self.sheet_covers.push(SheetCover {
             owner: id,
             covered,
@@ -418,7 +410,7 @@ impl Menu {
         }
         self.child_layers.retain(|&row| row != id);
         self.positions.remove(&Child(id));
-        self.node(id).covered_input.take();
+        self.node(id).pointer_opener.set(false);
         self.sheet_covers.retain(|cover| cover.owner != id);
         if let Some(cover) = self
             .sheet_covers
@@ -439,7 +431,7 @@ impl Menu {
         if self.node(id).skip_return.replace(false) {
             self.node(id).previous.take();
         }
-        self.node(id).pending_open.take();
+        self.node(id).pending_focus.take();
         self.node(id).highlight.take();
         self.parent_closed(Some(id));
         if !self.resolved_sheet && self.exit.is_some() {
@@ -601,15 +593,13 @@ impl Menu {
             }
         }
         let node = self.node(id);
+        node.pointer_opener.set(pointer);
         // Siblings have agreed to switch. Like the root, keep this request
         // even if onOpenChange cancels it and the owner opens later.
         if self.rows[id].controlled_open == Some(false)
             && self.content_attached(self.parent_panel(id))
         {
-            node.pending_open.set(Some(PendingOpen {
-                focus: initial_focus(&options),
-                pointer,
-            }));
+            node.pending_focus.set(Some(initial_focus(&options)));
         }
         let handlers = &self.rows[id].item.handlers;
         let event = options.event;
@@ -662,7 +652,8 @@ impl Menu {
             options.focus
         };
         if opening {
-            if !self.propose_child_open(id, reason, options, false, cx) {
+            let pointer = PanelInput::pointer_opener(options.event.as_ref(), reason);
+            if !self.propose_child_open(id, reason, options, pointer, cx) {
                 return false;
             }
             if self.rows[id].controlled_open == Some(false) {
@@ -691,7 +682,7 @@ impl Menu {
         if opening {
             self.submenu_hover = None;
             self.prepare_child(id);
-            self.push_submenu(id, false);
+            self.push_submenu(id);
             self.show_open_children(Child(id));
         }
         let shown = self.trail.contains(&id) && self.panel_visible(Child(id));
@@ -838,6 +829,7 @@ impl Menu {
         if self.node(id).open.replace(true) {
             return;
         }
+        self.node(id).restart_input();
         self.node(id).escape_requested.set(false);
         self.reset_child_escape(Some(id));
         self.node(id).raise_layer();
@@ -853,6 +845,7 @@ impl Menu {
             .extract_if(.., |&mut row| self.in_branch(Child(row), Child(id)))
             .collect::<Vec<_>>();
         for &row in &nested {
+            self.node(row).restart_input();
             self.node(row).raise_layer();
         }
         layers.push(id);
@@ -880,11 +873,11 @@ impl Menu {
             let node = self.node(id);
             node.open.set(false);
             node.highlight.take();
-            node.covered_input.take();
+            node.pointer_opener.set(false);
             node.previous.take();
             node.skip_return.set(false);
             node.escape_requested.set(false);
-            node.pending_open.take();
+            node.pending_focus.take();
             node.payload.take();
             node.anchor.take();
             // A destroy differs from a close. Existing wait callbacks see
@@ -951,10 +944,7 @@ impl Menu {
         {
             return false;
         }
-        if self.is_open()
-            && self.panel_input.contains_key(&panel)
-            && self.panel_rows(panel).shows(item)
-        {
+        if self.is_open() && self.on_trail(panel) && self.panel_rows(panel).shows(item) {
             self.set_active(item);
         } else {
             self.set_highlight(item);

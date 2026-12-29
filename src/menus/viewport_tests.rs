@@ -104,7 +104,8 @@ fn sheet_viewport_stays_at_the_root_as_nested_content_follows_the_payload(cx: &m
         }
         assert_eq!((root.depth, root.nested), (0, false));
         for state in std::iter::once(root).chain(panels) {
-            assert_eq!(state.modality, open.then_some("keyboard"));
+            // The viewport and panel keep their trackers through the exit.
+            assert_eq!(state.modality, Some("keyboard"));
             assert_eq!(state.open, open);
             assert_eq!(state.presentation, Presentation::Sheet);
             assert_eq!(state.payload, Some(value.into()));

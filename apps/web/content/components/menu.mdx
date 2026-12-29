@@ -281,7 +281,9 @@ Use the context trigger state for the active region and disabled styling.
 
 ### MenuContent [#data-attributes-menucontent]
 
-Read the open state, depth, presentation and payload. Each open panel reports `modality` as `Some("keyboard")` or `Some("pointer")`. For example, pressing Right Arrow to enter a submenu opened by hovering switches that submenu to keyboard input. Configure placement through the content props.
+Read the open state, depth, presentation and payload. Configure placement through the content props.
+
+Use `modality` to style the highlighted item. A pointer press or movement of more than two pixels in a submenu sets `Some("pointer")` on that panel and its ancestors. A key such as Right Arrow on the submenu trigger sets `Some("keyboard")` on the same panels. Escape follows the original key target for styling, even if it dismisses a different menu. The mode remains available during exit and becomes `None` when the panel finishes hiding.
 
 ### MenuItem [#data-attributes-menuitem]
 
