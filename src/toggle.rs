@@ -597,9 +597,7 @@ pub fn create_toggle_controller() -> ToggleController {
 }
 
 impl ToggleController {
-    /// Reads the mounted toggle's pressed, mixed, and disabled state.
-    #[must_use]
-    pub fn state(&self) -> Option<ToggleState> {
+    fn state(&self) -> Option<ToggleState> {
         self.0.instance().map(|api| api.state())
     }
 
@@ -1206,6 +1204,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn toggle_distinguishes_an_omitted_default_from_explicit_false_and_true(
+        cx: &mut TestAppContext,
+    ) {
+        for (default_pressed, initially_pressed) in [
+            (None, false),
+            (Some(TogglePressedState::False), false),
+            (Some(TogglePressedState::True), true),
+        ] {
+            let controller = create_toggle_controller();
+            let requests = Rc::new(RefCell::new(Vec::new()));
+            let recorded = requests.clone();
+            let (_, cx) = cx.add_window_view(|_, _| {
+                View(ToggleOptions {
+                    controller: Some(controller.clone()),
+                    default_pressed,
+                    on_pressed_change: Some(Rc::new(move |pressed, _, _, _| {
+                        recorded.borrow_mut().push(pressed);
+                    })),
+                    ..Default::default()
+                })
+            });
+            assert_eq!(controller.is_pressed(), initially_pressed);
+            cx.update(|window, cx| {
+                assert!(controller.toggle(Default::default(), window, cx));
+            });
+            assert_eq!(*requests.borrow(), [!initially_pressed]);
+            assert_eq!(controller.is_pressed(), !initially_pressed);
+        }
+    }
+
+    #[gpui::test]
     fn controlled_toggle_requests_a_change_and_waits_for_owner(cx: &mut TestAppContext) {
         let controller = create_toggle_controller();
         let requests = Rc::new(RefCell::new(Vec::new()));
@@ -1232,6 +1261,15 @@ mod tests {
         key(cx, "space");
         assert_eq!(*requests.borrow(), [true, false]);
         assert!(controller.is_pressed());
+        view.update(cx, |view, cx| {
+            view.0.pressed = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(controller.is_pressed());
+        key(cx, "enter");
+        assert_eq!(*requests.borrow(), [true, false, false]);
+        assert!(!controller.is_pressed());
     }
 
     #[gpui::test]

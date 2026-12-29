@@ -52,9 +52,13 @@ const map = {
   layers,
   cycles: layering.cycles,
   brokenEdges: layering.broken,
-  // Both entries expose definitions from other modules under their own paths.
+  // Public entries that also expose definitions owned by other modules.
   renderer: reexports("renderer"),
   drawer: reexports("drawer"),
+  checkbox: reexports("checkbox"),
+  file_input: reexports("file-input"),
+  input: reexports("input"),
+  password_input: reexports("password-input"),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

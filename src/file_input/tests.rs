@@ -49,7 +49,7 @@ fn folder_drop_keeps_early_and_late_files_around_an_unreadable_path(cx: &mut Tes
             directory: true,
             on_value_change: Some(Rc::new({
                 let events = events.clone();
-                move |_, event| events.borrow_mut().push(event.change.clone())
+                move |_, event| events.borrow_mut().push(event.clone())
             })),
             ..Default::default()
         })
@@ -218,7 +218,7 @@ fn file_parts_validate_append_and_report_every_failed_candidate(cx: &mut TestApp
             max_files: Some(2),
             accept: Some("text/plain".into()),
             on_value_change: Some(Rc::new(move |_, details| {
-                events.borrow_mut().push(details.change.clone())
+                events.borrow_mut().push(details.clone())
             })),
             on_reject: Some(Rc::new(move |files, _| {
                 rejected.set(rejected.get() + files.len())
@@ -250,6 +250,78 @@ fn file_parts_validate_append_and_report_every_failed_candidate(cx: &mut TestApp
     assert_eq!(events[0].added, vec![text("a.txt")]);
     assert!(events[0].removed.is_empty());
     assert_eq!(events[1].added, vec![text("c.txt")]);
+}
+
+#[gpui::test]
+fn omitted_multiple_is_single_file_unless_directory_is_enabled(cx: &mut TestAppContext) {
+    struct MultipleFixture {
+        controller: FileInputController,
+        multiple: Option<bool>,
+        directory: bool,
+        proposals: Rc<RefCell<Vec<FileInputValueChangeDetails>>>,
+    }
+
+    impl Render for MultipleFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let proposals = self.proposals.clone();
+            let input = FileInput::new()
+                .controller(self.controller.clone())
+                .directory(self.directory)
+                .default_value(vec![text("original")])
+                .on_value_change(move |_, details| proposals.borrow_mut().push(details.clone()));
+            let input = match self.multiple {
+                Some(multiple) => input.multiple(multiple),
+                None => input,
+            };
+            input.child(FileInputTrigger::new())
+        }
+    }
+
+    for (multiple, directory, accepts_both) in [
+        (None, false, false),
+        (Some(false), false, false),
+        (Some(true), false, true),
+        (Some(false), true, true),
+    ] {
+        let controller = create_file_input_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let mut page = crate::testing::mount(cx, |_, _| MultipleFixture {
+            controller: controller.clone(),
+            multiple,
+            directory,
+            proposals: proposals.clone(),
+        });
+        page.context().update(|_, cx| {
+            assert!(controller.add_files(
+                vec![text("first"), text("second")],
+                Default::default(),
+                cx,
+            ));
+        });
+        let proposals = proposals.borrow();
+        assert_eq!(proposals.len(), 1);
+        let details = &proposals[0];
+        assert_eq!(details.reason, FileInputValueChangeReason::Imperative);
+        if accepts_both {
+            assert_eq!(details.added, [text("first"), text("second")]);
+            assert!(details.removed.is_empty());
+            assert!(details.rejected.is_empty());
+            assert_eq!(
+                controller.get_value().unwrap(),
+                [text("original"), text("first"), text("second")]
+            );
+        } else {
+            assert_eq!(details.added, [text("first")]);
+            assert_eq!(details.removed, [text("original")]);
+            assert_eq!(details.rejected.len(), 1);
+            assert_eq!(details.rejected[0].file, text("second"));
+            assert_eq!(
+                details.rejected[0].reasons,
+                [FileRejectionReason::TooManyFiles]
+            );
+            assert_eq!(controller.get_value().unwrap(), [text("first")]);
+        }
+    }
 }
 
 #[gpui::test]
@@ -361,6 +433,10 @@ fn file_remove_part_names_its_file_and_items_keep_distinct_native_handles(cx: &m
     assert_ne!(
         parts.get("item", "first").unwrap().focus(),
         parts.get("item", "second").unwrap().focus()
+    );
+    assert_ne!(
+        parts.get("item-remove", "first").unwrap().focus(),
+        parts.get("item-remove", "second").unwrap().focus()
     );
     cx.update(|window, _| {
         let tree = window.debug_a11y_tree_json().unwrap();
@@ -796,7 +872,7 @@ fn clipboard_mixes_local_paths_and_url_backed_images_in_one_ordered_batch(cx: &m
             max_files: Some(2),
             on_value_change: Some(Rc::new({
                 let changes = changes.clone();
-                move |_, details| changes.borrow_mut().push(details.change.clone())
+                move |_, details| changes.borrow_mut().push(details.clone())
             })),
             on_reject: Some(Rc::new({
                 let reports = reports.clone();
@@ -1277,7 +1353,7 @@ fn page_file_actions_use_public_keys_and_respect_labels_marks_and_vetoes(cx: &mu
             multiple: true,
             on_value_change: Some(Rc::new(|files, details| {
                 if files.is_empty()
-                    && details.change.removed.len() > 1
+                    && details.removed.len() > 1
                     && details.source == ChangeSource::Agent
                 {
                     details.cancel();
@@ -1389,7 +1465,7 @@ fn agent_keys_stay_distinct_for_controlled_duplicates_and_removal_retires_only_i
                 move |next, details| {
                     requests
                         .borrow_mut()
-                        .push((next.to_vec(), details.change.removed.clone()));
+                        .push((next.to_vec(), details.removed.clone()));
                 }
             })),
             ..Default::default()

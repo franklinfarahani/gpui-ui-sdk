@@ -384,6 +384,26 @@
   "popups::DrawerKeyframes",
   "popups::DrawerSide"
  ],
+ "checkbox": [
+  "forms::CheckboxChangeOptions",
+  "forms::CheckboxCheckedChangeReason",
+  "forms::CheckboxState",
+  "forms::CheckedState"
+ ],
+ "file_input": [
+  "forms::FileLike",
+  "forms::FileRejection",
+  "forms::FileRejectionReason",
+  "forms::FileRules",
+  "forms::formatFileSize",
+  "forms::relativePath"
+ ],
+ "input": [
+  "forms::InputValueChangeReason"
+ ],
+ "password_input": [
+  "forms::InputValueChangeReason"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",
@@ -61777,7 +61797,7 @@
   },
   {
    "id": "file-input::FileInputValueChangeDetails",
-   "kind": "type",
+   "kind": "object",
    "module": "file-input",
    "layer": 4,
    "name": "FileInputValueChangeDetails",
@@ -61791,6 +61811,69 @@
      "enum",
      "trait",
      "union"
+    ]
+   }
+  },
+  {
+   "id": "file-input::FileInputValueChangeDetails.added",
+   "kind": "field",
+   "module": "file-input",
+   "layer": 4,
+   "name": "added",
+   "parent": "file-input::FileInputValueChangeDetails",
+   "doc": "The files that joined the value. Files that failed the checks are in `rejected` instead.",
+   "type": "File[]",
+   "rust": {
+    "module": "file_input",
+    "name": "added",
+    "kinds": [
+     "field",
+     "method"
+    ],
+    "owners": [
+     "FileInputValueChangeDetails"
+    ]
+   }
+  },
+  {
+   "id": "file-input::FileInputValueChangeDetails.rejected",
+   "kind": "field",
+   "module": "file-input",
+   "layer": 4,
+   "name": "rejected",
+   "parent": "file-input::FileInputValueChangeDetails",
+   "doc": "The files that didn't pass the checks, each with its reasons. They never join the value.",
+   "type": "FileRejection[]",
+   "rust": {
+    "module": "file_input",
+    "name": "rejected",
+    "kinds": [
+     "field",
+     "method"
+    ],
+    "owners": [
+     "FileInputValueChangeDetails"
+    ]
+   }
+  },
+  {
+   "id": "file-input::FileInputValueChangeDetails.removed",
+   "kind": "field",
+   "module": "file-input",
+   "layer": 4,
+   "name": "removed",
+   "parent": "file-input::FileInputValueChangeDetails",
+   "doc": "The files that left the value, including the one a new file replaces without `multiple`.",
+   "type": "File[]",
+   "rust": {
+    "module": "file_input",
+    "name": "removed",
+    "kinds": [
+     "field",
+     "method"
+    ],
+    "owners": [
+     "FileInputValueChangeDetails"
     ]
    }
   },
@@ -114532,13 +114615,14 @@
    "doc": "The `indicator` slot of `radioGroup`.",
    "rust": {
     "module": "radio",
-    "name": "RadioGroupIndicator",
+    "name": "RadioIndicator",
     "kinds": [
      "struct",
      "type"
     ]
    },
-   "derived": "radioGroup"
+   "derived": "radioGroup",
+   "renamed": "The indicator belongs to Radio. Its slot receives the inherited value that Core omits from RadioIndicatorProps."
   },
   {
    "id": "radio::radioGroup.input",
@@ -115051,7 +115135,7 @@
     ],
     "owners": [
      "RadioGroupIndicatorProps",
-     "RadioGroupIndicator"
+     "RadioIndicator"
     ]
    }
   },
@@ -115074,111 +115158,7 @@
     ],
     "owners": [
      "RadioGroupIndicatorProps",
-     "RadioGroupIndicator"
-    ]
-   }
-  },
-  {
-   "id": "radio::RadioGroupIndicatorState",
-   "kind": "type",
-   "module": "radio",
-   "layer": 4,
-   "name": "RadioGroupIndicatorState",
-   "doc": "The state RadioGroupIndicator hands render functions.",
-   "rust": {
-    "module": "radio",
-    "name": "RadioGroupIndicatorState",
-    "kinds": [
-     "struct",
-     "type",
-     "enum",
-     "trait",
-     "union"
-    ]
-   },
-   "derived": "radioGroup"
-  },
-  {
-   "id": "radio::RadioGroupIndicatorState.checked",
-   "kind": "slot-state",
-   "module": "radio",
-   "layer": 4,
-   "name": "checked",
-   "parent": "radio::RadioGroupIndicatorState",
-   "doc": "Whether this item is checked.",
-   "type": "boolean",
-   "rust": {
-    "module": "radio",
-    "name": "checked",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "RadioGroupIndicatorState"
-    ]
-   }
-  },
-  {
-   "id": "radio::RadioGroupIndicatorState.disabled",
-   "kind": "slot-state",
-   "module": "radio",
-   "layer": 4,
-   "name": "disabled",
-   "parent": "radio::RadioGroupIndicatorState",
-   "doc": "Whether this item is disabled, by itself, its group or a `<fieldset>`.",
-   "type": "boolean",
-   "rust": {
-    "module": "radio",
-    "name": "disabled",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "RadioGroupIndicatorState"
-    ]
-   }
-  },
-  {
-   "id": "radio::RadioGroupIndicatorState.readOnly",
-   "kind": "slot-state",
-   "module": "radio",
-   "layer": 4,
-   "name": "readOnly",
-   "parent": "radio::RadioGroupIndicatorState",
-   "doc": "Whether the group is read-only.",
-   "type": "boolean",
-   "rust": {
-    "module": "radio",
-    "name": "read_only",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "RadioGroupIndicatorState"
-    ]
-   }
-  },
-  {
-   "id": "radio::RadioGroupIndicatorState.required",
-   "kind": "slot-state",
-   "module": "radio",
-   "layer": 4,
-   "name": "required",
-   "parent": "radio::RadioGroupIndicatorState",
-   "doc": "Whether the group is required.",
-   "type": "boolean",
-   "rust": {
-    "module": "radio",
-    "name": "required",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "RadioGroupIndicatorState"
+     "RadioIndicator"
     ]
    }
   },
@@ -115895,7 +115875,7 @@
   },
   {
    "id": "radio::RadioIndicatorState.checked",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "checked",
@@ -115916,7 +115896,7 @@
   },
   {
    "id": "radio::RadioIndicatorState.disabled",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "disabled",
@@ -115937,7 +115917,7 @@
   },
   {
    "id": "radio::RadioIndicatorState.readOnly",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "readOnly",
@@ -115958,7 +115938,7 @@
   },
   {
    "id": "radio::RadioIndicatorState.required",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "required",
@@ -133837,13 +133817,14 @@
    "doc": "The `thumb` slot of `switchPrimitive`.",
    "rust": {
     "module": "switch",
-    "name": "SwitchPrimitiveThumb",
+    "name": "SwitchThumb",
     "kinds": [
      "struct",
      "type"
     ]
    },
-   "derived": "switchPrimitive"
+   "derived": "switchPrimitive",
+   "renamed": "The switch thumb uses the name of the Switch part and the exported SwitchThumbState."
   },
   {
    "id": "switch::SwitchPrimitiveApi",
@@ -134103,7 +134084,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134126,7 +134107,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134149,7 +134130,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134172,7 +134153,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134195,7 +134176,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134218,7 +134199,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134241,7 +134222,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134270,7 +134251,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134293,7 +134274,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134316,7 +134297,7 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
     ]
    }
@@ -134339,112 +134320,8 @@
      "field"
     ],
     "owners": [
-     "SwitchPrimitive",
+     "Switch",
      "SwitchPrimitiveOptions"
-    ]
-   }
-  },
-  {
-   "id": "switch::SwitchPrimitiveThumbState",
-   "kind": "type",
-   "module": "switch",
-   "layer": 4,
-   "name": "SwitchPrimitiveThumbState",
-   "doc": "The state SwitchPrimitiveThumb hands render functions.",
-   "rust": {
-    "module": "switch",
-    "name": "SwitchPrimitiveThumbState",
-    "kinds": [
-     "struct",
-     "type",
-     "enum",
-     "trait",
-     "union"
-    ]
-   },
-   "derived": "switchPrimitive"
-  },
-  {
-   "id": "switch::SwitchPrimitiveThumbState.checked",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "checked",
-   "parent": "switch::SwitchPrimitiveThumbState",
-   "doc": "Whether it's checked. False while indeterminate.",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "checked",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveThumbState"
-    ]
-   }
-  },
-  {
-   "id": "switch::SwitchPrimitiveThumbState.disabled",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "disabled",
-   "parent": "switch::SwitchPrimitiveThumbState",
-   "doc": "Whether it's disabled, by itself or by a `<fieldset>`.",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "disabled",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveThumbState"
-    ]
-   }
-  },
-  {
-   "id": "switch::SwitchPrimitiveThumbState.readOnly",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "readOnly",
-   "parent": "switch::SwitchPrimitiveThumbState",
-   "doc": "Whether it's read-only: it stays focusable and submitted, but presses don't change it.",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "read_only",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveThumbState"
-    ]
-   }
-  },
-  {
-   "id": "switch::SwitchPrimitiveThumbState.required",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "required",
-   "parent": "switch::SwitchPrimitiveThumbState",
-   "doc": "Whether a form won't submit until it's checked. Indeterminate doesn't count.",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "required",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveThumbState"
     ]
    }
   },
@@ -134572,7 +134449,7 @@
   },
   {
    "id": "switch::SwitchThumbState.checked",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "checked",
@@ -134593,7 +134470,7 @@
   },
   {
    "id": "switch::SwitchThumbState.disabled",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "disabled",
@@ -134614,7 +134491,7 @@
   },
   {
    "id": "switch::SwitchThumbState.readOnly",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "readOnly",
@@ -134635,7 +134512,7 @@
   },
   {
    "id": "switch::SwitchThumbState.required",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "required",

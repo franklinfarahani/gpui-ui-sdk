@@ -46,7 +46,7 @@ File Input accepts one file by default. Enable multiple selection or directory s
 
 ## Validation
 
-Combine the built-in rules with a custom validator. Inspect the rejected candidates even when some files in a drop succeeded.
+Combine the built-in rules with a custom validator. In `on_value_change`, read `details.added`, `details.removed`, and `details.rejected` to see which files changed and which failed validation. Call `details.cancel()` to refuse the selection.
 
 ## File List
 

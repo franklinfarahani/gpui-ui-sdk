@@ -1437,31 +1437,40 @@ async fn native_toggle_waits_for_owner_acknowledgment(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
         kernel::ChangeSource,
         toggle::{
-            Toggle, ToggleAgentBinding, ToggleOptions, TogglePressedState, create_toggle_controller,
+            Toggle, ToggleAgentBinding, ToggleOptions, TogglePressedState, ToggleState,
+            create_toggle_controller,
         },
     };
     use std::{cell::Cell, rc::Rc, time::Duration};
 
-    struct ToggleView(ToggleOptions);
+    struct ToggleView(ToggleOptions, Rc<Cell<ToggleState>>);
     impl Render for ToggleView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            Toggle::with_options(self.0.clone()).child("Enabled")
+            let observed = self.1.clone();
+            Toggle::with_options(self.0.clone()).render(move |props, state, _, _| {
+                observed.set(*state);
+                props.apply(gpui::div().child("Enabled"))
+            })
         }
     }
     let clock = cx.executor();
     let controller = create_toggle_controller();
+    let observed = Rc::new(Cell::new(ToggleState::default()));
     let requested = Rc::new(Cell::new(None));
     let changes = requested.clone();
     let (view, cx) = cx.add_window_view(|_, _| {
-        ToggleView(ToggleOptions {
-            controller: Some(controller.clone()),
-            pressed: Some(TogglePressedState::Mixed),
-            on_pressed_change: Some(Rc::new(move |pressed, details, _, _| {
-                assert_eq!(details.source, ChangeSource::Agent);
-                changes.set(Some(pressed));
-            })),
-            ..Default::default()
-        })
+        ToggleView(
+            ToggleOptions {
+                controller: Some(controller.clone()),
+                pressed: Some(TogglePressedState::Mixed),
+                on_pressed_change: Some(Rc::new(move |pressed, details, _, _| {
+                    assert_eq!(details.source, ChangeSource::Agent);
+                    changes.set(Some(pressed));
+                })),
+                ..Default::default()
+            },
+            observed.clone(),
+        )
     });
     let binding = cx.new(|_| ToggleAgentBinding::new("Enabled", controller.clone()));
     let agent = cx.new(|cx| {
@@ -1478,7 +1487,7 @@ async fn native_toggle_waits_for_owner_acknowledgment(cx: &mut TestAppContext) {
         cx.update(|window, cx| agent.update(cx, |a, cx| a.call_in("act", &steps, window, cx)));
     cx.run_until_parked();
     assert_eq!(requested.get(), Some(true));
-    assert!(controller.state().unwrap().mixed);
+    assert!(observed.get().mixed);
     view.update(cx, |view, cx| {
         view.0.pressed = Some(TogglePressedState::True);
         cx.notify();
@@ -2834,9 +2843,15 @@ async fn native_agent_button_rendered_as_link_lists_press_and_handles_it(cx: &mu
     use std::{cell::Cell, rc::Rc};
 
     let presses = Rc::new(Cell::new(0));
+    let rendered = Rc::new(Cell::new(false));
     let (button, cx) = cx.add_window_view(|_, cx| {
         let presses = presses.clone();
+        let rendered = rendered.clone();
         AgentButton::new("Get started", cx)
+            .with_content(move |_, _| {
+                rendered.set(true);
+                "Start"
+            })
             .with_link("https://example.invalid/start")
             .with_action(move |_, window, _| {
                 window.prevent_default();
@@ -2851,6 +2866,7 @@ async fn native_agent_button_rendered_as_link_lists_press_and_handles_it(cx: &mu
     });
     cx.simulate_accessibility_activation();
     gpui_ui_sdk::testing::settle(cx);
+    assert!(rendered.get());
     cx.update(|window, cx| {
         let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
         assert!(tree["nodes"].as_object().unwrap().values().any(|node| {

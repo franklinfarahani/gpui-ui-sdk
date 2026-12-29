@@ -4,11 +4,12 @@
 use crate::{
     field::{Around, FieldProps},
     form::FormApi,
+    forms::{CheckboxChangeOptions, checkbox_interaction, toggle_details},
     foundation::forms::{Control, FormData, Missing, Validity},
     kernel::{
-        Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
-        Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
-        SlotDefinition, create_change, create_controller,
+        Attrs, Change, ChangeDetails, Controller, EventDetails, Focusable, InputEvent, PartContext,
+        Primitive, PrimitiveContext, PrimitiveInstance, Scope, SlotDefinition, create_change,
+        create_controller,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
 };
@@ -39,43 +40,10 @@ pub struct SwitchState {
 /// State of the thumb.
 pub type SwitchThumbState = SwitchState;
 
-/// The details a switch's change handler receives: why, and the
-/// event behind it. `cancel` stops it.
-pub type SwitchDetails = ChangeDetails<SwitchCheckedChangeReason, InputEvent>;
 type Interaction = EventDetails<SwitchCheckedChangeReason, InputEvent>;
-type OnChange<T> = Rc<dyn Fn(&T, &mut SwitchDetails, &mut Window, &mut App)>;
-
-/// Overrides for a switch write.
-pub type SwitchChangeOptions = ChangeOptions<SwitchCheckedChangeReason>;
-
-fn how(reason: SwitchCheckedChangeReason, event: Option<InputEvent>) -> Interaction {
-    let kernel_reason = match reason {
-        SwitchCheckedChangeReason::Press => ChangeReason::Press,
-        SwitchCheckedChangeReason::Reset => ChangeReason::Reset,
-        SwitchCheckedChangeReason::Restore => ChangeReason::Restore,
-        SwitchCheckedChangeReason::Imperative => ChangeReason::Imperative,
-    };
-    let source = ChangeOptions {
-        event: event.clone(),
-        ..Default::default()
-    }
-    .resolve(kernel_reason)
-    .source;
-    EventDetails {
-        reason,
-        event,
-        source,
-    }
-}
-
-fn switch_interaction(options: SwitchChangeOptions) -> Interaction {
-    how(
-        options
-            .reason
-            .unwrap_or(SwitchCheckedChangeReason::Imperative),
-        options.event,
-    )
-}
+type OnChange<T> = Rc<
+    dyn Fn(&T, &mut ChangeDetails<SwitchCheckedChangeReason, InputEvent>, &mut Window, &mut App),
+>;
 
 /// The switch's options.
 #[derive(Clone, Default)]
@@ -276,11 +244,11 @@ impl SwitchApi {
     pub fn set_checked(
         &self,
         checked: bool,
-        options: SwitchChangeOptions,
+        options: CheckboxChangeOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        self.set_checked_with(checked, switch_interaction(options), window, cx)
+        self.set_checked_with(checked, checkbox_interaction(options), window, cx)
     }
 
     fn set_checked_with(
@@ -310,8 +278,13 @@ impl SwitchApi {
     }
 
     /// Changes the switch to its opposite state.
-    pub fn toggle(&self, options: SwitchChangeOptions, window: &mut Window, cx: &mut App) -> bool {
-        self.toggle_with(switch_interaction(options), window, cx)
+    pub fn toggle(
+        &self,
+        options: CheckboxChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.toggle_with(checkbox_interaction(options), window, cx)
     }
 
     fn toggle_with(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
@@ -389,7 +362,11 @@ impl Control for PrimitiveInstance<SwitchApi> {
     // A label focuses and toggles it.
     fn activate(&self, window: &mut Window, cx: &mut App) {
         self.focus(window, cx);
-        self.toggle_with(how(SwitchCheckedChangeReason::Press, None), window, cx);
+        self.toggle_with(
+            toggle_details(SwitchCheckedChangeReason::Press, None),
+            window,
+            cx,
+        );
     }
 
     fn reset(&self, window: &mut Window, cx: &mut App) {
@@ -400,7 +377,7 @@ impl Control for PrimitiveInstance<SwitchApi> {
         let initial = self.context.store().get().initial;
         self.request(
             initial,
-            how(SwitchCheckedChangeReason::Reset, None),
+            toggle_details(SwitchCheckedChangeReason::Reset, None),
             window,
             cx,
         );
@@ -467,7 +444,7 @@ impl PartSpec for SwitchPart {
                 {
                     return;
                 }
-                let mut how = how(
+                let mut how = toggle_details(
                     SwitchCheckedChangeReason::Press,
                     press.event.cloned().map(InputEvent::Click),
                 );
@@ -544,7 +521,12 @@ impl Switch {
     #[must_use]
     pub fn on_checked_change(
         self,
-        change: impl Fn(&bool, &mut SwitchDetails, &mut Window, &mut App) + 'static,
+        change: impl Fn(
+            &bool,
+            &mut ChangeDetails<SwitchCheckedChangeReason, InputEvent>,
+            &mut Window,
+            &mut App,
+        ) + 'static,
     ) -> Self {
         self.set(|options| options.on_checked_change = Some(Rc::new(change)))
     }
@@ -630,16 +612,12 @@ pub type SwitchPrimitiveApi = SwitchApi;
 pub type SwitchPrimitiveOptions = SwitchOptions;
 /// Switch primitive controller.
 pub type SwitchPrimitiveController = SwitchController;
-/// Thumb slot state.
-pub type SwitchPrimitiveThumbState = SwitchState;
-/// Thumb slot.
-pub type SwitchPrimitiveThumb = SwitchThumb;
 
 /// Makes an external switch controller.
 #[must_use]
 #[doc(alias = "createSwitchController")]
 pub fn create_switch_controller() -> SwitchController {
-    SwitchController::new()
+    SwitchController(create_controller())
 }
 
 /// Toggles and reads a switch from outside it. Its methods do nothing until
@@ -648,14 +626,13 @@ pub fn create_switch_controller() -> SwitchController {
 pub struct SwitchController(Controller<SwitchApi>);
 
 impl SwitchController {
-    /// Makes a controller to pass to [`Switch::controller`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self(create_controller())
-    }
-
     /// Changes the switch to its opposite state.
-    pub fn toggle(&self, options: SwitchChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+    pub fn toggle(
+        &self,
+        options: CheckboxChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let switch = self.0.instance();
         switch.is_some_and(|switch| switch.toggle(options, window, cx))
     }
@@ -685,7 +662,7 @@ impl SwitchController {
     pub fn set_checked(
         &self,
         checked: bool,
-        options: SwitchChangeOptions,
+        options: CheckboxChangeOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -871,7 +848,7 @@ mod tests {
         }
 
         for guard in ["disabled", "read-only", "fieldset"] {
-            let switch = SwitchController::new();
+            let switch = create_switch_controller();
             let form = FormController::new();
             let reasons = Rc::new(RefCell::new(Vec::new()));
             let (view, cx) = cx.add_window_view(|_, _| GuardedSwitch {
@@ -881,7 +858,7 @@ mod tests {
                 locked: false,
                 reasons: reasons.clone(),
             });
-            let restore = SwitchChangeOptions {
+            let restore = CheckboxChangeOptions {
                 reason: Some(SwitchCheckedChangeReason::Restore),
                 ..Default::default()
             };
@@ -942,7 +919,11 @@ mod tests {
         );
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.update(|window, cx| {
-            assert!(!instance.toggle_with(how(SwitchCheckedChangeReason::Press, None), window, cx));
+            assert!(!instance.toggle_with(
+                toggle_details(SwitchCheckedChangeReason::Press, None),
+                window,
+                cx
+            ));
             assert!(!instance.get_checked());
             assert!(controller.set_checked(true, Default::default(), window, cx));
             assert!(instance.get_checked());
@@ -971,7 +952,7 @@ mod tests {
         );
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.update(|window, cx| {
-            let options = SwitchChangeOptions {
+            let options = CheckboxChangeOptions {
                 reason: Some(SwitchCheckedChangeReason::Press),
                 event: Some(InputEvent::Key(gpui::KeyDownEvent {
                     keystroke: gpui::Keystroke::parse("space").unwrap(),
@@ -985,6 +966,61 @@ mod tests {
             assert!(!controller.get_checked());
         });
         assert_eq!(calls.get(), 2);
+    }
+
+    #[gpui::test]
+    fn composed_switch_distinguishes_false_options_from_omission(cx: &mut TestAppContext) {
+        let controller = create_switch_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let mut options = SwitchOptions {
+            controller: Some(controller.clone()),
+            checked: Some(false),
+            default_checked: Some(true),
+            on_checked_change: Some(Rc::new({
+                let proposals = proposals.clone();
+                move |checked, details, _, _| {
+                    proposals.borrow_mut().push((*checked, details.reason));
+                }
+            })),
+            ..Default::default()
+        };
+        let instance = define_primitive::<SwitchApi>().create("switch", options.clone());
+        let (_, cx) = cx.add_window_view(|_, _| View);
+
+        cx.update(|window, cx| {
+            assert!(!controller.get_checked());
+            instance.reset(window, cx);
+            assert!(!controller.get_checked());
+
+            options.checked = Some(true);
+            options.default_checked = Some(false);
+            instance.set_options(options.clone());
+            assert!(controller.get_checked());
+            instance.reset(window, cx);
+            assert!(controller.get_checked());
+
+            options.default_checked = None;
+            instance.set_options(options.clone());
+            instance.reset(window, cx);
+            assert!(controller.get_checked());
+            assert_eq!(
+                *proposals.borrow(),
+                [
+                    (true, SwitchCheckedChangeReason::Reset),
+                    (false, SwitchCheckedChangeReason::Reset),
+                ]
+            );
+
+            options.checked = None;
+            instance.set_options(options);
+            instance.reset(window, cx);
+            assert!(!controller.get_checked());
+            assert_eq!(
+                proposals.borrow().last(),
+                Some(&(false, SwitchCheckedChangeReason::Reset))
+            );
+            assert_eq!(proposals.borrow().len(), 3);
+        });
     }
 
     #[gpui::test]

@@ -84,7 +84,7 @@ pub struct RatingOptions {
     pub name: Option<SharedString>,
     /// Form identifier when the group is outside the form.
     pub form: Option<SharedString>,
-    /// Whether arrows wrap. Defaults to true.
+    /// Whether arrows wrap. Defaults to false.
     pub r#loop: Option<bool>,
     /// External group controller.
     pub controller: Option<RatingController>,

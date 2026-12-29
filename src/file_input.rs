@@ -15,11 +15,14 @@ use std::{
 
 use gpui::{App, ClickEvent, PathPromptOptions, Role, SharedString, Task, Window};
 
-pub use crate::forms::files::{InMemoryFile, SelectedFile, format_file_size, relative_path};
+pub use crate::forms::files::{InMemoryFile, SelectedFile};
+pub use crate::forms::{
+    FileLike, FileRejection, FileRejectionReason, FileRules, format_file_size, relative_path,
+};
 use crate::{
     field::{Around, FieldProps},
     form::FormData,
-    forms::{FileAccept, FileRejection, FileRules},
+    forms::FileAccept,
     foundation::forms::{Control, Missing, Validity},
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeSource, CommitDetails, Controller,
@@ -83,10 +86,13 @@ pub struct FileInputChange {
 /// A cancelable selection proposal.
 #[derive(Clone, Debug)]
 pub struct FileInputValueChangeDetails {
-    /// The proposal's provenance.
-    pub details: ChangeDetails<FileInputValueChangeReason, InputEvent>,
-    /// Files added, removed or rejected.
-    pub change: FileInputChange,
+    /// Files that joined the selection.
+    pub added: Vec<SelectedFile>,
+    /// Files that left the selection.
+    pub removed: Vec<SelectedFile>,
+    /// Files that did not pass validation.
+    pub rejected: Vec<FileRejection>,
+    details: ChangeDetails<FileInputValueChangeReason, InputEvent>,
 }
 
 impl std::ops::Deref for FileInputValueChangeDetails {
@@ -644,7 +650,9 @@ impl FileInputApi {
                 if let Some(callback) = &options.on_value_change {
                     let mut payload = FileInputValueChangeDetails {
                         details: details.clone(),
-                        change: change.clone(),
+                        added: change.added.clone(),
+                        removed: change.removed.clone(),
+                        rejected: change.rejected.clone(),
                     };
                     callback(files, &mut payload);
                     if payload.canceled() {
@@ -1564,6 +1572,7 @@ impl FileInputTrigger {
 struct ItemScope {
     root: Rc<PrimitiveInstance<FileInputApi>>,
     file: SelectedFile,
+    key: SharedString,
 }
 
 /// Returns the file's native identity for a keyed item.
@@ -1654,6 +1663,7 @@ impl PartSpec for ItemPart {
             scope.with(Rc::new(ItemScope {
                 root: p.instance.clone(),
                 file: file.clone(),
+                key: p.handle.key().clone(),
             }))
         } else {
             scope
@@ -1757,6 +1767,11 @@ impl PartSpec for RemovePart {
             }
         })
         .role(Role::Button)
+        .props(
+            PropSchema::default()
+                .with("file", PropKind::Value)
+                .with("value", PropKind::String),
+        )
         .focusable(|_, p| {
             if p.instance.disabled() {
                 Focusable::No
@@ -1781,16 +1796,30 @@ impl PartSpec for RemovePart {
             }
         })
     }
+    fn key(props: &Self::Props, around: &Scope) -> SharedString {
+        props
+            .value
+            .clone()
+            .or_else(|| {
+                let root = around.find::<PrimitiveInstance<FileInputApi>>()?;
+                item_scope(around, &root).map(|item| item.key.clone())
+            })
+            .or_else(|| props.file.as_ref().map(file_key))
+            .unwrap_or_default()
+    }
 }
 /// A button that removes the surrounding item.
 pub type FileInputItemRemove = PartElement<RemovePart>;
 
 fn remove_file_for(p: &PartContext<FileInputApi, FileInputItemProps>) -> Option<SelectedFile> {
-    p.props.file.clone().or_else(|| {
-        p.around
-            .find_where(|item: &ItemScope| Rc::ptr_eq(&item.root, &p.instance))
-            .map(|item| item.file.clone())
-    })
+    p.props
+        .file
+        .clone()
+        .or_else(|| item_scope(&p.around, &p.instance).map(|item| item.file.clone()))
+}
+
+fn item_scope(scope: &Scope, root: &Rc<PrimitiveInstance<FileInputApi>>) -> Option<Rc<ItemScope>> {
+    scope.find_where(|item: &ItemScope| Rc::ptr_eq(&item.root, root))
 }
 
 macro_rules! file_prop {

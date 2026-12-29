@@ -44,7 +44,7 @@ impl std::fmt::Debug for OtpPattern {
 impl OtpPattern {
     /// Tests whether every character is accepted.
     #[must_use]
-    pub fn accepts(&self, text: &str) -> bool {
+    fn accepts(&self, text: &str) -> bool {
         text.chars().all(|ch| match self {
             Self::Digits => ch.is_ascii_digit(),
             Self::Letters => ch.is_ascii_alphabetic(),
@@ -55,7 +55,7 @@ impl OtpPattern {
 
     /// Removes separators and normalizes full-width ASCII and script digits on paste.
     /// Returns None for empty paste or when any remaining character is invalid.
-    pub fn pasted_code(&self, text: &str) -> Option<String> {
+    fn pasted_code(&self, text: &str) -> Option<String> {
         let code: String = text
             .nfkc()
             .filter(|ch| {

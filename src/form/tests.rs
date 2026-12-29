@@ -1326,10 +1326,10 @@ fn controlled_text_fields_propose_their_explicit_defaults_on_form_reset(cx: &mut
 
 #[gpui::test]
 fn checkbox_group_focus_follows_the_current_order_after_reordering(cx: &mut TestAppContext) {
-    use crate::checkbox::CheckboxGroupController;
+    use crate::checkbox::create_checkbox_group_controller;
     let reversed = Rc::new(std::cell::Cell::new(false));
     let order = reversed.clone();
-    let group = CheckboxGroupController::new();
+    let group = create_checkbox_group_controller();
     let target = group.clone();
     let (cx, log) = mount(cx, move |log| {
         let names = if order.get() { ["b", "a"] } else { ["a", "b"] };
@@ -1807,7 +1807,7 @@ fn required_choice_groups_validate_once_and_unnamed_radios_do_not_submit(cx: &mu
     let submit = form.clone();
     let radio = create_radio_group_controller();
     let radio_part = radio.clone();
-    let checkboxes = crate::checkbox::CheckboxGroupController::new();
+    let checkboxes = crate::checkbox::create_checkbox_group_controller();
     let checks_part = checkboxes.clone();
     let (cx, log) = mount(cx, move |log| {
         Form::new()

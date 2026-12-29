@@ -65,10 +65,25 @@
     },
     {
       "match": {
+        "id": "radio::radioGroup.indicator"
+      },
+      "to": "RadioIndicator",
+      "props": "RadioGroupIndicatorProps",
+      "reason": "The indicator belongs to Radio. Its slot receives the inherited value that Core omits from RadioIndicatorProps."
+    },
+    {
+      "match": {
         "id": "switch::switchPrimitive.root"
       },
       "to": "Switch",
       "reason": "SwitchPrimitive names the core definition and Switch names its root part"
+    },
+    {
+      "match": {
+        "id": "switch::switchPrimitive.thumb"
+      },
+      "to": "SwitchThumb",
+      "reason": "The switch thumb uses the name of the Switch part and the exported SwitchThumbState."
     },
     {
       "match": {
@@ -2494,16 +2509,6 @@
       "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
     },
     {
-      "path": "file_input::FileInputValueChangeDetails::change",
-      "kind": "field",
-      "reason": "design.md forced adaptations: Rust composes native file change details and cancelable interaction details explicitly."
-    },
-    {
-      "path": "file_input::FileInputValueChangeDetails::details",
-      "kind": "field",
-      "reason": "design.md forced adaptations: Rust composes native file change details and cancelable interaction details explicitly."
-    },
-    {
       "path": "file_input::FileInputTriggerProps::controller",
       "kind": "field",
       "reason": "design.md forced adaptations: An external trigger uses a typed controller to find the native file picker."
@@ -2532,11 +2537,6 @@
       "path": "otp_input::RootPartSpec",
       "kind": "struct",
       "reason": "design.md forced adaptations: The adapter uses a public part spec to select and render the OTP root slot."
-    },
-    {
-      "path": "label::LabelApi::text",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI cannot follow HTML label references. Controls read the text from the mounted label."
     },
     {
       "path": "date_input::HourCycle::H12",
@@ -4409,31 +4409,6 @@
       "reason": "testing/mount.ts returns the ordered announced array. The GPUI mount exposes a snapshot because other live mounts in the same test app can append to the log."
     },
     {
-      "path": "renderer::RovingScope::group",
-      "kind": "field",
-      "reason": "RovingScope (focus/roving-scope.ts) delegates bind, claim and keydown to the owning group. Rust callers constructing a scope supply the typed RovingFocus instance for these methods. The renderer re-exports the same Rust definition."
-    },
-    {
-      "path": "renderer::Toaster::show",
-      "kind": "method",
-      "reason": "toast/toaster.ts defines Toaster as a callable queue. A stable Rust struct cannot implement the Fn traits, so show is the native call operation. The renderer re-exports the same Rust definition."
-    },
-    {
-      "path": "renderer::WithFeatures::create",
-      "kind": "method",
-      "reason": "kernel/primitive-types.ts:520 defines WithFeatures as a callable primitive factory. Stable Rust uses create to invoke it. The renderer re-exports the same Rust definition."
-    },
-    {
-      "path": "renderer::WithFeatures::watch",
-      "kind": "method",
-      "reason": "kernel/watchers.ts:67 permits attaching a watcher before or after an instance is kept. GPUI registers this on the typed factory and returns a scoped subscription. The renderer re-exports the same Rust definition."
-    },
-    {
-      "path": "renderer::WithFeatures::with_generic",
-      "kind": "method",
-      "reason": "kernel/primitive-types.ts:569 adds a generic declaration to a primitive. The consuming builder changes the Rust type parameter while preserving the same slots and observers. The renderer re-exports the same Rust definition."
-    },
-    {
       "path": "accordion::HeaderPart",
       "kind": "struct",
       "reason": "The adapter's `PartSpec` marker for each slot: a part is `PartElement<Spec>`. design.md section 2"
@@ -5697,31 +5672,6 @@
       "path": "drawer::DrawerViewport::bind",
       "kind": "method",
       "reason": "GPUI binds application-owned elements to a window-scoped root in place of framework component context."
-    },
-    {
-      "path": "drawer::SnapPoint::Content",
-      "kind": "variant",
-      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
-    },
-    {
-      "path": "drawer::SnapPoint::Number",
-      "kind": "variant",
-      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
-    },
-    {
-      "path": "drawer::SnapPoint::Percent",
-      "kind": "variant",
-      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
-    },
-    {
-      "path": "drawer::SnapPoint::Px",
-      "kind": "variant",
-      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
-    },
-    {
-      "path": "drawer::SnapPoint::Rem",
-      "kind": "variant",
-      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
     },
     {
       "path": "canvas::CanvasViewport::keydown",

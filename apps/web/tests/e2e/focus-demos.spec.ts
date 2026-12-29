@@ -102,16 +102,20 @@ test("closing a file moves focus to its neighbor and New File opens a fresh tab"
     "/behaviors/create-focus-recovery/",
     "behaviors/focus-recovery-tabs",
   );
+  const settleFocus = () =>
+    canvas.evaluate(
+      () =>
+        new Promise<void>((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => done())),
+        ),
+    );
   await page.keyboard.press("Tab");
   await page.keyboard.press("ArrowRight");
   const budget = await canvas.screenshot();
   await page.keyboard.press("Delete");
   await expect.poll(async () => (await canvas.screenshot()).equals(budget)).toBe(false);
   // FocusRecovery restores the neighbor two frames after the tab disappears.
-  await canvas.evaluate(
-    () =>
-      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-  );
+  await settleFocus();
   const neighbor = await canvas.screenshot();
   await page.keyboard.press("End");
   await expect.poll(async () => (await canvas.screenshot()).equals(neighbor)).toBe(false);
@@ -121,6 +125,8 @@ test("closing a file moves focus to its neighbor and New File opens a fresh tab"
   expect(add.equals(last)).toBe(false);
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await canvas.screenshot()).equals(add)).toBe(false);
+  // The new tab can paint before roving focus reaches it. A key cancels that pending move.
+  await settleFocus();
   await page.keyboard.press("Delete");
   await expect.poll(async () => (await canvas.screenshot()).equals(last)).toBe(true);
   await expect(frame.locator("textarea")).toBeFocused();

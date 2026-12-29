@@ -1,3 +1,5 @@
+use crate::kernel::{ChangeReason, EventDetails, InputEvent};
+
 /// Whether a checkbox is checked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CheckedState {
@@ -55,6 +57,42 @@ pub enum CheckboxCheckedChangeReason {
 }
 /// Overrides for a checkbox controller write.
 pub type CheckboxChangeOptions = crate::kernel::ChangeOptions<CheckboxCheckedChangeReason>;
+
+impl From<CheckboxCheckedChangeReason> for ChangeReason {
+    fn from(reason: CheckboxCheckedChangeReason) -> Self {
+        match reason {
+            CheckboxCheckedChangeReason::Imperative => Self::Imperative,
+            CheckboxCheckedChangeReason::Press => Self::Press,
+            CheckboxCheckedChangeReason::Reset => Self::Reset,
+            CheckboxCheckedChangeReason::Restore => Self::Restore,
+        }
+    }
+}
+
+pub(crate) fn toggle_details<R: Copy + Into<ChangeReason>>(
+    reason: R,
+    event: Option<InputEvent>,
+) -> EventDetails<R, InputEvent> {
+    let source = reason
+        .into()
+        .source(event.as_ref().map(InputEvent::source), Default::default());
+    EventDetails {
+        reason,
+        event,
+        source,
+    }
+}
+
+pub(crate) fn checkbox_interaction(
+    options: CheckboxChangeOptions,
+) -> EventDetails<CheckboxCheckedChangeReason, InputEvent> {
+    toggle_details(
+        options
+            .reason
+            .unwrap_or(CheckboxCheckedChangeReason::Imperative),
+        options.event,
+    )
+}
 
 /// Why a text field's value changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

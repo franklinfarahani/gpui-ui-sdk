@@ -37,7 +37,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use crate::forms::InputValueChangeReason;
+pub use crate::forms::InputValueChangeReason;
 
 /// Options for a text value proposal.
 ///

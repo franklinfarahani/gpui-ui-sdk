@@ -300,7 +300,7 @@ export function checkSurface(
 }
 
 /** A second public route must resolve to the same upstream export. Check the
- * rustdoc identity, and only carry over members already mapped on that owner. */
+ * rustdoc identity, and only carry over members already checked on that owner. */
 export function entryExports(entry: string, items: RustItem[], sources: RustItem[], mapped: Set<string>) {
   const exports = new Map<number, RustItem[]>()
   for (const item of items) {
@@ -311,11 +311,13 @@ export function entryExports(entry: string, items: RustItem[], sources: RustItem
   }
   const missing: string[] = []
   const keys = new Set<string>()
-  const members = new Map<number, Set<number>>()
+  const sourceIds = new Map(sources.map(source => [source.path, source.id]))
+  const members = new Map<string, Set<number>>()
   for (const item of items) {
-    if (item.ownerId === undefined || !mapped.has(surfaceKey(item))) continue
-    if (!members.has(item.ownerId)) members.set(item.ownerId, new Set())
-    members.get(item.ownerId)!.add(item.id)
+    if (!item.owner || item.ownerId === undefined || sourceIds.get(item.owner) !== item.ownerId) continue
+    if (!mapped.has(surfaceKey(item))) continue
+    if (!members.has(item.owner)) members.set(item.owner, new Set())
+    members.get(item.owner)!.add(item.id)
   }
   for (const source of sources) {
     const routes = exports.get(source.id) ?? []
@@ -327,7 +329,7 @@ export function entryExports(entry: string, items: RustItem[], sources: RustItem
     }
     keys.add(surfaceKey(top))
     for (const item of routes) {
-      if (item.owner === top.path && members.get(source.id)?.has(item.id)) keys.add(surfaceKey(item))
+      if (item.owner === top.path && members.get(source.path)?.has(item.id)) keys.add(surfaceKey(item))
     }
   }
   return { missing, keys }

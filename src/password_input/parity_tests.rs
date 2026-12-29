@@ -268,6 +268,7 @@ struct PasswordForm {
     controller: PasswordInputController,
     submit: FormController,
     sibling: bool,
+    visible: Option<bool>,
     seen: Rc<RefCell<Vec<VisibleReason>>>,
     submitted: Rc<Cell<usize>>,
 }
@@ -288,10 +289,14 @@ impl Render for PasswordForm {
             })
             .child(
                 PasswordInput::new()
-                    .controller(&self.controller)
-                    .default_value("placeholder-secret")
-                    .default_visible(true)
-                    .name("passcode")
+                    .with_options(PasswordInputOptions {
+                        controller: Some(self.controller.clone()),
+                        default_value: Some("placeholder-secret".into()),
+                        default_visible: true,
+                        visible: self.visible,
+                        name: Some("passcode".into()),
+                        ..Default::default()
+                    })
                     .on_visible_change(move |visible, details, _, _| {
                         if !visible {
                             seen.borrow_mut().push(details.reason);
@@ -300,6 +305,43 @@ impl Render for PasswordForm {
                     .child(PasswordInputControl::new().w(px(120.)).h(px(28.))),
             )
             .children(self.sibling.then(|| Input::new().name("other")))
+    }
+}
+
+#[gpui::test]
+fn password_reset_masks_uncontrolled_visibility_and_proposes_hiding_when_controlled(
+    cx: &mut TestAppContext,
+) {
+    for (visible, initially_shown, remains_shown) in [
+        (None, true, false),
+        (Some(false), false, false),
+        (Some(true), true, true),
+    ] {
+        let mut page = crate::testing::mount(cx, |_, _| PasswordForm {
+            visible,
+            ..Default::default()
+        });
+        let (controller, form, seen) = page.read(|view, _, _| {
+            (
+                view.controller.clone(),
+                view.submit.clone(),
+                view.seen.clone(),
+            )
+        });
+        assert_eq!(controller.is_visible(), initially_shown);
+        page.context().update(|window, cx| {
+            assert!(controller.set_value("edited", Default::default(), window, cx));
+            form.reset(window, cx);
+        });
+        page.settle();
+        let expected = if initially_shown {
+            &[VisibleReason::Reset][..]
+        } else {
+            &[]
+        };
+        assert_eq!(seen.borrow().as_slice(), expected);
+        assert_eq!(controller.is_visible(), remains_shown);
+        assert_eq!(controller.get_value().as_ref(), "placeholder-secret");
     }
 }
 

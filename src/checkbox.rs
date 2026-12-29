@@ -32,10 +32,10 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use crate::forms::{CheckboxChangeOptions, CheckboxCheckedChangeReason, CheckedState};
-
-/// Shared form state exposed by the root and indicator.
-pub type CheckboxState = crate::forms::CheckboxState;
+pub use crate::forms::{
+    CheckboxChangeOptions, CheckboxCheckedChangeReason, CheckboxState, CheckedState,
+};
+use crate::forms::{checkbox_interaction, toggle_details};
 
 /// State of the checkbox indicator.
 pub type CheckboxIndicatorState = crate::forms::CheckboxState;
@@ -69,59 +69,38 @@ pub type CheckboxGroupChangeOptions = ChangeOptions<CheckboxGroupValueChangeReas
 #[must_use]
 #[doc(alias = "createCheckboxController")]
 pub fn create_checkbox_controller() -> CheckboxController {
-    CheckboxController::new()
+    CheckboxController(create_controller())
 }
 
 /// Makes a checkbox group controller.
 #[must_use]
 #[doc(alias = "createCheckboxGroupController")]
 pub fn create_checkbox_group_controller() -> CheckboxGroupController {
-    CheckboxGroupController::new()
+    CheckboxGroupController(create_controller())
 }
 
-/// The details a checkbox's or group's change handler receives: why, and the
-/// event behind it. `cancel` stops it.
-pub type CheckboxDetails = ChangeDetails<ChangeReason, InputEvent>;
-type Interaction = EventDetails<ChangeReason, InputEvent>;
-type OnChange<T> = Rc<dyn Fn(&T, &mut CheckboxDetails, &mut Window, &mut App)>;
+type CheckboxInteraction = EventDetails<CheckboxCheckedChangeReason, InputEvent>;
+type GroupInteraction = EventDetails<CheckboxGroupValueChangeReason, InputEvent>;
+type OnChange<T, R> = Rc<dyn Fn(&T, &mut ChangeDetails<R, InputEvent>, &mut Window, &mut App)>;
 
-fn how(reason: ChangeReason, event: Option<InputEvent>) -> Interaction {
-    ChangeOptions {
-        event,
-        ..Default::default()
+impl From<CheckboxGroupValueChangeReason> for ChangeReason {
+    fn from(reason: CheckboxGroupValueChangeReason) -> Self {
+        match reason {
+            CheckboxGroupValueChangeReason::Imperative => Self::Imperative,
+            CheckboxGroupValueChangeReason::ItemPress => Self::ItemPress,
+            CheckboxGroupValueChangeReason::Reset => Self::Reset,
+            CheckboxGroupValueChangeReason::Restore => Self::Restore,
+        }
     }
-    .resolve(reason)
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "checkbox")))]
-fn imperative() -> Interaction {
-    how(ChangeReason::Imperative, None)
-}
-
-fn checkbox_interaction(options: CheckboxChangeOptions) -> Interaction {
-    let reason = match options
-        .reason
-        .unwrap_or(CheckboxCheckedChangeReason::Imperative)
-    {
-        CheckboxCheckedChangeReason::Imperative => ChangeReason::Imperative,
-        CheckboxCheckedChangeReason::Press => ChangeReason::Press,
-        CheckboxCheckedChangeReason::Reset => ChangeReason::Reset,
-        CheckboxCheckedChangeReason::Restore => ChangeReason::Restore,
-    };
-    how(reason, options.event)
-}
-
-fn group_interaction(options: CheckboxGroupChangeOptions) -> Interaction {
-    let reason = match options
-        .reason
-        .unwrap_or(CheckboxGroupValueChangeReason::Imperative)
-    {
-        CheckboxGroupValueChangeReason::Imperative => ChangeReason::Imperative,
-        CheckboxGroupValueChangeReason::ItemPress => ChangeReason::ItemPress,
-        CheckboxGroupValueChangeReason::Reset => ChangeReason::Reset,
-        CheckboxGroupValueChangeReason::Restore => ChangeReason::Restore,
-    };
-    how(reason, options.event)
+fn group_interaction(options: CheckboxGroupChangeOptions) -> GroupInteraction {
+    toggle_details(
+        options
+            .reason
+            .unwrap_or(CheckboxGroupValueChangeReason::Imperative),
+        options.event,
+    )
 }
 
 /// The checkbox's options.
@@ -129,7 +108,7 @@ fn group_interaction(options: CheckboxGroupChangeOptions) -> Interaction {
 pub struct CheckboxOptions {
     checked: Option<CheckedState>,
     default_checked: Option<CheckedState>,
-    on_checked_change: Option<OnChange<CheckedState>>,
+    on_checked_change: Option<OnChange<CheckedState, CheckboxCheckedChangeReason>>,
     disabled: bool,
     read_only: bool,
     required: bool,
@@ -356,7 +335,7 @@ impl CheckboxApi {
     fn set_checked_with(
         &self,
         checked: CheckedState,
-        how: Interaction,
+        how: CheckboxInteraction,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -369,34 +348,37 @@ impl CheckboxApi {
     fn write(
         &self,
         checked: CheckedState,
-        how: Interaction,
+        how: CheckboxInteraction,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
         let options = self.context.options();
         if let Some(group) = &options.group {
             // The group decides. Its value then decides this checkbox.
-            if how.reason == ChangeReason::Restore && options.parent {
+            if how.reason == CheckboxCheckedChangeReason::Restore && options.parent {
                 return false;
             }
-            let reason = if how.reason == ChangeReason::Press {
-                ChangeReason::ItemPress
-            } else {
-                how.reason
-            };
-            let for_group = Interaction {
-                reason,
-                ..how.clone()
+            let for_group = EventDetails {
+                reason: match how.reason {
+                    CheckboxCheckedChangeReason::Press => CheckboxGroupValueChangeReason::ItemPress,
+                    CheckboxCheckedChangeReason::Reset => CheckboxGroupValueChangeReason::Reset,
+                    CheckboxCheckedChangeReason::Restore => CheckboxGroupValueChangeReason::Restore,
+                    CheckboxCheckedChangeReason::Imperative => {
+                        CheckboxGroupValueChangeReason::Imperative
+                    }
+                },
+                event: how.event.clone(),
+                source: how.source,
             };
             let accepted = if options.parent {
-                group.set_all(
+                group.set_all_with(
                     checked == CheckedState::Checked && !group.all_enabled_checked(),
                     for_group,
                     window,
                     cx,
                 )
             } else {
-                group.set_child(
+                group.set_child_with(
                     &options.value(),
                     checked == CheckedState::Checked,
                     for_group,
@@ -421,7 +403,7 @@ impl CheckboxApi {
     fn request(
         &self,
         checked: CheckedState,
-        how: Interaction,
+        how: CheckboxInteraction,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -450,7 +432,7 @@ impl CheckboxApi {
         self.toggle_with(checkbox_interaction(options), window, cx)
     }
 
-    fn toggle_with(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
+    fn toggle_with(&self, how: CheckboxInteraction, window: &mut Window, cx: &mut App) -> bool {
         let next = (self.get_checked() != CheckedState::Checked).into();
         self.set_checked_with(next, how, window, cx)
     }
@@ -532,7 +514,11 @@ impl Control for PrimitiveInstance<CheckboxApi> {
     // A label focuses and toggles it.
     fn activate(&self, window: &mut Window, cx: &mut App) {
         self.focus(window, cx);
-        self.toggle_with(how(ChangeReason::Press, None), window, cx);
+        self.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            window,
+            cx,
+        );
     }
 
     fn reset(&self, window: &mut Window, cx: &mut App) {
@@ -544,7 +530,12 @@ impl Control for PrimitiveInstance<CheckboxApi> {
             return;
         }
         let initial = self.context.store().get().initial;
-        self.request(initial, how(ChangeReason::Reset, None), window, cx);
+        self.request(
+            initial,
+            toggle_details(CheckboxCheckedChangeReason::Reset, None),
+            window,
+            cx,
+        );
     }
 }
 
@@ -616,8 +607,8 @@ impl PartSpec for CheckboxPart {
                 {
                     return;
                 }
-                let mut how = how(
-                    ChangeReason::Press,
+                let mut how = toggle_details(
+                    CheckboxCheckedChangeReason::Press,
                     press.event.cloned().map(InputEvent::Click),
                 );
                 how.source = press.source;
@@ -710,7 +701,12 @@ impl Checkbox {
     #[must_use]
     pub fn on_checked_change(
         self,
-        change: impl Fn(&CheckedState, &mut CheckboxDetails, &mut Window, &mut App) + 'static,
+        change: impl Fn(
+            &CheckedState,
+            &mut ChangeDetails<CheckboxCheckedChangeReason, InputEvent>,
+            &mut Window,
+            &mut App,
+        ) + 'static,
     ) -> Self {
         self.set(|options| options.on_checked_change = Some(Rc::new(change)))
     }
@@ -822,12 +818,6 @@ impl CheckboxIndicator {
 pub struct CheckboxController(Controller<CheckboxApi>);
 
 impl CheckboxController {
-    /// Makes a controller to pass to [`Checkbox::controller`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self(create_controller())
-    }
-
     /// Checks it, or unchecks it. An indeterminate checkbox becomes checked.
     pub fn toggle(
         &self,
@@ -886,7 +876,7 @@ impl CheckboxController {
 pub struct CheckboxGroupOptions {
     value: Option<Vec<SharedString>>,
     default_value: Option<Vec<SharedString>>,
-    on_value_change: Option<OnChange<Vec<SharedString>>>,
+    on_value_change: Option<OnChange<Vec<SharedString>, CheckboxGroupValueChangeReason>>,
     all_values: Option<Vec<SharedString>>,
     disabled: bool,
     read_only: bool,
@@ -1212,7 +1202,7 @@ impl CheckboxGroupApi {
     fn change(
         &self,
         value: Vec<SharedString>,
-        how: Interaction,
+        how: GroupInteraction,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -1238,11 +1228,23 @@ impl CheckboxGroupApi {
         &self,
         value: &SharedString,
         checked: bool,
-        how: Interaction,
+        reason: CheckboxGroupValueChangeReason,
+        event: Option<InputEvent>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if self.is_disabled() || (how.reason != ChangeReason::Restore && self.locked(value)) {
+        self.set_child_with(value, checked, toggle_details(reason, event), window, cx)
+    }
+
+    fn set_child_with(
+        &self,
+        value: &SharedString,
+        checked: bool,
+        how: GroupInteraction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if self.is_disabled() {
             return false;
         }
         let mut next: Vec<_> = self
@@ -1262,7 +1264,17 @@ impl CheckboxGroupApi {
     pub fn set_all(
         &self,
         checked: bool,
-        how: Interaction,
+        options: CheckboxGroupChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.set_all_with(checked, group_interaction(options), window, cx)
+    }
+
+    fn set_all_with(
+        &self,
+        checked: bool,
+        how: GroupInteraction,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
@@ -1350,7 +1362,12 @@ impl Control for PrimitiveInstance<CheckboxGroupApi> {
             return;
         }
         let initial = in_order(&self.context.store().get().initial, &self.all());
-        self.change(initial, how(ChangeReason::Reset, None), window, cx);
+        self.change(
+            initial,
+            toggle_details(CheckboxGroupValueChangeReason::Reset, None),
+            window,
+            cx,
+        );
     }
 }
 
@@ -1447,7 +1464,12 @@ impl CheckboxGroup {
     #[must_use]
     pub fn on_value_change(
         self,
-        change: impl Fn(&Vec<SharedString>, &mut CheckboxDetails, &mut Window, &mut App) + 'static,
+        change: impl Fn(
+            &Vec<SharedString>,
+            &mut ChangeDetails<CheckboxGroupValueChangeReason, InputEvent>,
+            &mut Window,
+            &mut App,
+        ) + 'static,
     ) -> Self {
         self.set(|options| options.on_value_change = Some(Rc::new(change)))
     }
@@ -1506,12 +1528,6 @@ impl CheckboxGroup {
 pub struct CheckboxGroupController(Controller<CheckboxGroupApi>);
 
 impl CheckboxGroupController {
-    /// Makes a controller to pass to [`CheckboxGroup::controller`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self(create_controller())
-    }
-
     /// The values of the checked checkboxes.
     #[doc(alias = "getValue")]
     #[must_use]
@@ -1594,7 +1610,7 @@ mod tests {
                     )
             }
         }
-        let group = CheckboxGroupController::new();
+        let group = create_checkbox_group_controller();
         let group_events = Rc::new(Cell::new(0));
         let child_events = Rc::new(Cell::new(0));
         let mut view = crate::testing::mount(cx, |_, _| {
@@ -1635,7 +1651,7 @@ mod tests {
                     })
             }
         }
-        let group = CheckboxGroupController::new();
+        let group = create_checkbox_group_controller();
         let (root, cx) = cx.add_window_view(|_, _| GroupFixture(group.clone(), false));
         let warnings = || {
             crate::kernel::dev::events::take("checkbox-group")
@@ -1691,7 +1707,7 @@ mod tests {
             }
         }
         for keep_mounted in [false, true] {
-            let checkbox = CheckboxController::new();
+            let checkbox = create_checkbox_controller();
             let mut view =
                 crate::testing::mount(cx, |_, _| IndicatorFixture(checkbox.clone(), keep_mounted));
             assert_eq!(
@@ -1748,7 +1764,7 @@ mod tests {
             }
         }
         for guard in ["disabled", "read-only", "fieldset"] {
-            let checkbox = CheckboxController::new();
+            let checkbox = create_checkbox_controller();
             let proposals = Rc::new(Cell::new(0));
             let (view, cx) = cx.add_window_view(|_, _| GuardedFixture {
                 checkbox: checkbox.clone(),
@@ -1782,21 +1798,109 @@ mod tests {
     }
 
     #[gpui::test]
+    fn checkbox_false_and_mixed_defaults_survive_omission(cx: &mut TestAppContext) {
+        use CheckedState::{Checked, Indeterminate, Unchecked};
+
+        let controller = create_checkbox_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let mut options = CheckboxOptions {
+            controller: Some(controller.clone()),
+            checked: Some(Unchecked),
+            default_checked: Some(Indeterminate),
+            on_checked_change: Some(Rc::new({
+                let proposals = proposals.clone();
+                move |checked, details, _, _| {
+                    proposals.borrow_mut().push((*checked, details.reason));
+                }
+            })),
+            ..Default::default()
+        };
+        let instance = define_primitive::<CheckboxApi>().create("checkbox", options.clone());
+        let (_, cx) = cx.add_window_view(|_, _| View);
+
+        cx.update(|window, cx| {
+            assert_eq!(controller.get_checked(), Unchecked);
+            instance.reset(window, cx);
+            assert_eq!(controller.get_checked(), Unchecked);
+
+            options.checked = Some(Checked);
+            options.default_checked = Some(Unchecked);
+            instance.set_options(options.clone());
+            assert_eq!(controller.get_checked(), Checked);
+            instance.reset(window, cx);
+            assert_eq!(controller.get_checked(), Checked);
+
+            options.default_checked = None;
+            instance.set_options(options.clone());
+            instance.reset(window, cx);
+            assert_eq!(controller.get_checked(), Checked);
+            assert_eq!(
+                *proposals.borrow(),
+                [
+                    (Indeterminate, CheckboxCheckedChangeReason::Reset),
+                    (Unchecked, CheckboxCheckedChangeReason::Reset),
+                ]
+            );
+
+            options.checked = None;
+            instance.set_options(options);
+            instance.reset(window, cx);
+            assert_eq!(controller.get_checked(), Unchecked);
+            assert_eq!(
+                proposals.borrow().last(),
+                Some(&(Unchecked, CheckboxCheckedChangeReason::Reset))
+            );
+            assert_eq!(proposals.borrow().len(), 3);
+        });
+    }
+
+    #[gpui::test]
+    fn group_api_subscriptions_release_independently(cx: &mut TestAppContext) {
+        let group = define_primitive::<CheckboxGroupApi>().create("group", Default::default());
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let listen = |name| {
+            let calls = calls.clone();
+            group.api().subscribe(move || calls.borrow_mut().push(name))
+        };
+        let first = listen("first");
+        let second = listen("second");
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        cx.update(|window, cx| {
+            assert!(group.set_all(false, Default::default(), window, cx));
+            assert!(calls.borrow().is_empty());
+            let mut set = |checked| {
+                group.set_child(
+                    &"one".into(),
+                    checked,
+                    CheckboxGroupValueChangeReason::Imperative,
+                    None,
+                    window,
+                    cx,
+                )
+            };
+            assert!(set(true));
+            drop(first);
+            assert!(set(false));
+            drop(second);
+            assert!(set(true));
+        });
+        assert_eq!(*calls.borrow(), ["first", "second", "second"]);
+    }
+
+    #[gpui::test]
     fn checkbox_and_group_controller_writes_report_originating_key(cx: &mut TestAppContext) {
         let seen = Rc::new(RefCell::new(Vec::new()));
-        let record = |details: &CheckboxDetails| {
-            assert!(
-                matches!(&details.event, Some(InputEvent::Key(key)) if key.keystroke.key == "space")
-            );
+        let record = |reason: ChangeReason, source, event: &Option<InputEvent>| {
+            assert!(matches!(event, Some(InputEvent::Key(key)) if key.keystroke.key == "space"));
             assert_eq!(
-                details.source,
-                if details.reason == ChangeReason::Restore {
+                source,
+                if reason == ChangeReason::Restore {
                     ChangeSource::Programmatic
                 } else {
                     ChangeSource::Keyboard
                 }
             );
-            details.reason
+            reason
         };
         let group = create_checkbox_group_controller();
         let checkbox = create_checkbox_controller();
@@ -1806,7 +1910,12 @@ mod tests {
                 controller: Some(group.clone()),
                 on_value_change: Some(Rc::new({
                     let seen = seen.clone();
-                    move |_, details, _, _| seen.borrow_mut().push(("group", record(details)))
+                    move |_, details, _, _| {
+                        seen.borrow_mut().push((
+                            "group",
+                            record(details.reason.into(), details.source, &details.event),
+                        ))
+                    }
                 })),
                 ..Default::default()
             },
@@ -1819,7 +1928,12 @@ mod tests {
                 value: Some("item".into()),
                 on_checked_change: Some(Rc::new({
                     let seen = seen.clone();
-                    move |_, details, _, _| seen.borrow_mut().push(("checkbox", record(details)))
+                    move |_, details, _, _| {
+                        seen.borrow_mut().push((
+                            "checkbox",
+                            record(details.reason.into(), details.source, &details.event),
+                        ))
+                    }
                 })),
                 ..Default::default()
             },
@@ -1880,7 +1994,11 @@ mod tests {
             CheckboxGroupOptions {
                 on_value_change: Some({
                     let signals = signals.clone();
-                    Rc::new(move |_, details, _, _| signals.borrow_mut().push(details.reason))
+                    Rc::new(move |_, details, _, _| {
+                        signals
+                            .borrow_mut()
+                            .push(ChangeReason::from(details.reason))
+                    })
                 }),
                 ..Default::default()
             },
@@ -1892,7 +2010,11 @@ mod tests {
                 group: Some(group.clone()),
                 on_checked_change: Some({
                     let signals = signals.clone();
-                    Rc::new(move |_, details, _, _| signals.borrow_mut().push(details.reason))
+                    Rc::new(move |_, details, _, _| {
+                        signals
+                            .borrow_mut()
+                            .push(ChangeReason::from(details.reason))
+                    })
                 }),
                 ..Default::default()
             },
@@ -1900,7 +2022,11 @@ mod tests {
         group.register(&item);
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.update(|window, cx| {
-            assert!(item.toggle_with(how(ChangeReason::Press, None), window, cx));
+            assert!(item.toggle_with(
+                toggle_details(CheckboxCheckedChangeReason::Press, None),
+                window,
+                cx
+            ));
             assert!(group.checked(&"one".into()));
             assert_eq!(
                 *signals.borrow(),
@@ -1987,13 +2113,24 @@ mod tests {
                 group.get_value(),
                 [SharedString::from("locked"), "stray".into()]
             );
-            assert!(group.set_all(true, imperative(), window, cx));
+            assert!(group.set_all(true, Default::default(), window, cx));
             assert_eq!(
                 group.get_value(),
                 [SharedString::from("one"), "locked".into()]
             );
-            assert!(group.set_all(false, imperative(), window, cx));
+            assert!(group.set_all(false, Default::default(), window, cx));
             assert_eq!(group.get_value(), [SharedString::from("locked")]);
+            // A direct group write is distinct from pressing a disabled child.
+            assert!(!disabled.toggle(Default::default(), window, cx));
+            assert!(group.set_child(
+                &"locked".into(),
+                false,
+                CheckboxGroupValueChangeReason::Imperative,
+                None,
+                window,
+                cx,
+            ));
+            assert!(group.get_value().is_empty());
         });
     }
 

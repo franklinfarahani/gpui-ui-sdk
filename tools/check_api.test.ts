@@ -80,6 +80,24 @@ test("chained aliases retain the outer specialization and stop at a cycle", () =
   expect(memberPool(outer, types, members)).toEqual([shared, day])
 })
 
+test("form control slots use their exported names and preserve inherited radio values", () => {
+  const row = (id: string) => rows.find((entry) => entry.id === id)
+  expect(row("radio::radioGroup.indicator")?.rust.name).toBe("RadioIndicator")
+  expect(row("radio::RadioGroupIndicatorProps.value")?.kind).toBe("prop")
+  expect(row("radio::RadioIndicatorProps.value")).toBeUndefined()
+  expect(row("radio::RadioIndicatorProps.keepMounted")?.kind).toBe("field")
+  expect(row("radio::RadioIndicatorState.checked")?.kind).toBe("slot-state")
+  expect(row("switch::SwitchPrimitiveOptions.form")?.rust.owners).toEqual(["Switch", "SwitchPrimitiveOptions"])
+  expect(row("radio::RadioGroupOptions.form")?.rust.owners).toEqual(["RadioGroup", "RadioGroupOptions"])
+  expect(row("switch::switchPrimitive.thumb")?.rust.name).toBe("SwitchThumb")
+  expect(row("switch::SwitchThumbState.checked")?.kind).toBe("slot-state")
+})
+
+test("file proposals project the change payload without a second reason", () => {
+  const details = rows.filter((row) => row.parent === "file-input::FileInputValueChangeDetails")
+  expect(details.map((row) => row.name).sort()).toEqual(["added", "rejected", "removed"])
+})
+
 test("the toast region and its individual roots have separate state", () => {
   const row = (id: string) => rows.find((entry) => entry.id === `toast::${id}`)
   expect(row("toastRegion.root")?.rust.name).toBe("ToastRegionRoot")
@@ -177,4 +195,26 @@ test("the Drawer entry requires its own re-export of the sheet physics definitio
   const mapped = new Set([surfaceKey(source)])
   expect(entryExports("drawer", [source, other], [source], mapped).missing).toEqual([source.path])
   expect(entryExports("drawer", [source, drawer], [source], mapped).keys).toEqual(new Set([surfaceKey(drawer)]))
+})
+
+test("control entries re-export the shared Forms definitions and their variants", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  expect(api.checkbox).toEqual(["forms::CheckboxChangeOptions", "forms::CheckboxCheckedChangeReason", "forms::CheckboxState", "forms::CheckedState"])
+  expect(api.input).toEqual(["forms::InputValueChangeReason"])
+  expect(api.password_input).toEqual(api.input)
+  expect(api.file_input).toEqual(["forms::FileLike", "forms::FileRejection", "forms::FileRejectionReason", "forms::FileRules", "forms::formatFileSize", "forms::relativePath"])
+
+  const state: RustItem = { id: 1, name: "CheckedState", kind: "enum", path: "forms::CheckedState", aliases: [] }
+  const exported = { ...state, path: "checkbox::CheckedState" }
+  const variant: RustItem = {
+    id: 2, name: "Checked", kind: "variant", path: "forms::CheckedState::Checked", aliases: [],
+    owner: state.path, ownerId: state.id,
+  }
+  const checked = { ...variant, owner: exported.path, path: "checkbox::CheckedState::Checked" }
+  const items = [state, variant, exported, checked]
+  const known = new Set([surfaceKey(state), surfaceKey(variant)])
+  expect(entryExports("checkbox", items, [state], known).keys).toEqual(new Set([surfaceKey(exported), surfaceKey(checked)]))
+  const unrelated = { ...variant, ownerId: 100 }
+  expect(entryExports("checkbox", [state, unrelated, exported, checked], [state], known).keys).toEqual(new Set([surfaceKey(exported)]))
+  expect(entryExports("checkbox", items, [state], new Set()).keys).toEqual(new Set([surfaceKey(exported)]))
 })

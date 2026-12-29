@@ -203,7 +203,11 @@ fn rating_hovers_without_selecting_and_can_disable_preview(cx: &mut TestAppConte
 
 #[gpui::test]
 fn rating_arrow_navigation_stops_at_the_end_unless_looping(cx: &mut TestAppContext) {
-    for (enabled, rtl) in [(true, false), (false, false), (true, true), (false, true)] {
+    for (loop_option, rtl) in [None, Some(false), Some(true)]
+        .into_iter()
+        .flat_map(|option| [false, true].map(|rtl| (option, rtl)))
+    {
+        let enabled = loop_option.unwrap_or(false);
         let controller = create_rating_controller();
         let (_, visual) = cx.add_window_view(|_, _| {
             View(RatingOptions {
@@ -211,7 +215,7 @@ fn rating_arrow_navigation_stops_at_the_end_unless_looping(cx: &mut TestAppConte
                 rtl,
                 max: 3,
                 default_value: Some(Some(3.)),
-                r#loop: Some(enabled),
+                r#loop: loop_option,
                 ..Default::default()
             })
         });

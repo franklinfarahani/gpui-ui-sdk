@@ -96,7 +96,7 @@ thread_local! {
 
 impl LabelApi {
     /// What the label says.
-    pub fn text(&self) -> Option<SharedString> {
+    fn text(&self) -> Option<SharedString> {
         self.context.store().get()
     }
 

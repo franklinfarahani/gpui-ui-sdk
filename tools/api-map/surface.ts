@@ -284,6 +284,18 @@ export function extractSurface(ts: typeof TS, root: string): Surface {
           const signature = type.getCallSignatures()[0]
           item.params = signature.getParameters().map((parameter) => ({ name: parameter.name, type: show(typeOf(parameter)) }))
           item.returns = show(signature.getReturnType())
+        } else if (type.isUnion()) {
+          // An intersection with a discriminated union distributes over its
+          // variants. Read the shared Omit projection before distribution.
+          const alias = target.declarations?.find(ts.isTypeAliasDeclaration)
+          if (alias && ts.isIntersectionTypeNode(alias.type)) {
+            for (const part of alias.type.types) {
+              if (ts.isTypeReferenceNode(part) && part.typeName.getText() === "Omit") {
+                item.members.push(...propertiesOf(checker.getTypeFromTypeNode(part), "field"))
+              }
+            }
+            if (item.members.length) item.kind = "object"
+          }
         } else if (type.flags & ts.TypeFlags.Object || type.isIntersection()) {
           const members = propertiesOf(type, "field")
           if (members.length) {

@@ -395,16 +395,25 @@ fn binary_trace(
     use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::{
         collapsible::{Collapsible, CollapsibleTrigger, create_collapsible_controller},
-        toggle::{Toggle, ToggleOptions, TogglePressedState, create_toggle_controller},
+        toggle::{
+            Toggle, ToggleOptions, TogglePressedState, ToggleState, create_toggle_controller,
+        },
     };
 
-    struct ToggleView(ToggleOptions);
+    struct ToggleView(ToggleOptions, Rc<Cell<Option<ToggleState>>>);
     impl Render for ToggleView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            Toggle::with_options(self.0.clone()).child("Reference")
+            let observed = self.1.clone();
+            Toggle::with_options(self.0.clone()).render(move |props, state, _, _| {
+                observed.set(Some(*state));
+                props.apply(gpui::div().child("Reference"))
+            })
         }
     }
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
     let events = Rc::new(RefCell::new(Vec::new()));
     let capture = events.clone();
     let controlled = mode == "controlled";
@@ -416,20 +425,24 @@ fn binary_trace(
             .as_bool()
             .map_or(TogglePressedState::Mixed, TogglePressedState::from);
         let controller = create_toggle_controller();
+        let observed = Rc::new(Cell::new(None));
         let (_, cx) = cx.add_window_view(|_, _| {
-            ToggleView(ToggleOptions {
-                pressed: controlled.then_some(initial),
-                default_pressed: Some(initial),
-                disabled,
-                controller: Some(controller.clone()),
-                on_pressed_change: Some(Rc::new(move |next, request, _, _| {
-                    capture.borrow_mut().push(next);
-                    if veto {
-                        request.cancel();
-                    }
-                })),
-                ..Default::default()
-            })
+            ToggleView(
+                ToggleOptions {
+                    pressed: controlled.then_some(initial),
+                    default_pressed: Some(initial),
+                    disabled,
+                    controller: Some(controller.clone()),
+                    on_pressed_change: Some(Rc::new(move |next, request, _, _| {
+                        capture.borrow_mut().push(next);
+                        if veto {
+                            request.cancel();
+                        }
+                    })),
+                    ..Default::default()
+                },
+                observed.clone(),
+            )
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -439,7 +452,8 @@ fn binary_trace(
                 } else {
                     controller.toggle(Default::default(), window, cx)
                 };
-                let state = controller.state().expect("mounted Toggle");
+                window.draw(cx).clear(cx);
+                let state = observed.get().expect("mounted Toggle");
                 let value = if state.mixed {
                     json!("mixed")
                 } else {

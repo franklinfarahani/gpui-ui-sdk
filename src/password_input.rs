@@ -45,7 +45,7 @@ pub enum PasswordInputVisibleChangeReason {
     Imperative,
 }
 
-use crate::forms::InputValueChangeReason;
+pub use crate::forms::InputValueChangeReason;
 
 type VisibleReason = PasswordInputVisibleChangeReason;
 type Listener<T, R> = Rc<dyn Fn(&T, &mut ChangeDetails<R, InputEvent>, &mut Window, &mut App)>;

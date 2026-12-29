@@ -49,7 +49,7 @@ fn checkbox_child_restore_and_parent_restore_have_separate_paths(cx: &mut TestAp
         on_value_change: Some({
             let calls = calls.clone();
             Rc::new(move |value, details, _, _| {
-                assert_eq!(details.reason, ChangeReason::Restore);
+                assert_eq!(details.reason, CheckboxGroupValueChangeReason::Restore);
                 calls.borrow_mut().push("group");
                 if value.is_empty() {
                     details.cancel();
@@ -67,7 +67,7 @@ fn checkbox_child_restore_and_parent_restore_have_separate_paths(cx: &mut TestAp
                 let calls = calls.clone();
                 Rc::new(move |checked, details, _, _| {
                     assert_eq!(*checked, CheckedState::Checked);
-                    assert_eq!(details.reason, ChangeReason::Restore);
+                    assert_eq!(details.reason, CheckboxCheckedChangeReason::Restore);
                     calls.borrow_mut().push("child");
                 })
             }),
@@ -94,7 +94,11 @@ fn checkbox_child_restore_and_parent_restore_have_separate_paths(cx: &mut TestAp
         }
         assert_eq!(parent.get_checked(), CheckedState::Indeterminate);
         assert!(calls.borrow().is_empty());
-        assert!(!b.toggle_with(how(ChangeReason::Press, None), w, c));
+        assert!(!b.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            w,
+            c
+        ));
         assert!(!a.write(
             CheckedState::Indeterminate,
             checkbox_interaction(restore()),
@@ -150,7 +154,10 @@ fn checkbox_controlled_child_restore_waits_for_owner(cx: &mut TestAppContext) {
         assert_eq!(changes.get(), 0);
         assert_eq!(
             *proposals.borrow(),
-            [(vec![SharedString::from("a")], ChangeReason::Restore)]
+            [(
+                vec![SharedString::from("a")],
+                CheckboxGroupValueChangeReason::Restore
+            )]
         );
         let mut options = (*group.context.options()).clone();
         options.value = Some(vec!["a".into()]);
@@ -223,7 +230,7 @@ fn checkbox_proposal_precedes_child_callback_and_cancellation_stops_both_events(
         on_value_change: Some({
             let calls = calls.clone();
             Rc::new(move |value, details, _, _| {
-                assert_eq!(details.reason, ChangeReason::ItemPress);
+                assert_eq!(details.reason, CheckboxGroupValueChangeReason::ItemPress);
                 calls.borrow_mut().push(("group", value.clone()));
                 if value.contains(&"b".into()) {
                     details.cancel();
@@ -240,7 +247,7 @@ fn checkbox_proposal_precedes_child_callback_and_cancellation_stops_both_events(
                 let calls = calls.clone();
                 Rc::new(move |checked, details, _, _| {
                     assert_eq!(*checked, CheckedState::Checked);
-                    assert_eq!(details.reason, ChangeReason::Press);
+                    assert_eq!(details.reason, CheckboxCheckedChangeReason::Press);
                     calls.borrow_mut().push(("child", vec!["a".into()]));
                 })
             }),
@@ -264,8 +271,16 @@ fn checkbox_proposal_precedes_child_callback_and_cancellation_stops_both_events(
     });
     let (_, cx) = cx.add_window_view(|_, _| EmptyView);
     cx.update(|w, c| {
-        assert!(a.toggle_with(how(ChangeReason::Press, None), w, c));
-        assert!(!b.toggle_with(how(ChangeReason::Press, None), w, c));
+        assert!(a.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            w,
+            c
+        ));
+        assert!(!b.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            w,
+            c
+        ));
         assert_eq!(a.get_checked(), CheckedState::Checked);
         assert_eq!(b.get_checked(), CheckedState::Unchecked);
     });
@@ -306,12 +321,29 @@ fn checkbox_controlled_reset_proposes_default_and_waits_for_owner(cx: &mut TestA
         assert_eq!(group.get_value(), [SharedString::from("a")]);
         assert_eq!(
             *proposals.borrow(),
-            [(vec![SharedString::from("b")], ChangeReason::Reset)]
+            [(
+                vec![SharedString::from("b")],
+                CheckboxGroupValueChangeReason::Reset
+            )]
         );
         options.value = options.default_value.clone();
-        group.set_options(options);
+        group.set_options(options.clone());
         assert_eq!(group.submitted(), [SharedString::from("b")]);
         assert_eq!(proposals.borrow().len(), 1);
+
+        options.default_value = Some(Vec::new());
+        group.set_options(options.clone());
+        Control::reset(&*group, w, c);
+        assert_eq!(group.get_value(), [SharedString::from("b")]);
+        assert_eq!(
+            proposals.borrow().last(),
+            Some(&(Vec::new(), CheckboxGroupValueChangeReason::Reset))
+        );
+        assert_eq!(proposals.borrow().len(), 2);
+        options.value = Some(Vec::new());
+        group.set_options(options);
+        assert!(group.submitted().is_empty());
+        assert_eq!(proposals.borrow().len(), 2);
     });
 }
 
@@ -347,13 +379,21 @@ fn checkbox_parent_preserves_locked_values_outside_its_scope(cx: &mut TestAppCon
             [SharedString::from("ghost"), "locked".into()]
         );
         assert_eq!(parent.get_checked(), CheckedState::Unchecked);
-        assert!(parent.toggle_with(how(ChangeReason::Press, None), w, c));
+        assert!(parent.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            w,
+            c
+        ));
         assert_eq!(
             group.get_value(),
             [SharedString::from("b"), "c".into(), "locked".into()]
         );
         assert_eq!(parent.get_checked(), CheckedState::Checked);
-        assert!(parent.toggle_with(how(ChangeReason::Press, None), w, c));
+        assert!(parent.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            w,
+            c
+        ));
         assert_eq!(group.get_value(), [SharedString::from("locked")]);
         assert_eq!(parent.get_checked(), CheckedState::Unchecked);
     });
@@ -408,13 +448,21 @@ fn checkbox_parent_and_form_ignore_disabled_options(cx: &mut TestAppContext) {
     cx.update(|w, c| {
         assert_eq!(parent.get_checked(), CheckedState::Indeterminate);
         assert_eq!(group.submitted(), [SharedString::from("a")]);
-        assert!(parent.toggle_with(how(ChangeReason::Press, None), w, c));
+        assert!(parent.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            w,
+            c
+        ));
         assert_eq!(parent.get_checked(), CheckedState::Checked);
         assert_eq!(
             group.get_value(),
             [SharedString::from("a"), "b".into(), "c".into()]
         );
-        assert!(parent.toggle_with(how(ChangeReason::Press, None), w, c));
+        assert!(parent.toggle_with(
+            toggle_details(CheckboxCheckedChangeReason::Press, None),
+            w,
+            c
+        ));
         assert_eq!(group.get_value(), [SharedString::from("b")]);
         assert_eq!(parent.get_checked(), CheckedState::Indeterminate);
     });
@@ -538,8 +586,8 @@ fn field_label_follows_rebound_group_and_disabled_field_blocks_submission(cx: &m
 
     let (view, visual) = cx.add_window_view(|_, _| ReboundField {
         form: FormController::new(),
-        members: std::array::from_fn(|_| CheckboxController::new()),
-        groups: std::array::from_fn(|_| CheckboxGroupController::new()),
+        members: std::array::from_fn(|_| create_checkbox_controller()),
+        groups: std::array::from_fn(|_| create_checkbox_group_controller()),
         submissions: Default::default(),
         second: false,
         disabled: false,

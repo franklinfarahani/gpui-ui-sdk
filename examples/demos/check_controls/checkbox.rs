@@ -211,7 +211,10 @@ fn controlled(window: &mut Window, cx: &mut App) -> AnyElement {
                         *state = *value;
                         cx.notify();
                     });
-                    log(format!("{value:?} ({})", details.reason.as_str()));
+                    log(format!(
+                        "{value:?} ({})",
+                        gpui_ui_sdk::kernel::ChangeReason::from(details.reason).as_str()
+                    ));
                 }),
             "Email me about product updates",
             None,
@@ -275,7 +278,10 @@ fn schedule(window: &mut Window, cx: &mut App) -> AnyElement {
             } else {
                 names.join(", ")
             };
-            log(format!("{names} ({})", details.reason.as_str()));
+            log(format!(
+                "{names} ({})",
+                gpui_ui_sdk::kernel::ChangeReason::from(details.reason).as_str()
+            ));
             values.update(cx, |values, cx| {
                 values.clone_from(next);
                 cx.notify();

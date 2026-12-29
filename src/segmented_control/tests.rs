@@ -48,6 +48,25 @@ fn segmented_group_publishes_orientation_and_checks_the_radio_reached(cx: &mut T
 }
 
 #[gpui::test]
+fn segmented_control_arrows_wrap_unless_loop_is_false(cx: &mut TestAppContext) {
+    for loop_option in [None, Some(false), Some(true)] {
+        let controller = create_segmented_control_controller();
+        let (_, visual) = cx.add_window_view(|_, _| {
+            View(SegmentedControlOptions {
+                controller: Some(controller.clone()),
+                default_value: Some(Some("c".into())),
+                r#loop: loop_option,
+                ..Default::default()
+            })
+        });
+        visual.update(|window, cx| controller.focus(window, cx));
+        visual.simulate_keystrokes("right");
+        let expected = if loop_option == Some(false) { "c" } else { "a" };
+        assert_eq!(controller.get_value().as_deref(), Some(expected));
+    }
+}
+
+#[gpui::test]
 fn segmented_focus_skips_the_disabled_checked_option(cx: &mut TestAppContext) {
     let controller = create_segmented_control_controller();
     let (_, visual) = cx.add_window_view(|_, _| {

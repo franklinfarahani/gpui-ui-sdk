@@ -1082,6 +1082,74 @@ mod tests {
     use gpui::{TestAppContext, prelude::*};
 
     #[gpui::test]
+    fn form_reset_uses_the_default_code_without_committing(cx: &mut TestAppContext) {
+        use crate::form::{Form, FormController};
+
+        struct ResetFixture {
+            form: FormController,
+            code: OtpInputController,
+            options: OTPInputOptions,
+        }
+
+        impl gpui::Render for ResetFixture {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Form::new().controller(&self.form).child(
+                    OtpInput::with_options(self.options.clone())
+                        .controller(&self.code)
+                        .name("code")
+                        .child(OtpInputControl::new()),
+                )
+            }
+        }
+
+        for (controlled, default, proposal, remaining) in [
+            (None, Some("123456"), Some("123456"), "123456"),
+            (Some("654321"), None, None, "654321"),
+            (Some("654321"), Some("123456"), Some("123456"), "654321"),
+        ] {
+            let proposals = Rc::new(RefCell::new(Vec::new()));
+            let commits = Rc::new(RefCell::new(Vec::new()));
+            let code = create_otp_input_controller();
+            let form = FormController::new();
+            let mut page = crate::testing::mount(cx, |_, _| ResetFixture {
+                code: code.clone(),
+                form: form.clone(),
+                options: OTPInputOptions {
+                    value: controlled.map(Into::into),
+                    default_value: default.map(Into::into),
+                    on_value_change: Some({
+                        let proposals = proposals.clone();
+                        Rc::new(move |value, details| {
+                            proposals.borrow_mut().push((value.clone(), details.reason))
+                        })
+                    }),
+                    on_value_commit: Some({
+                        let commits = commits.clone();
+                        Rc::new(move |_, details| commits.borrow_mut().push(details.reason))
+                    }),
+                    ..Default::default()
+                },
+            });
+            page.context().update(|window, cx| {
+                if controlled.is_none() {
+                    assert!(code.set_value("654321", Default::default(), cx));
+                }
+                proposals.borrow_mut().clear();
+                commits.borrow_mut().clear();
+                form.reset(window, cx);
+            });
+            page.settle();
+            let expected: Vec<_> = proposal
+                .map(|value| (SharedString::from(value), OTPInputValueChangeReason::Reset))
+                .into_iter()
+                .collect();
+            assert_eq!(*proposals.borrow(), expected);
+            assert!(commits.borrow().is_empty());
+            assert_eq!(code.get_value().as_ref(), remaining);
+        }
+    }
+
+    #[gpui::test]
     fn controller_cleans_code_and_commits_full_changes(cx: &mut TestAppContext) {
         let reasons = Rc::new(RefCell::new(Vec::new()));
         let commits = Rc::new(RefCell::new(Vec::new()));

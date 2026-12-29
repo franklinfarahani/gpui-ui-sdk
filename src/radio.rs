@@ -143,12 +143,10 @@ pub struct RadioState {
 
 /// Indicator slot state.
 pub type RadioIndicatorState = RadioState;
-/// Indicator slot state.
-pub type RadioGroupIndicatorState = RadioState;
 
 /// Props for a radio indicator.
 #[derive(Clone, Debug, Default)]
-pub struct RadioIndicatorProps {
+pub struct RadioGroupIndicatorProps {
     /// Explicit item value, inherited from the containing radio when absent.
     pub value: Option<SharedString>,
     /// Keeps the indicator present while its item is unchecked.
@@ -156,8 +154,22 @@ pub struct RadioIndicatorProps {
     pub keep_mounted: bool,
 }
 
-/// Indicator slot props.
-pub type RadioGroupIndicatorProps = RadioIndicatorProps;
+/// Props for an indicator inside a radio. The radio supplies the value.
+#[derive(Clone, Debug, Default)]
+pub struct RadioIndicatorProps {
+    /// Keeps the indicator present while its item is unchecked.
+    #[doc(alias = "keepMounted")]
+    pub keep_mounted: bool,
+}
+
+impl From<RadioIndicatorProps> for RadioGroupIndicatorProps {
+    fn from(props: RadioIndicatorProps) -> Self {
+        Self {
+            value: None,
+            keep_mounted: props.keep_mounted,
+        }
+    }
+}
 
 /// Persistent value of a radio group.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -802,7 +814,9 @@ impl Radio {
 #[derive(Debug)]
 pub struct RadioIndicatorPart;
 
-fn indicator_owner(part: &PartContext<RadioGroupApi, RadioIndicatorProps>) -> Option<RadioProps> {
+fn indicator_owner(
+    part: &PartContext<RadioGroupApi, RadioGroupIndicatorProps>,
+) -> Option<RadioProps> {
     let owner = part.around.find::<RadioProps>();
     let value = part
         .props
@@ -824,19 +838,19 @@ fn indicator_owner(part: &PartContext<RadioGroupApi, RadioIndicatorProps>) -> Op
 
 impl PartSpec for RadioIndicatorPart {
     type Primitive = RadioGroupApi;
-    type Props = RadioIndicatorProps;
+    type Props = RadioGroupIndicatorProps;
     type State = RadioIndicatorState;
-    fn key(props: &RadioIndicatorProps, scope: &Scope) -> SharedString {
+    fn key(props: &RadioGroupIndicatorProps, scope: &Scope) -> SharedString {
         props
             .value
             .clone()
             .or_else(|| scope.find::<RadioProps>().map(|props| props.value.clone()))
             .unwrap_or_default()
     }
-    fn slot() -> SlotDefinition<RadioGroupApi, RadioIndicatorProps, RadioIndicatorState> {
+    fn slot() -> SlotDefinition<RadioGroupApi, RadioGroupIndicatorProps, RadioIndicatorState> {
         SlotDefinition::new(
             "indicator",
-            |_, part: &PartContext<RadioGroupApi, RadioIndicatorProps>| {
+            |_, part: &PartContext<RadioGroupApi, RadioGroupIndicatorProps>| {
                 indicator_owner(part)
                     .map(|owner| part.instance.state_for(&owner))
                     .unwrap_or_default()
@@ -850,17 +864,15 @@ impl PartSpec for RadioIndicatorPart {
     }
 }
 
-/// The stateful indicator of a radio.
-pub type RadioIndicator = PartElement<RadioIndicatorPart>;
 /// The indicator slot of the group primitive.
-pub type RadioGroupIndicator = RadioIndicator;
+pub type RadioIndicator = PartElement<RadioIndicatorPart>;
 
 impl RadioIndicator {
     /// Creates an indicator for the containing radio.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
     #[must_use]
     pub fn new() -> Self {
-        Self::with_props(RadioIndicatorProps::default())
+        Self::with_props(RadioIndicatorProps::default().into())
     }
 
     /// Uses an explicit radio value.
@@ -1573,28 +1585,33 @@ mod tests {
 
     #[gpui::test]
     fn arrows_skip_disabled_radios_and_respect_loop(cx: &mut TestAppContext) {
-        let controller = create_radio_group_controller();
-        struct View(RadioGroupController);
+        struct View(RadioGroupController, Option<bool>);
         impl gpui::Render for View {
             fn render(
                 &mut self,
                 _: &mut Window,
                 _: &mut gpui::Context<Self>,
             ) -> impl gpui::IntoElement {
-                RadioGroup::new()
-                    .controller(&self.0)
-                    .default_value("a")
-                    .r#loop(false)
-                    .child(Radio::new("a").child("A"))
-                    .child(Radio::new("b").disabled(true).child("B"))
-                    .child(Radio::new("c").child("C"))
+                RadioGroup::with_options(RadioGroupOptions {
+                    r#loop: self.1,
+                    ..Default::default()
+                })
+                .controller(&self.0)
+                .default_value("a")
+                .child(Radio::new("a").child("A"))
+                .child(Radio::new("b").disabled(true).child("B"))
+                .child(Radio::new("c").child("C"))
             }
         }
-        let (_, cx) = cx.add_window_view(|_, _| View(controller.clone()));
-        cx.update(|window, cx| controller.focus(window, cx));
-        cx.simulate_keystrokes("right");
-        assert_eq!(controller.get_value().as_deref(), Some("c"));
-        cx.simulate_keystrokes("right");
-        assert_eq!(controller.get_value().as_deref(), Some("c"));
+        for looping in [None, Some(false), Some(true)] {
+            let controller = create_radio_group_controller();
+            let (_, cx) = cx.add_window_view(|_, _| View(controller.clone(), looping));
+            cx.update(|window, cx| controller.focus(window, cx));
+            cx.simulate_keystrokes("right");
+            assert_eq!(controller.get_value().as_deref(), Some("c"));
+            cx.simulate_keystrokes("right");
+            let expected = if looping == Some(false) { "c" } else { "a" };
+            assert_eq!(controller.get_value().as_deref(), Some(expected));
+        }
     }
 }

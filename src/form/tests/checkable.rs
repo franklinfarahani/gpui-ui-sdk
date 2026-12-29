@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    checkbox::CheckboxController,
-    switch::{Switch, SwitchController, SwitchThumb},
+    checkbox::create_checkbox_controller,
+    switch::{Switch, SwitchThumb, create_switch_controller},
 };
 use std::cell::Cell;
 
@@ -9,8 +9,8 @@ use std::cell::Cell;
 fn checkbox_and_switch_refuse_clicks_until_root_and_fieldset_are_enabled(cx: &mut TestAppContext) {
     let root_disabled = Rc::new(Cell::new(false));
     let fieldset_disabled = Rc::new(Cell::new(false));
-    let checkbox = CheckboxController::new();
-    let switch = SwitchController::new();
+    let checkbox = create_checkbox_controller();
+    let switch = create_switch_controller();
     let (cx, log) = mount(cx, {
         let root_disabled = root_disabled.clone();
         let fieldset_disabled = fieldset_disabled.clone();

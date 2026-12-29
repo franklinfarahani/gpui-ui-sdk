@@ -35,7 +35,7 @@ export type Row = {
 
 export type Overrides = {
   /** Names Rust can't take, or that the forced adaptations table changes. */
-  renames: { match: Match; to: string; state?: string; reason: string }[]
+  renames: { match: Match; to: string; props?: string; state?: string; reason: string }[]
   /** Upstream names that have no Rust counterpart by design. */
   waivers: { match: Match; reason: string }[]
   /** Public Rust items upstream lacks that GPUI, Rust or the license requires. Each entry covers one path and kind. */
@@ -142,6 +142,7 @@ export function buildRows(surface: Surface, layers: Map<string, number>, overrid
   const slotType = (primitive: Item, slot: string, suffix: "Props" | "State") => {
     const id = `${primitive.module}::${primitive.name}.${slot}`
     const rename = overrides.renames.find((rule) => rule.match.id === id)
+    if (suffix === "Props" && rename?.props) return rename.props
     if (suffix === "State" && rename?.state && exportsByName.has(`${primitive.module}::${rename.state}`)) return rename.state
     if (rename && exportsByName.has(`${primitive.module}::${rename.to}${suffix}`)) return rename.to + suffix
     return partName(pascal(primitive.name), slot) + suffix
@@ -175,7 +176,10 @@ export function buildRows(surface: Surface, layers: Map<string, number>, overrid
       const exported = exportsByName.get(`${module}::${name}`)
       return exported ? byId.get(`${module}::${name}`) ?? itemRow(module, name, exported.kind, exported.doc) : itemRow(module, name, "type", doc, primitive.name)
     }
-    const rootPart = X
+    // SwitchPrimitive is the definition. Its builders live on Switch, while
+    // group primitives keep their options on the group, not the item root.
+    const root = overrides.renames.find((rule) => rule.match.id === `${module}::${primitive.name}.root`)
+    const rootPart = root && X === root.to + "Primitive" ? root.to : X
     // Options and events are methods of the root part, and also named by the options type.
     const exportedOptions = exportsByName.get(`${module}::${X}Options`)
     const publicOptions = exportedOptions?.members.length
@@ -200,7 +204,8 @@ export function buildRows(surface: Surface, layers: Map<string, number>, overrid
       const props = slot.props.filter((prop) => prop.name !== "id")
       const propsType = slotType(primitive, slot.name, "Props")
       const stateType = slotType(primitive, slot.name, "State")
-      if (props.length) memberRows(typeRow(propsType, `The props of ${part}.`), props, "prop", [propsType, propsType.slice(0, -"Props".length)])
+      const propsPart = overrides.renames.find((rule) => rule.match.id === partRow.id && rule.props)?.to ?? propsType.slice(0, -"Props".length)
+      if (props.length) memberRows(typeRow(propsType, `The props of ${part}.`), props, "prop", [propsType, propsPart])
       if (slot.state.length) {
         memberRows(typeRow(stateType, `The state ${part} hands render functions.`), slot.state, "slot-state", [stateType])
       }

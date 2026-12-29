@@ -363,7 +363,9 @@ fn multiple_calendar_toggles_in_sorted_order_and_validates_agent_writes(cx: &mut
 #[gpui::test]
 fn checkbox_group_tabs_past_disabled_options_and_toggles_once(cx: &mut TestAppContext) {
     use gpui::ParentElement;
-    use gpui_ui_sdk::checkbox::{Checkbox, CheckboxGroup, CheckboxGroupController};
+    use gpui_ui_sdk::checkbox::{
+        Checkbox, CheckboxGroup, CheckboxGroupController, create_checkbox_group_controller,
+    };
 
     struct GroupView(CheckboxGroupController);
 
@@ -381,7 +383,7 @@ fn checkbox_group_tabs_past_disabled_options_and_toggles_once(cx: &mut TestAppCo
         }
     }
 
-    let group = CheckboxGroupController::new();
+    let group = create_checkbox_group_controller();
     let (_, cx) = cx.add_window_view(|_, _| GroupView(group.clone()));
     cx.run_until_parked();
     cx.update(|window, cx| group.focus(window, cx));

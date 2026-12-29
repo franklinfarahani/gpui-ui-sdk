@@ -589,6 +589,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_explicit_disabled_blocks_a_focusable_button(cx: &mut TestAppContext) {
+        struct Fixture(Option<bool>, Rc<Cell<usize>>);
+
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let calls = self.1.clone();
+                let button = Button::new().focusable_when_disabled(true);
+                let button = match self.0 {
+                    Some(disabled) => button.disabled(disabled),
+                    None => button,
+                };
+                button
+                    .on_click(move |_, _, _| calls.set(calls.get() + 1))
+                    .child("Send")
+            }
+        }
+
+        for disabled in [None, Some(false), Some(true)] {
+            let calls = Rc::new(Cell::new(0));
+            let mut view = crate::testing::mount(cx, |_, _| Fixture(disabled, calls.clone()));
+            view.keys("tab enter");
+            assert_eq!(
+                calls.get(),
+                usize::from(disabled != Some(true)),
+                "{disabled:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
     fn custom_button_uses_the_native_pointer_enter_and_space_sources_once(cx: &mut TestAppContext) {
         struct Fixture(Rc<RefCell<Vec<ChangeSource>>>);
         impl Render for Fixture {
