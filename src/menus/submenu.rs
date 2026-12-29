@@ -13,9 +13,15 @@ pub(super) struct Node {
     pub(super) open: Cell<bool>,
     payload: RefCell<Option<crate::lists::Value>>,
     pub(super) anchor: RefCell<Option<crate::platform::Anchor>>,
-    pub(super) pending_focus: Cell<Option<MenuInitialFocus>>,
-    previous: Cell<Option<usize>>,
+    pub(super) pending_open: Cell<Option<PendingOpen>>,
+    pub(super) previous: Cell<Option<usize>>,
     pub(super) session: Cell<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PendingOpen {
+    pub(super) focus: MenuInitialFocus,
+    pub(super) pointer: bool,
 }
 
 impl Node {
@@ -161,7 +167,7 @@ impl Menu {
         self.node(id)
             .session
             .set(self.node(id).session.get().wrapping_add(1));
-        self.node(id).pending_focus.take();
+        self.node(id).pending_open.take();
         self.parent_closed(Some(id));
         if let Some(mut results) = self.results.remove(&Some(id)) {
             let result = results.requested.take().unwrap_or(PopupResult {
@@ -221,7 +227,7 @@ impl Menu {
             && let Some(previous) = self.node(id).previous.get()
         {
             self.active = Some(previous);
-            self.reveal_root = self.active;
+            self.reveal_row = self.active;
         }
         accepted
     }
@@ -279,9 +285,18 @@ impl Menu {
         id: usize,
         reason: ChangeReason,
         options: MenuOpenOptions,
+        pointer: bool,
         cx: &mut Context<Self>,
     ) -> bool {
         let node = self.node(id);
+        // Siblings have agreed to switch. Like the root, keep this request
+        // even if onOpenChange cancels it and the owner opens later.
+        if self.rows[id].controlled_open == Some(false) {
+            node.pending_open.set(Some(PendingOpen {
+                focus: initial_focus(&options),
+                pointer,
+            }));
+        }
         let handlers = &self.rows[id].item.handlers;
         let event = options.event;
         let payload_reason = options
@@ -290,7 +305,6 @@ impl Menu {
             .into();
         node.anchor.replace(options.anchor);
         node.previous.set(None);
-        node.pending_focus.set(None);
         let previous = node.payload.borrow().clone();
         let write = |value, cx: &mut Context<Self>| {
             Self::change_payload(
@@ -328,10 +342,8 @@ impl Menu {
     ) -> bool {
         let parent = self.rows[id].parent;
         let opening = !self.child_open(id);
-        let focus = if options.event.as_ref().map(InputEvent::source)
-            == Some(crate::kernel::ChangeSource::Touch)
-        {
-            MenuInitialFocus::Popup
+        let focus = if opening {
+            initial_focus(&options)
         } else {
             options.focus
         };
@@ -344,16 +356,15 @@ impl Menu {
                     return false;
                 }
             }
-            if !self.propose_child_open(id, reason, options, cx) {
+            if !self.propose_child_open(id, reason, options, false, cx) {
                 return false;
+            }
+            if self.rows[id].controlled_open == Some(false) {
+                return true;
             }
             let node = self.node(id);
             node.previous
                 .set(self.active.filter(|row| self.rows[*row].parent == parent));
-            if self.rows[id].controlled_open == Some(false) {
-                node.pending_focus.set(Some(focus));
-                return true;
-            }
             node.open.set(true);
         } else if let Some(payload) = options.payload
             && Self::change_payload(
@@ -404,18 +415,31 @@ impl Menu {
             MenuInitialFocus::First => self.visible_items(depth).next(),
             MenuInitialFocus::Last => self.visible_items(depth).next_back(),
             MenuInitialFocus::None => return false,
-            MenuInitialFocus::Popup => return true,
+            MenuInitialFocus::Popup => {
+                if self.keyboard_depth() != depth {
+                    self.active = None;
+                }
+                self.popup_depth = Some(depth);
+                return true;
+            }
         };
         let Some(item) = item else {
             return false;
         };
+        if !self.focus_item(depth, item, cx) {
+            return false;
+        }
+        self.reveal_row = Some(item);
+        true
+    }
+
+    pub(super) fn focus_item(&mut self, depth: usize, item: usize, cx: &mut Context<Self>) -> bool {
         if self.trail.get(depth).is_some_and(|&id| id != item)
             && self.refuses_submenu_close(depth, ChangeReason::SubmenuSwitch, None, cx)
         {
             return false;
         }
         self.active = Some(item);
-        self.reveal_root = self.active;
         true
     }
 }
