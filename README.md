@@ -58,14 +58,16 @@ For a Git dependency, replace `path` with
 `git = "https://github.com/franklinfarahani/gpui-ui-sdk.git"` and
 `rev = "<commit SHA>"` in the same table.
 
-Keep a controller on the view and compose the picker in `render`. This
-example also keeps the binding used by the agent below. An app that only
-needs a picker can omit the binding.
+Keep a controller on the view and compose the picker in `render`. Pass the
+choices to `items` so the agent can select a host before the popup first
+opens. `SelectContent` renders those choices automatically. An app that
+only needs a picker can omit the agent binding.
 
 ```rust
 use gpui::{Context, Entity, Window, prelude::*};
+use gpui_ui_sdk::lists::ListItem;
 use gpui_ui_sdk::select::{
-    Select, SelectBinding, SelectContent, SelectController, SelectItem,
+    Select, SelectBinding, SelectContent, SelectController,
     SelectLabel, SelectTrigger, SelectValue,
 };
 
@@ -86,11 +88,10 @@ impl Render for Assignment {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Select::new()
             .controller(&self.picker)
+            .items(["Ada", "Grace", "Margaret"].map(|name| ListItem::new(name, name)))
             .child(SelectLabel::new().child("Host"))
             .child(SelectTrigger::new().child(SelectValue::new().placeholder("Unassigned")))
-            .child(SelectContent::new().children(
-                ["Ada", "Grace", "Margaret"].map(|name| SelectItem::new(name).child(name))
-            ))
+            .child(SelectContent::new())
     }
 }
 ```
