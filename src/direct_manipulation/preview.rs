@@ -197,7 +197,7 @@ impl Preview {
         ) {
             return false;
         }
-        self.cancel();
+        self.cancel_from_press();
         self.gesture = Some((Gesture::new(event, true), options.to_vec()));
         self.show(
             Some(key),
@@ -274,6 +274,12 @@ impl Preview {
     /// Cancels a pointer scrub without choosing, such as on host focus loss.
     pub fn cancel(&mut self) {
         if let Some((gesture, _)) = &self.gesture {
+            self.pointer_cancel(gesture.last);
+        }
+    }
+
+    fn cancel_from_press(&mut self) {
+        if let Some((gesture, _)) = &self.gesture {
             self.pointer_cancel(gesture.down);
         }
     }
@@ -310,7 +316,7 @@ impl Preview {
 
 impl Drop for Preview {
     fn drop(&mut self) {
-        self.cancel();
+        self.cancel_from_press();
     }
 }
 
@@ -423,5 +429,45 @@ mod tests {
         assert!(preview.dragging());
         drop(preview);
         assert_eq!(previewed.borrow().as_deref(), None);
+    }
+
+    #[test]
+    fn preview_focus_loss_reports_the_latest_pointer_position() {
+        let current = Rc::new(RefCell::new(None));
+        let field = current.clone();
+        let canceled_at = Rc::new(RefCell::new(None));
+        let record = canceled_at.clone();
+        let mut preview = create_preview(PreviewOptions {
+            key: Some(current),
+            set: Some(Box::new(move |next, details| {
+                field.replace(next);
+                if details.reason == PreviewReason::FocusOut
+                    && let Some(Input::Pointer(pointer)) = details.event
+                {
+                    record.replace(Some(pointer.position));
+                }
+                true
+            })),
+            ..Default::default()
+        });
+        let press = Pointer::mouse(Point { x: 20., y: 10. }, Default::default());
+        let position = Point { x: 25., y: 10. };
+        assert!(preview.pointer_down(
+            press,
+            "dark",
+            &[PartBounds {
+                key: "dark".into(),
+                rect: Rect {
+                    left: 0.,
+                    top: 0.,
+                    right: 50.,
+                    bottom: 20.,
+                },
+            }]
+        ));
+        preview.pointer_move(Pointer { position, ..press });
+        preview.cancel();
+        assert_eq!(*canceled_at.borrow(), Some(position));
+        assert_eq!(preview.current(), None);
     }
 }

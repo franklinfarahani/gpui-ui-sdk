@@ -3,7 +3,7 @@
  "summary": {
   "present": 7539,
   "total": 7539,
-  "extra": 2120
+  "extra": 2114
  },
  "present": [
   "accordion",
@@ -8074,7 +8074,6 @@
   "direct_manipulation::Preview::pointer_up [method]",
   "direct_manipulation::Preview::pointerdown [method]",
   "direct_manipulation::Preview::show [method]",
-  "direct_manipulation::Preview::sync [method]",
   "direct_manipulation::Preview::value [method]",
   "direct_manipulation::Rect::bottom [field]",
   "direct_manipulation::Rect::center [method]",
@@ -8085,13 +8084,8 @@
   "direct_manipulation::Rect::width [method]",
   "direct_manipulation::ResizeChange::handle [field]",
   "direct_manipulation::ResizeChange::key [field]",
-  "direct_manipulation::ResizeChange::message [method]",
   "direct_manipulation::ResizeChange::reason [field]",
   "direct_manipulation::ResizeChange::rect [field]",
-  "direct_manipulation::ResizeLimits::aspect [field]",
-  "direct_manipulation::ResizeLimits::bounds [field]",
-  "direct_manipulation::ResizeLimits::max [field]",
-  "direct_manipulation::ResizeLimits::min [field]",
   "direct_manipulation::SpanAttrs::dragging [field]",
   "direct_manipulation::SpanAttrs::drawing [field]",
   "direct_manipulation::SpanAttrs::id [field]",

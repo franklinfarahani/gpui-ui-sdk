@@ -76,11 +76,11 @@ Use `update` and `remove` to change an existing range. Test a candidate using `i
 
 ## Read a Track
 
-Use `spans_on` for each track’s display, `value_at` to convert a window point and `span_style` to calculate the axis position and extent.
+Use `spans_on` for each track’s display, `value_at` to convert a window point and `span_style` to calculate the axis position and extent. To keep a draft in the owner’s state, supply a `DraftKey<SpansDraft<T>>` with callbacks to read and write that field. The pointer binding scrolls near a track’s edge and leaves the preview to the spans you render.
 
 ## Respond to a Change
 
-The `set` callback can accept, reject or defer a proposed change. `SpanChange` reports its action and reason. Return `SpanCommit::Pending` when the owner will answer later. The dropped range stays visible without an active drag until the owner calls `set_value` or the one-second wait expires. When routing input directly, schedule `expire_pending` for `pending_deadline`. The mounted pointer binding handles the timer for you.
+The `set` callback can accept, reject or defer a proposed change. `SpanChange` reports its action and reason. Use `SpanCommit::Apply` to update local state immediately. When you supply a `key` reader, the owner controls the displayed value. Write the new list in the setter or return `SpanCommit::Pending` to answer later. The dropped range stays visible without an active drag until the owner calls `set_value` or the one-second wait expires. When routing input directly, schedule `expire_pending` for `pending_deadline`. The mounted pointer binding handles the timer for you.
 
 ## What's Read Out
 

@@ -513,13 +513,21 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                 let depth = tree.rows[Self::index(&tree.rows, key)?].depth;
                 let start = event.position;
                 let key = key.clone();
+                let scroll_key = key.clone();
                 super::binding::begin(
                     owner,
                     event,
                     &part,
                     tree.options.preview,
-                    &tree.options.create_auto_scroll,
-                    |tree| tree.items.scrollports(),
+                    if tree.options.preview {
+                        &tree.options.create_auto_scroll
+                    } else {
+                        &DragScroll::Disabled
+                    },
+                    move |tree| {
+                        tree.items
+                            .scrollports(tree.items.get(&scroll_key).as_deref())
+                    },
                     move |tree| {
                         if !tree.start_grab(&key, true) {
                             return None;

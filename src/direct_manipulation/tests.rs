@@ -345,14 +345,14 @@ fn swipe_keeps_the_first_touch_scroll_anchor_when_a_second_row_receives_input(
         let draft = group.read_with(cx, |group, _| {
             assert_eq!(group.open().map(|open| open.side), before);
             assert_eq!(group.offset(&rows[1]), 0.);
-            group.draft().cloned().unwrap()
+            group.draft().unwrap().into_owned()
         });
         cx.simulate_mouse_move(b, None, Modifiers::default());
         pan(cx, b, TouchPhase::Started, 0.);
         pan(cx, b, TouchPhase::Moved, -30.);
         pan(cx, b, TouchPhase::Ended, 0.);
         group.read_with(cx, |group, _| {
-            assert_eq!(group.draft(), Some(&draft));
+            assert_eq!(group.draft().as_deref(), Some(&draft));
             assert_eq!(group.open().map(|open| open.side), before);
         });
         clock.advance_clock(std::time::Duration::from_millis(100));
@@ -931,7 +931,7 @@ fn bound_move_rebases_on_the_owner_and_clears_the_draft_before_commit() {
         Default::default(),
         MoveOptions {
             key: Some(Box::new(move || reader.borrow().clone())),
-            draft: Some(Rc::new(move |draft| {
+            draft: Some(record_draft::<MoveDraft>(move |draft| {
                 changes.borrow_mut().push(draft.map(|d| d.dx))
             })),
             set: Some(Box::new(move |positions, _| {
@@ -1013,7 +1013,7 @@ fn resize_publishes_start_before_snap_and_clear_before_grid_and_set() {
     let (write, notify, snap, grid, set) = (record(), record(), record(), record(), record());
     let mut resize = create_resize(ResizeOptions {
         boxes: [("a".into(), resize_start())].into(),
-        draft: Some(Rc::new(move |draft| {
+        draft: Some(record_draft(move |draft| {
             write(if draft.is_some() { "write" } else { "clear" })
         })),
         on_draft_change: Some(Rc::new(move |draft, _| {

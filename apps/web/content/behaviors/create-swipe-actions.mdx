@@ -31,7 +31,7 @@ Create one shared native behavior for the collection and give each participating
 
 ### Keep the Open Row in State
 
-The controller can keep its open row internally or share it through the optional `key` field. That field holds an `Option<SwipeOpen>` and is read live. Each open value records the row's key and logical side. Use the separate `draft` writer to observe the transient offset.
+The controller can keep its open row internally or share it through the optional `key` field. That field holds an `Option<SwipeOpen>` and is read live. Each open value records the row's key and logical side. To share the transient offset, pass a `DraftKey<SwipeDraft>` in `draft`. The row displays the offset returned by `read`. Opening another row clears that field through `write`. A swipe already in progress still settles from its last pointer movement.
 
 ### Add the Behavior
 

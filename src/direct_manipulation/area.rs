@@ -186,7 +186,16 @@ impl Area {
             x: x.snap(value.x),
             y: y.snap(value.y),
         };
-        value != self.value() && (self.options.set)(value, details)
+        if value == self.value() {
+            return false;
+        }
+        let accepted = (self.options.set)(value, details);
+        // A setter may disable the area in the same owner update as the new value.
+        // End that drag before the move can replace its last accepted reason.
+        if self.gesture.is_some() {
+            self.refresh();
+        }
+        accepted
     }
 
     fn at(&self, position: Point, area: Rect, rtl: bool) -> Point {
@@ -232,10 +241,6 @@ impl Area {
     }
 
     /// Follows the captured pointer using the current surface bounds.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken internal invariant: the gesture stays active while it moves.
     pub fn pointer_move(&mut self, event: Pointer, area: Rect, rtl: bool) {
         self.refresh();
         let Some((gesture, _)) = &mut self.gesture else {
@@ -247,8 +252,9 @@ impl Area {
         if self.apply(
             self.at(event.position, area, rtl),
             Change::new(AreaReason::Drag, Some(Input::Pointer(event))),
-        ) {
-            self.gesture.as_mut().unwrap().1 = AreaReason::Drag;
+        ) && let Some((_, reason)) = &mut self.gesture
+        {
+            *reason = AreaReason::Drag;
         }
     }
 
@@ -372,5 +378,53 @@ impl Area {
             now: value.x,
             text,
         }
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
+mod tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn area_owner_write_can_end_a_drag_before_the_move_returns() {
+        let state = Rc::new(Cell::new((Point::default(), false)));
+        let read = state.clone();
+        let disabled = state.clone();
+        let committed = Rc::new(Cell::new(None));
+        let commit = committed.clone();
+        let pointer = |x| Pointer::mouse(Point { x, y: 5. }, Default::default());
+        let mut area = create_area(AreaOptions {
+            value: Box::new(move || read.get().0),
+            set: Box::new(move |next, details| {
+                state.set((next, details.reason == AreaReason::Drag));
+                true
+            }),
+            disabled: Some(Box::new(move || disabled.get().1)),
+            on_commit: Some(Box::new(move |value, details| {
+                assert!(commit.get().is_none());
+                let Some(Input::Pointer(event)) = details.event else {
+                    panic!("the commit must carry the original press");
+                };
+                commit.set(Some((value, details.reason, event)));
+            })),
+            value_text: None,
+            x: None,
+            y: None,
+        });
+        let bounds = Rect {
+            left: 0.,
+            right: 10.,
+            top: 0.,
+            bottom: 10.,
+        };
+        let down = pointer(2.);
+        assert!(area.pointerdown(down, bounds, false));
+        area.pointer_move(pointer(6.), bounds, false);
+        assert_eq!(
+            committed.get(),
+            Some((Point { x: 0.6, y: 0.5 }, AreaReason::TrackPress, down))
+        );
+        area.pointer_up(pointer(6.));
     }
 }

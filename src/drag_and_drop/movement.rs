@@ -2359,13 +2359,18 @@ impl Transfer {
             |model| {
                 let key = key.to_owned();
                 let part = model.items.get(&key)?;
+                let scroll_key = key.clone();
                 super::binding::begin(
                     owner,
                     event,
                     &part,
                     true,
                     &model.options.create_auto_scroll,
-                    |model| model.containers.scrollports(),
+                    move |model| {
+                        model
+                            .containers
+                            .scrollports(model.items.get(&scroll_key).as_deref())
+                    },
                     move |model| {
                         if !model.start_grab(&key, true) {
                             return None;
@@ -2411,13 +2416,23 @@ impl Reorder {
             |model| {
                 let key = key.to_owned();
                 let part = model.transfer.items.get(&key)?;
+                let scroll_key = key.clone();
                 super::binding::begin(
                     owner,
                     event,
                     &part,
                     model.preview,
-                    &model.transfer.options.create_auto_scroll,
-                    |model| model.transfer.items.scrollports(),
+                    if model.preview {
+                        &model.transfer.options.create_auto_scroll
+                    } else {
+                        &super::DragScroll::Disabled
+                    },
+                    move |model| {
+                        model
+                            .transfer
+                            .items
+                            .scrollports(model.transfer.items.get(&scroll_key).as_deref())
+                    },
                     move |model| {
                         if !model.grab_pointer(&key) {
                             return None;

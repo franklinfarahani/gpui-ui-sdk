@@ -115,7 +115,7 @@ The setter receives the next box map and change reason. It can reject changes.
 
 ## Follow a Drag
 
-The draft writer runs before `on_draft_change` at pickup, on each move and on clear. A drop clears the draft before rounding all four coordinates and proposing the new map.
+To keep the preview in the owner’s state, pass a `DraftKey<ResizeDraft>` in `ResizeOptions::draft`. Its `write` callback runs before `on_draft_change` at pickup, on each move and on clear. Rendering and release read the owner’s current draft. A drop clears the draft before rounding all four coordinates and proposing the new map.
 
 ## What's Read Out
 

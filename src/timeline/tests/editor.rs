@@ -433,8 +433,9 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
         .absolute()
         .size(px(0.));
 
-        let lanes = stack_spans(self.editor.spans());
-        for span in self.editor.spans() {
+        let spans = self.editor.spans();
+        let lanes = stack_spans(&spans);
+        for span in spans.iter() {
             self.handles
                 .entry(span.id.clone())
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
@@ -500,6 +501,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                 .size_full();
                 let track_id = track.id.clone();
                 let geometry = geometries.clone();
+                let visible = spans.iter().filter(|span| span.track == track.id);
                 div()
                     .id(track.id.clone())
                     .role(Role::Group)
@@ -531,7 +533,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                     )
                     .child(track_bounds)
                     .child(Self::touch_target(cx, track.id.clone(), TouchTarget::Track))
-                    .children(self.editor.spans_on(track.id.as_ref()).map(|span| {
+                    .children(visible.map(|span| {
                         let style = self.editor.span_style(span, lanes.get(&span.id).copied());
                         let handle = self.handles[&span.id].clone();
                         let label = self.editor.label(span);

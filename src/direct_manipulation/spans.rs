@@ -6,7 +6,7 @@ use crate::{
     kernel::{PartHandle, Subscription},
     number::{decimals_of, round_to, step_count},
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use web_time::Instant;
 
 use gpui::{Bounds, Keystroke, Pixels, Point, SharedString};
@@ -208,7 +208,8 @@ pub enum SpanEdge {
 /// How the owner responds to a proposed change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpanCommit {
-    /// Apply the proposed list immediately.
+    /// Apply immediately to local state. With an owner reader, the owner
+    /// supplies the actual list and an unanswered drop remains pending.
     Apply,
     /// Keep ownership of the list and send the committed value separately.
     Pending,
@@ -229,10 +230,10 @@ pub type SpanSetter<T> = Box<dyn FnMut(&[Span<T>], &SpanChange) -> SpanCommit>;
 
 /// Configuration for drawing, moving, resizing and announcing spans.
 pub struct SpansOptions<T = ()> {
-    /// Reads the latest spans from owner state before an edit.
+    /// Reads the latest spans for display and before an edit.
     pub key: Option<Box<dyn Fn() -> Vec<Span<T>>>>,
-    /// Publishes active and pending drafts to a native store field.
-    pub draft: Option<super::DraftWriter<SpansDraft<T>>>,
+    /// Publishes and reads active and pending drafts in a native store field.
+    pub draft: Option<super::DraftKey<SpansDraft<T>>>,
     /// Edge scrolling when dragging bound spans.
     #[doc(alias = "createAutoScroll")]
     pub create_auto_scroll: DragScroll,
@@ -381,7 +382,7 @@ impl<T> Default for SpanPatch<T> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Gesture {
     Draw { at: f64, track: SharedString },
     Move(f64),
@@ -398,7 +399,7 @@ impl Gesture {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Press<T> {
     origin: Point<Pixels>,
     position: Point<Pixels>,
@@ -456,9 +457,10 @@ pub fn create_spans<T: Clone>(spans: Vec<Span<T>>, options: SpansOptions<T>) -> 
 impl<T> Drop for Spans<T> {
     fn drop(&mut self) {
         if self.active.is_some()
-            && let Some(write) = &self.options.draft
+            && let Some(key) = &self.options.draft
+            && (key.read)().is_some()
         {
-            write(self.resting.as_ref().map(|resting| &resting.draft));
+            (key.write)(self.resting.as_ref().map(|resting| &resting.draft));
         }
     }
 }
@@ -505,24 +507,30 @@ impl<T: Clone> Spans<T> {
     where
         T: 'static,
     {
-        let model = owner.borrow();
+        let mut model = owner.borrow_mut();
+        model.refresh_owner();
         let part = model.bound_spans.get(&id)?;
-        let at = event.position;
-        if model.disabled(model.find(&id)?) {
-            return None;
-        }
+        let press = model.prepare_span_press(&model.measured(), &id, edge, event.position)?;
+        let scroll_id = id;
         let pending = Rc::downgrade(owner);
         binding::begin(
             owner,
             event,
             &part,
-            true,
+            false,
             &model.options.create_auto_scroll,
-            |model| model.bound_tracks.scrollports(),
             move |model| {
                 model
-                    .span_pointerdown(&model.measured(), &id, edge, at)
-                    .then_some(1)
+                    .bound_tracks
+                    .scrollports(model.bound_spans.get(&scroll_id).as_deref())
+            },
+            move |model| {
+                model.refresh_owner();
+                if model.press.is_some() || model.find(&press.span.id).is_none() {
+                    return None;
+                }
+                model.press = Some(press.clone());
+                Some(1)
             },
             |model, p, _| {
                 model.pointer_move(&model.measured(), p);
@@ -564,11 +572,21 @@ impl<T: Clone> Spans<T> {
         )
     }
     fn publish(&self) {
-        if let Some(write) = &self.options.draft {
-            write(self.draft());
+        if let Some(key) = &self.options.draft {
+            (key.write)(self.internal_draft());
         }
     }
+
+    fn refresh_draft(&mut self) {
+        if self.press.as_ref().is_some_and(|press| press.active)
+            && let Some(key) = &self.options.draft
+        {
+            self.active = (key.read)();
+        }
+    }
+
     fn refresh_owner(&mut self) {
+        self.refresh_draft();
         if let Some(read) = &self.options.key {
             let next = read();
             // A read of the unchanged owner is not an acknowledgement of a pending drop.
@@ -576,7 +594,11 @@ impl<T: Clone> Spans<T> {
                 // Generic payloads can change without moving the edges. Keep
                 // them in the next preview and proposal, without an extra write.
                 if self.press.is_some() && self.resting.is_none() {
+                    let had_active = self.active.is_some();
                     self.apply_value(next);
+                    if had_active && self.active.is_none() {
+                        self.publish();
+                    }
                 } else {
                     self.value = next;
                 }
@@ -602,29 +624,50 @@ impl<T: Clone> Spans<T> {
     }
 
     /// Returns the current preview, including a released drop awaiting confirmation.
-    pub fn draft(&self) -> Option<&SpansDraft<T>> {
-        self.active
-            .as_ref()
-            .or_else(|| self.resting.as_ref().map(|resting| &resting.draft))
+    pub fn draft(&self) -> Option<Cow<'_, SpansDraft<T>>> {
+        match &self.options.draft {
+            Some(key) => (key.read)().map(Cow::Owned),
+            None => self.internal_draft().map(Cow::Borrowed),
+        }
+    }
+
+    fn internal_draft(&self) -> Option<&SpansDraft<T>> {
+        if self.press.as_ref().is_some_and(|press| press.active) {
+            self.active.as_ref()
+        } else {
+            self.resting.as_ref().map(|resting| &resting.draft)
+        }
     }
 
     /// Returns the spans to render.
-    pub fn spans(&self) -> &[Span<T>] {
-        self.draft().map_or(&self.value, |draft| &draft.spans)
+    pub fn spans(&self) -> Cow<'_, [Span<T>]> {
+        match self.draft() {
+            Some(Cow::Borrowed(draft)) => Cow::Borrowed(&draft.spans),
+            Some(Cow::Owned(draft)) => Cow::Owned(draft.spans),
+            None => self.options.key.as_ref().map_or_else(
+                || Cow::Borrowed(self.value.as_slice()),
+                |read| Cow::Owned(read()),
+            ),
+        }
     }
 
     /// Iterates through visible spans on a track.
     #[doc(alias = "spansOn")]
-    pub fn spans_on<'a>(&'a self, track: &'a str) -> impl Iterator<Item = &'a Span<T>> {
-        self.spans()
+    pub fn spans_on<'a>(&'a self, track: &'a str) -> impl Iterator<Item = Cow<'a, Span<T>>> {
+        let (borrowed, owned) = match self.spans() {
+            Cow::Borrowed(spans) => (spans, Vec::new()),
+            Cow::Owned(spans) => (&[][..], spans),
+        };
+        borrowed
             .iter()
+            .map(Cow::Borrowed)
+            .chain(owned.into_iter().map(Cow::Owned))
             .filter(move |span| span.track.as_ref() == track)
     }
 
     /// Returns the active pointer operation for a span.
     pub fn action(&self, id: &str) -> Option<SpanAction> {
-        self.active
-            .as_ref()
+        self.draft()
             .filter(|draft| draft.id.as_deref() == Some(id))
             .map(|draft| draft.action)
     }
@@ -657,6 +700,7 @@ impl<T: Clone> Spans<T> {
 
     /// Sets the owner's value and reconciles any active or pending pointer preview.
     pub fn set_value(&mut self, value: Vec<Span<T>>) {
+        self.refresh_draft();
         if self.apply_value(value) {
             self.publish();
         }
@@ -675,13 +719,16 @@ impl<T: Clone> Spans<T> {
                 resting.earlier.drain(..=index);
                 resting.deadline = Instant::now() + Duration::from_secs(1);
             } else {
+                changed = self.active.is_none() && self.shows_resting();
                 self.resting = None;
-                changed = self.active.is_none();
             }
         }
         let Some(press) = self.press.as_ref() else {
             return changed;
         };
+        if press.active && self.active.is_none() {
+            return changed;
+        }
         let had_active = self.active.is_some();
         let latest = self.latest();
         let preview = self
@@ -693,7 +740,9 @@ impl<T: Clone> Spans<T> {
             && !latest.iter().any(|span| span.id == press.span.id))
             || preview.is_some_and(|span| !self.allowed(latest, span))
         {
-            self.press = None;
+            if !press.active {
+                self.press = None;
+            }
             self.active = None;
         } else {
             let data = self
@@ -732,14 +781,26 @@ impl<T: Clone> Spans<T> {
             .pending_deadline()
             .is_some_and(|deadline| now >= deadline)
         {
+            let visible = self.active.is_none() && self.shows_resting();
             self.resting = None;
-            if self.active.is_none() {
+            if visible {
                 self.publish();
             }
             true
         } else {
             false
         }
+    }
+
+    fn shows_resting(&self) -> bool {
+        let Some(resting) = &self.resting else {
+            return false;
+        };
+        self.draft().is_some_and(|shown| {
+            shown.id == resting.draft.id
+                && shown.action == resting.draft.action
+                && same_ranges(&shown.spans, &resting.draft.spans)
+        })
     }
 
     /// Returns the snapped value under a window position on the named track.
@@ -799,22 +860,30 @@ impl<T: Clone> Spans<T> {
         if self.press.is_some() {
             return false;
         }
-        let Some(span) = self.find(id) else {
-            return false;
-        };
+        self.press = self.prepare_span_press(tracks, id, edge, point);
+        self.press.is_some()
+    }
+
+    fn prepare_span_press(
+        &self,
+        tracks: &[SpanTrack],
+        id: &str,
+        edge: Option<SpanEdge>,
+        point: Point<Pixels>,
+    ) -> Option<Press<T>> {
+        let span = self.find(id)?;
         if self.disabled(span) {
-            return false;
+            return None;
         }
         let grabbed = self.raw_value(tracks, span.track.as_ref(), point) - span.start;
-        self.press = Some(Press {
+        Some(Press {
             origin: point,
             position: point,
             span: span.clone(),
             gesture: edge.map_or(Gesture::Move(grabbed), Gesture::Resize),
             active: false,
             moved: false,
-        });
-        true
+        })
     }
 
     /// Updates the pointer preview after crossing the three-pixel drag threshold.
@@ -831,6 +900,22 @@ impl<T: Clone> Spans<T> {
         if !press.active && f64::from(delta.x).abs().max(f64::from(delta.y).abs()) < 3. {
             return false;
         }
+        let was_active = press.active;
+        if !was_active {
+            let draft = SpansDraft {
+                id: Some(press.span.id.clone()),
+                action: press.gesture.action(),
+                spans: self.latest().to_vec(),
+            };
+            self.active = Some(draft);
+            self.press.as_mut().unwrap().active = true;
+            self.publish();
+            // A draft observer may synchronously write to the owner.
+            self.refresh_owner();
+        }
+        let (Some(press), Some(draft)) = (self.press.as_ref(), self.active.as_ref()) else {
+            return !was_active;
+        };
         let mut span = press.span.clone();
         let track = match &press.gesture {
             Gesture::Draw { track, .. } => track,
@@ -871,27 +956,17 @@ impl<T: Clone> Spans<T> {
                 span = self.fit(span, Keep::Start);
             }
         }
-        let was_active = press.active;
         let id = press.span.id.clone();
-        if !was_active {
-            self.active = Some(SpansDraft {
-                id: Some(id.clone()),
-                action,
-                spans: self.latest().to_vec(),
-            });
-            self.publish();
-        }
-        let allowed = self.allowed(self.spans(), &span);
+        let allowed = self.allowed(&draft.spans, &span);
         if allowed {
             self.active = Some(SpansDraft {
                 id: Some(id),
                 action,
-                spans: replaced(self.spans(), span),
+                spans: replaced(&draft.spans, span),
             });
         }
         let press = self.press.as_mut().unwrap();
         press.position = point;
-        press.active = true;
         press.moved |= allowed;
         if allowed {
             self.publish();
@@ -917,6 +992,8 @@ impl<T: Clone> Spans<T> {
                     return self.commit(draft.spans, change, true);
                 }
                 self.publish();
+            } else if self.resting.is_some() {
+                self.publish();
             }
         } else if let (Gesture::Draw { at, .. }, Some(size)) = (press.gesture, self.options.size) {
             let span = self.fit(
@@ -936,10 +1013,11 @@ impl<T: Clone> Spans<T> {
 
     /// Cancels a press or active drag, restoring the previous visible spans.
     pub fn cancel(&mut self) -> bool {
+        self.refresh_draft();
         let Some(press) = self.press.take() else {
             return false;
         };
-        if self.active.take().is_some() {
+        if press.active && (self.active.take().is_some() || self.resting.is_some()) {
             self.publish();
         }
         if press.active && !matches!(press.gesture, Gesture::Draw { .. }) {
@@ -1141,8 +1219,8 @@ impl<T: Clone> Spans<T> {
             self.announce(SpansMessageKind::Change(change.action), &span);
         }
         let changed = match decision {
-            SpanCommit::Apply => self.apply_value(spans),
-            SpanCommit::Pending => {
+            SpanCommit::Apply if self.options.key.is_none() => self.apply_value(spans),
+            SpanCommit::Apply | SpanCommit::Pending => {
                 if let Some(next) = self.options.key.as_ref().map(|read| read())
                     && !same_ranges(&next, &self.value)
                 {
@@ -1336,13 +1414,20 @@ mod tests {
             },
         ]));
         let read = owner.clone();
+        let save = owner.clone();
         let held = Rc::new(std::cell::Cell::new(false));
         let write = held.clone();
         let mut editor = create_spans(
             Vec::new(),
             SpansOptions {
                 key: Some(Box::new(move || read.borrow().clone())),
-                draft: Some(Rc::new(move |draft| write.set(draft.is_some()))),
+                draft: Some(crate::direct_manipulation::record_draft::<SpansDraft<_>>(
+                    move |draft| write.set(draft.is_some()),
+                )),
+                set: Some(Box::new(move |next, _| {
+                    save.replace(next.to_vec());
+                    SpanCommit::Apply
+                })),
                 ..Default::default()
             },
         );
@@ -1387,11 +1472,13 @@ mod tests {
 
     #[test]
     fn drop_proposes_while_held_and_publishes_only_its_final_draft() {
-        for (decision, synchronous) in [
-            (SpanCommit::Pending, false),
-            (SpanCommit::Pending, true),
-            (SpanCommit::Apply, false),
-            (SpanCommit::Reject, false),
+        for (decision, controlled, synchronous) in [
+            (SpanCommit::Pending, true, false),
+            (SpanCommit::Pending, true, true),
+            (SpanCommit::Apply, false, false),
+            (SpanCommit::Apply, true, true),
+            (SpanCommit::Apply, true, false),
+            (SpanCommit::Reject, true, false),
         ] {
             let before = span("a", 20., 40.);
             let after = span("a", 30., 50.);
@@ -1401,17 +1488,25 @@ mod tests {
             let drafts = notices.clone();
             let proposals = notices.clone();
             let mut editor = create_spans(
-                Vec::new(),
+                vec![before.clone()],
                 SpansOptions {
-                    key: Some(Box::new(move || read.borrow().clone())),
-                    draft: Some(Rc::new(move |draft| {
-                        let notice = match draft {
-                            Some(draft) if draft.id.is_some() => Notice::Held(draft.spans[0].start),
-                            Some(draft) => Notice::Resting(draft.spans[0].start),
-                            None => Notice::Clear,
-                        };
-                        drafts.borrow_mut().push(notice);
-                    })),
+                    key: if controlled {
+                        Some(Box::new(move || read.borrow().clone()))
+                    } else {
+                        None
+                    },
+                    draft: Some(crate::direct_manipulation::record_draft::<SpansDraft<_>>(
+                        move |draft| {
+                            let notice = match draft {
+                                Some(draft) if draft.id.is_some() => {
+                                    Notice::Held(draft.spans[0].start)
+                                }
+                                Some(draft) => Notice::Resting(draft.spans[0].start),
+                                None => Notice::Clear,
+                            };
+                            drafts.borrow_mut().push(notice);
+                        },
+                    )),
                     set: Some(Box::new(move |spans, _| {
                         proposals
                             .borrow_mut()
@@ -1427,7 +1522,7 @@ mod tests {
             assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
             assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
             assert_eq!(editor.pointer_up(), decision != SpanCommit::Reject);
-            let pending = decision == SpanCommit::Pending && !synchronous;
+            let pending = controlled && decision != SpanCommit::Reject && !synchronous;
             assert_eq!(
                 *notices.borrow(),
                 [
@@ -1443,7 +1538,7 @@ mod tests {
             );
             assert_eq!(editor.pending_deadline().is_some(), pending);
             assert_eq!(
-                editor.spans(),
+                editor.spans().as_ref(),
                 &[if decision == SpanCommit::Reject {
                     before
                 } else {
@@ -1461,11 +1556,13 @@ mod tests {
             vec![span("a", 20., 40.), span("b", 40., 100.)],
             SpansOptions {
                 overlap: false,
-                draft: Some(Rc::new(move |draft| {
-                    observed
-                        .borrow_mut()
-                        .push(draft.map(|draft| draft.spans[0].start));
-                })),
+                draft: Some(crate::direct_manipulation::record_draft::<SpansDraft<_>>(
+                    move |draft| {
+                        observed
+                            .borrow_mut()
+                            .push(draft.map(|draft| draft.spans[0].start));
+                    },
+                )),
                 set: Some(Box::new(|_, _| panic!("blocked span submitted"))),
                 ..Default::default()
             },
@@ -1479,5 +1576,105 @@ mod tests {
         assert!(!editor.pointer_move(&tracks(), point(px(50.), px(50.))));
         assert!(!editor.pointer_up());
         assert_eq!(*notices.borrow(), [Some(20.), None]);
+    }
+
+    #[test]
+    fn owner_removal_during_pickup_clears_the_draft_but_holds_input_until_release() {
+        let owner = Rc::new(RefCell::new(vec![span("a", 20., 40.), span("b", 60., 80.)]));
+        let read = owner.clone();
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let observed = notices.clone();
+        let mut editor = create_spans(
+            Vec::new(),
+            SpansOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                draft: Some(crate::direct_manipulation::record_draft::<SpansDraft<_>>(
+                    move |draft| {
+                        observed
+                            .borrow_mut()
+                            .push(draft.map(|draft| draft.spans.len()));
+                        if draft.is_some() {
+                            owner.borrow_mut().retain(|span| span.id.as_ref() != "a");
+                        }
+                    },
+                )),
+                set: Some(Box::new(|_, _| panic!("invalidated draft submitted"))),
+                ..Default::default()
+            },
+        );
+        let origin = point(px(50.), px(25.));
+        assert!(editor.span_pointerdown(&tracks(), "a", None, origin));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+        assert!(editor.draft().is_none());
+        assert_eq!(editor.spans().as_ref(), [span("b", 60., 80.)]);
+        assert!(editor.pointer_held());
+        assert!(!editor.keydown("b", &[], &Keystroke::parse("down").unwrap()));
+        assert!(!editor.span_pointerdown(&tracks(), "b", None, origin));
+        assert!(!editor.pointer_move(&tracks(), point(px(50.), px(45.))));
+        assert!(!editor.pointer_up());
+        assert!(!editor.pointer_held());
+        assert_eq!(*notices.borrow(), [Some(2), None]);
+    }
+
+    #[test]
+    fn pickup_uses_the_press_offset_but_projects_against_live_track_geometry() {
+        let mut editor = create_spans(vec![span("a", 20., 40.)], SpansOptions::default());
+        editor.press = editor.prepare_span_press(&tracks(), "a", None, point(px(50.), px(25.)));
+        let mut shifted = tracks();
+        shifted[0].bounds.origin.y -= px(10.);
+        assert!(editor.pointer_move(&shifted, point(px(50.), px(35.))));
+        assert_eq!(editor.spans().as_ref(), [span("a", 40., 60.)]);
+    }
+
+    #[test]
+    fn visible_spans_follow_the_owner_between_gestures() {
+        let owner = Rc::new(RefCell::new(vec![span("a", 20., 40.)]));
+        let read = owner.clone();
+        let editor = create_spans(
+            Vec::new(),
+            SpansOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                ..Default::default()
+            },
+        );
+        owner.replace(vec![span("b", 30., 50.)]);
+        assert_eq!(editor.spans().as_ref(), [span("b", 30., 50.)]);
+        assert_eq!(editor.spans_on("day").next().unwrap().id, "b");
+    }
+
+    #[test]
+    fn external_draft_is_visible_and_a_replacement_survives_drop_expiry() {
+        let written = Rc::new(RefCell::new(None::<SpansDraft>));
+        let read = written.clone();
+        let write = written.clone();
+        let mut editor = create_spans(
+            vec![span("a", 20., 40.)],
+            SpansOptions {
+                draft: Some(super::super::DraftKey {
+                    read: Rc::new(move || read.borrow().clone()),
+                    write: Rc::new(move |draft| {
+                        write.replace(draft.cloned());
+                    }),
+                }),
+                set: Some(Box::new(|_, _| SpanCommit::Pending)),
+                ..Default::default()
+            },
+        );
+        let point = |y| point(px(50.), px(y));
+        assert!(editor.span_pointerdown(&tracks(), "a", None, point(25.)));
+        assert!(editor.pointer_move(&tracks(), point(35.)));
+        written.borrow_mut().as_mut().unwrap().spans[0].end = 55.;
+        assert_eq!(editor.spans_on("day").next().unwrap().end, 55.);
+        assert!(editor.pointer_up());
+        assert_eq!(editor.spans().as_ref(), [span("a", 30., 55.)]);
+        let deadline = editor.pending_deadline().unwrap();
+        written.replace(Some(SpansDraft {
+            id: Some("b".into()),
+            action: SpanAction::Draw,
+            spans: vec![span("b", 5., 10.)],
+        }));
+        assert!(editor.expire_pending(deadline));
+        assert_eq!(editor.action("b"), Some(SpanAction::Draw));
+        assert_eq!(editor.spans().as_ref(), [span("b", 5., 10.)]);
     }
 }

@@ -99,7 +99,7 @@ Use the setter to accept or reject the next position map together with its chang
 
 ## Follow a Drag
 
-Read the current draft and render its geometry in every view that previews the gesture.
+Read the current draft and render its geometry in every view that previews the gesture. To share a draft with the owner, pass a `DraftKey<MoveDraft>` in `MoveOptions::draft`. Its `write` callback runs before `on_draft_change`. The next move reads the current group, and release uses the owner’s latest displacement. Clearing the draft cancels the proposal.
 
 <Demo
   name="behaviors/move-live"

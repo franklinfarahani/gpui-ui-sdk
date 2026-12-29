@@ -5,8 +5,49 @@
 //! indexing an unknown owner by a string key.
 
 pub use crate::layout::Point;
-type DraftWriter<T> = std::rc::Rc<dyn Fn(Option<&T>)>;
 use gpui::{Keystroke, Modifiers};
+use std::rc::Rc;
+
+type DraftWriter<T> = Rc<dyn Fn(Option<&T>)>;
+
+/// Access to a draft field in the owner's state. The owner can replace or
+/// clear the draft synchronously, including from a change notification.
+#[derive(Clone)]
+pub struct DraftKey<T> {
+    /// Read the current value without borrowing the owner across callbacks.
+    pub read: Rc<dyn Fn() -> Option<T>>,
+    /// Publish a draft, or clear the field with `None`.
+    pub write: DraftWriter<T>,
+}
+
+impl<T> std::fmt::Debug for DraftKey<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DraftKey").finish_non_exhaustive()
+    }
+}
+
+#[cfg(all(
+    test,
+    any(
+        not(sdk_focus),
+        sdk_focus = "direct_manipulation",
+        sdk_focus = "timeline",
+        sdk_focus = "motion"
+    )
+))]
+pub(crate) fn record_draft<T: Clone + 'static>(
+    record: impl Fn(Option<&T>) + 'static,
+) -> DraftKey<T> {
+    let draft = Rc::new(std::cell::RefCell::new(None));
+    let reader = draft.clone();
+    DraftKey {
+        read: Rc::new(move || reader.borrow().clone()),
+        write: Rc::new(move |value| {
+            draft.replace(value.cloned());
+            record(value);
+        }),
+    }
+}
 
 mod area;
 mod movement;

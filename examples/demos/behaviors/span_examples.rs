@@ -288,7 +288,11 @@ impl Track {
         if extent <= 0. || breadth <= 0. || self.spans.pointer_held() {
             return;
         }
-        let spans = self.spans.spans_on(track).cloned().collect::<Vec<_>>();
+        let spans = self
+            .spans
+            .spans_on(track)
+            .map(std::borrow::Cow::into_owned)
+            .collect::<Vec<_>>();
         let stacked = self.stacked(&spans);
         let (start_edge, end_edge) = self.example.edges();
         let hit = spans.iter().rev().find_map(|span| {
@@ -456,7 +460,11 @@ impl Track {
         let vertical = example.axis() == SpanAxis::Vertical;
         let bounds = self.bounds[index].clone();
         let owner = cx.weak_entity();
-        let spans = self.spans.spans_on(key).cloned().collect::<Vec<_>>();
+        let spans = self
+            .spans
+            .spans_on(key)
+            .map(std::borrow::Cow::into_owned)
+            .collect::<Vec<_>>();
         let stacked = self.stacked(&spans);
         let extent = if vertical {
             bounds.get().size.height

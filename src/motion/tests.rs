@@ -629,7 +629,9 @@ fn an_unmounted_swipe_clears_the_owners_draft_and_ignores_later_input(cx: &mut T
     let (view, cx) = cx.add_window_view(|window, cx| {
         let group = create_swipe_actions(
             SwipeActionsOptions {
-                draft: Some(Rc::new(move |draft| log.borrow_mut().push(draft.cloned()))),
+                draft: Some(record_draft::<SwipeDraft>(move |draft| {
+                    log.borrow_mut().push(draft.cloned())
+                })),
                 ..Default::default()
             },
             window,
@@ -677,6 +679,32 @@ fn an_unmounted_swipe_clears_the_owners_draft_and_ignores_later_input(cx: &mut T
     let count = drafts.borrow().len();
     cx.update(|window, cx| touch(1, TouchPhase::Moved, 90., 20., window, cx));
     assert_eq!(drafts.borrow().len(), count);
+}
+
+#[gpui::test]
+fn removing_a_swiped_row_frees_the_group_for_its_replacement(cx: &mut TestAppContext) {
+    let (view, cx) = swipe_view(cx);
+    let group = view.read_with(cx, |view, _| view.group.clone());
+    let start = point(px(10.), px(20.));
+    let end = point(px(35.), px(20.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    group.read_with(cx, |group, _| assert_eq!(group.draft().unwrap().key, "row"));
+    view.update(cx, |view, cx| {
+        view.row.key = "replacement".into();
+        view.row.focus = cx.focus_handle();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    group.read_with(cx, |group, _| assert!(group.draft().is_none()));
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    group.read_with(cx, |group, _| {
+        assert_eq!(group.draft().unwrap().key, "replacement")
+    });
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
 }
 
 #[gpui::test]
@@ -2008,7 +2036,9 @@ fn swipe_publishes_drafts_and_only_runs_enabled_full_swipes_on_release(cx: &mut 
                     calls.set(calls.get() + 1);
                     true
                 })),
-                draft: Some(Rc::new(move |d| draft.set(d.map(|d| d.full)))),
+                draft: Some(record_draft::<SwipeDraft>(move |d| {
+                    draft.set(d.map(|d| d.full))
+                })),
                 key: Some(field.clone()),
                 ..Default::default()
             },

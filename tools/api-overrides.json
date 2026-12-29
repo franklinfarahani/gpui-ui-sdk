@@ -2944,6 +2944,21 @@
       "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
     },
     {
+      "path": "direct_manipulation::DraftKey",
+      "kind": "struct",
+      "reason": "Rust cannot index an arbitrary owner by a string key. Typed readers and writers expose the current draft, including synchronous owner changes."
+    },
+    {
+      "path": "direct_manipulation::DraftKey::read",
+      "kind": "field",
+      "reason": "Rust cannot index an arbitrary owner by a string key. Typed readers and writers expose the current draft, including synchronous owner changes."
+    },
+    {
+      "path": "direct_manipulation::DraftKey::write",
+      "kind": "field",
+      "reason": "Rust cannot index an arbitrary owner by a string key. Typed readers and writers expose the current draft, including synchronous owner changes."
+    },
+    {
       "path": "direct_manipulation::HoldEnd",
       "kind": "enum",
       "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
@@ -2972,11 +2987,6 @@
       "path": "direct_manipulation::MoveBounds",
       "kind": "struct",
       "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
-    },
-    {
-      "path": "direct_manipulation::MoveDraft::offset",
-      "kind": "method",
-      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
     },
     {
       "path": "direct_manipulation::MoveOptions::announce",
@@ -3100,11 +3110,6 @@
     },
     {
       "path": "direct_manipulation::ResizeChange",
-      "kind": "struct",
-      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
-    },
-    {
-      "path": "direct_manipulation::ResizeLimits",
       "kind": "struct",
       "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
     },
@@ -3302,11 +3307,6 @@
       "path": "direct_manipulation::SwipeStrip",
       "kind": "struct",
       "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
-    },
-    {
-      "path": "direct_manipulation::resize_box",
-      "kind": "function",
-      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
     },
     {
       "path": "popover::PopoverPresentation",

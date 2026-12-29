@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::BTreeMap};
 impl MoveDraft {
     /// The displacement as a model point.
     #[must_use]
-    pub fn offset(&self) -> Point {
+    pub(super) fn offset(&self) -> Point {
         Point {
             x: self.dx,
             y: self.dy,
@@ -96,8 +96,8 @@ type MoveMessageFormatter = Box<dyn Fn(MoveMessage<'_>) -> String>;
 pub struct MoveOptions {
     /// Reads the current positions from the owner's state.
     pub key: Option<Box<dyn Fn() -> Positions>>,
-    /// Writes the live draft to the owner's state before notifying listeners.
-    pub draft: Option<super::DraftWriter<MoveDraft>>,
+    /// Reads and writes the live draft in the owner's state.
+    pub draft: Option<super::DraftKey<MoveDraft>>,
     /// Receives one proposed position map per move and may reject it.
     pub set: Option<ChangeHandler<Positions, MoveReason>>,
     /// Resolves the moving group from the pressed key.
@@ -170,8 +170,12 @@ impl Move {
 
     /// Current active drag draft, once past the movement threshold.
     #[must_use]
-    pub fn draft(&self) -> Option<&MoveDraft> {
-        self.draft.as_ref()
+    pub fn draft(&self) -> Option<Cow<'_, MoveDraft>> {
+        if let Some(draft) = &self.options.draft {
+            (draft.read)().map(Cow::Owned)
+        } else {
+            self.draft.as_ref().map(Cow::Borrowed)
+        }
     }
 
     /// Whether this item is in the moving group.
@@ -183,8 +187,7 @@ impl Move {
     /// Live translation for this item's native view.
     #[must_use]
     pub fn style(&self, key: &str) -> Option<Point> {
-        self.draft
-            .as_ref()
+        self.draft()
             .filter(|draft| draft.keys.iter().any(|item| item == key))
             .map(|draft| draft.offset())
     }
@@ -350,10 +353,6 @@ impl Move {
     }
 
     /// Updates the live displacement from the initial press.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken internal invariant: a moving gesture always has a draft.
     pub fn pointer_move(&mut self, event: Pointer) {
         let Some((gesture, key)) = self.gesture.as_mut() else {
             return;
@@ -374,12 +373,16 @@ impl Move {
                 event,
             );
         }
+        let keys = match self.draft() {
+            Some(Cow::Borrowed(draft)) => draft.keys.clone(),
+            Some(Cow::Owned(draft)) => draft.keys,
+            None => return,
+        };
         let scale = self.options.scale.as_ref().map_or(1.0, |scale| scale());
         let offset = Point {
             x: offset.x / scale,
             y: offset.y / scale,
         };
-        let keys = self.draft.as_ref().unwrap().keys.clone();
         let snap = self.options.snap.as_ref().map_or(
             MoveSnap {
                 offset,
@@ -432,7 +435,13 @@ impl Move {
             return false;
         }
         self.gesture = None;
-        let Some(draft) = self.draft.take() else {
+        let local = self.draft.take();
+        let Some(draft) = self
+            .options
+            .draft
+            .as_ref()
+            .map_or_else(|| local, |draft| (draft.read)())
+        else {
             return false;
         };
         self.set_draft(None, event);
@@ -447,8 +456,8 @@ impl Move {
 
     fn set_draft(&mut self, draft: Option<MoveDraft>, event: Pointer) {
         self.draft = draft;
-        if let Some(write) = &self.options.draft {
-            write(self.draft.as_ref());
+        if let Some(key) = &self.options.draft {
+            (key.write)(self.draft.as_ref());
         }
         if let Some(callback) = &mut self.options.on_draft_change {
             callback(self.draft.as_ref(), event);
@@ -459,5 +468,49 @@ impl Move {
 impl Drop for Move {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn bound_move_uses_the_owners_live_group_offset_and_clear() {
+        let draft = Rc::new(RefCell::new(None));
+        let read = draft.clone();
+        let write = draft.clone();
+        let mut movement = create_move(
+            Positions::from([
+                ("a".into(), Point::default()),
+                ("b".into(), Point::default()),
+            ]),
+            MoveOptions {
+                draft: Some(super::super::DraftKey {
+                    read: Rc::new(move || read.borrow().clone()),
+                    write: Rc::new(move |next| *write.borrow_mut() = next.cloned()),
+                }),
+                ..MoveOptions::default()
+            },
+        );
+        let pointer = |x| Pointer::mouse(Point { x, y: 0. }, Default::default());
+        assert!(movement.pointer_down(pointer(0.), "a"));
+        movement.pointer_move(pointer(8.));
+        draft.borrow_mut().as_mut().unwrap().keys = vec!["b".into()];
+        movement.pointer_move(pointer(12.));
+        assert!(!movement.dragging("a"));
+        assert_eq!(movement.style("b"), Some(Point { x: 12., y: 0. }));
+        draft.borrow_mut().as_mut().unwrap().dx = 22.;
+        assert!(movement.pointer_up(pointer(12.)));
+        assert_eq!(movement.positions()["b"].x, 22.);
+        assert!(draft.borrow().is_none());
+
+        assert!(movement.pointer_down(pointer(0.), "a"));
+        movement.pointer_move(pointer(8.));
+        *draft.borrow_mut() = None;
+        movement.pointer_move(pointer(12.));
+        assert!(!movement.pointer_up(pointer(12.)));
+        assert_eq!(movement.positions()["a"], Point::default());
     }
 }

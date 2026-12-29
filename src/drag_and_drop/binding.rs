@@ -129,8 +129,11 @@ impl<K: Clone + Eq + Hash + 'static> Targets<K> {
             .find(|(k, _)| k == key)
             .map(|(_, p)| p.clone())
     }
-    pub(crate) fn scrollports(&self) -> Vec<ScrollTarget> {
+    pub(crate) fn scrollports(&self, ignored: Option<&PartHandle>) -> Vec<ScrollTarget> {
+        // Resolve the moving element from the current registration on every
+        // frame. Its original handle may have been rebound or unmounted.
         let mut seen = HashSet::new();
+        let ignored = ignored.map(|part| std::ptr::from_ref(part) as usize);
         let mut targets = Vec::new();
         let entries = self.0.borrow();
         let mut keys = HashSet::new();
@@ -149,6 +152,9 @@ impl<K: Clone + Eq + Hash + 'static> Targets<K> {
             for (depth, (id, handle)) in ports.iter().enumerate().rev() {
                 if !seen.insert(*id) {
                     break; // This port and its parents were collected together.
+                }
+                if Some(*id) == ignored {
+                    continue;
                 }
                 targets.push((
                     std::cmp::Reverse(depth),
@@ -174,10 +180,8 @@ pub(super) struct DragSession(RefCell<Option<super::pointer::WeakDragBinding>>);
 fn automatic_path(
     mut ports: Vec<ScrollTarget>,
     pointer: Point<Pixels>,
-    dragged: usize,
     previous: &mut Vec<usize>,
 ) -> Vec<ScrollTarget> {
-    ports.retain(|port| port.id != dragged);
     let hit = |port: &ScrollTarget| port.handle.bounds().contains(&pointer);
     if ports.iter().any(hit) {
         ports.retain(hit);
@@ -248,7 +252,7 @@ pub(crate) fn begin<T: 'static>(
     let moved = started.clone();
     let ended = started.clone();
     let track = Rc::new(track);
-    let scroller = if !preview || matches!(scroll, DragScroll::Disabled) {
+    let scroller = if matches!(scroll, DragScroll::Disabled) {
         None
     } else {
         let options = match scroll {
@@ -270,19 +274,13 @@ pub(crate) fn begin<T: 'static>(
             }
             _ => {
                 let owner = moved.clone();
-                let dragged = std::ptr::from_ref(part) as usize;
                 let previous = RefCell::new(Vec::new());
                 scroller.with_hit_path(move |p, _, _| {
                     let Some(owner) = owner.upgrade() else {
                         return Some(Vec::new());
                     };
                     let ports = targets(&owner.borrow());
-                    Some(automatic_path(
-                        ports,
-                        p,
-                        dragged,
-                        &mut previous.borrow_mut(),
-                    ))
+                    Some(automatic_path(ports, p, &mut previous.borrow_mut()))
                 })
             }
         })
@@ -379,15 +377,10 @@ mod tests {
         };
         let outside = point(px(-1.), px(-1.));
         let mut previous = vec![1, 2, 3];
-        let path = automatic_path(
-            vec![target(1), target(3), target(4)],
-            outside,
-            1,
-            &mut previous,
-        );
+        let path = automatic_path(vec![target(3), target(4)], outside, &mut previous);
         assert_eq!(path.len(), 1);
         assert_eq!(path[0].id, 3);
-        assert!(automatic_path(vec![target(2)], outside, 1, &mut previous).is_empty());
+        assert!(automatic_path(vec![target(2)], outside, &mut previous).is_empty());
     }
 
     #[gpui::test]
@@ -416,7 +409,11 @@ mod tests {
                 [("neighbor", bounds(40.)), ("card", bounds(80.))]
             );
             assert!(Rc::ptr_eq(&targets.get(&"card").unwrap(), &replacement));
-            let ids: Vec<_> = targets.scrollports().iter().map(|port| port.id).collect();
+            let ids: Vec<_> = targets
+                .scrollports(None)
+                .iter()
+                .map(|port| port.id)
+                .collect();
             assert_eq!(
                 ids,
                 [
@@ -424,6 +421,9 @@ mod tests {
                     Rc::as_ptr(&replacement) as usize
                 ]
             );
+            let ports = targets.scrollports(targets.get(&"card").as_deref());
+            assert_eq!(ports.len(), 1);
+            assert_eq!(ports[0].id, Rc::as_ptr(&neighbor) as usize);
             drop(before);
             assert_eq!(
                 targets.measured(),

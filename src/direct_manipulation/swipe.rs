@@ -1,3 +1,4 @@
+use crate::drag_and_drop::is_drag;
 use crate::motion::{
     Listen, VelocityOptions, VelocityTracker, create_velocity_tracker, rubber_band,
 };
@@ -64,8 +65,8 @@ type Disabled = Rc<dyn Fn(&str, &App) -> bool>;
 pub struct SwipeActionsOptions {
     /// Native store field for the currently open strip.
     pub key: Option<Rc<std::cell::RefCell<Option<SwipeOpen>>>>,
-    /// Publishes the transient swipe offset to the owner.
-    pub draft: Option<super::DraftWriter<SwipeDraft>>,
+    /// Native store field for the transient swipe offset.
+    pub draft: Option<super::DraftKey<SwipeDraft>>,
     /// Reads the fraction of row width needed to trigger a full swipe at pickup. Defaults to 0.6.
     #[doc(alias = "fullSwipe")]
     pub full_swipe: Option<Rc<dyn Fn() -> f64>>,
@@ -147,13 +148,14 @@ struct Drag {
     fraction: f64,
     start: Instant,
     velocity: VelocityTracker,
+    last: Option<(SwipeSide, f64, bool)>,
+    pickup: Option<Point<Pixels>>,
+    dragged_after_pickup: bool,
 }
 
 #[derive(Debug)]
 struct PendingTouch {
-    key: SharedString,
-    start: Instant,
-    origin: Point<Pixels>,
+    drag: Drag,
     delta: Point<Pixels>,
 }
 
@@ -166,6 +168,7 @@ pub struct SwipeActions {
     drag: Option<Drag>,
     suppress_momentum: Option<(SharedString, Point<Pixels>)>,
     pending_touch: Option<PendingTouch>,
+    watching_mount: bool,
     _activation: Subscription,
 }
 
@@ -185,7 +188,7 @@ pub fn create_swipe_actions(
                     this.pending_touch = None;
                     this.suppress_momentum = None;
                     if let Some(drag) = this.drag.take() {
-                        this.settle(&drag.row, None, cx);
+                        this.settle(&drag.row, drag.last, None, cx);
                     }
                 }
             });
@@ -196,6 +199,7 @@ pub fn create_swipe_actions(
             drag: None,
             suppress_momentum: None,
             pending_touch: None,
+            watching_mount: false,
             _activation: activation,
         }
     })
@@ -213,16 +217,23 @@ impl SwipeActions {
 
     /// Current live swipe, once horizontal movement has passed the slop.
     #[must_use]
-    pub fn draft(&self) -> Option<&SwipeDraft> {
-        self.draft.as_ref()
+    pub fn draft(&self) -> Option<Cow<'_, SwipeDraft>> {
+        match &self.options.draft {
+            Some(field) => (field.read)().map(Cow::Owned),
+            None => self.draft.as_ref().map(Cow::Borrowed),
+        }
     }
 
     /// Current displacement in pixels for a row.
     #[must_use]
     pub fn offset(&self, row: &SwipeRow) -> f64 {
-        if let Some(draft) = self.draft.as_ref().filter(|draft| draft.key == row.key) {
+        if let Some(draft) = self.draft().filter(|draft| draft.key == row.key) {
             return draft.x;
         }
+        self.open_offset(row)
+    }
+
+    fn open_offset(&self, row: &SwipeRow) -> f64 {
         self.shown_side(row)
             .map_or(0.0, |side| row.sign(side) * row.width(side))
     }
@@ -291,24 +302,23 @@ impl SwipeActions {
     }
 
     fn publish(&mut self, draft: Option<SwipeDraft>) {
-        if self.draft == draft {
+        if self.draft().as_deref() == draft.as_ref() {
             return;
         }
-        self.draft = draft;
-        if let Some(write) = &self.options.draft {
-            write(self.draft.as_ref());
+        if let Some(field) = &self.options.draft {
+            (field.write)(draft.as_ref());
+        } else {
+            self.draft = draft;
         }
     }
 
     fn set_open(&mut self, open: Option<SwipeOpen>, cx: &mut Context<Self>) {
-        self.drag = None;
-        self.pending_touch = None;
-        self.publish(None);
         if let Some(field) = &self.options.key {
             field.replace(open);
         } else {
             self.open = open;
         }
+        self.publish(None);
         cx.notify();
     }
 
@@ -335,17 +345,58 @@ impl SwipeActions {
         {
             return;
         }
+        self.drag = Some(self.press(row, width, origin, touch, cx));
+    }
+
+    fn press(
+        &self,
+        row: &SwipeRow,
+        width: f64,
+        origin: Point<Pixels>,
+        touch: bool,
+        cx: &App,
+    ) -> Drag {
         let mut velocity = create_velocity_tracker(VelocityOptions::default());
         velocity.add(0.0, f64::from(origin.x));
-        self.drag = Some(Drag {
+        Drag {
             row: row.clone(),
             origin,
             touch_x: touch.then(|| f64::from(origin.x)),
             width: width.max(1.0),
-            from: self.offset(row),
+            from: self.open_offset(row),
             fraction: self.options.full_swipe.as_ref().map_or(0.6, |read| read()),
             start: cx.background_executor().now(),
             velocity,
+            last: None,
+            pickup: None,
+            dragged_after_pickup: false,
+        }
+    }
+
+    fn watch_mount(&mut self, window: &Window, cx: &Context<Self>) {
+        if self.watching_mount || (self.drag.is_none() && self.pending_touch.is_none()) {
+            return;
+        }
+        self.watching_mount = true;
+        let entity = cx.weak_entity();
+        window.on_next_frame(move |window, cx| {
+            let _ = entity.update(cx, |this, cx| {
+                this.watching_mount = false;
+                if let Some(drag) = this
+                    .drag
+                    .take_if(|drag| !drag.row.focus.is_rendered(window))
+                {
+                    this.settle(&drag.row, drag.last, None, cx);
+                }
+                if this
+                    .pending_touch
+                    .as_ref()
+                    .is_some_and(|pending| !pending.drag.row.focus.is_rendered(window))
+                {
+                    this.pending_touch = None;
+                }
+                this.watch_mount(window, cx);
+            });
         });
     }
 
@@ -365,7 +416,7 @@ impl SwipeActions {
         };
         if event.pressed_button != Some(MouseButton::Left) {
             if event.pressed_button.is_none() {
-                if self.draft.is_some() {
+                if drag.last.is_some() {
                     return self.release(
                         row,
                         SwipeRelease::MouseMove(event.clone()),
@@ -381,7 +432,9 @@ impl SwipeActions {
         let delta = event.position - drag.origin;
         let dx = f64::from(f32::from(delta.x));
         let dy = f64::from(f32::from(delta.y));
-        if self.draft.is_none() {
+        if let Some(pickup) = drag.pickup {
+            drag.dragged_after_pickup |= is_drag(event.position - pickup);
+        } else {
             if dx.hypot(dy) < SLOP {
                 return false;
             }
@@ -389,6 +442,7 @@ impl SwipeActions {
                 self.drag = None;
                 return false;
             }
+            drag.pickup = Some(event.position);
         }
         self.place(row, f64::from(event.position.x), cx);
         true
@@ -405,11 +459,13 @@ impl SwipeActions {
         drag.velocity.add(time.as_secs_f64() * 1000.0, position);
         let dx = position - f64::from(drag.origin.x);
         let raw = drag.from + dx;
-        let room = row.width(row.side(raw));
+        let side = row.side(raw);
+        let room = row.width(side);
         let has_full = self.options.on_full_swipe.is_some() && room > 0.0;
         let limit = if has_full { drag.width } else { room };
         let x = raw.signum() * (raw.abs().min(limit) + rubber_band(raw.abs() - limit, drag.width));
         let full = has_full && raw.abs() >= drag.width * drag.fraction;
+        drag.last = Some((side, x, full));
         self.publish(Some(SwipeDraft {
             key: row.key.clone(),
             x,
@@ -436,45 +492,62 @@ impl SwipeActions {
         let Some(drag) = self.drag.take() else {
             return false;
         };
-        if self.draft.is_none() {
-            return !canceled && drag.from != 0.0 && self.close(cx);
-        }
+        let Some((side, _, full)) = drag.last else {
+            if !canceled && drag.from != 0.0 {
+                self.close(cx);
+            }
+            return false;
+        };
+        let consume = match &event {
+            SwipeRelease::Mouse(up) => {
+                drag.dragged_after_pickup
+                    || (is_drag(up.position - drag.origin)
+                        && drag
+                            .pickup
+                            .is_some_and(|pickup| !is_drag(up.position - pickup)))
+            }
+            SwipeRelease::MouseMove(_) | SwipeRelease::Touch(_) => true,
+        };
         if !canceled
             && !self.disabled(row, cx)
-            && self.draft.as_ref().is_some_and(|draft| draft.full)
-            && self.options.on_full_swipe.as_ref().is_some_and(|callback| {
-                let side = row.side(self.draft.as_ref().expect("full draft").x);
-                callback(&row.key, side, &event, window, cx)
-            })
+            && full
+            && self
+                .options
+                .on_full_swipe
+                .as_ref()
+                .is_some_and(|callback| callback(&row.key, side, &event, window, cx))
         {
             self.set_open(None, cx);
-            return true;
+            return consume;
         }
         let time = cx
             .background_executor()
             .now()
             .saturating_duration_since(drag.start);
         let velocity = (!canceled).then(|| drag.velocity.velocity(time.as_secs_f64() * 1000.0));
-        self.settle(row, velocity, cx);
-        true
+        self.settle(row, drag.last, velocity, cx);
+        consume
     }
 
-    fn settle(&mut self, row: &SwipeRow, speed: Option<f64>, cx: &mut Context<Self>) {
-        let Some(draft) = self.draft.as_ref() else {
+    fn settle(
+        &mut self,
+        row: &SwipeRow,
+        last: Option<(SwipeSide, f64, bool)>,
+        speed: Option<f64>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((side, x, _)) = last else {
             return;
         };
-        let side = row.side(draft.x);
         let room = row.width(side);
         let opening = match speed.filter(|speed| speed.abs() >= FLICK) {
-            Some(speed) => speed.signum() == draft.x.signum(),
-            None => draft.x.abs() >= room / 2.0,
+            Some(speed) => speed.signum() == x.signum(),
+            None => x.abs() >= room / 2.0,
         };
         let open =
-            (!self.disabled(row, cx) && opening && room > 0.0 && draft.x != 0.0).then(|| {
-                SwipeOpen {
-                    key: row.key.clone(),
-                    side,
-                }
+            (!self.disabled(row, cx) && opening && room > 0.0 && x != 0.0).then(|| SwipeOpen {
+                key: row.key.clone(),
+                side,
             });
         self.set_open(open, cx);
     }
@@ -500,11 +573,9 @@ impl SwipeActions {
                 && self
                     .pending_touch
                     .as_ref()
-                    .is_none_or(|pending| pending.origin == event.position)
+                    .is_none_or(|pending| pending.drag.origin == event.position)
             {
-                let pending = self.pending_touch.take();
                 self.close(cx);
-                self.pending_touch = pending;
             }
             if self.pending_touch.is_none()
                 && !window.default_prevented()
@@ -513,11 +584,13 @@ impl SwipeActions {
             {
                 let x = f64::from(event.position.x - hitbox.bounds.origin.x);
                 let offset = self.offset(row);
-                if x >= offset && x <= f64::from(hitbox.bounds.size.width) + offset {
+                let width = f64::from(hitbox.bounds.size.width);
+                if x >= offset
+                    && x <= width + offset
+                    && (row.width(SwipeSide::Start) > 0. || row.width(SwipeSide::End) > 0.)
+                {
                     self.pending_touch = Some(PendingTouch {
-                        key: row.key.clone(),
-                        start: cx.background_executor().now(),
-                        origin: event.position,
+                        drag: self.press(row, width, event.position, true, cx),
                         delta: Point::default(),
                     });
                 }
@@ -526,8 +599,8 @@ impl SwipeActions {
         let ending = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
         let mut movement = delta;
         if let Some(pending) = self.pending_touch.as_mut()
-            && pending.key == row.key
-            && pending.origin == event.position
+            && pending.drag.row.key == row.key
+            && pending.drag.origin == event.position
         {
             pending.delta += delta;
             movement = pending.delta;
@@ -544,16 +617,7 @@ impl SwipeActions {
                 return false;
             };
             if dx.abs() > dy.abs() {
-                self.pointerdown(
-                    row,
-                    f64::from(hitbox.bounds.size.width),
-                    pending.origin,
-                    true,
-                    cx,
-                );
-                if let Some(drag) = self.drag.as_mut() {
-                    drag.start = pending.start;
-                }
+                self.drag = Some(pending.drag);
             }
         }
         let Some(drag) = self
@@ -634,8 +698,10 @@ impl SwipeActions {
     #[must_use]
     #[doc(alias = "contentAttrs")]
     pub fn content_attrs(&self, row: &SwipeRow) -> (f64, Option<SwipeSide>, bool, bool) {
-        let x = self.offset(row);
-        let draft = self.draft.as_ref().filter(|draft| draft.key == row.key);
+        let draft = self.draft().filter(|draft| draft.key == row.key);
+        let x = draft
+            .as_ref()
+            .map_or_else(|| self.open_offset(row), |draft| draft.x);
         (
             x,
             (x != 0.).then(|| row.side(x)),
@@ -708,6 +774,7 @@ impl SwipeActions {
                                 false,
                                 cx,
                             );
+                            this.watch_mount(window, cx);
                         }
                     });
                 }
@@ -747,7 +814,9 @@ impl SwipeActions {
                         && event.source == ScrollSource::Touch
                         && pan
                             .update(cx, |this, cx| {
-                                this.touch_pan(&pan_row, &hitbox, event, window, cx)
+                                let consumed = this.touch_pan(&pan_row, &hitbox, event, window, cx);
+                                this.watch_mount(window, cx);
+                                consumed
                             })
                             .unwrap_or(false)
                     {
@@ -771,12 +840,11 @@ impl SwipeActions {
                         // A new primary mouse press recovers a missed release, even on a different row.
                         if event.button == MouseButton::Left
                             && !window.last_input_was_touch()
-                            && this.drag.as_ref().is_some_and(|drag| {
+                            && let Some(drag) = this.drag.take_if(|drag| {
                                 drag.touch_x.is_none() && drag.row.key == outside_row.key
                             })
                         {
-                            this.drag = None;
-                            this.settle(&outside_row, None, cx);
+                            this.settle(&outside_row, drag.last, None, cx);
                         }
                         if !bounds.contains(&event.position)
                             && this.drag.is_none()
@@ -834,7 +902,98 @@ impl SwipeActions {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
 mod tests {
     use super::*;
-    use gpui::{Empty, Keystroke, TestAppContext};
+    use gpui::{Empty, Keystroke, TestAppContext, point};
+    use std::cell::{Cell, RefCell};
+
+    #[gpui::test]
+    fn showing_another_row_preserves_the_active_swipe_and_its_press_fraction(
+        cx: &mut TestAppContext,
+    ) {
+        let fraction = Rc::new(Cell::new(0.9));
+        let read_fraction = fraction.clone();
+        let field = Rc::new(RefCell::new(None::<SwipeDraft>));
+        let read = field.clone();
+        let write = field.clone();
+        let full = Rc::new(Cell::new(0));
+        let record = full.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+        cx.update(|window, cx| {
+            let group = create_swipe_actions(
+                SwipeActionsOptions {
+                    draft: Some(super::super::DraftKey {
+                        read: Rc::new(move || read.borrow().clone()),
+                        write: Rc::new(move |draft| {
+                            write.replace(draft.cloned());
+                        }),
+                    }),
+                    full_swipe: Some(Rc::new(move || read_fraction.get())),
+                    on_full_swipe: Some(Rc::new(move |_, _, _, _, _| {
+                        record.set(record.get() + 1);
+                        true
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            group.update(cx, |group, cx| {
+                let row = |key: &'static str| SwipeRow {
+                    key: key.into(),
+                    rtl: false,
+                    focus: cx.focus_handle(),
+                    start: Default::default(),
+                    end: SwipeStrip {
+                        width: px(80.),
+                        buttons: vec![],
+                    },
+                };
+                let a = row("a");
+                let b = row("b");
+                let origin = point(px(100.), px(10.));
+                let end = point(px(40.), px(10.));
+                group.pointerdown(&a, 100., origin, false, cx);
+                fraction.set(0.1);
+                assert!(group.movement(
+                    &a,
+                    &MouseMoveEvent {
+                        position: end,
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                ));
+                assert!(!field.borrow().as_ref().unwrap().full);
+                assert!(group.show(&b, SwipeSide::End, false, window, cx));
+                assert!(field.borrow().is_none());
+                // An owner write drives the visible draft while the active pointer
+                // still settles from its own last sample.
+                field.replace(Some(SwipeDraft {
+                    key: b.key.clone(),
+                    x: -10.,
+                    full: false,
+                }));
+                assert_eq!(
+                    group.content_attrs(&b),
+                    (-10., Some(SwipeSide::End), true, false)
+                );
+                assert!(group.release(
+                    &a,
+                    SwipeRelease::Mouse(MouseUpEvent {
+                        position: end,
+                        button: MouseButton::Left,
+                        ..Default::default()
+                    }),
+                    false,
+                    window,
+                    cx,
+                ));
+                assert_eq!(group.open().unwrap().key, a.key);
+                assert!(field.borrow().is_none());
+                assert_eq!(full.get(), 0);
+            });
+        });
+    }
 
     #[gpui::test]
     fn controlled_swipe_reads_the_latest_open_row_and_rtl_traversal(cx: &mut TestAppContext) {

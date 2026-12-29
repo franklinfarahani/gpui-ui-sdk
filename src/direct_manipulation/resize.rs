@@ -1,5 +1,5 @@
 use super::{
-    AnnouncementPriority, Change, Gesture, Input, Keystroke, Pointer,
+    AnnouncementPriority, Change, DraftKey, Gesture, Input, Keystroke, Pointer,
     can_start_or_recover_lost_release,
 };
 use crate::layout::Point;
@@ -20,8 +20,8 @@ type ResizeFormatter = Rc<dyn Fn(ResizeMessage<'_>) -> String>;
 /// Initial boxes and policies for native box manipulation.
 #[derive(Clone, Default)]
 pub struct ResizeOptions {
-    /// Writes the current resize preview to the primitive store.
-    pub draft: Option<super::DraftWriter<ResizeDraft>>,
+    /// Reads and writes the current resize preview in the owner's state.
+    pub draft: Option<DraftKey<ResizeDraft>>,
     /// Initial geometry keyed by stable box identifier.
     pub boxes: BTreeMap<String, ResizeBox>,
     /// Reads live owner geometry instead of the initial boxes when controlled.
@@ -173,7 +173,7 @@ impl ResizeHandle {
 
 /// Size limits, containing rectangle and a fixed width-to-height ratio.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ResizeLimits {
+pub(crate) struct ResizeLimits {
     /// Minimum width and height.
     pub min: Point,
     /// Maximum width and height. Infinity leaves an axis unbounded.
@@ -199,7 +199,7 @@ impl Default for ResizeLimits {
 }
 
 /// Computes the box resulting from moving a handle by a displacement.
-pub fn resize_box(
+pub(crate) fn resize_box(
     from: ResizeBox,
     handle: ResizeHandle,
     delta: Point,
@@ -430,8 +430,7 @@ impl Resize {
     /// The handle actively dragging this box.
     #[must_use]
     pub fn dragging(&self, key: &str) -> Option<ResizeHandle> {
-        self.draft
-            .as_ref()
+        self.draft()
             .filter(|draft| draft.key == key)
             .map(|draft| draft.handle)
     }
@@ -446,8 +445,7 @@ impl Resize {
     /// Preview geometry to apply while a box is being dragged.
     #[must_use]
     pub fn style(&self, key: &str) -> Option<ResizeBox> {
-        self.draft
-            .as_ref()
+        self.draft()
             .filter(|draft| draft.key == key)
             .map(|draft| draft.r#box)
     }
@@ -468,8 +466,12 @@ impl Resize {
 
     /// The pending preview, including snap guides.
     #[must_use]
-    pub fn draft(&self) -> Option<&ResizeDraft> {
-        self.draft.as_ref()
+    pub fn draft(&self) -> Option<Cow<'_, ResizeDraft>> {
+        if let Some(draft) = &self.options.draft {
+            (draft.read)().map(Cow::Owned)
+        } else {
+            self.draft.as_ref().map(Cow::Borrowed)
+        }
     }
 
     fn disabled(&self, key: &str) -> bool {
@@ -553,8 +555,8 @@ impl Resize {
 
     fn publish(&mut self, draft: Option<ResizeDraft>, event: Pointer) {
         self.draft = draft;
-        if let Some(write) = &self.options.draft {
-            write(self.draft.as_ref());
+        if let Some(key) = &self.options.draft {
+            (key.write)(self.draft.as_ref());
         }
         if let Some(changed) = &self.options.on_draft_change {
             changed(self.draft.as_ref(), event);
@@ -650,12 +652,13 @@ impl Resize {
             .as_ref()
             .filter(|press| press.gesture.matches(event))?;
         self.press = None;
+        let draft = self.take_draft()?;
         let ResizeDraft {
             key,
             handle,
             r#box: rect,
             ..
-        } = self.draft.take()?;
+        } = draft;
         self.publish(None, event);
         let grid = self.options.step.as_ref().map_or(grid, |step| step());
         if !grid.is_finite() || grid <= 0. {
@@ -686,10 +689,18 @@ impl Resize {
             return false;
         }
         self.press = None;
-        if self.draft.is_some() {
+        if self.take_draft().is_some() {
             self.publish(None, event);
         }
         true
+    }
+
+    fn take_draft(&mut self) -> Option<ResizeDraft> {
+        let local = self.draft.take();
+        self.options
+            .draft
+            .as_ref()
+            .map_or_else(|| local, |draft| (draft.read)())
     }
 
     /// Discards the active gesture when its owner goes away.
@@ -895,5 +906,45 @@ impl Resize {
                 handle,
             ),
         )
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn bound_resize_renders_and_drops_the_owners_draft() {
+        let draft = Rc::new(RefCell::new(None));
+        let read = draft.clone();
+        let write = draft.clone();
+        let start = ResizeBox {
+            x: 0.,
+            y: 0.,
+            width: 10.,
+            height: 10.,
+        };
+        let mut resize = create_resize(ResizeOptions {
+            boxes: Boxes::from([("a".into(), start)]),
+            draft: Some(DraftKey {
+                read: Rc::new(move || read.borrow().clone()),
+                write: Rc::new(move |next| *write.borrow_mut() = next.cloned()),
+            }),
+            ..ResizeOptions::default()
+        });
+        let pointer = |x| Pointer::mouse(Point { x, y: 0. }, Default::default());
+        assert!(resize.pointerdown("a", ResizeHandle::E, pointer(0.)));
+        assert!(resize.drag(pointer(8.)));
+        draft.borrow_mut().as_mut().unwrap().r#box.width = 25.2;
+        assert_eq!(resize.r#box("a").unwrap().width, 25.2);
+        assert_eq!(resize.finish_drag(pointer(8.)).unwrap().rect.width, 25.);
+        assert!(draft.borrow().is_none());
+
+        assert!(resize.pointerdown("a", ResizeHandle::E, pointer(0.)));
+        assert!(resize.drag(pointer(8.)));
+        *draft.borrow_mut() = None;
+        assert_eq!(resize.r#box("a").unwrap().width, 25.);
+        assert!(resize.finish_drag(pointer(8.)).is_none());
     }
 }

@@ -1134,7 +1134,8 @@ impl Pad {
             }
         }
         if let Behavior::Move(movement) = &self.behavior
-            && let Some(guides) = movement.draft().and_then(|draft| draft.guides.as_deref())
+            && let Some(draft) = movement.draft()
+            && let Some(guides) = draft.guides.as_deref()
         {
             parts.extend(guides.iter().map(|guide| {
                 Self::position(

@@ -282,7 +282,9 @@ impl CanvasView {
                 }
             },
         ) {
-            cx.emit(ResizePreviewChanged(self.resize.draft().cloned()));
+            cx.emit(ResizePreviewChanged(
+                self.resize.draft().map(std::borrow::Cow::into_owned),
+            ));
             cx.notify();
         }
     }
