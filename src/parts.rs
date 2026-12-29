@@ -285,7 +285,19 @@ impl Element for Scoped {
                 handle.set_traversal(draw, order);
             }
         }
+        // GPUI prepaints a display:none host with zero bounds. Its part is
+        // still bound, but has no box. A visible zero-size div does have one.
+        let hidden = !self.handles.is_empty()
+            && (self
+                .child
+                .downcast_mut::<gpui::Stateful<Div>>()
+                .is_some_and(|d| d.style().display == Some(gpui::Display::None))
+                || self
+                    .child
+                    .downcast_mut::<Div>()
+                    .is_some_and(|d| d.style().display == Some(gpui::Display::None)));
         for handle in &self.handles {
+            handle.display_none.set(hidden);
             handle.measure(bounds);
             if let Some(prepare) = handle.take_prepare() {
                 prepare(bounds, window);

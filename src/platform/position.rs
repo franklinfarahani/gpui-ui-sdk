@@ -142,7 +142,15 @@ pub enum Anchor {
 }
 
 impl Anchor {
-    /// The anchor's box this frame, or `None` while an element renders none.
+    /// Like renderedRect, distinguish a hidden host from a visible point.
+    pub(crate) fn rendered_rect(&self) -> Option<Bounds<Pixels>> {
+        match self {
+            Self::Element(handle) if handle.display_none.get() => None,
+            _ => self.rect(),
+        }
+    }
+
+    /// The bounding rectangle, including the empty rectangle of a hidden host.
     pub(crate) fn rect(&self) -> Option<Bounds<Pixels>> {
         match self {
             Self::Element(handle) if handle.is_connected() => handle.bounds(),
@@ -427,51 +435,72 @@ pub(crate) fn compute_placement(
 pub(crate) struct Position {
     surroundings: Option<(Bounds<Pixels>, Bounds<Pixels>, Placing)>,
     placement: Option<Placement>,
-    anchor_visible: bool,
-}
-
-/// Result of a popup placement update.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct PositionUpdate {
-    /// Last placement, retained when the anchor stops rendering.
-    pub placement: Option<Placement>,
-    /// Whether a previously visible anchor became hidden on this pass.
-    pub anchor_hidden: bool,
+    rendered: std::rc::Weak<PartHandle>,
 }
 
 impl Position {
-    /// Updates from the current prepaint bounds and measured popup size.
-    /// Pass no anchor when its layout box is absent.
+    /// A missing anchor leaves the last rendered identity alone. Only losing
+    /// the box of that same, still connected element proposes dismissal.
+    pub(crate) fn sample(
+        &mut self,
+        anchor: Option<&Anchor>,
+        on_hidden: Option<&OnAnchorHidden>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        let anchor = anchor?;
+        let bounds = anchor.rendered_rect();
+        match anchor {
+            Anchor::Virtual(_) => self.rendered = Default::default(),
+            Anchor::Element(part) if bounds.is_some() => self.rendered = Rc::downgrade(part),
+            Anchor::Element(part)
+                if part.is_connected() && self.rendered.ptr_eq(&Rc::downgrade(part)) =>
+            {
+                // Consume the transition even when the owner vetoes the close.
+                self.rendered = Default::default();
+                if let Some(hidden) = on_hidden.cloned() {
+                    window.defer(cx, move |window, cx| hidden(window, cx));
+                }
+            }
+            Anchor::Element(_) => {}
+        }
+        // Before the first placement an unrendered element still supplies
+        // its empty bounding rectangle. Subsequent losses retain placement.
+        bounds.or_else(|| self.placement.is_none().then(Bounds::default))
+    }
+
+    pub(crate) fn last_anchor(&self) -> Option<Bounds<Pixels>> {
+        self.surroundings.map(|(anchor, _, _)| anchor)
+    }
+
     pub(crate) fn update(
         &mut self,
         anchor: Option<Bounds<Pixels>>,
         popup: Size<Pixels>,
         viewport: Bounds<Pixels>,
         options: impl Into<Placing>,
-    ) -> PositionUpdate {
+    ) -> Placement {
+        if anchor.is_none()
+            && let Some(placement) = self.placement
+        {
+            return placement;
+        }
+        let anchor = anchor.unwrap_or_default();
         let mut options = options.into();
-        let anchor_hidden = self.anchor_visible && anchor.is_none();
-        self.anchor_visible = anchor.is_some();
-        if let Some(anchor) = anchor {
-            let surroundings = (
-                anchor,
-                viewport,
-                Placing {
-                    inside: false,
-                    ..options
-                },
-            );
-            options.inside |= self.surroundings == Some(surroundings)
-                && self.placement.is_some_and(|placement| placement.inside);
-            self.placement = Some(compute_placement(anchor, popup, viewport, options));
-            self.surroundings = Some(surroundings);
-        } else {
-            self.surroundings = None;
-        }
-        PositionUpdate {
-            placement: self.placement,
-            anchor_hidden,
-        }
+        let surroundings = (
+            anchor,
+            viewport,
+            Placing {
+                inside: false,
+                ..options
+            },
+        );
+        options.inside |= self.surroundings == Some(surroundings)
+            && self.placement.is_some_and(|placement| placement.inside);
+        let placement = compute_placement(anchor, popup, viewport, options);
+        self.placement = Some(placement);
+        self.surroundings = Some(surroundings);
+        placement
     }
 }
 
@@ -785,19 +814,14 @@ impl Element for Positioned {
     ) {
         let Some(id) = id else { return };
         let view = Bounds::new(Point::default(), window.viewport_size());
-        let anchor = self.anchor.rect();
         let child = window.with_element_state::<Placed, _>(id, |placed, window| {
             let mut placed = placed.unwrap_or_default();
-            let Some(anchor) = anchor else {
-                let update = placed
-                    .position
-                    .update(None, placed.measured, view, &self.options);
-                if update.anchor_hidden
-                    && !matches!(&self.anchor, Anchor::Element(handle) if !handle.is_connected())
-                    && let Some(hidden) = self.on_anchor_hidden.clone()
-                {
-                    window.defer(cx, move |window, cx| hidden(window, cx));
-                }
+            let Some(anchor) = placed.position.sample(
+                Some(&self.anchor),
+                self.on_anchor_hidden.as_ref(),
+                window,
+                cx,
+            ) else {
                 let child = placed.last.map(|(origin, geometry, anchor)| {
                     let (mut child, _) = self.laid_out(geometry, anchor, window, cx);
                     child.prepaint_at(origin, window, cx);
@@ -815,19 +839,16 @@ impl Element for Positioned {
             let guessed = compute_placement(anchor, guess, view, &self.options);
             let geometry = PopupGeometry::of(anchor, guess, guessed, &self.options);
             let (mut child, mut popup) = self.laid_out(geometry, anchor, window, cx);
-            let mut update = placed
+            let mut placement = placed
                 .position
                 .update(Some(anchor), popup, view, &self.options);
-            if let Some(placement) = update.placement
-                && placement.side != guessed.side
-            {
+            if placement.side != guessed.side {
                 let geometry = PopupGeometry::of(anchor, popup, placement, &self.options);
                 (child, popup) = self.laid_out(geometry, anchor, window, cx);
-                update = placed
+                placement = placed
                     .position
                     .update(Some(anchor), popup, view, &self.options);
             }
-            let placement = update.placement.unwrap_or(guessed);
             let geometry = PopupGeometry::of(anchor, popup, placement, &self.options);
             let origin = snap_origin(placement.origin, window);
             child.prepaint_at(origin, window, cx);

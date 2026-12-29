@@ -58,12 +58,11 @@ impl PopupLayout {
         popup: Size<Pixels>,
         view: Bounds<Pixels>,
         at: &PositionOptions,
-    ) -> Option<Placement> {
+    ) -> Placement {
         self.measured.set(popup);
         self.position
             .borrow_mut()
             .update(Some(anchor), popup, view, at)
-            .placement
     }
 
     // Styles were built for the room the guess had; the rest follows where the
@@ -163,7 +162,7 @@ impl Element for PopupElement {
         let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
         let popup = child.layout_as_root(space, window, cx);
         let placement = self.layout.place(anchor, popup, view, &self.at);
-        let mut origin = placement.map_or(anchor.origin, |placement| placement.origin);
+        let mut origin = placement.origin;
         if let Some(top) = self.top.take().and_then(|top| top(popup, window)) {
             origin = point(origin.x, top);
         }
@@ -171,13 +170,15 @@ impl Element for PopupElement {
             origin = view.origin;
         }
         let origin = snap_origin(origin, window);
-        if let Some(placement) = placement {
-            let placement = Placement {
+        self.layout.placed(
+            anchor,
+            popup,
+            Placement {
                 origin,
                 ..placement
-            };
-            self.layout.placed(anchor, popup, placement, &self.at);
-        }
+            },
+            &self.at,
+        );
         // Styles that read the side were built for the one it guessed.
         self.layout
             .settled

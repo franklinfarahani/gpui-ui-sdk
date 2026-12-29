@@ -61,13 +61,13 @@ impl MenuState {
     pub(crate) fn scoped_anchor(&self, path: &[SharedString]) -> Option<Bounds<Pixels>> {
         if path.is_empty() {
             return match self.anchor(None) {
-                Some(anchor) => anchor.rect(),
+                Some(anchor) => anchor.rendered_rect(),
                 None => self.trigger_bounds(),
             };
         }
         let node = self.submenus.get(path)?;
         if let Some(anchor) = node.anchor.borrow().as_ref() {
-            return anchor.rect();
+            return anchor.rendered_rect();
         }
         self.submenu_trigger(path)
     }

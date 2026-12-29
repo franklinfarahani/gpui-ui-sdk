@@ -606,7 +606,7 @@ impl MenuTrigger {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod tests {
     use super::*;
-    use crate::menu::{MenuOptions, MenuTriggerProps};
+    use crate::menu::{MenuContent, MenuContentProps, MenuOptions, MenuTriggerProps};
     use gpui::{Modifiers, Render, TestAppContext};
 
     struct Fixture {
@@ -647,9 +647,18 @@ mod tests {
         controller: &MenuController,
         options: MenuOptions,
     ) -> crate::testing::Mounted<Fixture> {
+        mount_bound_content(cx, controller, options, None)
+    }
+
+    fn mount_bound_content(
+        cx: &mut TestAppContext,
+        controller: &MenuController,
+        options: MenuOptions,
+        content: Option<MenuContent>,
+    ) -> crate::testing::Mounted<Fixture> {
         crate::testing::mount(cx, |window, cx| Fixture {
             menu: cx.new(|cx| {
-                Menu::from_options(
+                let menu = Menu::from_options(
                     "External",
                     MenuOptions {
                         controller: Some(controller.clone()),
@@ -658,7 +667,12 @@ mod tests {
                     window,
                     cx,
                 )
-                .external_triggers()
+                .external_triggers();
+                if let Some(content) = content {
+                    menu.content(content)
+                } else {
+                    menu
+                }
             }),
             controller: controller.clone(),
             content: true,
@@ -1028,6 +1042,94 @@ mod tests {
         assert_eq!(controller.anchor(), None);
         // Fallback while the key is null does not select a new opener.
         assert_eq!(changes.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn composed_menu_follows_a_rebound_trigger_after_retaining_placement(cx: &mut TestAppContext) {
+        for controlled in [false, true] {
+            let controller = crate::menu::create_menu_controller();
+            let closes = Rc::new(Cell::new(0));
+            let mut view = mount_bound_content(
+                cx,
+                &controller,
+                MenuOptions {
+                    items: vec![MenuItem::action("copy", "Copy").into()],
+                    open: controlled.then_some(false),
+                    presentation: crate::popups::Presentation::Popover,
+                    on_open_change: Some(Rc::new({
+                        let closes = closes.clone();
+                        move |open, details| {
+                            if !open {
+                                assert_eq!(details.reason, MenuOpenChangeReason::Imperative);
+                                assert!(details.event.is_none());
+                                closes.set(closes.get() + 1);
+                                if !controlled {
+                                    details.cancel();
+                                }
+                            }
+                        }
+                    })),
+                    ..Default::default()
+                },
+                Some(MenuContent::new(
+                    MenuContentProps {
+                        side: Some(crate::platform::Side::Right),
+                        ..Default::default()
+                    },
+                    |_| div().w(px(90.)),
+                )),
+            );
+            let root = view.root().clone();
+            let menu = view.read(|root, _, _| root.menu.clone());
+            view.context().update(|window, _| window.activate_window());
+            view.settle();
+            let old_trigger = view.part("Second").unwrap();
+            view.click(old_trigger, Modifiers::default());
+            if controlled {
+                menu.update(view.context(), |menu, cx| {
+                    menu.set_controlled_open(true, cx)
+                });
+            }
+            view.settle();
+            assert!(controller.anchor().unwrap().contains(&old_trigger));
+            let old_panel = view.read(|_, _, cx| controller.popup_element(cx).unwrap().bounds);
+            let old_row = view.part("menu-item-0").unwrap();
+            assert!(old_panel.contains(&old_row));
+            assert_eq!(closes.get(), 0);
+
+            root.update(view.context(), |root, cx| {
+                root.first = false;
+                root.second = false;
+                cx.notify();
+            });
+            view.settle();
+            assert!(controller.is_open());
+            assert_eq!(controller.anchor(), None);
+            assert_eq!(view.part("Second"), None);
+            assert_eq!(view.part("menu-item-0"), Some(old_row));
+            assert_eq!(
+                view.read(|_, _, cx| controller.popup_element(cx).unwrap().bounds),
+                old_panel
+            );
+            assert_eq!(closes.get(), 1);
+
+            root.update(view.context(), |root, cx| {
+                root.second = true;
+                cx.notify();
+            });
+            view.settle();
+            let rebound = view.part("Second").unwrap();
+            assert_ne!(rebound, old_trigger);
+            assert!(controller.anchor().unwrap().contains(&rebound));
+            let delta = rebound - old_trigger;
+            assert_eq!(view.part("menu-item-0"), Some(old_row + delta));
+            assert_eq!(
+                view.read(|_, _, cx| controller.popup_element(cx).unwrap().bounds.origin),
+                old_panel.origin + delta
+            );
+            assert!(controller.is_open());
+            assert_eq!(closes.get(), 1);
+        }
     }
 
     #[gpui::test]

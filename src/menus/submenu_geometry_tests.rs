@@ -368,3 +368,47 @@ fn a_redraw_keeps_the_last_trigger_measurement_available_to_renderers(cx: &mut T
     view.settle();
     assert_eq!(seen.get(), Some(trigger));
 }
+
+#[gpui::test]
+fn an_unmeasurable_replacement_anchor_keeps_the_placed_panel(cx: &mut TestAppContext) {
+    let Tree {
+        mut view,
+        root,
+        child,
+        ..
+    } = fixture(cx, Presentation::Popover, 200, false);
+    open(&mut view, &root);
+    let opener = view.read(|_, _, cx| child.trigger_element(cx).unwrap().bounds);
+    assert_eq!(view.part("menu-item-2"), Some(opener.center()));
+    let original = view.read(|_, _, cx| root.popup_element(cx).unwrap().bounds.center());
+    assert!(view.read(|_, _, cx| root.tree_contains(original, cx)));
+    view.context().update(|window, cx| {
+        let unbound = crate::kernel::Parts::default().ensure("anchor", &"alternate".into(), cx);
+        drop(root.open(
+            MenuOpenOptions {
+                anchor: Some(unbound.into()),
+                payload: Some(Some("moved".into())),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ));
+    });
+    view.settle();
+    view.read(|_, _, cx| {
+        assert!(root.is_mounted());
+        assert!(root.anchor().is_none());
+        assert_eq!(root.popup_element(cx).unwrap().bounds.center(), original);
+        assert!(root.tree_contains(original, cx));
+        assert_eq!(child.trigger_element(cx).unwrap().bounds, opener);
+    });
+    // The controller cache alone cannot prove that the panel was painted.
+    assert!(view.part("menu-item-2").is_some());
+    assert!(view.context().update(|_, cx| root.hide(cx)));
+    assert!(root.is_mounted());
+    view.context()
+        .executor()
+        .advance_clock(Duration::from_millis(250));
+    view.settle();
+    assert!(!root.is_mounted());
+}

@@ -968,9 +968,18 @@ impl std::fmt::Debug for MenuContent {
 pub(crate) type RenderPanelArrow =
     Box<dyn FnOnce(crate::platform::PhysicalSide) -> gpui::AnyElement>;
 
+#[derive(Debug, Default)]
+pub(crate) struct MenuPosition {
+    pub(crate) placement: std::cell::RefCell<crate::platform::Position>,
+    arrow: std::cell::Cell<Option<crate::platform::ArrowPlacement>>,
+}
+
 pub(crate) struct PlacedMenuPanel {
     pub(crate) element: gpui::AnyElement,
-    pub(crate) anchor: crate::platform::Anchor,
+    pub(crate) anchor: Option<crate::platform::Anchor>,
+    pub(crate) position: Rc<MenuPosition>,
+    pub(crate) on_anchor_hidden: crate::platform::OnAnchorHidden,
+    pub(crate) in_dialog: bool,
     pub(crate) options: crate::platform::PositionOptions,
     pub(crate) submenu_inset: Option<(gpui::DefiniteLength, gpui::AbsoluteLength)>,
     pub(crate) arrow: Option<RenderPanelArrow>,
@@ -1017,7 +1026,12 @@ impl gpui::Element for PlacedMenuPanel {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> Self::PrepaintState {
-        let anchor = self.anchor.rect()?;
+        let current = self.position.placement.borrow_mut().sample(
+            self.anchor.as_ref(),
+            Some(&self.on_anchor_hidden),
+            window,
+            cx,
+        );
         let available = gpui::size(
             gpui::AvailableSpace::MaxContent,
             gpui::AvailableSpace::MaxContent,
@@ -1032,18 +1046,41 @@ impl gpui::Element for PlacedMenuPanel {
                 -(padding.to_pixels(measured.width.into(), rem) + border.to_pixels(rem));
         }
         let placement =
-            crate::platform::compute_placement(anchor, measured, viewport, &self.options);
-        self.element.prepaint_at(placement.origin, window, cx);
+            self.position
+                .placement
+                .borrow_mut()
+                .update(current, measured, viewport, &self.options);
+        // Dialog panels live outside the scrolling body. Keep their rows
+        // reachable when that body scrolls the trigger out of the window.
+        let origin = if self.in_dialog {
+            let limit = gpui::point(
+                (viewport.size.width - measured.width).max(gpui::px(0.)),
+                (viewport.size.height - measured.height).max(gpui::px(0.)),
+            );
+            placement.origin.clamp(&viewport.origin, &limit)
+        } else {
+            placement.origin
+        };
+        self.element.prepaint_at(origin, window, cx);
         let mut element = self.arrow.take()?(placement.side);
         let size = element.layout_as_root(available, window, cx);
-        let popup = gpui::Bounds::new(placement.origin, measured);
-        let arrow = crate::platform::compute_arrow(
-            anchor,
-            popup,
-            size,
-            placement.side,
-            self.options.arrow_padding,
-        );
+        let popup = gpui::Bounds::new(origin, measured);
+        let arrow = self
+            .position
+            .arrow
+            .get()
+            .filter(|_| current.is_none())
+            .unwrap_or_else(|| {
+                let arrow = crate::platform::compute_arrow(
+                    current.unwrap_or_default(),
+                    popup,
+                    size,
+                    placement.side,
+                    self.options.arrow_padding,
+                );
+                self.position.arrow.set(Some(arrow));
+                arrow
+            });
         element.prepaint_at(arrow.origin(popup, size, placement.side), window, cx);
         Some(element)
     }
@@ -1058,11 +1095,9 @@ impl gpui::Element for PlacedMenuPanel {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) {
-        if self.anchor.rect().is_some() {
-            self.element.paint(window, cx);
-            if let Some(arrow) = arrow {
-                arrow.paint(window, cx);
-            }
+        self.element.paint(window, cx);
+        if let Some(arrow) = arrow {
+            arrow.paint(window, cx);
         }
     }
 }

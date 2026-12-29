@@ -451,6 +451,7 @@ pub struct TriggerMenu {
     patterns: HashMap<SharedString, fn(char) -> bool>,
     continuation: Option<(usize, usize)>,
     anchor: Bounds<Pixels>,
+    position: Rc<crate::menu::MenuPosition>,
     editor_text: String,
     editor_caret: Option<usize>,
     visible: Vec<usize>,
@@ -581,6 +582,7 @@ impl TriggerMenu {
             patterns: HashMap::new(),
             continuation: None,
             anchor: Bounds::default(),
+            position: Rc::default(),
             editor_text: String::new(),
             editor_caret: None,
             visible: Vec::new(),
@@ -1624,6 +1626,7 @@ impl TriggerMenu {
 
     fn finish_session(&mut self, options: &TriggerMenuChangeOptions) {
         self.panel_input = PanelInput::default();
+        self.position = Rc::default();
         self.session = self.session.wrapping_add(1);
         self.abort_tasks.clear();
         for waiter in self.close_waiters.drain(..) {
@@ -2456,15 +2459,32 @@ impl TriggerMenu {
         )
     }
 
-    fn place_content(&self, el: impl IntoElement) -> gpui::AnyElement {
+    fn place_content(&self, cx: &Context<Self>, el: impl IntoElement) -> gpui::AnyElement {
         if let Some(content) = &self.content {
             let bounds = self.anchor;
             let anchor = content.props.anchor.clone().unwrap_or_else(|| {
                 crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
             });
+            let menu = cx.weak_entity();
+            let session = self.session;
             gpui::deferred(crate::menu::PlacedMenuPanel {
                 element: el.into_any_element(),
-                anchor,
+                anchor: Some(anchor),
+                in_dialog: false,
+                position: self.position.clone(),
+                on_anchor_hidden: Rc::new(move |_, cx| {
+                    _ = menu.update(cx, |menu, cx| {
+                        if menu.session == session {
+                            menu.dismiss_with_options(
+                                TriggerMenuChangeOptions {
+                                    reason: Some(TriggerMenuOpenChangeReason::AnchorHidden),
+                                    event: None,
+                                },
+                                cx,
+                            );
+                        }
+                    });
+                }),
                 options: content.props.position_options(),
                 submenu_inset: None,
                 arrow: None,
@@ -2770,7 +2790,7 @@ impl Render for TriggerMenu {
                 self.is_open() && self.argument().is_none_or(|arg| arg.items.is_some()),
                 |view| {
                     view.child(
-                        self.place_content(
+                        self.place_content(cx,
                             self.content_shell()
                                 .id("trigger-menu-options")
                                 .map(|panel| PanelInput::bind(panel, cx, |menu| Some(&mut menu.panel_input)))

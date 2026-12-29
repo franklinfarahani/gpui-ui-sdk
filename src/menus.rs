@@ -477,6 +477,7 @@ enum PanelRow {
 struct MeasuredPanel {
     owner: usize,
     bounds: Option<Bounds<Pixels>>,
+    position: Rc<crate::menu::MenuPosition>,
     // An inline child replaces all rows in its parent except its opener.
     inline_opener: Option<usize>,
 }
@@ -1057,7 +1058,7 @@ pub struct Menu {
     presentation: crate::popups::Presentation,
     resolved_sheet: bool,
     pending_presentation: Option<crate::popups::Presentation>,
-    content_props: Option<crate::menu::MenuContentProps>,
+    content_props: crate::menu::MenuContentProps,
     content_arrow: Option<crate::menu::MenuArrow>,
     viewport: Option<crate::menu::MenuViewport>,
     original_options: crate::menu::MenuOptions,
@@ -1213,7 +1214,7 @@ impl Menu {
     /// Replaces the app's menu content and sets its placement options.
     #[must_use]
     pub fn content(mut self, content: crate::menu::MenuContent) -> Self {
-        self.content_props = Some(content.props);
+        self.content_props = content.props;
         self.content_arrow = content.arrow;
         if let Some(parts) = &mut self.parts {
             parts.content = content.render;
@@ -2064,7 +2065,7 @@ impl Menu {
             presentation: crate::popups::Presentation::Popover,
             resolved_sheet: false,
             pending_presentation: None,
-            content_props: None,
+            content_props: Default::default(),
             content_arrow: None,
             viewport: None,
             original_options,
@@ -2533,10 +2534,7 @@ impl Menu {
         } else {
             Some(self.inline_trigger(cx))
         };
-        let setting = self
-            .content_props
-            .as_ref()
-            .and_then(|props| props.final_focus.clone());
+        let setting = self.content_props.final_focus.clone();
         let disabled = !self.external_triggers && !self.trigger_focusable();
         if let FocusReturn::OutsidePress { return_on_release } = mode {
             self.defer_outside_return(return_on_release, setting, trigger, disabled, cx);
@@ -2572,9 +2570,7 @@ impl Menu {
     fn return_after_key(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus.is_focused(window)
             && matches!(
-                self.content_props
-                    .as_ref()
-                    .and_then(|props| props.final_focus.as_ref()),
+                self.content_props.final_focus.as_ref(),
                 None | Some(crate::popups::PopupFocusTarget::Trigger)
             )
             && let Some(trigger) = self.controller_focus(&[], cx)
@@ -4262,8 +4258,8 @@ impl Menu {
             .role(Role::Menu)
             .aria_label(if depth == 0 {
                 self.content_props
-                    .as_ref()
-                    .and_then(|props| props.label.clone())
+                    .label
+                    .clone()
                     .unwrap_or_else(|| self.sections[self.root].label.clone())
             } else {
                 self.rows[self.trail[depth - 1]].item.label.clone()
@@ -4377,6 +4373,43 @@ impl Menu {
         }))
     }
 
+    fn anchor_hidden(
+        &mut self,
+        depth: usize,
+        position: &Rc<crate::menu::MenuPosition>,
+        cx: &mut Context<Self>,
+    ) {
+        // A deferred close belongs to this panel lifetime, even when the
+        // same depth has already been reused by a sibling or a new session.
+        if !self.is_open()
+            || !self
+                .state
+                .measured
+                .borrow()
+                .get(depth)
+                .is_some_and(|panel| Rc::ptr_eq(&panel.position, position))
+        {
+            return;
+        }
+        if depth == 0 {
+            self.propose_close(
+                ChangeReason::AnchorHidden,
+                None,
+                None,
+                FocusReturn::Skip,
+                cx,
+            );
+        } else {
+            self.close_child(
+                self.trail[depth - 1],
+                ChangeReason::AnchorHidden,
+                None,
+                None,
+                cx,
+            );
+        }
+    }
+
     fn render_panel(
         &self,
         depth: usize,
@@ -4386,31 +4419,28 @@ impl Menu {
     ) -> gpui::AnyElement {
         let bounds_id = self.panel_anchor(depth);
         let anchor = if depth == 0 {
-            self.state.anchor(self.content_props.as_ref())
+            self.state.anchor(Some(&self.content_props))
         } else {
             self.node(bounds_id)
                 .anchor
                 .borrow()
                 .clone()
-                .or_else(|| self.content_props.as_ref()?.anchor.clone())
+                .or_else(|| self.content_props.anchor.clone())
         };
-        let bounds = match &anchor {
-            Some(anchor) => anchor.rect(),
+        let position = self.state.measured.borrow()[depth].position.clone();
+        let current = match &anchor {
+            Some(anchor) => anchor.rendered_rect(),
             None if depth == 0 => self.state.trigger_bounds(),
             None => self.state.geometry.borrow().get(&bounds_id).copied(),
-        }
-        .unwrap_or_default();
+        };
+        let bounds = current
+            .or_else(|| position.placement.borrow().last_anchor())
+            .unwrap_or_default();
         let state = self.state.clone();
-        let pointer = self.state.point().filter(|_| depth == 0);
         let owner = dialog.map_or(PanelOwner::Anchor(bounds), |d| PanelOwner::Layer(d.owner));
         let bar_panel = (depth == 0).then(|| self.menubar_panel.clone());
         let mut content = self.render_content(depth, window, cx);
-        let submenu_inset = (depth > 0
-            && self
-                .content_props
-                .as_ref()
-                .is_some_and(|props| props.align_offset.is_none()))
-        .then(|| {
+        let submenu_inset = (depth > 0 && self.content_props.align_offset.is_none()).then(|| {
             let style = content.style();
             (
                 style.padding.top.unwrap_or_default(),
@@ -4496,41 +4526,29 @@ impl Menu {
             return crate::popups::sheet_viewport(self.sheet_viewport(), panel);
         }
         let (vertical, rtl) = self.panel_axes(depth);
-        if let Some(props) = &self.content_props {
-            let anchor = anchor.unwrap_or_else(|| {
-                crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
-            });
-            let mut options = props.position_options(vertical, rtl);
-            if depth > 0 && props.side_offset.is_none() {
-                options.side_offset = px(0.);
-            }
-            return crate::menu::PlacedMenuPanel {
-                element: panel,
-                anchor,
-                options,
-                submenu_inset,
-                arrow: self.panel_arrow(depth, owner, cx),
-            }
-            .into_any_element();
+        let props = &self.content_props;
+        let anchor = anchor.or_else(|| {
+            current
+                .map(|bounds| crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into())
+        });
+        let mut options = props.position_options(vertical, rtl);
+        if depth > 0 && props.side_offset.is_none() {
+            options.side_offset = px(0.);
         }
-        let placement = if let Some(position) = pointer {
-            anchored().position(position)
-        } else if !vertical {
-            below_trigger(bounds)
-        } else if rtl {
-            anchored()
-                .anchor(Anchor::TopRight)
-                .attach(bounds, Anchor::TopLeft)
-                .offset(point(px(-3.), px(0.)))
-        } else {
-            anchored()
-                .attach(bounds, Anchor::TopRight)
-                .offset(point(px(3.), px(0.)))
-        };
-        placement
-            .snap_to_window_with_margin(px(6.))
-            .child(panel)
-            .into_any_element()
+        let menu = cx.weak_entity();
+        crate::menu::PlacedMenuPanel {
+            element: panel,
+            anchor,
+            in_dialog: dialog.is_some(),
+            position: position.clone(),
+            on_anchor_hidden: Rc::new(move |_, cx| {
+                _ = menu.update(cx, |menu, cx| menu.anchor_hidden(depth, &position, cx));
+            }),
+            options,
+            submenu_inset,
+            arrow: self.panel_arrow(depth, owner, cx),
+        }
+        .into_any_element()
     }
 }
 
@@ -4725,6 +4743,7 @@ impl Render for Menu {
                         measured.push(MeasuredPanel {
                             owner,
                             bounds: None,
+                            position: Rc::default(),
                             inline_opener,
                         });
                     }
@@ -4761,8 +4780,7 @@ impl Render for Menu {
                 .collect::<Vec<_>>()
         } else {
             if self.exit.is_none()
-                && let Some(props) = &self.content_props
-                && props.keep_mounted
+                && self.content_props.keep_mounted
                 && let Some(parts) = &self.parts
             {
                 let mut content = (parts.content)(self.content_state(0)).id("menu-kept-content");
@@ -4777,7 +4795,10 @@ impl Render for Menu {
                         .map(|&(side, _)| side)
                         .unwrap_or_else(|| {
                             let (vertical, rtl) = self.panel_axes(0);
-                            props.position_options(vertical, rtl).side.physical(rtl)
+                            self.content_props
+                                .position_options(vertical, rtl)
+                                .side
+                                .physical(rtl)
                         });
                     content = content.child(closed_arrow(arrow, side));
                 }
@@ -5152,6 +5173,8 @@ mod submenu_payload_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod submenu_wait_tests;
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
+mod anchor_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod submenu_geometry_tests;
 

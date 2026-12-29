@@ -321,15 +321,9 @@ fn follows_moving_anchors_and_keeps_its_place_when_the_anchor_hides() {
         viewport(),
         options(),
     );
-    assert_ne!(moved.placement, first.placement);
-    let hidden = position.update(None, popup(), viewport(), options());
-    assert!(hidden.anchor_hidden);
-    assert_eq!(hidden.placement, moved.placement);
-    assert!(
-        !position
-            .update(None, popup(), viewport(), options())
-            .anchor_hidden
-    );
+    assert_ne!(moved, first);
+    assert_eq!(position.update(None, popup(), viewport(), options()), moved);
+    assert_eq!(position.update(None, popup(), viewport(), options()), moved);
 }
 
 #[test]
@@ -338,8 +332,8 @@ fn stays_inside_when_only_the_popup_size_changes() {
     let mut position = Position::default();
     let first = position.update(anchor, popup(), viewport(), options());
     let grown = position.update(anchor, size(px(200.), px(310.)), viewport(), options());
-    assert!(first.placement.unwrap().inside);
-    assert!(grown.placement.unwrap().inside);
+    assert!(first.inside);
+    assert!(grown.inside);
 }
 
 #[test]
@@ -522,6 +516,9 @@ fn position_retains_exit_geometry_when_a_native_anchor_detaches(cx: &mut TestApp
     struct Anchored {
         handle: Rc<PartHandle>,
         present: bool,
+        other: Rc<PartHandle>,
+        use_other: bool,
+        hide: bool,
         hidden: Rc<Cell<usize>>,
         drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
     }
@@ -530,17 +527,32 @@ fn position_retains_exit_geometry_when_a_native_anchor_detaches(cx: &mut TestApp
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let hidden = self.hidden.clone();
             let drawn = self.drawn.clone();
+            let anchor = if self.use_other {
+                &self.other
+            } else {
+                &self.handle
+            };
             div()
+                .child(crate::parts::wrap(
+                    Scope::default(),
+                    div().hidden(),
+                    Some("other-anchor".into()),
+                    vec![self.other.clone()],
+                ))
                 .children(self.present.then(|| {
                     crate::parts::wrap(
                         Scope::default(),
-                        div().w(px(30.)).h(px(20.)),
+                        if self.hide {
+                            div().hidden()
+                        } else {
+                            div().w(px(30.)).h(px(20.))
+                        },
                         Some("tracked-anchor".into()),
                         vec![self.handle.clone()],
                     )
                 }))
                 .child(position(
-                    self.handle.clone(),
+                    anchor.clone(),
                     move |_, _, _| {
                         let drawn = drawn.clone();
                         canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, _, _, _| {})
@@ -558,6 +570,9 @@ fn position_retains_exit_geometry_when_a_native_anchor_detaches(cx: &mut TestApp
     let (view, cx) = cx.add_window_view(|_, cx| Anchored {
         handle: Parts::default().ensure("anchor", &"tracked".into(), cx),
         present: true,
+        other: Parts::default().ensure("anchor", &"other".into(), cx),
+        use_other: false,
+        hide: false,
         hidden: hidden.clone(),
         drawn: drawn.clone(),
     });
@@ -565,6 +580,29 @@ fn position_retains_exit_geometry_when_a_native_anchor_detaches(cx: &mut TestApp
     let geometry = drawn.get().expect("placed popup");
     assert_eq!(hidden.get(), 0);
 
+    // A different, initially hidden part did not lose a rendered box.
+    view.update(cx, |view, cx| {
+        view.use_other = true;
+        cx.notify();
+    });
+    drawn.set(None);
+    crate::testing::settle(cx);
+    assert_eq!(drawn.get(), Some(geometry));
+    assert_eq!(hidden.get(), 0);
+    view.update(cx, |view, cx| {
+        view.use_other = false;
+        view.hide = true;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(hidden.get(), 1);
+    assert_eq!(drawn.get(), Some(geometry));
+    view.update(cx, |view, cx| {
+        view.hide = false;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    hidden.set(0);
     view.update(cx, |view, cx| {
         view.present = false;
         cx.notify();
