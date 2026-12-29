@@ -72,6 +72,38 @@ impl Overlays {
         self.notify();
         id
     }
+    // Queue entry points with a GPUI executor can check after the host has had
+    // a chance to mount. A placed region may also render the entry by then.
+    #[cfg(debug_assertions)]
+    pub(crate) fn check_host(
+        &self,
+        kind: &'static str,
+        id: String,
+        rendered: impl FnOnce() -> bool + 'static,
+        cx: &mut gpui::App,
+    ) {
+        if !crate::kernel::dev::enabled() {
+            return;
+        }
+        let registry = Rc::downgrade(&self.0);
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(1));
+        cx.spawn(async move |_| {
+            timer.await;
+            if let Some(registry) = registry.upgrade().map(Overlays)
+                && !registry.has_host()
+                && !rendered()
+                && registry.entries().iter().any(|entry| entry.id == id)
+            {
+                crate::kernel::warn(
+                    format_args!("A {kind} opened, but no host renders it. Mount an overlay host once in your app."),
+                    Some((kind, Some(&id))),
+                );
+            }
+        }).detach();
+    }
+
     /// Remove an entry, ignoring a stale id.
     pub fn unmount(&self, id: &str) {
         let Some(index) = self.entries().iter().position(|e| e.id == id) else {

@@ -18,3 +18,27 @@ for (const [pagePath, example, count] of [
     );
   });
 }
+
+test("the Toast shortcut moves focus to Undo and Escape returns to the trigger", async ({
+  page,
+}) => {
+  const target = await launch(page, "/components/toast/", "toast/shortcut");
+  const output = target.root.locator("[data-console] > div");
+  const frame = () => target.canvas.screenshot();
+  await page.keyboard.press("Tab");
+  const closed = await frame();
+  const sendAndFocus = async () => {
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await frame()).equals(closed)).toBe(false);
+    await page.keyboard.press("Alt+t");
+  };
+
+  await sendAndFocus();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await frame()).equals(closed)).toBe(true);
+
+  await sendAndFocus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(output).toHaveText(["Message unsent"]);
+});

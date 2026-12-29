@@ -34,7 +34,7 @@ impl ToastRegion {
 
 impl Control for ToastRegion {
     fn name(&self) -> (&str, &str) {
-        ("toast", "Notifications")
+        ("toast", &self.options.label)
     }
 
     fn inspect(&self) -> State {
@@ -47,7 +47,7 @@ impl Control for ToastRegion {
                     .collect::<Vec<_>>()
             ),
         );
-        if !self.toaster().toasts().is_empty() {
+        if self.mounted && self.options.max_visible > 0 && !self.toaster().toasts().is_empty() {
             state.actions.push("pause");
         }
         if self.buttons().next().is_some() {
@@ -93,5 +93,52 @@ impl Control for ToastRegion {
         .ok_or("Expected a unique available toast button label")?;
         let id = gpui::SharedString::from(id.to_owned());
         self.press_button(&id, button, ChangeSource::Agent, None, window, cx)
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "toast")))]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::toast::{
+        ToastOptions, ToastRegionInternalOptions, ToastRegionOptions, ToasterOptions,
+        create_toaster,
+    };
+
+    #[gpui::test]
+    fn toast_agent_offers_pause_only_while_a_toast_is_visible(cx: &mut TestAppContext) {
+        let toaster = create_toaster(ToasterOptions {
+            overlays: crate::page::create_overlays(),
+            ..Default::default()
+        });
+        let (region, cx) = cx.add_window_view(|window, cx| {
+            let mut options = ToastRegionInternalOptions::resolve(
+                ToastRegionOptions {
+                    toaster: Some(toaster.clone()),
+                    max_visible: 0,
+                    ..Default::default()
+                },
+                true,
+            );
+            options.label = "Build notifications".into();
+            ToastRegion::with_options(options, window, cx)
+        });
+        toaster.show(ToastOptions::new("Saved"));
+        crate::testing::settle(cx);
+        assert_eq!(toaster.toasts().len(), 1);
+        assert!(!region.read_with(cx, |region, _| region.inspect().actions.contains(&"pause")));
+
+        region.update(cx, |region, cx| {
+            region.update_options(|options| options.max_visible = 1, cx)
+        });
+        crate::testing::settle(cx);
+        region.read_with(cx, |region, _| {
+            assert_eq!(region.name(), ("toast", "Build notifications"));
+            assert!(region.inspect().actions.contains(&"pause"));
+        });
+
+        toaster.dismiss(None);
+        assert!(!region.read_with(cx, |region, _| region.inspect().actions.contains(&"pause")));
     }
 }

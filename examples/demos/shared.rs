@@ -437,6 +437,7 @@ impl Render for Stage {
             )
             .when(
                 self.id.starts_with("command/")
+                    || self.id.starts_with("toast/")
                     || self.id.starts_with("autocomplete/")
                     || self.id.starts_with("combobox/")
                     || matches!(

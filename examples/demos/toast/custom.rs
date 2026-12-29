@@ -11,7 +11,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             toaster.show(ToastOptions {
                 description: Some("Can you review the draft?".into()),
                 data: Some(Rc::new("HG")),
-                action: Some(ToastAction::new("Reply", |_, _, _| {
+                action: Some(ToastAction::new("Reply", |_, _, _, _| {
                     log("Replying to Hollis Grant")
                 })),
                 ..ToastOptions::new("Hollis Grant")

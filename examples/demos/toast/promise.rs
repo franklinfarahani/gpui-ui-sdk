@@ -19,7 +19,7 @@ fn save(toaster: Toaster, attempts: Rc<Cell<usize>>, window: &mut Window, cx: &m
             success: Some(Box::new(|_| ToastOptions::new("Changes saved"))),
             error: Some(Box::new(move |_| ToastOptions {
                 description: Some("Check your connection and try again.".into()),
-                action: Some(ToastAction::new("Retry", move |_, window, cx| {
+                action: Some(ToastAction::new("Retry", move |_, _, window, cx| {
                     save(retry.clone(), attempts.clone(), window, cx);
                 })),
                 ..ToastOptions::new("Couldn't save changes")

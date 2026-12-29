@@ -10,7 +10,8 @@
 //! GPUI mounts native elements and exposes typed state to render functions.
 //! Durations use Rust's `Duration` with a persistent variant. Actions return
 //! the kernel's synchronous or pending result, and queue subscriptions wake
-//! window entities through the GPUI executor.
+//! window entities through the GPUI executor. Mount
+//! [`crate::platform::prepare_announcements`] once per window for spoken toasts.
 
 use crate::kernel::{ChangeSource, InputEvent, is_focus_from_keyboard, source_of};
 use crate::motion::{VelocityTracker, create_velocity_tracker};
@@ -28,6 +29,8 @@ use std::{
 use web_time::Instant;
 
 mod agent;
+mod announcements;
+use announcements::toast_text;
 mod parts;
 mod queue;
 pub use parts::*;
@@ -108,7 +111,7 @@ impl Default for ToastRegionOptions {
             max_visible: 3,
             expanded: false,
             shortcut: Some("F6".into()),
-            pending_announcement: "Loading".into(),
+            pending_announcement: crate::kernel::DEFAULT_PENDING_ANNOUNCEMENT.into(),
             debug: false,
         }
     }
@@ -301,6 +304,16 @@ impl fmt::Debug for Renderer {
     }
 }
 
+type QueueSignal = Rc<RefCell<Option<futures_channel::oneshot::Sender<()>>>>;
+
+fn listen(toaster: &Toaster, signal: QueueSignal) -> RemoveListener {
+    RemoveListener(Box::new(toaster.subscribe(move || {
+        if let Some(send) = signal.borrow_mut().take() {
+            let _ = send.send(());
+        }
+    })))
+}
+
 struct RemoveListener(Box<dyn Fn()>);
 impl fmt::Debug for RemoveListener {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -443,6 +456,8 @@ struct RegionItem {
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     layout_top: Rc<Cell<Pixels>>,
     button_bounds: Rc<Cell<[Option<Bounds<Pixels>>; 2]>>,
+    announced_version: u64,
+    needs_announcement: bool,
     dismissed: bool,
     exit: Option<ToastExit>,
 }
@@ -451,6 +466,7 @@ struct RegionItem {
 #[derive(Debug)]
 pub struct ToastRegion {
     items: Vec<RegionItem>,
+    announcements: Option<(Instant, Task<()>)>,
     options: ToastRegionInternalOptions,
     window: gpui::AnyWindowHandle,
     focus: FocusHandle,
@@ -470,6 +486,7 @@ pub struct ToastRegion {
     watching_swipe_mount: bool,
     renderer: Option<Renderer>,
     attachment: Option<ToastRegionAttachment>,
+    signal: QueueSignal,
     _listener: RemoveListener,
     _queue_watcher: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -565,21 +582,15 @@ impl ToastRegion {
         ];
         let (send, mut receive) = futures_channel::oneshot::channel();
         let signal = Rc::new(RefCell::new(Some(send)));
-        let listener = options.toaster.subscribe({
-            let signal = signal.clone();
-            move || {
-                if let Some(send) = signal.borrow_mut().take() {
-                    let _ = send.send(());
-                }
-            }
-        });
+        let listener = listen(&options.toaster, signal.clone());
+        let wake = signal.clone();
         let queue_watcher = cx.spawn_in(window, async move |this, cx| {
             loop {
                 if receive.await.is_err() {
                     break;
                 }
                 let (send, next) = futures_channel::oneshot::channel();
-                *signal.borrow_mut() = Some(send);
+                *wake.borrow_mut() = Some(send);
                 receive = next;
                 if this
                     .update_in(cx, |region, window, cx| region.refresh(Some(window), cx))
@@ -600,6 +611,7 @@ impl ToastRegion {
         };
         Self {
             items: Vec::new(),
+            announcements: None,
             options,
             window: window_handle,
             focus,
@@ -619,7 +631,8 @@ impl ToastRegion {
             watching_swipe_mount: false,
             renderer: None,
             attachment: None,
-            _listener: RemoveListener(Box::new(listener)),
+            signal,
+            _listener: listener,
             _queue_watcher: queue_watcher,
             _subscriptions: subscriptions,
         }
@@ -635,36 +648,38 @@ impl ToastRegion {
         self
     }
 
-    /// Changes the region's edge and alignment without replacing its queue.
-    pub fn set_position(&mut self, side: ToastSide, align: ToastAlign, cx: &mut Context<Self>) {
-        self.options.side = side;
-        self.options.align = align;
-        self.swipe_directions = vec![match side {
-            ToastSide::Top => ToastSwipeDirection::Up,
-            ToastSide::Bottom => ToastSwipeDirection::Down,
-        }];
-        self.set_rtl(self.rtl);
-        self.cancel_swipe(cx);
-        cx.notify();
-    }
-
-    /// Changes or disables the region's focus shortcut.
-    pub fn set_shortcut(&mut self, shortcut: Option<SharedString>, cx: &mut Context<Self>) {
-        self.options.shortcut = shortcut;
-        cx.notify();
-    }
-
-    /// Controls whether the stack stays expanded.
-    pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
-        self.options.expanded = expanded;
-        cx.notify();
-    }
-
-    /// Changes the size of the visible stack, keeping queued countdowns.
-    pub fn set_max_visible(&mut self, max_visible: usize, cx: &mut Context<Self>) {
-        self.options.max_visible = max_visible;
-        self.sync_timers(cx);
-        cx.notify();
+    /// Updates the mounted region without restarting unchanged countdowns.
+    /// Changing the toaster releases the old queue and follows the new one.
+    pub fn update_options(
+        &mut self,
+        update: impl FnOnce(&mut ToastRegionInternalOptions),
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.options.clone();
+        update(&mut next);
+        let switched = !next.toaster.same_queue(self.toaster());
+        let reconnect = switched || next.placed != self.options.placed;
+        let moved = next.side != self.options.side || next.align != self.options.align;
+        if switched {
+            self._listener = listen(&next.toaster, self.signal.clone());
+        }
+        self.options = next;
+        if reconnect {
+            self.attachment = None;
+            if self.mounted {
+                self.attachment =
+                    Some(toaster_internals(self.toaster()).attach_region(self.options.placed));
+            }
+        }
+        if moved {
+            self.swipe_directions = vec![match self.options.side {
+                ToastSide::Top => ToastSwipeDirection::Up,
+                ToastSide::Bottom => ToastSwipeDirection::Down,
+            }];
+            self.set_rtl(self.rtl);
+            self.swipe = None;
+        }
+        self.refresh(None, cx);
     }
 
     /// Sets the writing direction for horizontal swipes.
@@ -688,14 +703,39 @@ impl ToastRegion {
         ToastRegionApi(entity.downgrade())
     }
 
-    /// Returns the region's queue.
-    #[must_use]
-    pub fn toaster(&self) -> &Toaster {
+    fn toaster(&self) -> &Toaster {
         &self.options.toaster
     }
 
+    fn superseded(&self) -> bool {
+        !self.options.placed && toaster_internals(self.toaster()).has_placed_region()
+    }
+
     fn refresh(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.superseded() {
+            self.mounted = false;
+            self.attachment = None;
+            self.items.clear();
+            self.announcements = None;
+            self.swipe = None;
+            self.previous_focus = None;
+            self.entered_by_shortcut = false;
+            self.pause_reasons.clear();
+            self.hovered = false;
+            self.focused = false;
+            cx.notify();
+            return;
+        }
         let queued = self.toaster().toasts();
+        // GPUI coalesces queue notifications. A dismissal and a new toast
+        // with the same public id can arrive in one update.
+        if let Some(swipe) = &self.swipe
+            && !self.items.iter().any(|item| {
+                item.id == swipe.id && queued.iter().any(|toast| toast.order == item.toast.order)
+            })
+        {
+            self.swipe = None;
+        }
         let mut previous = std::mem::take(&mut self.items);
         let closing_focus = window.as_ref().and_then(|window| {
             previous
@@ -733,6 +773,8 @@ impl ToastRegion {
                     bounds: Default::default(),
                     layout_top: Default::default(),
                     button_bounds: Default::default(),
+                    announced_version: 0,
+                    needs_announcement: false,
                     dismissed: false,
                     exit: None,
                 }
@@ -759,6 +801,7 @@ impl ToastRegion {
         self.items
             .sort_by_key(|item| std::cmp::Reverse(item.toast.order));
         self.sync_timers(cx);
+        self.schedule_announcements(cx);
         if let Some(index) = closing_focus
             && let Some(window) = window.as_mut()
         {
@@ -819,11 +862,16 @@ impl ToastRegion {
             .iter()
             .find(|item| !item.dismissed && item.id.as_ref() == id)
             .is_some_and(|item| {
-                !item.toast.dismissible
+                (!item.toast.dismissible
                     && matches!(
                         reason,
                         ToastDismissReason::EscapeKey | ToastDismissReason::Swipe
-                    )
+                    ))
+                    || !self.toaster().toasts().iter().any(|live| {
+                        live.order == item.toast.order
+                            && (reason != ToastDismissReason::Timeout
+                                || live.version == item.toast.version)
+                    })
             })
             || !self.toaster().close(id, reason, event, source)
         {
@@ -1240,7 +1288,7 @@ impl ToastRegion {
         };
         item.buttons[index].error = None;
         let outcome = handler.map_or(ActionOutcome::Done, |handler| {
-            handler.run(ToastActionDetails { source }, window, cx)
+            handler.run(event.clone(), ToastActionDetails { source }, window, cx)
         });
         if let Some(href) = href.filter(|_| !matches!(outcome, ActionOutcome::Canceled)) {
             cx.open_url(&href);
@@ -1261,11 +1309,30 @@ impl ToastRegion {
         };
         let id = id.clone();
         let order = item.toast.order;
-        let debug = crate::kernel::dev::enabled() && self.options.debug;
-        if debug {
-            eprintln!("[ui-sdk] toast#{id} pending=true {reason:?} {source:?}");
-        }
-        let timer = cx.background_executor().timer(Duration::from_secs(1));
+        #[cfg(debug_assertions)]
+        let log = {
+            let region_id = cx.entity_id().to_string();
+            let debug = self.options.debug;
+            move |key, value: serde_json::Value| {
+                let write = crate::kernel::dev::events::Write {
+                    component: "toast",
+                    id: &region_id,
+                    key,
+                    reason: match button {
+                        ToastButton::Action => crate::kernel::ChangeReason::Action,
+                        ToastButton::Close => crate::kernel::ChangeReason::ClosePress,
+                    },
+                    source,
+                };
+                write.trace(debug, &value);
+                write.change(value, false, false);
+            }
+        };
+        #[cfg(debug_assertions)]
+        log("pending", true.into());
+        let timer = cx
+            .background_executor()
+            .timer(crate::kernel::PENDING_ANNOUNCE_DELAY);
         item.buttons[index].announcement = Some(cx.spawn(async move |this, cx| {
             timer.await;
             let _ =
@@ -1282,10 +1349,11 @@ impl ToastRegion {
         item.buttons[index].task = Some(cx.spawn_in(window, async move |this, cx| {
             let outcome = task.await;
             let response = outcome.as_ref().map(|_| ()).map_err(ToString::to_string);
-            if debug {
-                eprintln!("[ui-sdk] toast#{id} pending=false {reason:?} {source:?}");
+            #[cfg(debug_assertions)]
+            {
+                log("pending", false.into());
                 if let Err(error) = &outcome {
-                    eprintln!("[ui-sdk] toast#{id} error={error} {reason:?} {source:?}");
+                    log("error", error.as_str().into());
                 }
             }
             let applied = this.update_in(cx, |this, window, cx| {
@@ -1343,10 +1411,14 @@ impl ToastRegion {
         let entity = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
             let _ = entity.update(cx, |this, cx| {
+                if !this.mounted {
+                    return;
+                }
                 if this.focus.is_rendered(window) {
                     this.watch_region_mount(window, cx);
                 } else {
                     this.mounted = false;
+                    this.announcements = None;
                     this.attachment = None;
                     this.cancel_swipe(cx);
                     this.hovered = false;
@@ -1360,6 +1432,11 @@ impl ToastRegion {
 
 impl Render for ToastRegion {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The registry keeps its entry. The hosted renderer follows placement
+        // notifications even while an app-provided region owns the queue.
+        if self.superseded() {
+            return div();
+        }
         if !self.mounted {
             self.mounted = true;
             self.attachment =

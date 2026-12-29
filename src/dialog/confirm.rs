@@ -187,26 +187,8 @@ impl<P: Clone + PartialEq + 'static> Queue<P> {
                 question.entry_id.replace(Some(id.to_owned()));
             });
             #[cfg(debug_assertions)]
-            if crate::kernel::dev::enabled()
-                && let Some(id) = question.entry_id.borrow().clone()
-            {
-                let overlays = self.overlays.clone();
-                let timer = cx
-                    .background_executor()
-                    .timer(std::time::Duration::from_secs(1));
-                window
-                    .spawn(cx, async move |_| {
-                        timer.await;
-                        if !overlays.has_host()
-                            && overlays.entries().iter().any(|entry| entry.id == id)
-                        {
-                            crate::kernel::warn(
-                                "A confirm opened, but no host renders it. Mount an overlay host once in your app.",
-                                Some(("confirm", Some(&id))),
-                            );
-                        }
-                    })
-                    .detach();
+            if let Some(id) = question.entry_id.borrow().clone() {
+                self.overlays.check_host("confirm", id, || false, cx);
             }
             window.refresh();
         }

@@ -30,21 +30,28 @@ gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
 
 ```text
 ToastRegion
+├── Toast
+│   ├── ToastTitle
+│   ├── ToastDescription
+│   ├── ToastProgress
+│   ├── ToastAction
+│   └── ToastClose
 └── Toast
     ├── ToastTitle
-    ├── ToastDescription
-    ├── ToastProgress
-    ├── ToastAction
-    └── ToastClose
+    └── ToastDescription
 ```
+
+Use `ToastRegion::update_options` to change a mounted region’s queue, placement, label or shortcut. The region provides the visible items newest first. Render a title and an optional description for each item, and use its action and cancel data for any buttons. The default renderer composes unstyled parts.
 
 ## Usage
 
 <Snippet file="examples/demos/toast/demo.rs" item="fn example" />
 
+Keep the id returned by `show` to update or dismiss the notification. Use `shared_toaster()` with one region near your app's root, or give the region a queue from `create_toaster`. The interactive examples use separate queues.
+
 ## Types
 
-Use the toaster's success, info, warning, error, and loading functions. Read the type to choose a matching icon or color. A loading toast stays until it is updated or dismissed.
+Use the toaster's success, info, warning, error, and loading functions. Read the type to choose a matching icon or color. Errors default to assertive announcements. Set `priority` to change the announcement priority. A loading toast stays until it is updated or dismissed.
 
 <Demo
   name="toast/types"
@@ -53,7 +60,7 @@ Use the toaster's success, info, warning, error, and loading functions. Read the
 
 ## Position
 
-Set the region’s side and alignment. Start and end follow writing direction and determine which horizontal swipe can dismiss the toast.
+Set the region's side and alignment. A toast can be swiped toward its vertical edge and, when aligned start or end, toward that side. Start and end follow writing direction.
 
 <Demo
   name="toast/position"
@@ -62,7 +69,7 @@ Set the region’s side and alignment. Start and end follow writing direction an
 
 ## Action and Cancel
 
-Add an action and a cancel option. Use the dismissal reason to tell a timeout from a swipe or explicit button.
+Add an action and a cancel option. Use the dismissal reason to tell a timeout from a swipe or explicit button. Cancel a dismissal in its handler to keep the toast open. A canceled timeout restarts the countdown.
 
 <Demo
   name="toast/action"
@@ -77,7 +84,7 @@ Give an action an `href` to offer a link. GPUI opens an absolute URL through the
 
 ## Promise
 
-Use `promise` to show a loading toast while a future runs and update the same toast when it resolves or fails. A dismissed loading toast stays closed.
+Use `promise` to show a loading toast while a future runs and update the same toast with success or error options derived from the result. A dismissed loading toast stays closed.
 
 <Demo
   name="toast/promise"
@@ -86,7 +93,7 @@ Use `promise` to show a loading toast while a future runs and update the same to
 
 ## Stacking
 
-Set `max_visible` to limit how many notifications appear at once. Queued timers start when their toast becomes visible. Hover or keyboard focus expands the stack, and `expanded` keeps it open.
+Set `max_visible` to limit how many notifications appear at once. The default is three. Queued timers start when their toast becomes visible. Hover or keyboard focus expands the stack, and `expanded` keeps it open.
 
 <Demo
   name="toast/stacking"
@@ -95,12 +102,14 @@ Set `max_visible` to limit how many notifications appear at once. Queued timers 
 
 ## Duration
 
-Set the duration on the toaster or on an individual notification. A persistent toast stays until dismissed. `ToastProgress` tracks the timer, including pauses.
+Set the duration on the toaster or on an individual notification. The default is five seconds. A persistent toast stays until dismissed. Timers pause while the pointer or keyboard focus is in the region, while the window is inactive and while the host reports it hidden.
 
 <Demo
   name="toast/duration"
   caption="Press each button. Hover a toast to pause its timer. The session toast stays until you press Got It."
 />
+
+`ToastProgress` tracks the remaining fraction of a timed toast. It follows timer resets and pauses, can mount midway and renders only for timed notifications.
 
 <Demo
   name="toast/progress"
@@ -109,7 +118,7 @@ Set the duration on the toaster or on an individual notification. A persistent t
 
 ## Update and Dismiss
 
-Keep the id returned when you show a toast. Use it to update or dismiss that toast. Dismissing without an id clears the toaster.
+Keep the id returned when you show a toast, or supply your own. Updating returns whether that toast still exists. Dismiss with `None` to clear the toaster.
 
 <Demo
   name="toast/update"
@@ -127,7 +136,7 @@ Return an asynchronous action to hold the toast open while it runs. Use pending 
 
 ## Keyboard Shortcut
 
-F6 toggles focus between the newest toast and the previous location. Configure a shortcut on the region to change the key. In the embedded preview, F6 exits the preview frame. Try Alt+T in this example.
+F6 toggles focus between the newest toast and the previous location. Configure a shortcut on the region to change the key or set it to `None` to turn it off. In the embedded preview, F6 exits the preview frame. Try Alt+T in this example.
 
 <Demo
   name="toast/shortcut"
@@ -136,7 +145,9 @@ F6 toggles focus between the newest toast and the previous location. Configure a
 
 ## Overlay Host and Confirm
 
-Use an overlay host to present a shared toast region and confirm questions. An explicitly mounted region owns the rendering for its toaster. See [Alert Dialog](/components/alert-dialog/) for confirm controllers.
+Give the toaster, confirm controller and overlay host the same registry. Render each Toast entry with a hosted region and give it your app's toast layout. A region you mount for that toaster takes over rendering from the host.
+
+Use an Alert Dialog and its payload to render the confirm question. See [Toasts and Confirms](/gpui/popups/#toasts-and-confirms) for the host setup and [Alert Dialog](/components/alert-dialog/) for confirm controllers.
 
 <Demo
   name="toast/overlay-host"
@@ -154,7 +165,9 @@ Store rendering data with the toast and read it while composing the item’s par
 
 ## Styling
 
-Use the region state to arrange a stack. Use each toast’s position, visibility and presence state to style the item.
+The region and its items are unstyled. Use the visible item list, its order and `expanded` to arrange the stack. In the collapsed stack, the `front` toast can cover most of the cards behind it. Use the item index to stagger those cards.
+
+The bound root applies the current swipe offset. Use `leaving` to style exiting items during their retained lifetime. The [introductory demo](#usage) links to a region composition shared by the examples.
 
 ### ToastRegion [#styling-toastregion]
 
@@ -170,7 +183,7 @@ Style the card with its index and stack state so the newest item stays above the
 
 ## Data Attributes
 
-GPUI exposes these values as typed state in the render callback.
+GPUI exposes data attributes as typed state in the render callback. Title and description have no state. Both action and close parts can report pending state while their callbacks run.
 
 ### ToastRegion [#data-attributes-toastregion]
 
@@ -182,7 +195,7 @@ Use the toast type, pending state and position to style the item.
 
 ### ToastAction [#data-attributes-toastaction]
 
-Use pending and error state to update the action’s text or appearance.
+Use pending and error state to update the action's text or appearance.
 
 <Fields file="src/toast/parts.rs" name="ToastActionProps" />
 
@@ -212,7 +225,7 @@ Use `ToastRegionOptions` to bind the toaster, placement, shortcut and visible li
 
 ### ToastAction
 
-Compose an action with `ToastActionProps`.
+Compose an action with `ToastActionProps`. Action and cancel handlers receive the optional input event, the activation details, the window and the app. An agent can activate a button without an input event.
 
 ### ToastClose
 
@@ -250,12 +263,14 @@ Dismissal distinguishes timers, actions, swipes, Escape and controller calls.
 
 ## Accessibility
 
-Supply a title and an optional description. Set announcement priority when a message warrants immediate attention.
+Supply a title and an optional description. Visible toasts contribute their text to the region's accessibility announcements. Announcements are polite by default and assertive for errors. Use `ToastRegionInternalOptions::label` to localize the Notifications landmark. Keep messages short and use a persistent duration when a notice must stay available.
+
+Mount the element from `gpui_ui_sdk::platform::prepare_announcements(window, cx)` once in each window to prepare the platform announcer for spoken notifications.
 
 ### Keyboard
 
-F6 focuses the newest toast or returns to where focus started. Use Tab to reach its actions and Escape to dismiss it.
+F6 focuses the newest toast or returns to where focus started. Tab moves through toasts and their buttons. Tabbing past the end after entering with the shortcut restores prior focus. Escape dismisses the focused toast and moves focus to the next item or back to where it started.
 
 ### Tested Behavior
 
-Native tests in the toast module exercise queue ordering, timers, focus, and actions.
+Native tests exercise queue ordering, timers, focus, dismissal and accessibility output. The browser examples exercise the same Rust parts in the preview. The pinned <Upstream path="tests/specs/toast.spec.ts">interaction</Upstream>, <Upstream path="tests/specs/toast.enhancements.spec.ts">enhancement</Upstream> and <Upstream path="tests/specs/toast.sr.spec.ts">virtual screen reader</Upstream> tests cover the upstream renderers.

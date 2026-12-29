@@ -35,8 +35,11 @@ fn push(
     show: impl Fn(&Toaster, &mut Window, &mut App) + 'static,
 ) -> Button {
     let queue = queue.clone();
-    styles::button(Button::new().id(label).child(label), false)
-        .on_click(move |_, window, cx| show(&queue, window, cx))
+    styles::button(
+        Button::new().id(label).aria_label(label).child(label),
+        false,
+    )
+    .on_click(move |_, window, cx| show(&queue, window, cx))
 }
 
 fn after<T: 'static>(
@@ -91,21 +94,30 @@ fn region(
         region.set_rtl(look.rtl);
         region
     });
-    let previous = current.replace(settings);
-    if previous != settings {
+    if current.replace(settings) != settings {
         region.update(cx, |region, cx| {
-            if (previous.0, previous.1) != (settings.0, settings.1) {
-                region.set_position(settings.0, settings.1, cx);
-            }
-            if previous.2 != settings.2 {
-                region.set_expanded(settings.2, cx);
-            }
-            if previous.3 != settings.3 {
-                region.set_max_visible(settings.3, cx);
-            }
+            region.update_options(
+                |options| {
+                    (
+                        options.side,
+                        options.align,
+                        options.expanded,
+                        options.max_visible,
+                    ) = settings;
+                },
+                cx,
+            );
         });
     }
     region
+}
+
+fn button_label(label: gpui::SharedString) -> impl IntoElement {
+    div()
+        .id("label")
+        .role(gpui::Role::Label)
+        .aria_label(label.clone())
+        .child(label)
 }
 
 fn render_region(parts: &ToastRegionParts, look: Look, window: &Window) -> AnyElement {
@@ -192,18 +204,27 @@ fn render_region(parts: &ToastRegionParts, look: Look, window: &Window) -> AnyEl
                 .cancel
                 .as_ref()
                 .map_or_else(|| "Close".into(), |cancel| cancel.label.clone());
-            row = row.child(parts.close(id, ToastCloseProps::default(), button(cancel, false)));
+            row = row.child(parts.close(
+                id,
+                ToastCloseProps::default(),
+                button(button_label(cancel), false),
+            ));
         }
         if let Some(action) = &toast.action {
-            let pending = parts.action_state(id).pending;
-            let label = look
-                .pending_label
-                .filter(|_| pending)
-                .map_or_else(|| action.label.clone(), Into::into);
-            row = row.child(parts.action(id, ToastActionProps::default(), button(label, true)));
+            let state = parts.action_state(id);
+            let label = match look.pending_label {
+                Some(pending) if state.pending => pending.into(),
+                Some(_) if state.error.is_some() => "Retry".into(),
+                _ => action.label.clone(),
+            };
+            row = row.child(parts.action(
+                id,
+                ToastActionProps::default(),
+                button(button_label(label), true),
+            ));
         }
         if look.progress {
-            let progress = parts.progress(id, move |fraction, _| {
+            let progress = TOAST_PROGRESS.bind(parts, id, move |fraction, _| {
                 div()
                     .absolute()
                     .bottom_0()

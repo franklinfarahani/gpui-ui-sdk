@@ -20,7 +20,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(push("Delete File", &toaster, |toaster, _, _| {
             toaster.show(ToastOptions {
                 description: Some("Q3 report.pdf".into()),
-                action: Some(ToastAction::new("Undo", |_, window, cx| {
+                action: Some(ToastAction::new("Undo", |_, _, window, cx| {
                     let task = after(
                         Duration::from_millis(1500),
                         Ok::<(), SharedString>(()),

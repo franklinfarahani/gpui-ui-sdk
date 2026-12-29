@@ -1980,14 +1980,15 @@ fn snapshots_keep_open_controls_and_hide_empty_notifications(cx: &mut TestAppCon
                 .all(|info| info.component != "toast")
         );
     });
-    let _ = toasts.read_with(cx, |region, _| region.toaster().show("Saved"));
+    let queue = gpui_ui_sdk::toast::shared_toaster();
+    let id = queue.show("Saved");
     agent.update(cx, |a, cx| {
         assert_eq!(
             a.call("query", &json!({"kind":"toast"}), cx)[0]["label"],
             "Notifications"
         );
     });
-    toasts.read_with(cx, |region, _| region.toaster().dismiss(None));
+    queue.dismiss(Some(&id));
     agent.update(cx, |a, cx| {
         assert_eq!(a.call("query", &json!({"kind":"toast"}), cx), json!([]))
     });

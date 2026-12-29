@@ -1144,6 +1144,69 @@ fn toast_demo_undoes_the_event(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn toast_action_demo_reports_the_cancel_callback_and_dismissal(cx: &mut TestAppContext) {
+    let demo = mount("toast/action", cx);
+    press("tab enter", demo);
+    click("toast-close", demo);
+    assert_eq!(LOGGED.take(), ["Kept archived", "Closed (close-press)"]);
+}
+
+#[gpui::test]
+fn toast_shortcut_demo_labels_its_landmark_and_restores_focus(cx: &mut TestAppContext) {
+    let demo = mount("toast/shortcut", cx);
+    press("tab enter", demo);
+    assert!(
+        nodes("Region", demo)
+            .iter()
+            .any(|node| node["label"] == "Alerts")
+    );
+    press("alt-t", demo);
+    assert_eq!(focused(demo)["label"], "Message sent");
+    press("escape", demo);
+    assert_eq!(focused(demo)["label"], "Send Message");
+}
+
+#[gpui::test]
+fn toast_async_action_demo_holds_undo_open_until_the_restore_finishes(cx: &mut TestAppContext) {
+    let demo = mount("toast/async-action", cx);
+    press("tab enter", demo);
+    click("toast-action", demo);
+    assert!(
+        nodes("Label", demo)
+            .iter()
+            .any(|node| node["label"] == "Restoring…")
+    );
+    assert!(LOGGED.take().is_empty());
+    wait(1_500, demo);
+    assert_eq!(LOGGED.take(), ["Q3 report.pdf restored"]);
+    assert!(
+        !nodes("Label", demo)
+            .iter()
+            .any(|node| node["label"] == "Restoring…")
+    );
+}
+
+#[gpui::test]
+fn toast_types_demo_updates_loading_after_two_seconds(cx: &mut TestAppContext) {
+    let demo = mount("toast/types", cx);
+    press("tab tab tab tab tab tab enter", demo);
+    let shown = |demo: &mut VisualTestContext| {
+        nodes("Group", demo)
+            .iter()
+            .any(|node| node["label"] == "Uploading photos…")
+    };
+    assert!(shown(demo));
+    wait(1_999, demo);
+    assert!(shown(demo));
+    wait(1, demo);
+    assert!(
+        nodes("Group", demo)
+            .iter()
+            .any(|node| node["label"] == "Photos uploaded")
+    );
+}
+
+#[gpui::test]
 fn dialog_form_reports_the_submitter(cx: &mut TestAppContext) {
     let demo = mount("dialog/form", cx);
     press("tab enter", demo);

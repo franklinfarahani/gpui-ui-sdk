@@ -4284,11 +4284,6 @@
       "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
     },
     {
-      "path": "toast::ToastProgress",
-      "kind": "struct",
-      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
-    },
-    {
       "path": "toast::ToastAlign",
       "kind": "enum",
       "reason": "Native placement uses typed side and alignment values."
@@ -5589,27 +5584,12 @@
       "reason": "Typed native pause sources keep concurrent focus, hover, swipe and window pauses independent."
     },
     {
-      "path": "toast::ToastRegion::set_expanded",
-      "kind": "method",
-      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
-    },
-    {
-      "path": "toast::ToastRegion::set_max_visible",
-      "kind": "method",
-      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
-    },
-    {
-      "path": "toast::ToastRegion::set_position",
+      "path": "toast::ToastRegion::update_options",
       "kind": "method",
       "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
     },
     {
       "path": "toast::ToastRegion::set_rtl",
-      "kind": "method",
-      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
-    },
-    {
-      "path": "toast::ToastRegion::set_shortcut",
       "kind": "method",
       "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
     },

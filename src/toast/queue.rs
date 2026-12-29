@@ -8,6 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     fmt,
+    ops::Bound::{Excluded, Unbounded},
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
@@ -84,7 +85,8 @@ pub type ToastDismissDetails = ChangeDetails<ToastDismissReason, InputEvent>;
 /// The interaction that initiated a toast button action.
 pub type ToastActionDetails = ActionDetails;
 
-type RunAction = dyn Fn(ToastActionDetails, &mut Window, &mut App) -> ActionOutcome;
+type RunAction =
+    dyn Fn(Option<InputEvent>, ToastActionDetails, &mut Window, &mut App) -> ActionOutcome;
 
 /// A toast callback returning a synchronous, canceled or pending action.
 #[derive(Clone)]
@@ -103,15 +105,17 @@ impl fmt::Debug for ToastActionHandler {
 }
 
 impl ToastActionHandler {
-    /// Wraps a toast action.
+    /// Wraps a toast action. The first argument is the activating event, or
+    /// `None` for an agent invocation without a native input event.
     #[must_use]
     pub fn new<R: ActionResult>(
-        handler: impl Fn(ToastActionDetails, &mut Window, &mut App) -> R + 'static,
+        handler: impl Fn(Option<InputEvent>, ToastActionDetails, &mut Window, &mut App) -> R + 'static,
     ) -> Self {
         Self(Rc::new(
-            move |details, window, cx| match crate::kernel::with_source(details.source, || {
-                handler(details, window, cx).into_pending()
-            }) {
+            move |event, details, window, cx| match crate::kernel::with_source(
+                details.source,
+                || handler(event, details, window, cx).into_pending(),
+            ) {
                 Ok(None) => ActionOutcome::Done,
                 Ok(Some(work)) => ActionOutcome::Pending(work),
                 Err(_) => ActionOutcome::Canceled,
@@ -121,11 +125,12 @@ impl ToastActionHandler {
 
     pub(super) fn run(
         &self,
+        event: Option<InputEvent>,
         details: ToastActionDetails,
         window: &mut Window,
         cx: &mut App,
     ) -> ActionOutcome {
-        self.0(details, window, cx)
+        self.0(event, details, window, cx)
     }
 }
 
@@ -148,7 +153,7 @@ impl ToastAction {
     #[must_use]
     pub fn new<R: ActionResult>(
         label: impl Into<SharedString>,
-        handler: impl Fn(ToastActionDetails, &mut Window, &mut App) -> R + 'static,
+        handler: impl Fn(Option<InputEvent>, ToastActionDetails, &mut Window, &mut App) -> R + 'static,
     ) -> Self {
         Self {
             label: label.into(),
@@ -386,14 +391,18 @@ impl Toaster {
 
     /// Enqueues a toast or updates an existing matching ID.
     pub fn show(&self, message: impl Into<ToastOptions>) -> SharedString {
-        self.add(message.into())
+        self.add(message.into(), None).0
     }
 
     fn typed(&self, message: impl Into<ToastOptions>, r#type: ToastType) -> SharedString {
-        self.add(ToastOptions {
-            r#type: Some(r#type),
-            ..message.into()
-        })
+        self.add(
+            ToastOptions {
+                r#type: Some(r#type),
+                ..message.into()
+            },
+            None,
+        )
+        .0
     }
 
     /// Enqueues a success toast.
@@ -428,13 +437,14 @@ impl Toaster {
         messages: ToastPromiseMessages<T, E>,
         cx: &mut App,
     ) -> SharedString {
-        let id = self.loading(messages.loading);
+        let (id, order) = self.add(
+            ToastOptions {
+                r#type: Some(ToastType::Loading),
+                ..messages.loading
+            },
+            Some(cx),
+        );
         let watched = id.clone();
-        let order = self
-            .toasts()
-            .iter()
-            .find(|toast| toast.id == id)
-            .map(|toast| toast.order);
         let queue = Rc::downgrade(&self.0);
         cx.spawn(async move |_| {
             let result = task.await;
@@ -445,7 +455,7 @@ impl Toaster {
                 queue
                     .toasts()
                     .iter()
-                    .any(|toast| toast.id == watched && Some(toast.order) == order)
+                    .any(|toast| toast.id == watched && toast.order == order)
             };
             if !is_current() {
                 return;
@@ -541,19 +551,24 @@ impl Toaster {
         }
     }
 
-    fn add(&self, options: ToastOptions) -> SharedString {
-        if let Some(id) = options.id.clone()
-            && self.toasts().iter().any(|toast| toast.id == id)
+    fn add(&self, options: ToastOptions, cx: Option<&mut App>) -> (SharedString, u64) {
+        if let Some(id) = options.id.as_ref()
+            && let Some((id, order)) = self
+                .toasts()
+                .iter()
+                .find(|toast| &toast.id == id)
+                .map(|toast| (toast.id.clone(), toast.order))
         {
             self.update(&id, options);
-            return id;
+            return (id, order);
         }
         let toast = self.complete(options, None);
         let id = toast.id.clone();
+        let order = toast.order;
         Rc::make_mut(&mut self.0.toasts.borrow_mut()).insert(0, toast);
-        self.refresh_host();
+        self.mount_host(cx);
         self.notify();
-        id
+        (id, order)
     }
 
     /// Updates a toast still in the queue and restarts its countdown.
@@ -605,17 +620,29 @@ impl Toaster {
         let queue = Rc::downgrade(&self.0);
         move || {
             if let Some(queue) = queue.upgrade() {
-                queue.listeners.borrow_mut().remove(&id);
+                let removed = queue.listeners.borrow_mut().remove(&id);
+                drop(removed);
             }
         }
     }
 
     fn notify(&self) {
-        let listeners = self.0.listeners.borrow().clone();
-        for (id, listener) in listeners {
-            if self.0.listeners.borrow().contains_key(&id) {
-                listener();
-            }
+        // Core visits live subscribers in registration order, including
+        // subscribers added by an earlier callback in the same notification.
+        let mut previous = 0;
+        loop {
+            let next = self
+                .0
+                .listeners
+                .borrow()
+                .range((Excluded(previous), Unbounded))
+                .next()
+                .map(|(&id, listener)| (id, Rc::clone(listener)));
+            let Some((id, listener)) = next else {
+                break;
+            };
+            previous = id;
+            listener();
         }
     }
 
@@ -646,28 +673,33 @@ impl Toaster {
         Rc::make_mut(&mut self.0.toasts.borrow_mut()).retain(|candidate| {
             candidate.order != toast.order || candidate.version != toast.version
         });
-        self.refresh_host();
         self.notify();
         true
     }
 
-    fn refresh_host(&self) {
-        let placed = self.0.placed.get() != 0;
-        let mounted = self.0.mounted.borrow().clone();
-        match (placed, mounted) {
-            (false, None) if !self.toasts().is_empty() => {
-                self.0.options.overlays.mount_before_notify(
-                    "toaster",
-                    HostedToaster(Rc::downgrade(&self.0)),
-                    |id| *self.0.mounted.borrow_mut() = Some(id.to_owned()),
-                );
-            }
-            (true, Some(id)) => {
-                self.0.mounted.borrow_mut().take();
-                self.0.options.overlays.unmount(&id);
-            }
-            _ => {}
+    fn mount_host(&self, _cx: Option<&mut App>) {
+        if self.0.placed.get() != 0 || self.0.mounted.borrow().is_some() {
+            return;
         }
+        let registry = &self.0.options.overlays;
+        let _id =
+            registry.mount_before_notify("toaster", HostedToaster(Rc::downgrade(&self.0)), |id| {
+                *self.0.mounted.borrow_mut() = Some(id.to_owned())
+            });
+        #[cfg(debug_assertions)]
+        if let Some(cx) = _cx {
+            let queue = Rc::downgrade(&self.0);
+            registry.check_host(
+                "toaster",
+                _id,
+                move || queue.upgrade().is_some_and(|queue| queue.placed.get() > 0),
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn same_queue(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -721,7 +753,7 @@ impl ToasterInternals {
     pub fn attach_region(&self, placed: bool) -> ToastRegionAttachment {
         if placed {
             self.0.0.placed.set(self.0.0.placed.get() + 1);
-            self.0.refresh_host();
+            self.0.notify();
         }
         ToastRegionAttachment(placed.then(|| Rc::downgrade(&self.0.0)))
     }
@@ -742,7 +774,10 @@ impl Drop for ToastRegionAttachment {
     fn drop(&mut self) {
         if let Some(queue) = self.0.as_ref().and_then(Weak::upgrade) {
             queue.placed.set(queue.placed.get() - 1);
-            Toaster(queue).refresh_host();
+            Toaster(queue).notify();
         }
     }
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "toast")))]
+mod tests;

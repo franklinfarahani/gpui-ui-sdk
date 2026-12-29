@@ -233,7 +233,7 @@ fn toast_queue_resumes_remaining_time_after_focus_leaves(cx: &mut TestAppContext
     let duration = Duration::from_millis(100);
     let (old, new) = toaster.update_in(cx, |view, window, cx| {
         window.activate_window();
-        view.set_max_visible(1, cx);
+        view.update_options(|options| options.max_visible = 1, cx);
         view.set_default_duration(duration);
         let old = view.push(ToastOptions::new("Old"), cx);
         let new = view.push(ToastOptions::new("New"), cx);
@@ -312,7 +312,7 @@ fn pending_toast_action_holds_only_its_own_countdown(cx: &mut TestAppContext) {
         view.set_default_duration(Duration::from_millis(100));
         let other = view.push(ToastOptions::new("Saved"), cx);
         let mut toast = ToastOptions::new("Deleted");
-        let mut action = ToastAction::new("Undo", |_, _, cx| {
+        let mut action = ToastAction::new("Undo", |_, _, _, cx| {
             let timer = cx.background_executor().timer(Duration::from_millis(200));
             cx.background_executor().spawn(async move {
                 timer.await;
@@ -346,10 +346,10 @@ fn toast_action_failure_follows_the_queued_toast(cx: &mut TestAppContext) {
     let (toaster, cx) = cx.add_window_view(fixture);
     let acted = toaster.update_in(cx, |view, window, cx| {
         window.activate_window();
-        view.set_max_visible(1, cx);
+        view.update_options(|options| options.max_visible = 1, cx);
         let mut toast = ToastOptions::new("Saved");
         toast.duration = Some(ToastDuration::Persistent);
-        toast.action = Some(ToastAction::new("Undo", |_, _, cx| {
+        toast.action = Some(ToastAction::new("Undo", |_, _, _, cx| {
             let timer = cx.background_executor().timer(Duration::from_millis(200));
             cx.background_executor().spawn(async move {
                 timer.await;
@@ -405,7 +405,7 @@ fn keyboard_action_runs_and_dismisses_toast(cx: &mut TestAppContext) {
     });
     let id = toaster.update(cx, |view, cx| {
         let mut toast = ToastOptions::new("Deleted");
-        toast.action = Some(ToastAction::new("Undo", move |details, _, _| {
+        toast.action = Some(ToastAction::new("Undo", move |_, details, _, _| {
             assert_eq!(details.source, ChangeSource::Keyboard);
             seen.set(true);
             Task::ready(Ok::<_, SharedString>(()))
@@ -473,7 +473,7 @@ fn tracked_toast_replaces_loading_with_success_or_error(cx: &mut TestAppContext)
     let (region, cx) = cx.add_window_view(fixture);
     let finished = Rc::new(std::cell::Cell::new(false));
     let (saved, failed, discarded) = region.update_in(cx, |view, window, cx| {
-        view.set_max_visible(1, cx);
+        view.update_options(|options| options.max_visible = 1, cx);
         let saved = view.track_task(
             ToastOptions::new("Saving"),
             Task::ready(Ok::<_, ()>("report.pdf")),
@@ -623,7 +623,15 @@ async fn toast_action_and_async_close_retain_activation_source(cx: &mut TestAppC
         })
     });
     let action = |label, calls: Rc<RefCell<Vec<_>>>| {
-        ToastAction::new(label, move |details, _, cx| {
+        ToastAction::new(label, move |event, details, _, cx| {
+            if details.source == ChangeSource::Agent {
+                assert!(event.is_none());
+            } else {
+                assert!(matches!(
+                    event,
+                    Some(InputEvent::Click(gpui::ClickEvent::Keyboard(_)))
+                ));
+            }
             calls.borrow_mut().push(details.source);
             let delay = cx.background_executor().timer(Duration::from_millis(100));
             cx.background_executor().spawn(async move {
@@ -911,7 +919,7 @@ fn timed_toast_duration_survives_queueing_and_persistent_toast_has_no_progress(
     let duration = Duration::from_secs(4);
     let timed = region.update_in(cx, |view, window, cx| {
         window.activate_window();
-        view.set_max_visible(1, cx);
+        view.update_options(|options| options.max_visible = 1, cx);
         view.set_default_duration(duration);
         let mut toast = ToastOptions::new("Timed");
         toast.data = Some(Rc::new(true));
@@ -1028,7 +1036,7 @@ fn toast_touch_action_tap_clicks_but_drag_dismisses(cx: &mut TestAppContext) {
         region.update_in(cx, |view, window, cx| {
             window.activate_window();
             let mut toast = ToastOptions::new("Saved");
-            toast.action = Some(ToastAction::new("Undo", move |details, _, _| {
+            toast.action = Some(ToastAction::new("Undo", move |_, details, _, _| {
                 assert_eq!(details.source, ChangeSource::Touch);
                 calls.set(calls.get() + 1);
                 Task::ready(Ok::<_, SharedString>(()))
@@ -1206,7 +1214,7 @@ async fn toast_agent_presses_action_and_close_by_label_and_waits(cx: &mut TestAp
             label: "Discard".into(),
             on_cancel: None,
         });
-        toast.action = Some(ToastAction::new("Undo", |details, _, cx| {
+        toast.action = Some(ToastAction::new("Undo", |_, details, _, cx| {
             assert_eq!(details.source, ChangeSource::Agent);
             let timer = cx.background_executor().timer(Duration::from_millis(100));
             cx.background_executor().spawn(async move {
@@ -1484,6 +1492,7 @@ fn queue_defaults_id_reuse_and_dismissal_veto_preserve_snapshots() {
     assert_eq!(queue.toasts().len(), 6);
     let current = queue.toasts();
     let toast = current.iter().find(|toast| toast.id == updated).unwrap();
+    assert_eq!(toast.title.as_deref(), Some("Still offline"));
     assert_eq!(toast.version, 2);
     assert_eq!(toast.order, snapshot[1].order);
     assert_eq!(toast.description.as_deref(), Some("Offline"));
@@ -1513,6 +1522,10 @@ fn first_toast_registers_its_host_unless_an_app_region_is_placed() {
     assert!(registry.entries().is_empty());
     drop(placed);
     assert!(!internals.has_placed_region());
+    assert!(registry.entries().is_empty());
+    queue.update(&queue.toasts()[0].id, "Updated in place");
+    assert!(registry.entries().is_empty());
+    queue.show("First new item after release");
     let entries = registry.entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].r#type, "toaster");
@@ -1532,8 +1545,9 @@ fn first_toast_registers_its_host_unless_an_app_region_is_placed() {
         "the host can still finish exits"
     );
     let explicit = internals.attach_region(true);
-    assert!(registry.entries().is_empty());
+    assert!(Rc::ptr_eq(&entries, &registry.entries()));
     drop(explicit);
+    assert!(Rc::ptr_eq(&entries, &registry.entries()));
 }
 
 #[test]
@@ -1567,14 +1581,15 @@ fn first_toast_publishes_its_host_before_notifying_subscribers() {
         queue.show("First toast");
         assert_eq!(queue.toasts().len(), 2);
         stop();
-        if place_in_callback {
-            assert_eq!(*snapshots.borrow(), [1, 0]);
-            assert!(registry.entries().is_empty());
-            drop(attachment.borrow_mut().take());
-        } else {
-            assert_eq!(*snapshots.borrow(), [1]);
-        }
-        assert_eq!(registry.entries().len(), 1);
+        assert_eq!(*snapshots.borrow(), [1]);
+        let entries = registry.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            toaster_internals(&queue).has_placed_region(),
+            place_in_callback
+        );
+        drop(attachment.borrow_mut().take());
+        assert!(Rc::ptr_eq(&entries, &registry.entries()));
         drop(queue);
         assert!(registry.entries().is_empty());
     }
@@ -1588,7 +1603,13 @@ fn toast_swipe_direction_follows_placement_and_writing_direction(cx: &mut TestAp
             region.swipe_directions,
             [ToastSwipeDirection::Down, ToastSwipeDirection::Right]
         );
-        region.set_position(ToastSide::Top, ToastAlign::Start, cx);
+        region.update_options(
+            |options| {
+                options.side = ToastSide::Top;
+                options.align = ToastAlign::Start;
+            },
+            cx,
+        );
         assert_eq!(
             region.swipe_directions,
             [ToastSwipeDirection::Up, ToastSwipeDirection::Left]
@@ -1598,7 +1619,13 @@ fn toast_swipe_direction_follows_placement_and_writing_direction(cx: &mut TestAp
             region.swipe_directions,
             [ToastSwipeDirection::Up, ToastSwipeDirection::Right]
         );
-        region.set_position(ToastSide::Bottom, ToastAlign::Center, cx);
+        region.update_options(
+            |options| {
+                options.side = ToastSide::Bottom;
+                options.align = ToastAlign::Center;
+            },
+            cx,
+        );
         assert_eq!(region.swipe_directions, [ToastSwipeDirection::Down]);
         let axis = region.swipe_directions[0].axis();
         assert_eq!(axis, SwipeAxis::Vertical);
@@ -1816,8 +1843,11 @@ fn mounted_toast_regions_use_independent_timers_and_live_messages(cx: &mut TestA
     struct Page(gpui::Entity<ToastRegion>, gpui::Entity<ToastRegion>);
 
     impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().child(self.0.clone()).child(self.1.clone())
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(crate::platform::prepare_announcements(window, cx))
+                .child(self.0.clone())
+                .child(self.1.clone())
         }
     }
 
@@ -1852,6 +1882,10 @@ fn mounted_toast_regions_use_independent_timers_and_live_messages(cx: &mut TestA
     let left_id = push(&left, "First region error", ToastType::Error, cx);
     let right_id = push(&right, "Second region update", ToastType::Info, cx);
     cx.simulate_accessibility_activation();
+    for _ in 0..2 {
+        crate::testing::settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(100));
+    }
     crate::testing::settle(cx);
     cx.update(|window, _| {
         let tree: serde_json::Value =
@@ -1885,7 +1919,16 @@ fn mounted_toast_regions_use_independent_timers_and_live_messages(cx: &mut TestA
 #[cfg(debug_assertions)]
 fn toast_has_native_live_messages_pending_and_explicit_cancel(cx: &mut TestAppContext) {
     let executor = cx.background_executor.clone();
-    let (region, cx) = cx.add_window_view(fixture);
+    struct Page(gpui::Entity<ToastRegion>);
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(crate::platform::prepare_announcements(window, cx))
+                .child(self.0.clone())
+        }
+    }
+    let (page, cx) = cx.add_window_view(|window, cx| Page(cx.new(|cx| fixture(window, cx))));
+    let region = page.read_with(cx, |page, _| page.0.clone());
     let error = region.update(cx, |region, cx| {
         region.options.debug = true;
         region.push(
@@ -1894,7 +1937,7 @@ fn toast_has_native_live_messages_pending_and_explicit_cancel(cx: &mut TestAppCo
                 duration: Some(ToastDuration::Persistent),
                 description: Some("Offline".into()),
                 dismissible: Some(false),
-                action: Some(ToastAction::new("Retry", |_, _, cx| {
+                action: Some(ToastAction::new("Retry", |_, _, _, cx| {
                     let wait = cx.background_executor().timer(Duration::from_secs(2));
                     cx.background_executor().spawn(async move {
                         wait.await;
@@ -1929,6 +1972,10 @@ fn toast_has_native_live_messages_pending_and_explicit_cancel(cx: &mut TestAppCo
                 .collect()
         })
     };
+    for _ in 0..2 {
+        crate::testing::settle(cx);
+        executor.advance_clock(Duration::from_millis(100));
+    }
     assert!(statuses(cx).contains(&("Alert".into(), "Upload failed! Offline".into())));
     assert_eq!(
         region.read_with(cx, |view, _| view.toaster().toasts()[0]
@@ -1939,6 +1986,7 @@ fn toast_has_native_live_messages_pending_and_explicit_cancel(cx: &mut TestAppCo
     cx.simulate_keystrokes("f6 escape");
     assert!(region.read_with(cx, |view, _| view.contains(&error)));
     let button = cx.debug_bounds("toast-action").unwrap().center();
+    crate::kernel::dev::events::take("toast");
     cx.simulate_click(button, Modifiers::default());
     assert!(!statuses(cx).iter().any(|(_, label)| label == "Loading"));
     executor.advance_clock(Duration::from_secs(1));
@@ -1953,6 +2001,22 @@ fn toast_has_native_live_messages_pending_and_explicit_cancel(cx: &mut TestAppCo
             Some("Still offline")
         );
     });
+    if crate::kernel::dev::enabled() {
+        let events = crate::kernel::dev::events::take("toast");
+        assert_eq!(events.len(), 3);
+        for (event, (key, value)) in events.iter().zip([
+            ("pending", json!(true)),
+            ("pending", json!(false)),
+            ("error", json!("Still offline")),
+        ]) {
+            assert_eq!(event["type"], "change");
+            assert_eq!(event["id"], region.entity_id().to_string());
+            assert_eq!(event["key"], key);
+            assert_eq!(event["value"], value);
+            assert_eq!(event["reason"], "action");
+            assert_eq!(event["source"], "mouse");
+        }
+    }
     let cancel = cx.debug_bounds("toast-close").unwrap().center();
     cx.simulate_click(cancel, Modifiers::default());
     assert!(!region.read_with(cx, |view, _| view.contains(&error)));
@@ -1996,7 +2060,13 @@ fn toast_swipe_locks_only_an_allowed_axis_after_slop(cx: &mut TestAppContext) {
     let (region, cx) = cx.add_window_view(fixture);
     let id = region.update_in(cx, |view, window, cx| {
         window.activate_window();
-        view.set_position(ToastSide::Top, ToastAlign::Center, cx);
+        view.update_options(
+            |options| {
+                options.side = ToastSide::Top;
+                options.align = ToastAlign::Center;
+            },
+            cx,
+        );
         view.push(
             ToastOptions {
                 duration: Some(ToastDuration::Persistent),
@@ -2072,8 +2142,9 @@ fn touch_can_press_the_explicit_close_on_a_nondismissible_toast(cx: &mut TestApp
                 duration: Some(ToastDuration::Persistent),
                 cancel: Some(ToastCancel {
                     label: "Discard".into(),
-                    on_cancel: Some(ToastActionHandler::new(|details, _, _| {
+                    on_cancel: Some(ToastActionHandler::new(|event, details, _, _| {
                         assert_eq!(details.source, ChangeSource::Touch);
+                        assert_eq!(event.unwrap().source(), ChangeSource::Touch);
                     })),
                 }),
                 ..ToastOptions::new("Saved")
@@ -2110,7 +2181,7 @@ fn toast_agent_cannot_press_parts_the_app_did_not_mount(cx: &mut TestAppContext)
     let id = region.update(cx, |view, cx| {
         view.push(
             ToastOptions {
-                action: Some(ToastAction::new("Undo", |_, _, _| -> () {
+                action: Some(ToastAction::new("Undo", |_, _, _, _| -> () {
                     panic!("unmounted action should never run");
                 })),
                 ..ToastOptions::new("Saved")
@@ -2139,7 +2210,7 @@ fn a_pending_toast_action_keeps_the_independent_close_button_usable(cx: &mut Tes
     let id = region.update(cx, |view, cx| {
         view.push(
             ToastOptions {
-                action: Some(ToastAction::new("Undo", |_, _, cx| {
+                action: Some(ToastAction::new("Undo", |_, _, _, cx| {
                     let timer = cx.background_executor().timer(Duration::from_secs(3));
                     cx.background_executor().spawn(async move {
                         timer.await;
@@ -2172,5 +2243,241 @@ fn a_pending_toast_action_keeps_the_independent_close_button_usable(cx: &mut Tes
                 .is_none()
         );
         assert!(!view.contains(&id));
+    });
+}
+
+#[gpui::test]
+fn placed_regions_take_over_a_hosted_queue_until_the_last_release(cx: &mut TestAppContext) {
+    struct Page {
+        hosted: gpui::Entity<ToastRegion>,
+        placed: Vec<gpui::Entity<ToastRegion>>,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(self.hosted.clone())
+                .children(self.placed.clone())
+        }
+    }
+    let registry = crate::page::create_overlays();
+    let queue = create_toaster(ToasterOptions {
+        overlays: registry.clone(),
+        ..Default::default()
+    });
+    queue.show("Live");
+    let entries = registry.entries();
+    let options = ToastRegionOptions {
+        toaster: Some(queue.clone()),
+        ..Default::default()
+    };
+    let (page, cx) = cx.add_window_view(|window, cx| Page {
+        hosted: cx.new(|cx| ToastRegion::hosted(options.clone(), window, cx)),
+        placed: Vec::new(),
+    });
+    cx.update(|w, _| w.activate_window());
+    let hosted = page.read_with(cx, |page, _| page.hosted.clone());
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let stop = queue.subscribe({
+        let changes = changes.clone();
+        let internal = toaster_internals(&queue);
+        move || changes.borrow_mut().push(internal.has_placed_region())
+    });
+    for n in [0, 1, 2, 1, 0] {
+        page.update_in(cx, |page, window, cx| {
+            page.placed.resize_with(n, || {
+                cx.new(|cx| ToastRegion::new(options.clone(), window, cx))
+            });
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        assert!(Rc::ptr_eq(&entries, &registry.entries()));
+        hosted.read_with(cx, |host, _| {
+            assert_eq!(host.mounted, n == 0);
+            assert_eq!(
+                host.items.iter().any(|item| item.countdown.is_some()),
+                n == 0
+            );
+        });
+        page.read_with(cx, |page, cx| {
+            for region in &page.placed {
+                let region = region.read(cx);
+                assert!(region.mounted);
+                assert_eq!(region.items[0].toast.title.as_deref(), Some("Live"));
+            }
+        });
+    }
+    stop();
+    assert_eq!(*changes.borrow(), [true, true, true, false]);
+}
+
+#[gpui::test]
+fn toast_announcements_batch_visible_versions_by_priority_and_bound_the_wait(
+    cx: &mut TestAppContext,
+) {
+    let clock = cx.background_executor.clone();
+    let mut mount = crate::testing::mount(cx, fixture);
+    let queue = mount
+        .root()
+        .read_with(cx, |region, _| region.toaster().clone());
+    let advance = |mount: &mut crate::testing::Mounted<ToastRegion>, ms| {
+        mount.context().run_until_parked();
+        clock.advance_clock(Duration::from_millis(ms));
+        mount.context().run_until_parked();
+    };
+    let first = queue.show("One");
+    queue.error("Failed");
+    queue.show("Two…");
+    advance(&mut mount, 99);
+    assert!(mount.announced().is_empty());
+    advance(&mut mount, 1);
+    assert_eq!(mount.announced(), ["Failed", "Two… One"]);
+    let newest = queue.show("Three");
+    advance(&mut mount, 100);
+    queue.dismiss(Some(&newest));
+    advance(&mut mount, 100);
+    assert_eq!(mount.announced(), ["Failed", "Two… One", "Three"]);
+    for i in 0..5 {
+        assert!(queue.update(&first, format!("Edit {i}")));
+        advance(&mut mount, 80);
+    }
+    assert_eq!(mount.announced(), ["Failed", "Two… One", "Three", "Edit 4"]);
+    queue.show("Gone");
+    queue.dismiss(None);
+    advance(&mut mount, 100);
+    assert_eq!(mount.announced().len(), 4);
+}
+
+#[gpui::test]
+fn toast_region_switches_live_queue_and_options_without_retaining_the_old_owner(
+    cx: &mut TestAppContext,
+) {
+    let (region, cx) = cx.add_window_view(fixture);
+    let old = region.read_with(cx, |region, _| region.toaster().clone());
+    let next = create_toaster(ToasterOptions {
+        overlays: crate::page::create_overlays(),
+        ..Default::default()
+    });
+    for (queue, title) in [(&old, "Before"), (&next, "After")] {
+        queue.show(ToastOptions {
+            id: Some("same".into()),
+            ..ToastOptions::new(title)
+        });
+    }
+    crate::testing::settle(cx);
+    assert!(toaster_internals(&old).has_placed_region());
+    let options = region.update(cx, |region, cx| {
+        region.update_options(
+            |options| {
+                options.toaster = next.clone();
+                options.label = "Alerts".into();
+                options.side = ToastSide::Top;
+                options.align = ToastAlign::Center;
+                options.shortcut = None;
+                options.expanded = true;
+                options.pending_announcement = "Saving".into();
+            },
+            cx,
+        );
+        region.options.clone()
+    });
+    assert!(!toaster_internals(&old).has_placed_region());
+    assert!(toaster_internals(&next).has_placed_region());
+    old.show("No longer followed");
+    next.show("New");
+    crate::testing::settle(cx);
+    let fresh = cx.update(|window, cx| cx.new(|cx| ToastRegion::with_options(options, window, cx)));
+    fresh.update(cx, |view, cx| view.refresh(None, cx));
+    let snapshot = |view: &ToastRegion, _: &App| {
+        (
+            view.name().1.to_owned(),
+            view.expanded(),
+            view.swipe_directions.clone(),
+            view.options.shortcut.clone(),
+            view.options.pending_announcement.clone(),
+            view.items
+                .iter()
+                .filter(|item| item.visible)
+                .map(|item| item.toast.title.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let state = region.read_with(cx, snapshot);
+    assert_eq!(state, fresh.read_with(cx, snapshot));
+    assert_eq!(state.5, [Some("New".into()), Some("After".into())]);
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn toast_promise_warns_once_only_if_neither_host_nor_placement_renders_it(cx: &mut TestAppContext) {
+    if !crate::kernel::dev::enabled() {
+        return;
+    }
+    crate::kernel::dev::events::take("toaster");
+    let mut queues = Vec::new();
+    let mut release = None;
+    let mut placed = None;
+    let mut expected = String::new();
+    for case in ["host", "placed", "removed", "missing"] {
+        let overlays = crate::page::create_overlays();
+        let queue = create_toaster(ToasterOptions {
+            overlays: overlays.clone(),
+            ..Default::default()
+        });
+        for _ in 0..2 {
+            cx.update(|cx| {
+                queue.promise(
+                    Task::ready(Ok::<_, ()>(())),
+                    ToastPromiseMessages {
+                        loading: "Saving".into(),
+                        success: Some(Box::new(|()| "Saved".into())),
+                        error: None,
+                    },
+                    cx,
+                )
+            });
+        }
+        let id = overlays.entries()[0].id.clone();
+        match case {
+            "host" => release = Some(overlays.attach_host()),
+            "placed" => placed = Some(toaster_internals(&queue).attach_region(true)),
+            "removed" => overlays.unmount(&id),
+            _ => expected = id,
+        }
+        queues.push(queue);
+    }
+    cx.background_executor
+        .advance_clock(Duration::from_millis(999));
+    cx.run_until_parked();
+    assert!(crate::kernel::dev::events::take("toaster").is_empty());
+    cx.background_executor
+        .advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    let warnings = crate::kernel::dev::events::take("toaster");
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["id"], expected);
+    assert_eq!(warnings[0]["type"], "warn");
+    release.unwrap()();
+    drop(placed);
+}
+
+#[gpui::test]
+fn a_replaced_toast_does_not_inherit_a_gesture_or_stale_close(cx: &mut TestAppContext) {
+    let (region, cx) = cx.add_window_view(fixture);
+    region.update_in(cx, |view, window, cx| {
+        let message = ToastOptions {
+            id: Some("repeat".into()),
+            ..ToastOptions::new("Original")
+        };
+        let id = view.push(message.clone(), cx);
+        assert!(view.begin_swipe(&id, Point::default(), ToastSwipeInput::Mouse, window, cx));
+        let queue = view.toaster().clone();
+        queue.update(&id, "Restarted");
+        assert!(!view.close(&id, ToastDismissReason::Timeout, None, Some(window), cx));
+        queue.dismiss(Some(&id));
+        queue.show(message);
+        assert!(!view.close(&id, ToastDismissReason::Swipe, None, Some(window), cx));
+        view.refresh(Some(window), cx);
+        assert!(view.swipe.is_none());
+        assert!(view.contains(&id));
     });
 }

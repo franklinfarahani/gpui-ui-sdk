@@ -9,7 +9,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(push("Create Event", &toaster, |toaster, _, _| {
             toaster.show(ToastOptions {
                 description: Some("Friday, June 12 at 10:00 AM".into()),
-                action: Some(ToastAction::new("Undo", |_, _, _| log("Event removed"))),
+                action: Some(ToastAction::new("Undo", |_, _, _, _| log("Event removed"))),
                 ..ToastOptions::new("Event created")
             });
         }))

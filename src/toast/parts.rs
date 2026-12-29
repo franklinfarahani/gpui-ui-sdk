@@ -64,13 +64,9 @@ pub struct ToastProgressState {
 /// State of the progress part in the region.
 pub type ToastRegionProgressState = ToastProgressState;
 
-/// The region's progress feature.
-#[derive(Clone, Copy, Debug)]
-pub struct ToastProgress;
-
-/// Opts into rendering toast countdown progress.
+/// Opts into rendering toast countdown progress with [`ToastRegionProgress::bind`].
 #[doc(alias = "toastProgress")]
-pub const TOAST_PROGRESS: ToastProgress = ToastProgress;
+pub const TOAST_PROGRESS: ToastRegionProgress = ToastRegionProgress;
 
 /// Composes the toast list.
 #[derive(Clone, Copy, Debug)]
@@ -279,20 +275,6 @@ impl ToastRegionParts {
         let bounds = self.bounds.clone();
         let entity = self.entity.clone();
         let tab = entity.clone();
-        let announcements: Vec<_> = self
-            .items
-            .iter()
-            .filter(|item| !item.state.leaving)
-            .filter_map(|item| {
-                let text = toast_text(&item.toast);
-                (!text.is_empty()).then_some((
-                    item.order,
-                    item.toast.version,
-                    item.toast.priority,
-                    text,
-                ))
-            })
-            .collect();
         let pending = (!self.announcement.is_empty()
             && self.items.iter().any(|item| item.announce_pending))
         .then(|| self.announcement.clone());
@@ -312,26 +294,6 @@ impl ToastRegionParts {
                 el.role(Role::Region)
                     .aria_label(self.label.clone())
                     .a11y_synthetic_children(move |tree| {
-                        for (order, version, priority, text) in announcements {
-                            let role = if priority == ToastPriority::Assertive {
-                                Role::Alert
-                            } else {
-                                Role::Status
-                            };
-                            let live = if priority == ToastPriority::Assertive {
-                                gpui::accesskit::Live::Assertive
-                            } else {
-                                gpui::accesskit::Live::Polite
-                            };
-                            let mut announcement = gpui::accesskit::Node::new(role);
-                            announcement.set_label(text);
-                            announcement.set_live(live);
-                            announcement.set_live_atomic();
-                            tree.push_child(
-                                tree.synthetic_node_id(("toast-announcement", order, version)),
-                                announcement,
-                            );
-                        }
                         if let Some(pending) = pending {
                             let mut status = gpui::accesskit::Node::new(Role::Status);
                             status.set_label(pending.as_str());
@@ -396,11 +358,13 @@ impl ToastRegionParts {
         };
         let root = element
             .id(item.order)
+            .role(Role::Group)
             .relative()
             .left(item.offset.x)
             .top(item.offset.y);
         if item.state.leaving {
             return root
+                .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
                 .when_some(
                     item.exit_top
                         .filter(|_| self.items.iter().any(|item| !item.state.leaving)),
@@ -421,7 +385,6 @@ impl ToastRegionParts {
         root.debug_selector(|| "toast-item".into())
             .track_focus(&item.focus)
             .tab_index(0)
-            .role(Role::Group)
             .occlude()
             .when(!name.is_empty(), |el| el.aria_label(name))
             .when(dismissible, |el| {
@@ -505,6 +468,8 @@ impl ToastRegionParts {
                 },
             )
             .id("toast-progress")
+            .role(Role::Group)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
             .when(item.running, |element| {
                 element.child(
                     gpui::canvas(
@@ -725,20 +690,6 @@ impl ToastRegionParts {
     }
 }
 
-fn toast_text(toast: &Toast) -> String {
-    let title = toast.title.as_deref().unwrap_or_default();
-    let description = toast.description.as_deref().unwrap_or_default();
-    if title.is_empty() || description.is_empty() {
-        return format!("{title}{description}");
-    }
-    let separator = if title.ends_with(['.', '!', '?', '。', '！', '？']) {
-        " "
-    } else {
-        ". "
-    };
-    format!("{title}{separator}{description}")
-}
-
 fn touch_target(
     entity: gpui::WeakEntity<ToastRegion>,
     id: SharedString,
@@ -860,6 +811,7 @@ impl ToastRegionClose {
 impl ToastRegionProgress {
     /// Draws the remaining part of a finite countdown.
     pub fn bind(
+        self,
         parts: &ToastRegionParts,
         id: &str,
         render: impl FnOnce(f32, ToastProgressState) -> Div,
