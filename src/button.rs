@@ -726,12 +726,13 @@ mod tests {
                     node["aria"]["role"] == "Status" && node["aria"]["label"] == "Saving changes"
                 })
         };
-        view.keys("tab enter enter space");
-        view.settle();
+        view.keys("tab");
+        let started = clock.now();
+        view.keys("enter enter space");
         assert_eq!(calls.get(), 1);
         assert!(state.borrow().pending);
         assert!(!announces(&mut view));
-        clock.advance_clock(Duration::from_millis(800));
+        clock.advance_clock(Duration::from_millis(800) - (clock.now() - started));
         assert!(!announces(&mut view));
         clock.advance_clock(Duration::from_millis(200));
         assert!(announces(&mut view));

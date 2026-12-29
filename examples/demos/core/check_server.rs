@@ -1,12 +1,12 @@
 // Adapted from UI SDK's server check (Apache-2.0).
+use super::test_confirm_button::labeled_checkbox;
 use crate::shared::styles;
 use gpui::{App, Context, Render, Window, accesskit::Role, div, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
-    checkbox::{Checkbox, CheckboxIndicator},
+    checkbox::Checkbox,
     collapsible::{CollapsibleApi, CollapsibleOptions, CollapsiblePanelProps, CollapsibleState},
     kernel::{BaseSlotProps, define_primitive, part_attrs, part_present, part_state},
-    label::Label,
 };
 use std::{rc::Rc, time::Duration};
 
@@ -76,6 +76,7 @@ impl Render for ServerCheck {
                             Button::new().aria_label("Check the Native Projection"),
                             true,
                         )
+                        .focus_visible(styles::search_focus)
                         .child("Check the Native Projection")
                         .on_click(move |_, window, cx| {
                             let runner = runner.clone();
@@ -111,39 +112,31 @@ impl Render for ServerCheck {
                     ),
             )
             .child(
-                Label::new()
-                    .map(styles::check_label)
-                    .child(
-                        div()
-                            .id("clock-toggle")
-                            .debug_selector(|| "clock-toggle".into())
-                            .w(gpui::px(16.))
-                            .child(
-                                Checkbox::new()
-                                    .map(styles::checkbox)
-                                    .checked(self.read_clock)
-                                    .child(
-                                        CheckboxIndicator::new()
-                                            .map(styles::checkbox_indicator)
-                                            .child(styles::check_icon()),
-                                    )
-                                    .on_checked_change(move |value, _, _, cx| {
-                                        let _ = toggle.update(cx, |view, cx| {
-                                            view.read_clock = *value == true.into();
-                                            view.run = view.run.wrapping_add(1);
-                                            view.result = None;
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child("Read the clock in attrs"),
+                div()
+                    .id("clock-toggle")
+                    .debug_selector(|| "clock-toggle".into())
+                    .child(labeled_checkbox(
+                        "Read the clock in attrs",
+                        Checkbox::new().checked(self.read_clock).on_checked_change(
+                            move |value, _, _, cx| {
+                                let _ = toggle.update(cx, |view, cx| {
+                                    view.read_clock = *value == true.into();
+                                    view.run = view.run.wrapping_add(1);
+                                    view.result = None;
+                                    cx.notify();
+                                });
+                            },
+                        ),
+                    )),
             )
             .children(self.result.iter().map(|text| {
                 div()
                     .id("server-check-result")
                     .role(Role::Status)
                     .aria_label(text.clone())
+                    .rounded_md()
+                    .bg(styles::colors().surface_2)
+                    .p_2()
                     .child(text.clone())
             }))
     }

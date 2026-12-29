@@ -98,6 +98,8 @@ pub fn announce(text: impl Into<SharedString>, options: AnnounceOptions, cx: &mu
     if text.is_empty() {
         return;
     }
+    #[cfg(any(test, feature = "test-support"))]
+    crate::testing::record_announcement(&text, cx);
     let Some(window) = options.window.or_else(|| cx.active_window()) else {
         return;
     };

@@ -93,6 +93,16 @@ behaviors(["inline-edit-prices"], "editable_grid");
 behaviors(["tree-outline", "tree-expand", "tree-paths", "tree-flat"], "tree_list");
 behaviors(["tree-check-backup"], "spatial_examples", "tree_list");
 examples(
+  [
+    "core/check-tabs",
+    "core/test-inputs",
+    "core/check-direction",
+    "core/read-parts",
+    "core/check-server",
+  ],
+  "core/test_confirm_button",
+);
+examples(
   ["core/tree-checkboxes", "behaviors/tree-check-strategies"],
   "behaviors/check_tree",
   "behaviors/tree_list",

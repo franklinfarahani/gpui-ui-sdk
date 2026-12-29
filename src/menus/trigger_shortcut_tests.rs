@@ -1234,13 +1234,14 @@ fn closed_data_shortcut_announces_only_after_continuous_pending(cx: &mut TestApp
         );
     });
 
+    let started = clock.now();
     view.keys("ctrl-j");
     assert_eq!(calls.borrow().len(), 1);
     view.read(|page, _, cx| {
         assert!(controller.is_pending(SAVE_SHORTCUT, cx));
         assert_eq!(page.menu.read(cx).action_error(SAVE_SHORTCUT), None);
     });
-    clock.advance_clock(Duration::from_millis(999));
+    clock.advance_clock(Duration::from_millis(999) - (clock.now() - started));
     assert_eq!(announcement_regions(&mut view), empty);
     clock.advance_clock(Duration::from_millis(1));
     clock.advance_clock(Duration::from_millis(99));

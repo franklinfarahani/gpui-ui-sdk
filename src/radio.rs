@@ -1497,6 +1497,81 @@ mod tests {
     }
 
     #[gpui::test]
+    fn radio_pattern_checks_selection_and_focus_across_mounted_choices(cx: &mut TestAppContext) {
+        use crate::testing::{Pattern, PatternNode, PatternSnapshot, check_pattern, mount};
+        struct Sizes {
+            controller: RadioGroupController,
+            read_only: bool,
+            disable_medium: bool,
+        }
+        impl gpui::Render for Sizes {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                RadioGroup::new()
+                    .controller(&self.controller)
+                    .aria_label("Size")
+                    .default_value(if self.disable_medium {
+                        "Small"
+                    } else {
+                        "Medium"
+                    })
+                    .read_only(self.read_only)
+                    .child(Radio::new("Small").child("Small"))
+                    .child(
+                        Radio::new("Medium")
+                            .disabled(self.disable_medium)
+                            .child("Medium"),
+                    )
+                    .child(Radio::new("Large").child("Large"))
+            }
+        }
+        for (read_only, disable_medium) in [(false, false), (true, false), (false, true)] {
+            let controller = create_radio_group_controller();
+            let mut view = mount(cx, |_, _| Sizes {
+                controller: controller.clone(),
+                read_only,
+                disable_medium,
+            });
+            let initial = if disable_medium { "Small" } else { "Medium" };
+            view.keys("tab");
+            let focus = view.read(|_, window, cx| window.focused(cx)).unwrap();
+            check_pattern(&mut view, Pattern::RadioGroup, |_, _, _| {
+                let instance = controller.0.instance().unwrap();
+                let api = instance.api();
+                let mut group = PatternNode::new("size", gpui::Role::RadioGroup);
+                group.name = "Size".into();
+                group.read_only = instance.options().read_only;
+                let mut nodes = vec![group];
+                for part in api.context.parts().all("root") {
+                    let props = part.props::<RadioProps>().unwrap();
+                    let state = api.state_for(&props);
+                    let mut node =
+                        PatternNode::new(props.value.to_string(), gpui::Role::RadioButton);
+                    node.name = props.value.to_string();
+                    node.parent = Some("size".into());
+                    node.toggled = Some(state.checked.into());
+                    node.disabled = state.disabled;
+                    node.focus = Some(part.focus().clone());
+                    node.tab_stop = api
+                        .chosen_stop()
+                        .is_some_and(|stop| stop.key() == part.key());
+                    nodes.push(node);
+                }
+                PatternSnapshot {
+                    nodes,
+                    ..Default::default()
+                }
+            })
+            .unwrap();
+            assert_eq!(controller.get_value().as_deref(), Some(initial));
+            assert!(view.read(|_, window, _| focus.is_focused(window)));
+        }
+    }
+
+    #[gpui::test]
     fn arrows_skip_disabled_radios_and_respect_loop(cx: &mut TestAppContext) {
         let controller = create_radio_group_controller();
         struct View(RadioGroupController);

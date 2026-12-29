@@ -643,6 +643,9 @@ fn check_composite<V: Render>(
             checked.id
         ));
     }
+    if pattern == Pattern::RadioGroup && items.len() < 2 {
+        return;
+    }
     if pattern == Pattern::Toolbar
         && items.iter().any(|node| {
             matches!(
@@ -751,7 +754,14 @@ fn check_composite<V: Render>(
             return;
         }
     };
-
+    // Space checks an initially unchecked radio. Arrow navigation cannot
+    // restore the empty selection, so test this before moving focus.
+    if pattern == Pattern::RadioGroup
+        && enabled[start].toggled == Some(Toggled::False)
+        && !step("space", start, problems)
+    {
+        return;
+    }
     let axes = [arrows, horizontal];
     let axis_count = if pattern == Pattern::RadioGroup { 2 } else { 1 };
     if enabled.len() > 1 {
@@ -1419,25 +1429,34 @@ fn check_control<V: Render>(
                         node.id
                     ));
                 }
-            } else if node.toggled == Some(Toggled::Mixed) {
-                if !matches!(changed.toggled, Some(Toggled::True | Toggled::False)) {
-                    problems.push(format!(
-                        "{} did not leave its mixed state on Space",
-                        node.id
-                    ));
-                }
-            } else if changed.toggled != Some(expected) {
+            } else if (pattern == Pattern::Switch && changed.toggled != Some(expected))
+                || changed.toggled.is_none()
+                || changed.toggled == node.toggled
+            {
                 problems.push(format!("{} did not toggle on Space", node.id));
             } else {
-                view.keys("space");
-                if view
-                    .read(snapshot)
-                    .node(&node.id)
-                    .and_then(|part| part.toggled)
-                    != node.toggled
+                let mut toggled = changed.toggled;
+                let remaining = if pattern == Pattern::Checkbox { 2 } else { 1 };
+                for _ in 0..remaining {
+                    if focused_after(view, snapshot, "space").is_none() {
+                        problems.push(format!("{} lost accessible focus on space", node.id));
+                        return;
+                    }
+                    toggled = view
+                        .read(snapshot)
+                        .node(&node.id)
+                        .and_then(|part| part.toggled);
+                    if toggled.is_none() || toggled == node.toggled {
+                        break;
+                    }
+                }
+                // A checkbox may cycle through mixed, or treat mixed as an
+                // initial state that the user cannot restore with Space.
+                if toggled.is_none()
+                    || toggled != node.toggled && node.toggled != Some(Toggled::Mixed)
                 {
                     problems.push(format!(
-                        "{} did not restore its checked state on the second Space",
+                        "{} did not restore its checked state with repeated Space",
                         node.id
                     ));
                 }
@@ -2099,6 +2118,75 @@ mod tests {
                     ["trigger did not reopen its dialog on Enter"]
                 );
             }
+        }
+    }
+
+    #[gpui::test]
+    fn checkbox_checker_restores_each_state_in_a_three_state_cycle(cx: &mut TestAppContext) {
+        struct TriStateCheckbox {
+            focus: FocusHandle,
+            toggled: Toggled,
+            presses: usize,
+            blur_on_restore: bool,
+        }
+
+        impl Render for TriStateCheckbox {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("include")
+                    .role(Role::CheckBox)
+                    .aria_label("Include files")
+                    .aria_toggled(self.toggled)
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "space" {
+                            this.toggled = match this.toggled {
+                                Toggled::False => Toggled::Mixed,
+                                Toggled::Mixed => Toggled::True,
+                                Toggled::True => Toggled::False,
+                            };
+                            this.presses += 1;
+                            if this.blur_on_restore && this.presses == 3 {
+                                window.blur(cx);
+                            }
+                            cx.notify();
+                        }
+                    }))
+            }
+        }
+
+        for (toggled, blur_on_restore) in [
+            (Toggled::False, false),
+            (Toggled::Mixed, false),
+            (Toggled::True, false),
+            (Toggled::False, true),
+        ] {
+            let mut view = mount(cx, |_, cx| TriStateCheckbox {
+                focus: cx.focus_handle().tab_stop(true),
+                toggled,
+                presses: 0,
+                blur_on_restore,
+            });
+            let result = check_pattern(&mut view, Pattern::Checkbox, |checkbox, _, _| {
+                let mut node = PatternNode::new("include", Role::CheckBox);
+                node.name = "Include files".into();
+                node.focus = Some(checkbox.focus.clone());
+                node.toggled = Some(checkbox.toggled);
+                PatternSnapshot {
+                    nodes: vec![node],
+                    ..Default::default()
+                }
+            });
+            if blur_on_restore {
+                assert_eq!(
+                    result.unwrap_err().problems(),
+                    ["include lost accessible focus on space"]
+                );
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(view.read(|checkbox, _, _| checkbox.toggled), toggled);
+            assert_eq!(view.read(|checkbox, _, _| checkbox.presses), 3);
         }
     }
 

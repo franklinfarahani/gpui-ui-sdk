@@ -1799,7 +1799,11 @@ impl Siblings {
 
     fn hover(&mut self, key: &str) -> Point<Pixels> {
         let at = self.point(key);
-        self.view.hover(at);
+        // These tests advance the safe-area timer from the mouse event itself.
+        self.view
+            .context()
+            .simulate_mouse_move(at, None, Default::default());
+        self.rest(0);
         at
     }
 

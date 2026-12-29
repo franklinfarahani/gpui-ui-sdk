@@ -1,6 +1,8 @@
+use super::test_confirm_button::labeled_checkbox;
+use crate::shared::styles;
 use gpui::{App, Context, Render, Window, div, prelude::*};
 use gpui_ui_sdk::{
-    checkbox::{Checkbox, CheckboxIndicator},
+    checkbox::Checkbox,
     collapsible::{CollapsibleApi, CollapsibleOptions, CollapsiblePanelProps, CollapsibleState},
     kernel::{BaseSlotProps, define_primitive, part_attrs, part_present, part_state},
 };
@@ -36,29 +38,27 @@ impl Render for ReadParts {
             part_present(&panel)
         );
         let view = cx.weak_entity();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
+        styles::stack()
+            .child(labeled_checkbox(
+                "Open it",
                 Checkbox::new()
                     .id("read-open")
-                    .aria_label("Open it")
                     .checked(self.0)
-                    .child(CheckboxIndicator::new().child("✓"))
-                    .child("Open it")
                     .on_checked_change(move |value, _, _, cx| {
                         let _ = view.update(cx, |view, cx| {
                             view.0 = *value == true.into();
                             cx.notify();
                         });
                     }),
-            )
+            ))
             .child(
                 div()
                     .id("part-results")
                     .role(gpui::Role::Status)
                     .aria_label(report.clone())
+                    .rounded_md()
+                    .bg(styles::colors().surface_2)
+                    .p_2()
                     .child(report),
             )
     }

@@ -355,6 +355,8 @@ impl Render for Stage {
             "behaviors/input-hints" | "behaviors/input-hints-code" => 320.,
             "behaviors/typeahead-files" | "behaviors/typeahead-contacts" => 448.,
             "core/city-picker" => 248.,
+            "core/read-parts" | "core/test-inputs" | "core/test-confirm-button" => 448.,
+            "core/check-tabs" | "core/check-direction" | "core/check-server" => 320.,
             "core/command-search" | "core/command-highlights" | "behaviors/typeahead-countries" => {
                 320.
             }

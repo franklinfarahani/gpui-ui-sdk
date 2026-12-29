@@ -1,12 +1,8 @@
 // Adapted from UI SDK's direction check (Apache-2.0).
-use super::test_confirm_button::key;
+use super::test_confirm_button::{key, labeled_checkbox};
 use crate::shared::styles;
 use gpui::{App, Context, FocusHandle, Render, Window, accesskit::Role, div, prelude::*};
-use gpui_ui_sdk::{
-    button::Button,
-    checkbox::{Checkbox, CheckboxIndicator},
-    label::Label,
-};
+use gpui_ui_sdk::{button::Button, checkbox::Checkbox};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone)]
@@ -114,6 +110,7 @@ impl Render for DirectionCheck {
                     .debug_selector(|| "run-direction-check".into())
                     .child(
                         styles::button(Button::new().aria_label("Check Both Directions"), true)
+                            .focus_visible(styles::search_focus)
                             .child("Check Both Directions")
                             .on_click(move |_, window, cx| {
                                 let runner = runner.clone();
@@ -129,32 +126,21 @@ impl Render for DirectionCheck {
                     ),
             )
             .child(
-                Label::new()
-                    .map(styles::check_label)
-                    .child(
-                        div()
-                            .id("direction-toggle")
-                            .debug_selector(|| "direction-toggle".into())
-                            .w(gpui::px(16.))
-                            .child(
-                                Checkbox::new()
-                                    .map(styles::checkbox)
-                                    .checked(self.ignore_direction)
-                                    .child(
-                                        CheckboxIndicator::new()
-                                            .map(styles::checkbox_indicator)
-                                            .child(styles::check_icon()),
-                                    )
-                                    .on_checked_change(move |value, _, _, cx| {
-                                        let _ = toggle.update(cx, |view, cx| {
-                                            view.ignore_direction = *value == true.into();
-                                            view.result = None;
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child("Ignore the direction"),
+                div()
+                    .id("direction-toggle")
+                    .debug_selector(|| "direction-toggle".into())
+                    .child(labeled_checkbox(
+                        "Ignore the direction",
+                        Checkbox::new()
+                            .checked(self.ignore_direction)
+                            .on_checked_change(move |value, _, _, cx| {
+                                let _ = toggle.update(cx, |view, cx| {
+                                    view.ignore_direction = *value == true.into();
+                                    view.result = None;
+                                    cx.notify();
+                                });
+                            }),
+                    )),
             )
             .children(
                 self.pagers
@@ -166,6 +152,9 @@ impl Render for DirectionCheck {
                     .id("direction-result")
                     .role(Role::Status)
                     .aria_label(text.clone())
+                    .rounded_md()
+                    .bg(styles::colors().surface_2)
+                    .p_2()
                     .child(text.clone())
             }))
     }

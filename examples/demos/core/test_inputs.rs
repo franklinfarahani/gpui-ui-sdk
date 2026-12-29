@@ -51,6 +51,7 @@ impl Render for InputTest {
             .gap_3()
             .child(
                 styles::button(Button::new().id("run-input-tests"), true)
+                    .focus_visible(styles::search_focus)
                     .child("Run the Tests")
                     .on_click(move |_, window, cx| {
                         let runner = runner.clone();
@@ -111,6 +112,9 @@ impl Render for InputTest {
                         });
                     }),
             )
+            .when(!self.checks.is_empty(), |fixture| {
+                fixture.child(results(&self.checks))
+            })
             .child(
                 div()
                     .id("search-fixture")
@@ -126,19 +130,26 @@ impl Render for InputTest {
                             .id("test-input-search")
                             .controller(&self.search)
                             .aria_label("Search")
+                            .placeholder("Search")
                             .p_2()
+                            .rounded_md()
                             .border_1()
-                            .border_color(colors.line),
+                            .border_color(colors.input_edge)
+                            .focus_visible(styles::search_focus),
                         self.search_target.clone(),
                     )),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_2()
                     .child(
                         div()
                             .id("seat-a1")
+                            .rounded_md()
+                            .border_1()
+                            .border_color(colors.line)
                             .p_2()
                             .hover(move |style| style.bg(colors.surface_2))
                             .child("Seat A1"),
@@ -146,6 +157,9 @@ impl Render for InputTest {
                     .child(target(
                         div()
                             .id("seat-a2")
+                            .rounded_md()
+                            .border_1()
+                            .border_color(colors.line)
                             .p_2()
                             .hover(move |style| style.bg(colors.surface_2))
                             .on_hover(move |over, _, _| hovered.set(*over))
@@ -166,30 +180,30 @@ impl Render for InputTest {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(FieldLabel::new().child("Email"))
+                            .child(styles::field_label(FieldLabel::new()).child("Email"))
                             .child(
                                 Input::new()
                                     .id("test-input-email")
                                     .required(true)
                                     .p_2()
+                                    .rounded_md()
                                     .border_1()
-                                    .border_color(colors.line),
+                                    .border_color(colors.input_edge)
+                                    .focus_visible(styles::search_focus),
                             )
                             .child(
-                                FieldError::new()
+                                styles::field_error(FieldError::new())
                                     .r#match(ValidityKey::ValueMissing)
                                     .child(EMAIL_ERROR),
                             ),
                     )
                     .child(target(
                         styles::button(Button::new().r#type(ButtonType::Submit), true)
+                            .focus_visible(styles::search_focus)
                             .child("Subscribe"),
                         self.submit.clone(),
                     )),
             )
-            .when(!self.checks.is_empty(), |fixture| {
-                fixture.child(results(&self.checks))
-            })
     }
 }
 

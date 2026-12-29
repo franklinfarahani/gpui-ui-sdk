@@ -4459,6 +4459,11 @@
       "reason": "The GPUI adapter needs a binding to omit the arrow for sheet presentation."
     },
     {
+      "path": "testing::Mounted::announced",
+      "kind": "method",
+      "reason": "testing/mount.ts returns the ordered announced array. The GPUI mount exposes a snapshot because other live mounts in the same test app can append to the log."
+    },
+    {
       "path": "renderer::RovingScope::group",
       "kind": "field",
       "reason": "RovingScope (focus/roving-scope.ts) delegates bind, claim and keydown to the owning group. Rust callers constructing a scope supply the typed RovingFocus instance for these methods. The renderer re-exports the same Rust definition."

@@ -111,10 +111,28 @@ impl<E> EventLog<E> {
     }
 }
 
+type AnnouncementLog = RefCell<Vec<gpui::SharedString>>;
+
+// Like core's mount.ts, every live mount hears platform announcements. Weak
+// references also release the log if the view factory unwinds.
+#[derive(Default)]
+struct AnnouncementLogs(Vec<std::rc::Weak<AnnouncementLog>>);
+
+impl gpui::Global for AnnouncementLogs {}
+
+pub(crate) fn record_announcement(text: &gpui::SharedString, cx: &App) {
+    if let Some(logs) = cx.try_global::<AnnouncementLogs>() {
+        for log in logs.0.iter().filter_map(std::rc::Weak::upgrade) {
+            log.borrow_mut().push(text.clone());
+        }
+    }
+}
+
 /// A GPUI test window and its root view. Dropping the mount closes the window.
 pub struct Mounted<V: Render + 'static> {
     root: Option<Entity<V>>,
     cx: VisualTestContext,
+    announced: Rc<AnnouncementLog>,
 }
 
 impl<V: Render + 'static> std::fmt::Debug for Mounted<V> {
@@ -135,12 +153,19 @@ pub fn mount<V: Render + 'static>(
     cx: &mut TestAppContext,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
 ) -> Mounted<V> {
+    let announced = Rc::default();
+    cx.update(|app| {
+        let logs = &mut app.default_global::<AnnouncementLogs>().0;
+        logs.retain(|log| log.strong_count() != 0);
+        logs.push(Rc::downgrade(&announced));
+    });
     let handle = cx.add_window(build);
     let root = handle.root(cx).expect("mounted root must exist");
     let cx = VisualTestContext::from_window(handle.into(), cx);
     let mut mounted = Mounted {
         root: Some(root),
         cx,
+        announced,
     };
     mounted.settle();
     mounted
@@ -211,6 +236,14 @@ impl<V: Render + 'static> Mounted<V> {
         &mut self.cx
     }
 
+    /// Returns messages sent through [`crate::platform::announce`] in this test
+    /// app since mounting, including repeats. This records requests, independently
+    /// of live region rendering and screen reader delivery.
+    #[must_use]
+    pub fn announced(&self) -> Vec<gpui::SharedString> {
+        self.announced.borrow().clone()
+    }
+
     /// Records a native root event, such as an accepted change or announcement.
     pub fn record<E: Clone + 'static>(&mut self) -> EventLog<E>
     where
@@ -258,7 +291,8 @@ impl<V: Render + 'static> Mounted<V> {
         self.cx.debug_bounds(selector).map(|bounds| bounds.center())
     }
 
-    /// Dispatches a space-delimited sequence in GPUI notation, such as `shift-tab enter`.
+    /// Dispatches a space-delimited sequence in GPUI notation, such as `shift-tab enter`,
+    /// settling after each key release.
     ///
     /// # Panics
     ///
@@ -297,8 +331,8 @@ impl<V: Render + 'static> Mounted<V> {
         }
     }
 
-    fn dispatch_key(&mut self, stroke: Keystroke, navigate: bool) {
-        self.cx.update(|window, app| {
+    fn dispatch_key(&mut self, mut stroke: Keystroke, navigate: bool) {
+        let stroke = self.cx.update(|window, app| {
             if navigate
                 && stroke.key == "tab"
                 && !(Modifiers {
@@ -327,46 +361,52 @@ impl<V: Render + 'static> Mounted<V> {
                     }
                 }
             } else {
+                // Keep the key character on release identical to GPUI's key-down.
+                stroke = stroke.with_simulated_ime();
                 window.dispatch_keystroke(stroke.clone(), app);
             }
+            stroke
         });
         // GPUI may redraw before key-up, especially on a switch from touch
         // to keyboard. Let observers commit the edit from key-down first.
         self.cx.update(|window, app| {
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), app);
         });
-        self.cx.run_until_parked();
-        redraw(&mut self.cx);
+        self.settle();
     }
 
     /// Moves the pointer to the target position.
     pub fn hover(&mut self, position: Point<Pixels>) {
         self.cx
             .simulate_mouse_move(position, None, Modifiers::default());
-        redraw(&mut self.cx);
+        self.settle();
     }
 
     /// Moves to a target and clicks it with the primary pointer button.
     pub fn click(&mut self, position: Point<Pixels>, modifiers: Modifiers) {
-        self.hover(position);
+        self.cx.simulate_mouse_move(position, None, modifiers);
         self.cx.simulate_click(position, modifiers);
-        redraw(&mut self.cx);
+        self.settle();
     }
 
     /// Drags the primary pointer between two window positions.
     pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>, modifiers: Modifiers) {
-        self.hover(from);
+        self.cx.simulate_mouse_move(from, None, modifiers);
         self.cx
             .simulate_mouse_down(from, MouseButton::Left, modifiers);
-        for step in 1..=4 {
-            let fraction = step as f32 / 4.;
-            let next = from + (to - from) * fraction;
+        self.settle();
+        let offset = to - from;
+        let distance = f32::from(offset.x).hypot(f32::from(offset.y));
+        let threshold = f32::from(crate::drag_and_drop::DRAG_THRESHOLD);
+        let steps = ((distance / threshold).ceil() as usize).max(2);
+        for step in 1..=steps {
+            let next = from + offset * (step as f32 / steps as f32);
             self.cx
                 .simulate_mouse_move(next, MouseButton::Left, modifiers);
-            redraw(&mut self.cx);
         }
+        self.settle();
         self.cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
-        redraw(&mut self.cx);
+        self.settle();
     }
 
     /// Runs scheduled work in the mounted window.
@@ -452,9 +492,8 @@ fn normalize_state(value: &mut Value, direction: Direction) {
 ///
 /// # Errors
 ///
-/// Returns a [`CheckError`] listing each problem: Tab focuses nothing, Right
-/// changes nothing in left-to-right order, or mirrored arrows end with
-/// different focus or state.
+/// Returns a [`CheckError`] if Right changes nothing in left-to-right order
+/// or mirrored arrows end with different focus or state.
 #[doc(alias = "checkDirection")]
 pub fn check_direction<V: Render + 'static>(
     cx: &mut TestAppContext,
@@ -475,12 +514,10 @@ pub fn check_direction<V: Render + 'static>(
     let mut problems = Vec::new();
     for (forward, mirrored) in [("right", "left"), ("left", "right")] {
         let (ltr_start, ltr_end) = press(Direction::Ltr, forward);
-        let (rtl_start, rtl_end) = press(Direction::Rtl, mirrored);
-        if ltr_start.focus.is_none() || rtl_start.focus.is_none() {
-            problems.push("Tab must focus a part in each direction".into());
-        }
+        let (_, rtl_end) = press(Direction::Rtl, mirrored);
         if forward == "right" && ltr_end == ltr_start {
             problems.push("Right changes neither focus nor state in left-to-right order".into());
+            break;
         }
         if ltr_end.focus != rtl_end.focus {
             problems.push(format!(
@@ -605,31 +642,48 @@ mod tests {
 
     #[gpui::test]
     fn settle_runs_a_frame_requested_after_input(cx: &mut TestAppContext) {
-        struct FrameFixture(FocusHandle, bool);
+        struct FrameFixture(FocusHandle, Vec<String>);
 
         impl Render for FrameFixture {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div()
                     .id("frame")
                     .track_focus(&self.0)
-                    .on_key_down(cx.listener(|_, _: &KeyDownEvent, window, cx| {
-                        cx.on_next_frame(window, |this, _, cx| {
-                            this.1 = true;
-                            cx.notify();
-                        });
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                        this.1.push(format!(
+                            "down {}",
+                            event.keystroke.key_char.as_deref().unwrap()
+                        ));
+                    }))
+                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                        if event.keystroke.key != "tab" {
+                            this.1.push(format!(
+                                "up {}",
+                                event.keystroke.key_char.as_deref().unwrap()
+                            ));
+                            cx.on_next_frame(window, |this, _, _| this.1.push("frame".into()));
+                        }
                     }))
             }
         }
 
         let mut view = mount(cx, |_, cx| {
-            FrameFixture(cx.focus_handle().tab_stop(true), false)
+            FrameFixture(cx.focus_handle().tab_stop(true), Vec::new())
         });
         view.keys("tab");
-        assert!(!view.read(|fixture, _, _| fixture.1));
-        view.keys("enter");
-        assert!(!view.read(|fixture, _, _| fixture.1));
+        view.keys("a b");
+        view.read(|fixture, _, _| {
+            assert_eq!(
+                fixture.1,
+                ["down a", "up a", "frame", "down b", "up b", "frame"]
+            )
+        });
+        view.context().update(|window, _| {
+            window.on_next_frame(|window, cx| window.blur(cx));
+        });
+        assert!(view.read(|fixture, window, _| fixture.0.is_focused(window)));
         view.settle();
-        assert!(view.read(|fixture, _, _| fixture.1));
+        assert!(!view.read(|fixture, window, _| fixture.0.is_focused(window)));
     }
 
     #[gpui::test]
@@ -756,6 +810,57 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mounts_record_announcements_in_order_for_their_own_lifetime(cx: &mut TestAppContext) {
+        use crate::platform::announce;
+        let build = |_: &mut Window, cx: &mut Context<Fixture>| {
+            announce("Ready", Default::default(), cx);
+            Fixture::new(cx, Direction::Ltr, true)
+        };
+        let first = mount(cx, build);
+        let second = mount(cx, build);
+        cx.update(|app| {
+            announce("", Default::default(), app);
+            announce("Saved", Default::default(), app);
+        });
+        assert_eq!(first.announced(), ["Ready", "Ready", "Saved"]);
+        assert_eq!(second.announced(), ["Ready", "Saved"]);
+        let log = Rc::downgrade(&first.announced);
+        first.unmount();
+        assert!(log.upgrade().is_none());
+        cx.update(|app| announce("Saved", Default::default(), app));
+        assert_eq!(second.announced(), ["Ready", "Saved", "Saved"]);
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn mounted_slider_records_live_changes_then_one_settlement(cx: &mut TestAppContext) {
+        use crate::{
+            agent::{Observation, RequestedChange},
+            number::StepRange,
+            slider::SliderBinding,
+        };
+        let mut view = mount(cx, |_, cx| {
+            SliderBinding::sample("Volume", StepRange::new(0., 100., 1.).unwrap(), 0., cx)
+        });
+        let changes = view.record::<RequestedChange>();
+        let track = view.context().debug_bounds("slider-track").unwrap();
+        let at = |fraction| point(track.left() + track.size.width * fraction, track.center().y);
+        view.drag(at(0.2), at(0.7), Modifiers::default());
+        let events = changes.events();
+        let (commit, steps) = events.split_last().unwrap();
+        assert!(steps.len() > 1);
+        assert!(
+            steps
+                .iter()
+                .all(|event| event.mode == Some(Observation::Live))
+        );
+        assert_eq!(commit.mode, Some(Observation::Committed));
+        assert_eq!(commit.previous, json!(0.0));
+        assert_eq!(commit.value, json!(70.0));
+        assert_eq!(commit.value, steps.last().unwrap().value);
+    }
+
+    #[gpui::test]
     fn native_click_typing_drag_and_teardown(cx: &mut TestAppContext) {
         let mut view = mount(cx, |_, cx| Fixture::new(cx, Direction::Ltr, true));
         let events = view.record::<bool>();
@@ -769,7 +874,10 @@ mod tests {
         let to = point(px(90.), px(70.));
         view.drag(part, to, Modifiers::default());
         assert_eq!(view.read(|view, _, _| view.moves.last().copied()), Some(to));
-        assert!(view.read(|view, _, _| view.moves.len()) > 1);
+        // The diagonal is just over 36 px, so it takes 13 moves at most 3 px apart.
+        assert_eq!(view.read(|view, _, _| view.moves.len()), 13);
+        view.drag(part, part + point(px(1.), px(0.)), Modifiers::default());
+        assert_eq!(view.read(|view, _, _| view.moves.len()), 15);
         view.unmount();
         assert!(cx.read(|app| app.windows().is_empty()));
     }
@@ -794,7 +902,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn direction_stops_after_the_first_pair_when_right_does_nothing(cx: &mut TestAppContext) {
+        let mounts = std::cell::Cell::new(0);
+        let error = check_direction(
+            cx,
+            |dir, _, cx| {
+                mounts.set(mounts.get() + 1);
+                Fixture::new(cx, dir, true)
+            },
+            |view, window, app| DirectionOutcome {
+                state: json!({}),
+                ..view.outcome(window, app)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(mounts.get(), 2);
+        assert_eq!(error.problems().len(), 1);
+        assert!(
+            error
+                .to_string()
+                .contains("changes neither focus nor state")
+        );
+        assert!(cx.read(|app| app.windows().is_empty()));
+    }
+
+    #[gpui::test]
     fn compares_both_arrows_on_fresh_mounts(cx: &mut TestAppContext) {
+        // Public state alone is enough to observe movement without a focused part ID.
+        check_direction(
+            cx,
+            |dir, _, cx| Fixture::new(cx, dir, true),
+            |view, window, app| DirectionOutcome {
+                focus: None,
+                ..view.outcome(window, app)
+            },
+        )
+        .unwrap();
         check_direction(
             cx,
             |dir, _, cx| Fixture::new(cx, dir, true),
@@ -999,6 +1142,7 @@ mod tests {
     enum RadioBehavior {
         ReadOnly,
         ChecksNext,
+        ChecksSpace,
         ClearsChecked,
         DropsFocus,
     }
@@ -1050,6 +1194,12 @@ mod tests {
                                 .child(label)
                                 .on_key_down(cx.listener(
                                     move |this, event: &KeyDownEvent, window, cx| {
+                                        if event.keystroke.key == "space"
+                                            && matches!(this.behavior, RadioBehavior::ChecksSpace)
+                                        {
+                                            this.checked = Some(index);
+                                            cx.notify();
+                                        }
                                         if !matches!(
                                             event.keystroke.key.as_str(),
                                             "down" | "up" | "right" | "left"
@@ -1059,7 +1209,8 @@ mod tests {
                                         let target = 1 - index;
                                         match this.behavior {
                                             RadioBehavior::ReadOnly => {}
-                                            RadioBehavior::ChecksNext => {
+                                            RadioBehavior::ChecksNext
+                                            | RadioBehavior::ChecksSpace => {
                                                 this.checked = Some(target)
                                             }
                                             RadioBehavior::ClearsChecked => this.checked = None,
@@ -1074,6 +1225,40 @@ mod tests {
                                 ))
                         }),
                 )
+        }
+    }
+
+    #[gpui::test]
+    fn radio_checker_probes_space_before_moving_an_unchecked_group(cx: &mut TestAppContext) {
+        for (behavior, read_only, diagnostic) in [
+            (RadioBehavior::ChecksSpace, false, None),
+            (
+                RadioBehavior::ChecksNext,
+                false,
+                Some("Small should be checked after space"),
+            ),
+            (RadioBehavior::ReadOnly, true, None),
+            (
+                RadioBehavior::ChecksSpace,
+                true,
+                Some("Small did not stay unchecked on space"),
+            ),
+        ] {
+            let mut view = mount(cx, |_, cx| RadioFixture {
+                handles: [cx.focus_handle().tab_stop(true), cx.focus_handle()],
+                behavior,
+                checked: None,
+            });
+            let result = check_pattern(&mut view, Pattern::RadioGroup, |radio, window, cx| {
+                let mut snapshot = radio.snapshot(window, cx);
+                snapshot.nodes[0].read_only = read_only;
+                snapshot
+            });
+            if let Some(message) = diagnostic {
+                assert!(result.unwrap_err().to_string().contains(message));
+            } else {
+                result.unwrap();
+            }
         }
     }
 
@@ -1183,12 +1368,12 @@ mod tests {
     fn checks_switch_read_only_against_native_keyboard_events(cx: &mut TestAppContext) {
         use crate::agent::{AgentSwitch, CheckedChange, ToggleOptions};
 
-        for read_only in [true, false] {
+        for (read_only, reported_read_only) in [(false, false), (true, true), (false, true)] {
             let mut view = mount(cx, |_, cx| {
                 AgentSwitch::new(
                     "Wi-Fi",
                     ToggleOptions {
-                        default_checked: Some(true),
+                        default_checked: Some(reported_read_only),
                         read_only,
                         ..Default::default()
                     },
@@ -1203,13 +1388,16 @@ mod tests {
                 node.name = "Wi-Fi".into();
                 node.focus = Some(switch.focus_handle(app));
                 node.toggled = Some(switch.checked().into());
-                node.read_only = true;
+                node.read_only = reported_read_only;
                 PatternSnapshot {
                     nodes: vec![node],
                     ..Default::default()
                 }
             });
-            if read_only {
+            if !reported_read_only {
+                result.unwrap();
+                assert_eq!(events.events().len(), 2);
+            } else if read_only {
                 result.unwrap();
                 assert!(events.events().is_empty());
             } else {
@@ -1228,45 +1416,60 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mixed_native_checkbox_space_checks_then_clears(cx: &mut TestAppContext) {
+    fn native_checkbox_pattern_checks_binary_mixed_and_read_only_states(cx: &mut TestAppContext) {
         use crate::{
             agent::{AgentCheckbox, ToggleOptions},
             forms::CheckedState,
         };
-        let mut view = mount(cx, |_, cx| {
-            AgentCheckbox::new(
-                "Accept",
-                ToggleOptions {
-                    default_checked: Some(CheckedState::Indeterminate),
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        check_pattern(&mut view, Pattern::Checkbox, |checkbox, _, app| {
-            let mut node = PatternNode::new("accept", Role::CheckBox);
-            node.name = "Accept".into();
-            node.focus = Some(checkbox.focus_handle(app));
-            node.toggled = Some(match checkbox.checked() {
-                CheckedState::Indeterminate => Toggled::Mixed,
-                CheckedState::Checked => Toggled::True,
-                CheckedState::Unchecked => Toggled::False,
+        for (initial, read_only) in [
+            (CheckedState::Unchecked, false),
+            (CheckedState::Indeterminate, false),
+            (CheckedState::Unchecked, true),
+        ] {
+            let mut view = mount(cx, |_, cx| {
+                AgentCheckbox::new(
+                    "Accept",
+                    ToggleOptions {
+                        default_checked: Some(initial),
+                        read_only,
+                        ..Default::default()
+                    },
+                    cx,
+                )
             });
-            PatternSnapshot {
-                nodes: vec![node],
-                ..Default::default()
+            view.keys("tab");
+            check_pattern(&mut view, Pattern::Checkbox, |checkbox, _, app| {
+                let mut node = PatternNode::new("accept", Role::CheckBox);
+                node.name = "Accept".into();
+                node.read_only = read_only;
+                node.focus = Some(checkbox.focus_handle(app));
+                node.toggled = Some(match checkbox.checked() {
+                    CheckedState::Indeterminate => Toggled::Mixed,
+                    CheckedState::Checked => Toggled::True,
+                    CheckedState::Unchecked => Toggled::False,
+                });
+                PatternSnapshot {
+                    nodes: vec![node],
+                    ..Default::default()
+                }
+            })
+            .unwrap();
+
+            assert!(
+                view.read(|checkbox, window, app| checkbox.focus_handle(app).is_focused(window))
+            );
+            if initial == CheckedState::Indeterminate {
+                assert_eq!(
+                    view.read(|checkbox, _, _| checkbox.checked()),
+                    CheckedState::Checked
+                );
+                view.keys("space");
             }
-        })
-        .unwrap();
-        assert_eq!(
-            view.read(|checkbox, _, _| checkbox.checked()),
-            CheckedState::Checked
-        );
-        view.keys("tab space");
-        assert_eq!(
-            view.read(|checkbox, _, _| checkbox.checked()),
-            CheckedState::Unchecked
-        );
+            assert_eq!(
+                view.read(|checkbox, _, _| checkbox.checked()),
+                CheckedState::Unchecked
+            );
+        }
     }
 
     use crate::tabs::{
@@ -1483,31 +1686,67 @@ mod tests {
     }
 
     #[gpui::test]
-    fn reports_slider_value_change_on_read_only_arrow(cx: &mut TestAppContext) {
-        use crate::{agent::RequestedChange, number::StepRange, slider::SliderBinding};
-        let mut view = mount(cx, |_, cx| {
-            SliderBinding::sample("Volume", StepRange::new(0., 100., 1.).unwrap(), 30., cx)
-        });
-        let events = view.record::<RequestedChange>();
-        let error = check_pattern(&mut view, Pattern::Slider, |slider, _, app| {
-            let mut node = PatternNode::new("volume", Role::Slider);
-            node.name = "Volume".into();
-            node.focus = Some(slider.focus_handle(app));
-            node.range = Some((0., 100., slider.get_value().as_ref()[0]));
-            node.read_only = true;
-            PatternSnapshot {
-                nodes: vec![node],
-                ..Default::default()
+    fn slider_pattern_checks_read_only_arrow_behavior(cx: &mut TestAppContext) {
+        use crate::{
+            agent::RequestedChange,
+            slider::{SliderBinding, SliderControl, SliderOptions, SliderThumb, SliderTrack},
+        };
+        for read_only in [true, false] {
+            let mut view = mount(cx, |_, cx| {
+                SliderBinding::new(
+                    "Volume",
+                    SliderOptions {
+                        default_value: Some(30.0.into()),
+                        read_only,
+                        ..Default::default()
+                    },
+                    |slider| {
+                        slider.child(
+                            SliderControl::new().h_8().w_full().child(
+                                SliderTrack::new()
+                                    .relative()
+                                    .size_full()
+                                    .child(SliderThumb::new().size_4().aria_label("Volume")),
+                            ),
+                        )
+                    },
+                    cx,
+                )
+            });
+            view.keys("tab");
+            let events = view.record::<RequestedChange>();
+            let result = check_pattern(&mut view, Pattern::Slider, |slider, _, app| {
+                let mut node = PatternNode::new("volume", Role::Slider);
+                node.name = "Volume".into();
+                node.focus = Some(slider.focus_handle(app));
+                node.range = Some((0., 100., slider.get_value().as_ref()[0]));
+                node.read_only = true;
+                PatternSnapshot {
+                    nodes: vec![node],
+                    ..Default::default()
+                }
+            });
+            if read_only {
+                result.unwrap();
+                assert!(events.events().is_empty());
+                assert!(
+                    view.read(|slider, window, app| slider.focus_handle(app).is_focused(window))
+                );
+                assert_eq!(
+                    view.read(|slider, _, _| slider.get_value().as_ref()[0]),
+                    30.
+                );
+            } else {
+                let error = result.unwrap_err();
+                assert_eq!(error.problems().len(), 1);
+                assert!(
+                    error
+                        .to_string()
+                        .contains("changed its value from 30 to 31 on right")
+                );
+                assert_eq!(events.take()[0].value, 31.);
             }
-        })
-        .unwrap_err();
-        assert_eq!(error.problems().len(), 1);
-        assert!(
-            error
-                .to_string()
-                .contains("changed its value from 30 to 31 on right")
-        );
-        assert_eq!(events.take()[0].value, 31.);
+        }
     }
 
     fn check_slider_range(cx: &mut TestAppContext, max: f64, step: f64, start: f64) {
@@ -2030,6 +2269,110 @@ mod tests {
                     .contains("src has child items but no expanded state")
             );
         }
+    }
+
+    #[gpui::test]
+    fn horizontal_playlist_roves_before_pickup_in_both_directions(cx: &mut TestAppContext) {
+        use crate::{
+            drag_and_drop::{
+                MoveKeyResult, Reorder, ReorderOptions, ReorderOrientation, create_reorder,
+            },
+            focus::{
+                RovingFocus, RovingFocusKey, RovingFocusOptions, create_roving_focus, spatial_move,
+            },
+            kernel::{Parts, commit},
+        };
+
+        struct Playlist {
+            rtl: bool,
+            _bindings: Vec<Subscription>,
+            roving: RovingFocus<()>,
+            reorder: Reorder,
+        }
+
+        impl Render for Playlist {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .when(self.rtl, |row| row.flex_row_reverse())
+                    .children(self.roving.items().into_iter().map(|item| {
+                        let tab_stop = self.roving.tab_index(&item) == 0;
+                        let measured = item.el;
+                        let key = item.key;
+                        let focus = measured.focus().clone().tab_stop(tab_stop);
+                        div()
+                            .on_children_prepainted(move |bounds, _, _| {
+                                measured.measure(bounds[0]);
+                            })
+                            .child(
+                                div()
+                                    .w(px(100.))
+                                    .h(px(40.))
+                                    .track_focus(&focus)
+                                    .child(key.clone())
+                                    .on_key_down(cx.listener(move |view, event, window, cx| {
+                                        let result = view.reorder.keydown(event, &key, view.rtl);
+                                        result.apply(window, cx);
+                                        if result == MoveKeyResult::Unhandled {
+                                            view.roving
+                                                .keydown(event, &focus, view.rtl, window, cx);
+                                        }
+                                    })),
+                            )
+                    }))
+            }
+        }
+
+        check_direction(
+            cx,
+            |direction, window, cx| {
+                let stop = Rc::new(RefCell::new(None));
+                let read = stop.clone();
+                let mut options = RovingFocusOptions::new(
+                    "item",
+                    RovingFocusKey {
+                        get: Rc::new(move || read.borrow().clone()),
+                        set: Rc::new(move |key| *stop.borrow_mut() = key),
+                    },
+                );
+                options.orientation = Some(Rc::new(|| crate::navigation::Orientation::Horizontal));
+                options.r#move = Some(Rc::new(spatial_move(None)));
+                let roving = create_roving_focus(options);
+                let parts = Parts::default();
+                let labels = ["intro", "verse", "chorus"];
+                let bindings = labels
+                    .into_iter()
+                    .map(|name| {
+                        let part = parts.ensure("item", &name.into(), cx);
+                        commit(&part, Rc::new(()));
+                        roving.bind(part, window, cx)
+                    })
+                    .collect();
+                let reorder = create_reorder(
+                    labels.map(String::from).into(),
+                    ReorderOptions {
+                        orientation: Some(Box::new(|| ReorderOrientation::Horizontal)),
+                        ..Default::default()
+                    },
+                );
+                Playlist {
+                    rtl: direction == Direction::Rtl,
+                    _bindings: bindings,
+                    roving,
+                    reorder,
+                }
+            },
+            |list, window, _| DirectionOutcome {
+                focus: list
+                    .roving
+                    .items()
+                    .into_iter()
+                    .find(|item| item.el.focus().is_focused(window))
+                    .map(|item| item.key.to_string()),
+                state: json!(list.reorder.committed()),
+            },
+        )
+        .unwrap();
     }
 
     struct PlaylistFixture {

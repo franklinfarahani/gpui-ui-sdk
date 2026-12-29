@@ -6,12 +6,27 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     button::{Button, ButtonType},
+    checkbox::{Checkbox, CheckboxIndicator},
     kernel::{ChangeReason, ChangeSource},
+    label::Label,
 };
 use std::{cell::Cell, rc::Rc};
 
 pub(super) type Target = Rc<Cell<Option<Point<Pixels>>>>;
 pub(super) type Check = (&'static str, Option<bool>);
+
+pub(super) fn labeled_checkbox(text: &'static str, checkbox: Checkbox) -> Label {
+    styles::check_label(Label::new())
+        .py_1()
+        .child(
+            styles::checkbox(checkbox.aria_label(text))
+                .focus_visible(styles::search_focus)
+                .child(styles::checkbox_indicator(
+                    CheckboxIndicator::new().child(styles::check_icon()),
+                )),
+        )
+        .child(text)
+}
 
 pub(super) fn target(element: impl IntoElement, at: Target) -> gpui::Div {
     div()
@@ -103,10 +118,17 @@ pub(super) fn after_frame(window: &mut Window, next: impl FnOnce(&mut Window, &m
 }
 
 pub(super) fn results(checks: &[Check]) -> impl IntoElement {
+    let colors = styles::colors();
     div()
         .id("results")
         .role(gpui::Role::List)
         .aria_label("Results")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .rounded_md()
+        .bg(colors.surface_2)
+        .p_2()
         .children(checks.iter().map(|&(label, ok)| {
             let text = match ok {
                 Some(true) => format!("✓ {label}"),
@@ -117,6 +139,8 @@ pub(super) fn results(checks: &[Check]) -> impl IntoElement {
                 .id(label)
                 .role(gpui::Role::ListItem)
                 .aria_label(text.clone())
+                .when(ok == Some(false), |row| row.text_color(colors.danger))
+                .when(ok.is_none(), |row| row.text_color(colors.muted))
                 .child(text)
         }))
 }
@@ -140,6 +164,7 @@ impl Render for ConfirmTest {
             .gap_2()
             .child(
                 styles::button(Button::new().id("run-confirm-test"), true)
+                    .focus_visible(styles::search_focus)
                     .child("Run the Test")
                     .on_click(move |_, window, cx| {
                         let runner = runner.clone();
@@ -194,8 +219,12 @@ impl Render for ConfirmTest {
                         });
                     }),
             )
+            .when(!self.checks.is_empty(), |fixture| {
+                fixture.child(results(&self.checks))
+            })
             .child(target(
                 styles::button(Button::new().id("test-confirm-target"), false)
+                    .focus_visible(styles::search_focus)
                     .r#type(ButtonType::Button)
                     .aria_label(label)
                     .child(label)
@@ -208,9 +237,6 @@ impl Render for ConfirmTest {
                     }),
                 self.target.clone(),
             ))
-            .when(!self.checks.is_empty(), |fixture| {
-                fixture.child(results(&self.checks))
-            })
     }
 }
 

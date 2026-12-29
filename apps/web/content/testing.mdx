@@ -14,14 +14,16 @@ Enable the `test-support` feature to use `gpui_ui_sdk::testing`. Interaction tes
 
 ## Check a Pattern
 
-Use `check_pattern` to check the roles, names, relationships and keyboard behavior of a mounted widget. Pass the pattern and a function that projects the relevant controls into a `PatternSnapshot`. The returned error groups the problems it found.
+Use `check_pattern` to check the roles, names, relationships and keyboard behavior of a mounted widget. Pass a `Pattern` and a function that projects the relevant controls into a `PatternSnapshot`. The returned error groups the problems it found. For relationship assertions, read the mounted tree so the snapshot reflects the relationships the widget actually exposes.
+
+The supported patterns are `Listbox`, `Menu`, `Menubar`, `Tabs`, `RadioGroup`, `Toolbar`, `Tree`, `Dialog`, `Alertdialog`, `Disclosure`, `Accordion`, `Combobox`, `Slider`, `Switch`, and `Checkbox`.
 
 <Demo
   name="core/check-tabs"
   caption="Press Check the Tabs Pattern. Then select Leave the tab list unnamed and run the check again to see the missing-name error."
 />
 
-The interactive check reads native AccessKit roles, names and states and dispatches GPUI keystrokes in the displayed fixture. Browser ID relationships and DOM attributes require browser tests.
+The interactive check dispatches GPUI keystrokes and checks focus and selection in the displayed fixture. With an active AccessKit tree, it also reads native roles, names and states. In the WASM preview, the missing-name check uses the fixture's configured label and the result reports that the native accessibility tree is unavailable. The native test exercises both the passing case and the missing-name case against the mounted tree. Browser ID relationships and DOM attributes require browser tests.
 
 Open a menu or dialog before checking it. A menu check can activate an item. Use test actions that are safe to run. The native Alert Dialog and Dialog check reads their rendered accessibility trees and exercises the focus boundary:
 
@@ -32,7 +34,7 @@ Open a menu or dialog before checking it. A menu check can activate an item. Use
 
 ## Mount a Primitive
 
-Use `mount` to build a GPUI view in a fresh test window. Construct the view with its real controls. `Mounted::part` finds the center of an element tagged with a debug selector, and `read` inspects the root and its current focus. Drop the mount or call `unmount` to close its window.
+Use `mount` to build a GPUI view in a fresh test window. Construct the view with its real controls. `Mounted::root` gives you the view entity, `part` finds the center of an element tagged with a debug selector, and `read` gives your closure the view, window and app for state and focus assertions. Use `record` to capture typed events the view emits. Drop the mount or call `unmount` to close its window.
 
 <Demo
   name="core/test-confirm-button"
@@ -51,14 +53,19 @@ fn mounts_an_editor(cx: &mut gpui::TestAppContext) {
 
 ## Typing, Hovering and Announcements
 
-Focus a native input before calling `type_text`. Use `keys("shift-tab enter")` for special keys. Pass a coordinate to `hover`, or start and end coordinates to `drag`. For a custom event from the view, subscribe with its event log and check the recorded events.
+Focus a native input before calling `type_text`. Use `keys("shift-tab enter")` for special keys. Pass a coordinate to `hover`, or start and end coordinates to `drag`. The helpers settle after each key release and pointer gesture.
+
+For a view that emits `agent::RequestedChange`, call `record::<RequestedChange>()` before the interaction. Check `events()` for each live step and the final commit. A discrete change with no mode belongs to both streams.
+
+Use `announced()` for an ordered copy of the messages sent through `platform::announce` since mounting. Each active mount in the same test app records the messages, including repeats. For a widget that renders its own live region, inspect the region in `accessibility_tree()`.
 
 <Demo
   name="core/test-inputs"
+  height={480}
   caption="Press Run the Tests to type and clear a search, hover a seat, and check the announcement from an empty sign-up form."
 />
 
-The interactive form check reads the invalid field’s native live status node. Delivery by a specific screen reader requires testing that screen reader. Screen reader announcements are exposed through the mounted view's accessibility tree. Call `settle` before reading after a scheduled update. It runs ready work and advances the test clock through two frame intervals.
+The confirm-button role check and the form’s live status check read the native accessibility tree. The WASM preview reports those checks as unavailable and runs the other checks. Call `settle` before reading after a scheduled update. It runs ready work and advances the test clock through two frame intervals. To verify that a particular screen reader announces the status, test with that screen reader.
 
 <Snippet file="src/testing.rs" item="fn settle_runs_a_frame_requested_after_input" />
 

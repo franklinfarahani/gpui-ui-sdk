@@ -6,21 +6,24 @@ use crate::{
         Attrs, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, SlotDefinition,
         SlotFactory, Subscription, define_primitive,
     },
+    platform::Side,
     popover::{Popover, PopoverArrow, PopoverOptions, PopoverPresentation},
     select::{Select, SelectApi, SelectArrow, SelectArrowState, SelectOptions, SelectPresentation},
     testing::mount,
     toast::{ToastDuration, ToastOptions, ToastRegion, ToastRegionOptions, create_toaster},
-    tooltip::{Tooltip, TooltipArrow, TooltipOptions},
+    tooltip::{Tooltip, TooltipArrow, TooltipContent, TooltipContentProps, TooltipOptions},
 };
 use gpui::{
-    AppContext, Context, Div, Entity, Render, Role, TestAppContext, Window, div, prelude::*, px,
+    AppContext, Context, Div, Entity, FocusHandle, Render, Role, TestAppContext, Window, div,
+    point, prelude::*, px,
 };
 use std::rc::Rc;
 
 struct ArrowExample {
     sheet: bool,
     popover: Popover,
-    tooltip: Tooltip,
+    tooltip: Rc<Tooltip>,
+    tooltip_focus: FocusHandle,
     combobox: Entity<Combobox>,
     autocomplete: Entity<Autocomplete>,
 }
@@ -31,7 +34,7 @@ fn combo_arrow(state: ComboboxArrowState) -> Div {
 }
 
 impl Render for ArrowExample {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let select = Select::new()
             .default_open(true)
             .presentation(if self.sheet {
@@ -58,19 +61,37 @@ impl Render for ArrowExample {
                 .into_any_element()
         });
         let _: TooltipArrow = TOOLTIP_ARROW;
-        let tooltip = TooltipArrow::bind(&self.tooltip, |state| {
-            assert!(state.open);
-            div()
-                .debug_selector(|| "tooltip-arrow".into())
-                .size(px(12.))
-                .into_any_element()
-        });
+        let tooltip = self.tooltip.clone();
+        let tooltip_content = TooltipContent::bind(
+            &self.tooltip,
+            self.tooltip_focus.clone(),
+            TooltipContentProps {
+                side: Some(Side::Top),
+                anchor: Some(point(px(180.), px(140.)).into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+            move |_| {
+                div()
+                    .debug_selector(|| "tooltip-panel".into())
+                    .w(px(100.))
+                    .h(px(60.))
+                    .child(TooltipArrow::bind(&tooltip, |state| {
+                        assert!(state.open);
+                        div()
+                            .debug_selector(|| "tooltip-arrow".into())
+                            .size(px(12.))
+                            .into_any_element()
+                    }))
+            },
+        );
         div()
             .child(select)
             .child(combo)
             .child(autocomplete)
             .child(popover)
-            .child(tooltip)
+            .children(tooltip_content)
     }
 }
 
@@ -98,14 +119,15 @@ fn renderer_draws_arrows_only_in_anchor_positioned_presentations(cx: &mut TestAp
                     window,
                     cx,
                 ),
-                tooltip: Tooltip::new(
+                tooltip: Rc::new(Tooltip::new(
                     TooltipOptions {
                         default_open: true,
                         ..Default::default()
                     },
                     window,
                     cx,
-                ),
+                )),
+                tooltip_focus: cx.focus_handle(),
                 combobox: cx.new(|cx| {
                     Combobox::new(
                         ComboboxOptions::default()
@@ -152,7 +174,16 @@ fn renderer_draws_arrows_only_in_anchor_positioned_presentations(cx: &mut TestAp
         ] {
             assert_eq!(view.part(selector).is_some(), !sheet, "{selector}");
         }
-        assert!(view.part("tooltip-arrow").is_some());
+        let tooltip_panel = view
+            .context()
+            .debug_bounds("tooltip-panel")
+            .expect("positioned tooltip");
+        let tooltip_arrow = view
+            .context()
+            .debug_bounds("tooltip-arrow")
+            .expect("visible tooltip arrow");
+        assert_eq!(tooltip_arrow.center().y, tooltip_panel.bottom());
+        assert_eq!(tooltip_arrow.center().x, px(180.));
     }
 }
 
