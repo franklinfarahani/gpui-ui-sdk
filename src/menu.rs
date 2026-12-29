@@ -53,7 +53,8 @@ pub struct MenuContentState {
 pub struct MenuItemState {
     /// The data for this item.
     pub item: MenuItem,
-    /// Whether keyboard navigation has highlighted this item.
+    /// Whether this item is highlighted in its own panel. A parent and
+    /// an open submenu can each highlight a row at the same time.
     pub highlighted: bool,
     /// Whether its submenu is open.
     pub expanded: bool,

@@ -14,8 +14,16 @@ pub(super) struct Node {
     payload: RefCell<Option<crate::lists::Value>>,
     pub(super) anchor: RefCell<Option<crate::platform::Anchor>>,
     pub(super) pending_open: Cell<Option<PendingOpen>>,
-    pub(super) previous: Cell<Option<usize>>,
+    pub(super) previous: RefCell<Option<PreviousFocus>>,
+    highlight: Cell<Option<usize>>,
+    skip_return: Cell<bool>,
     pub(super) session: Cell<u64>,
+}
+
+#[derive(Debug)]
+pub(super) enum PreviousFocus {
+    Row(usize),
+    Trigger(gpui::WeakFocusHandle),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -144,7 +152,13 @@ impl Menu {
         let child = items(self.children_of(parent)).find(|&id| self.child_open(id));
         child.is_none_or(|id| {
             crate::kernel::with_source(source, || {
-                self.propose_child_close(id, ChangeReason::ParentClose, None, None)
+                self.propose_child_close(
+                    id,
+                    ChangeReason::ParentClose,
+                    None,
+                    None,
+                    FocusReturn::Skip,
+                )
             })
         })
     }
@@ -156,7 +170,7 @@ impl Menu {
             .filter(|&id| self.child_open(id))
             .collect();
         for id in children {
-            self.propose_child_close(id, ChangeReason::ParentClose, None, None);
+            self.propose_child_close(id, ChangeReason::ParentClose, None, None, FocusReturn::Skip);
         }
     }
 
@@ -167,8 +181,15 @@ impl Menu {
         self.node(id)
             .session
             .set(self.node(id).session.get().wrapping_add(1));
+        if self.node(id).skip_return.replace(false) {
+            self.node(id).previous.take();
+        }
         self.node(id).pending_open.take();
+        self.node(id).highlight.take();
         self.parent_closed(Some(id));
+        if !self.content_props.keep_mounted {
+            self.clear_descendant_highlights(Some(id));
+        }
         if let Some(mut results) = self.results.remove(&Some(id)) {
             let result = results.requested.take().unwrap_or(PopupResult {
                 reason: PopupResultReason::Closed(MenuOpenChangeReason::Imperative),
@@ -185,6 +206,7 @@ impl Menu {
         reason: ChangeReason,
         event: Option<InputEvent>,
         return_value: Option<SharedString>,
+        restore_focus: FocusReturn,
     ) -> bool {
         let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
         if !self.child_open(id) || !self.ask_child(Some(id), source) {
@@ -204,6 +226,11 @@ impl Menu {
                 return_value,
             });
         }
+        // An explicit controller close can supply the same reason as
+        // a keyboard or pointer request while still asking to return focus.
+        self.node(id)
+            .skip_return
+            .set(!veto && restore_focus == FocusReturn::Skip);
         if !veto && self.rows[id].controlled_open != Some(true) {
             self.commit_child_close(id);
         }
@@ -216,18 +243,17 @@ impl Menu {
         reason: ChangeReason,
         event: Option<InputEvent>,
         return_value: Option<SharedString>,
+        restore_focus: FocusReturn,
         cx: &mut Context<Self>,
     ) -> bool {
         let visible = self.trail.contains(&id);
-        let accepted = self.propose_child_close(id, reason, event, return_value);
+        let accepted = self.propose_child_close(id, reason, event, return_value, restore_focus);
         self.prune_closed_panels(cx);
-        if visible
-            && !self.child_open(id)
-            && reason == ChangeReason::Imperative
-            && let Some(previous) = self.node(id).previous.get()
-        {
-            self.active = Some(previous);
-            self.reveal_row = self.active;
+        if visible && !self.child_open(id) && restore_focus == FocusReturn::Now {
+            let previous = self.node(id).previous.take();
+            if let Some(previous) = previous {
+                self.restore_parent(previous, cx);
+            }
         }
         accepted
     }
@@ -249,6 +275,7 @@ impl Menu {
                 .into(),
             options.event,
             options.return_value,
+            FocusReturn::Now,
             cx,
         )
     }
@@ -291,7 +318,13 @@ impl Menu {
         let node = self.node(id);
         // Siblings have agreed to switch. Like the root, keep this request
         // even if onOpenChange cancels it and the owner opens later.
-        if self.rows[id].controlled_open == Some(false) {
+        if self.rows[id].controlled_open == Some(false)
+            && (self.content_props.keep_mounted
+                || self.is_open()
+                    && self.rows[id]
+                        .parent
+                        .is_none_or(|parent| self.trail.contains(&parent)))
+        {
             node.pending_open.set(Some(PendingOpen {
                 focus: initial_focus(&options),
                 pointer,
@@ -304,7 +337,7 @@ impl Menu {
             .unwrap_or(MenuPayloadChangeReason::Imperative)
             .into();
         node.anchor.replace(options.anchor);
-        node.previous.set(None);
+        node.previous.take();
         let previous = node.payload.borrow().clone();
         let write = |value, cx: &mut Context<Self>| {
             Self::change_payload(
@@ -352,7 +385,14 @@ impl Menu {
                 .filter(|&other| self.child_open(other))
                 .collect();
             for sibling in siblings {
-                if !self.close_child(sibling, ChangeReason::SubmenuSwitch, None, None, cx) {
+                if !self.close_child(
+                    sibling,
+                    ChangeReason::SubmenuSwitch,
+                    None,
+                    None,
+                    FocusReturn::Skip,
+                    cx,
+                ) {
                     return false;
                 }
             }
@@ -363,8 +403,7 @@ impl Menu {
                 return true;
             }
             let node = self.node(id);
-            node.previous
-                .set(self.active.filter(|row| self.rows[*row].parent == parent));
+            self.remember_parent_row(id);
             node.open.set(true);
         } else if let Some(payload) = options.payload
             && Self::change_payload(
@@ -380,10 +419,12 @@ impl Menu {
             self.node(id).anchor.replace(options.anchor);
         }
         if !self.is_open() {
+            self.highlight_retained_child(id, focus, cx);
             return true;
         }
         let depth = if let Some(parent) = parent {
             let Some(index) = self.trail.iter().position(|&row| row == parent) else {
+                self.highlight_retained_child(id, focus, cx);
                 return true;
             };
             index + 1
@@ -403,6 +444,98 @@ impl Menu {
         true
     }
 
+    pub(super) fn remember_parent_row(&self, id: usize) {
+        let previous = self
+            .active
+            .filter(|&row| self.rows[row].parent == self.rows[id].parent)
+            .map(PreviousFocus::Row);
+        self.node(id).previous.replace(previous);
+    }
+
+    pub(super) fn restore_parent(&mut self, previous: PreviousFocus, cx: &mut Context<Self>) {
+        match previous {
+            PreviousFocus::Row(row) => {
+                self.set_active(row);
+                self.reveal_row = Some(row);
+            }
+            PreviousFocus::Trigger(trigger) => {
+                self.active = None;
+                self.popup_depth = Some(0);
+                let menu = cx.weak_entity();
+                let session = self.open_session;
+                let window = self.window;
+                cx.defer(move |cx| {
+                    _ = window.update(cx, |_, window, cx| {
+                        let Some(menu) = menu.upgrade() else { return };
+                        let menu = menu.read(cx);
+                        if menu.open_session == session
+                            && menu.trail.is_empty()
+                            && menu.active.is_none()
+                            && menu.focus.is_focused(window)
+                            && let Some(target) = menu.controller_focus(&[], cx)
+                            && trigger == target
+                            && target.is_rendered(window)
+                        {
+                            target.focus(window, cx);
+                        }
+                    });
+                });
+            }
+        }
+    }
+
+    // Highlight is local to a menu. Only the active row owns virtual focus.
+    pub(super) fn panel_highlight(&self, parent: Option<usize>) -> Option<usize> {
+        parent.map_or(self.root_highlight, |id| self.node(id).highlight.get())
+    }
+
+    pub(super) fn set_active(&mut self, item: usize) {
+        if let Some(id) = self.rows[item].parent {
+            self.node(id).highlight.set(Some(item));
+        } else {
+            self.root_highlight = Some(item);
+        }
+        self.active = Some(item);
+    }
+
+    // Hidden content can update its highlight but cannot take focus.
+    pub(super) fn highlight_retained_child(
+        &self,
+        id: usize,
+        focus: MenuInitialFocus,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.content_props.keep_mounted {
+            return;
+        }
+        let mut rows = items(&self.rows[id].children);
+        let item = match focus {
+            MenuInitialFocus::First => rows.next(),
+            MenuInitialFocus::Last => rows.next_back(),
+            MenuInitialFocus::Popup | MenuInitialFocus::None => None,
+        };
+        if let Some(item) = item {
+            self.node(id).highlight.set(Some(item));
+        }
+        cx.notify();
+    }
+
+    // Unmounting the content removes its descendants' item registrations.
+    // GPUI still keeps their owner state and path controllers on the entity.
+    pub(super) fn clear_descendant_highlights(&self, parent: Option<usize>) {
+        for id in items(self.children_of(parent)) {
+            if let Some(node) = &self.rows[id].submenu {
+                node.highlight.take();
+                node.previous.take();
+                node.skip_return.set(false);
+                node.pending_open.take();
+                if node.open.get() {
+                    self.clear_descendant_highlights(Some(id));
+                }
+            }
+        }
+    }
+
     // All panels share one GPUI focus handle. The active row represents
     // item focus within that handle, including for disabled menu items.
     pub(super) fn focus_panel(
@@ -416,9 +549,7 @@ impl Menu {
             MenuInitialFocus::Last => self.visible_items(depth).next_back(),
             MenuInitialFocus::None => return false,
             MenuInitialFocus::Popup => {
-                if self.keyboard_depth() != depth {
-                    self.active = None;
-                }
+                self.active = None;
                 self.popup_depth = Some(depth);
                 return true;
             }
@@ -439,7 +570,7 @@ impl Menu {
         {
             return false;
         }
-        self.active = Some(item);
+        self.set_active(item);
         true
     }
 }

@@ -808,3 +808,329 @@ fn child_popup_focus_is_distinct_from_hover_and_escape_returns_to_its_trigger(
         assert_eq!(highlighted(&mut view).as_deref(), Some("more"));
     }
 }
+
+struct Highlights {
+    view: Mounted<Menu>,
+    root: MenuController,
+    child: MenuController,
+    expanded: Rc<Cell<Option<bool>>>,
+    rows: Rc<RefCell<std::collections::BTreeMap<String, bool>>>,
+}
+
+impl Highlights {
+    fn new(
+        cx: &mut TestAppContext,
+        presentation: Presentation,
+        keep_mounted: bool,
+        more: MenuItem,
+    ) -> Self {
+        use crate::menu::{MenuContent, MenuContentProps, MenuParts};
+        use gpui::{div, prelude::*, px};
+        let root = create_menu_controller();
+        let rows = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+        let expanded = Rc::new(Cell::new(None));
+        let mut view = mount(cx, |window, cx| {
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    presentation,
+                    items: vec![
+                        MenuItem::action("root", "Root action").into(),
+                        more.into(),
+                        MenuItem::action("tail", "Tail").into(),
+                    ],
+                    controller: Some(root.clone()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .parts(MenuParts {
+                item: Rc::new({
+                    let rows = rows.clone();
+                    let expanded = expanded.clone();
+                    move |state| {
+                        if state.item.value == "more" {
+                            expanded.set(Some(state.expanded));
+                        }
+                        rows.borrow_mut()
+                            .insert(state.item.value.to_string(), state.highlighted);
+                        div().h(px(30.)).child(state.item.label)
+                    }
+                }),
+                ..Default::default()
+            })
+            .content(MenuContent::new(
+                MenuContentProps {
+                    keep_mounted,
+                    ..Default::default()
+                },
+                |_| div(),
+            ))
+        });
+        view.context().update(|w, cx| {
+            w.activate_window();
+            root.focus(w, cx);
+        });
+        view.settle();
+        let child = view.read(|_, _, cx| root.submenu(&["File", "more"], cx).unwrap());
+        control(&mut view, false);
+        Self {
+            view,
+            root,
+            child,
+            expanded,
+            rows,
+        }
+    }
+
+    fn check(&mut self, highlights: &[&str], focused: Option<&str>) {
+        // Read the current render only. A sheet removes the opener's siblings.
+        self.rows.borrow_mut().clear();
+        self.expanded.set(None);
+        self.view
+            .root()
+            .clone()
+            .update(self.view.context(), |_, cx| cx.notify());
+        let tree = self.view.accessibility_tree().unwrap();
+        let rows = self.rows.borrow();
+        if let Some(expanded) = self.expanded.get() {
+            assert_eq!(expanded, self.child.is_open(), "submenu trigger state");
+        }
+        let actual = rows
+            .iter()
+            .filter_map(|(key, &on)| on.then_some(key.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, highlights, "rendered rows {rows:?}");
+        let label = tree["active_descendant_focus"]
+            .as_str()
+            .and_then(|row| tree["nodes"][row]["aria"]["label"].as_str());
+        assert_eq!(label, focused);
+    }
+}
+
+#[gpui::test]
+fn retained_child_can_highlight_without_taking_focus_from_the_parent(cx: &mut TestAppContext) {
+    for presentation in [Presentation::Popover, Presentation::Sheet] {
+        for keep in [true, false] {
+            let mut m = Highlights::new(
+                cx,
+                presentation,
+                keep,
+                two_actions().on_submenu_open_change(|open, d| {
+                    if open {
+                        d.cancel()
+                    }
+                }),
+            );
+            request(&mut m.view, &m.child, MenuInitialFocus::Last);
+            assert!(!m.child.is_open());
+            control(&mut m.view, true);
+            let expected: &[&str] = if keep { &["save"] } else { &[] };
+            for _ in 0..2 {
+                m.check(expected, None);
+                request(&mut m.view, &m.root, MenuInitialFocus::None);
+                m.check(expected, None);
+                m.view.read(|_, w, cx| {
+                    assert!(!m.child.popup_element(cx).unwrap().focus.is_focused(w))
+                });
+                request(&mut m.view, &m.root, MenuInitialFocus::Popup);
+                m.view.keys(if presentation == Presentation::Sheet {
+                    "down"
+                } else {
+                    "down down"
+                });
+                m.check(
+                    if keep { &["more", "save"] } else { &["more"] },
+                    Some("More"),
+                );
+                assert!(m.view.context().update(|_, cx| m.root.hide(cx)));
+                m.view.settle();
+                assert!(m.child.is_open());
+            }
+            control(&mut m.view, false);
+            control(&mut m.view, true);
+            request(&mut m.view, &m.root, MenuInitialFocus::None);
+            m.check(&[], None);
+        }
+    }
+}
+
+#[gpui::test]
+fn a_delayed_close_keeps_both_highlights_but_one_virtual_focus(cx: &mut TestAppContext) {
+    use MenuInitialFocus::{First, Last, Popup};
+    for presentation in [Presentation::Popover, Presentation::Sheet] {
+        for key in ["escape", "left"] {
+            let reason = Rc::new(Cell::new(None));
+            let more = two_actions().on_submenu_open_change({
+                let reason = reason.clone();
+                move |open, d| {
+                    if !open {
+                        reason.set(Some(d.reason))
+                    }
+                }
+            });
+            let mut m = Highlights::new(cx, presentation, false, more);
+            let sheet = presentation == Presentation::Sheet;
+            request(&mut m.view, &m.root, First);
+            control(&mut m.view, true);
+            m.check(
+                if sheet { &[] } else { &["root"] },
+                (!sheet).then_some("Root action"),
+            );
+            assert_eq!(m.rows.borrow().contains_key("root"), !sheet);
+            request(&mut m.view, &m.child, Last);
+            m.check(
+                if sheet { &["save"] } else { &["root", "save"] },
+                Some("Save"),
+            );
+            m.view.keys(key);
+            assert_eq!(reason.take(), Some(Reason::EscapeKey));
+            assert!(m.child.is_open());
+            m.check(&["more", "save"], Some("More"));
+            if !sheet {
+                m.view.keys("down");
+                m.check(&["save", "tail"], Some("Tail"));
+            }
+            request(&mut m.view, &m.child, Popup);
+            m.check(
+                if sheet {
+                    &["more", "save"]
+                } else {
+                    &["save", "tail"]
+                },
+                None,
+            );
+            m.view.keys("up");
+            assert_eq!(highlighted(&mut m.view).as_deref(), Some("archive"));
+            m.view.keys("left");
+            m.check(&["archive", "more"], Some("More"));
+            control(&mut m.view, false);
+            control(&mut m.view, true);
+            m.check(&["more"], Some("More"));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_retained_popover_preserves_each_open_descendants_last_highlight(cx: &mut TestAppContext) {
+    use MenuInitialFocus::{First, Last, Popup};
+    let nested = MenuItem::submenu(
+        "nested",
+        "Nested",
+        vec![
+            MenuItem::action("one", "One").into(),
+            MenuItem::action("two", "Two").into(),
+        ],
+    );
+    let more = MenuItem::submenu(
+        "more",
+        "More",
+        vec![nested.into(), MenuItem::action("save", "Save").into()],
+    );
+    let mut m = Highlights::new(cx, Presentation::Popover, true, more);
+    let path = &["File", "more", "nested"];
+    let grand = m.view.read(|_, _, cx| m.root.submenu(path, cx).unwrap());
+    let owner = |view: &mut Mounted<Menu>, open| {
+        view.root().clone().update(view.context(), |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(path, open, cx))
+        });
+        view.settle();
+    };
+    owner(&mut m.view, false);
+    request(&mut m.view, &m.root, First);
+    m.view.keys("down");
+    request(&mut m.view, &m.child, Last);
+    control(&mut m.view, true);
+    m.check(&["more", "save"], Some("Save"));
+    m.view.keys("up");
+    request(&mut m.view, &grand, Last);
+    owner(&mut m.view, true);
+    m.check(&["more", "nested", "two"], Some("Two"));
+    request(&mut m.view, &grand, MenuInitialFocus::None);
+    m.check(&["more", "nested", "two"], Some("Two"));
+    request(&mut m.view, &grand, Popup);
+    m.check(&["more", "nested", "two"], None);
+    m.view.keys("down left");
+    m.check(&["more", "nested", "one"], Some("Nested"));
+    assert!(m.view.context().update(|_, cx| m.root.hide(cx)));
+    m.view.settle();
+    request(&mut m.view, &m.root, MenuInitialFocus::None);
+    m.check(&["nested", "one"], None);
+    control(&mut m.view, false);
+    control(&mut m.view, true);
+    m.check(&["one"], None);
+    owner(&mut m.view, false);
+    owner(&mut m.view, true);
+    m.check(&[], None);
+}
+
+#[gpui::test]
+fn an_accepted_switch_keeps_the_new_parent_highlight_on_delayed_owner_close(
+    cx: &mut TestAppContext,
+) {
+    for switched in [false, true] {
+        let mut m = Highlights::new(cx, Presentation::Popover, false, two_actions());
+        request(&mut m.view, &m.root, MenuInitialFocus::First);
+        control(&mut m.view, true);
+        m.view.keys(if switched { "down down" } else { "down" });
+        request(&mut m.view, &m.child, MenuInitialFocus::Last);
+        control(&mut m.view, false);
+        if switched {
+            m.check(&["tail"], None);
+            m.view.keys("up");
+            m.check(&["more"], Some("More"));
+        } else {
+            m.check(&["root"], Some("Root action"));
+            m.view.keys("up");
+            m.check(&["tail"], Some("Tail"));
+        }
+    }
+}
+
+#[gpui::test]
+fn hidden_child_reopen_changes_only_a_retained_panels_highlight(cx: &mut TestAppContext) {
+    for keep in [false, true] {
+        let mut m = Highlights::new(cx, Presentation::Popover, keep, two_actions());
+        request(&mut m.view, &m.root, MenuInitialFocus::First);
+        request(&mut m.view, &m.child, MenuInitialFocus::Last);
+        control(&mut m.view, true);
+        m.check(&["root", "save"], Some("Save"));
+        assert!(m.view.context().update(|_, cx| m.root.hide(cx)));
+        m.view.settle();
+        m.check(if keep { &["save"] } else { &[] }, None);
+        request(&mut m.view, &m.child, MenuInitialFocus::First);
+        request(&mut m.view, &m.root, MenuInitialFocus::None);
+        m.check(if keep { &["archive"] } else { &[] }, None);
+        request(&mut m.view, &m.child, MenuInitialFocus::Last);
+        control(&mut m.view, false);
+        m.view.read(|_, window, cx| {
+            assert_eq!(
+                m.root.trigger_element(cx).unwrap().focus.is_focused(window),
+                !keep,
+                "a freshly mounted child opened from the outer trigger"
+            );
+        });
+        m.check(&[], None);
+    }
+}
+
+#[gpui::test]
+fn an_explicit_close_reason_does_not_suppress_return_to_the_parent_row(cx: &mut TestAppContext) {
+    for reason in [Reason::EscapeKey, Reason::SubmenuSwitch] {
+        let mut m = Highlights::new(cx, Presentation::Popover, false, two_actions());
+        request(&mut m.view, &m.root, MenuInitialFocus::First);
+        control(&mut m.view, true);
+        request(&mut m.view, &m.child, MenuInitialFocus::Last);
+        assert!(m.view.context().update(|_, cx| m.child.close(
+            MenuCloseOptions {
+                reason: Some(reason),
+                ..Default::default()
+            },
+            cx
+        )));
+        m.check(&["root", "save"], Some("Save"));
+        control(&mut m.view, false);
+        m.check(&["root"], Some("Root action"));
+    }
+}

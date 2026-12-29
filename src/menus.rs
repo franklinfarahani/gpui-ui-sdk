@@ -1026,9 +1026,7 @@ pub struct Menu {
     // With no active row, distinguish a focused panel from a hover
     // preview (None), which the forward arrow can still enter.
     popup_depth: Option<usize>,
-    // Returning focus to a still-expanded opener leaves the child's
-    // last highlight in place. Only the deepest panel has other rows.
-    sheet_highlight: Option<usize>,
+    root_highlight: Option<usize>,
     scroll: HashMap<usize, ScrollHandle>,
     submenu_hover: Option<(usize, Task<()>)>,
     submenu_aim: Option<(usize, Aim)>,
@@ -1268,9 +1266,9 @@ impl Menu {
             return;
         }
         if own && self.resolved_sheet {
-            self.focus_sheet_opener(row);
+            self.focus_opener(row);
         } else {
-            self.active = Some(row);
+            self.set_active(row);
         }
         self.focus.focus(window, cx);
         cx.notify();
@@ -1720,38 +1718,47 @@ impl Menu {
         } else {
             self.node(id).open.set(true);
         }
-        if self.is_open() {
-            let depth = path.len() - 2;
-            if depth <= self.trail.len()
-                && items(self.panel(depth)).any(|row| row == id)
-                && (open || self.trail.get(depth) == Some(&id))
-            {
-                self.escape_requested = None;
-                // A parent row can still hold focus when an owner opens
-                // or closes a child. Only discard rows leaving the trail.
-                if self.keyboard_depth() > depth {
-                    self.active = self.node(self.trail[depth]).previous.get();
+        let depth = path.len() - 2;
+        if self.is_open()
+            && depth <= self.trail.len()
+            && items(self.panel(depth)).any(|row| row == id)
+            && (open || self.trail.get(depth) == Some(&id))
+        {
+            self.escape_requested = None;
+            // A parent row can still hold focus when an owner opens
+            // or closes a child. Only discard rows leaving the trail.
+            if self.keyboard_depth() > depth {
+                let previous = self.node(self.trail[depth]).previous.take();
+                if let Some(previous) = previous {
+                    self.restore_parent(previous, cx);
+                } else {
+                    self.active = None;
                     self.popup_depth = Some(depth);
                 }
-                self.truncate_trail(depth);
-                if open {
-                    // Focus can move between the proposal and this write.
-                    self.node(id).previous.set(
-                        self.active
-                            .filter(|&row| self.rows[row].parent == self.rows[id].parent),
-                    );
-                    let focus = self.push_owner_submenu(id);
-                    self.show_open_children();
-                    if self.focus_panel(depth + 1, focus, cx) {
-                        self.defer_panel_focus(Some(id), cx);
-                    }
-                }
-                if self.resolved_sheet {
-                    self.sheet_highlight = None;
-                    self.reveal_row = self.active;
-                }
-                cx.notify();
             }
+            self.truncate_trail(depth);
+            if open {
+                // Focus can move between the proposal and this write.
+                self.remember_parent_row(id);
+                let focus = self.push_owner_submenu(id);
+                self.show_open_children();
+                if self.focus_panel(depth + 1, focus, cx) {
+                    self.defer_panel_focus(Some(id), cx);
+                }
+            }
+            if self.resolved_sheet {
+                self.reveal_row = self.active;
+            }
+            cx.notify();
+        } else if open {
+            let pending = self.node(id).pending_open.take();
+            self.highlight_retained_child(
+                id,
+                pending.map_or(MenuInitialFocus::None, |p| p.focus),
+                cx,
+            );
+        } else if self.content_props.keep_mounted {
+            cx.notify();
         }
         true
     }
@@ -1865,7 +1872,14 @@ impl Menu {
                     _ = menu.update(cx, |menu, cx| {
                         if let Some(id) = id {
                             if menu.node(id).session.get() == session {
-                                menu.close_child(id, ChangeReason::Imperative, None, None, cx);
+                                menu.close_child(
+                                    id,
+                                    ChangeReason::Imperative,
+                                    None,
+                                    None,
+                                    FocusReturn::Now,
+                                    cx,
+                                );
                             }
                         } else if menu.open_session == session {
                             menu.request_close(ChangeReason::Imperative, None, cx);
@@ -2041,7 +2055,7 @@ impl Menu {
             escape_requested: None,
             active: None,
             popup_depth: Some(0),
-            sheet_highlight: None,
+            root_highlight: None,
             scroll: HashMap::new(),
             submenu_hover: None,
             submenu_aim: None,
@@ -2170,10 +2184,11 @@ impl Menu {
         self.is_open().then(|| &self.sections[self.root].value)
     }
 
-    /// Returns the current keyboard or pointer highlight.
+    /// Returns the current row for navigation. Each open panel also
+    /// exposes its own highlight through [`crate::menu::MenuItemState`].
     #[must_use]
     pub fn highlighted(&self) -> Option<&MenuItem> {
-        self.active.map(|id| &self.rows[id].item)
+        self.current_row().map(|id| &self.rows[id].item)
     }
 
     /// Opens the section identified by value and highlights its first row.
@@ -2272,8 +2287,7 @@ impl Menu {
                             this.trail.clone_from(&trail);
                             this.panel_input
                                 .resize_with(trail.len() + 1, PanelInput::default);
-                            let first = items(this.panel(this.trail.len())).next();
-                            this.active = first;
+                            this.enter_panel();
                         }
                     });
                 },
@@ -2387,7 +2401,7 @@ impl Menu {
         true
     }
 
-    fn back_in_sheet(
+    fn back_to_parent(
         &mut self,
         depth: usize,
         reason: ChangeReason,
@@ -2395,26 +2409,20 @@ impl Menu {
         cx: &mut Context<Self>,
     ) {
         let id = self.trail[depth];
-        if self.close_child(id, reason, event, None, cx)
+        if self.close_child(id, reason, event, None, FocusReturn::Skip, cx)
             && self.child_open(id)
             && reason == ChangeReason::EscapeKey
         {
             self.escape_requested = Some(id);
         }
         // Core focuses the opener even when its owner declines or delays.
-        self.focus_sheet_opener(id);
+        self.focus_opener(id);
         self.search.reset();
         cx.notify();
     }
 
-    fn focus_sheet_opener(&mut self, id: usize) {
-        if let Some(active) = self.active
-            && self.trail.contains(&id)
-            && !self.trail.contains(&active)
-        {
-            self.sheet_highlight = Some(active);
-        }
-        self.active = Some(id);
+    fn focus_opener(&mut self, id: usize) {
+        self.set_active(id);
         self.reveal_row = Some(id);
     }
 
@@ -2425,8 +2433,7 @@ impl Menu {
             let trigger = self.trail[depth];
             self.truncate_trail(depth);
             self.panel_input.truncate(depth + 1);
-            self.active = Some(trigger);
-            self.sheet_highlight = None;
+            self.set_active(trigger);
             self.escape_requested = None;
             self.search.reset();
             cx.notify();
@@ -2469,7 +2476,7 @@ impl Menu {
         let Some(&id) = self.trail.get(depth) else {
             return false;
         };
-        !self.close_child(id, reason, event, None, cx)
+        !self.close_child(id, reason, event, None, FocusReturn::Skip, cx)
     }
 
     fn close_submenu(
@@ -2485,16 +2492,14 @@ impl Menu {
                 return;
             }
             if self.resolved_sheet {
-                self.back_in_sheet(depth, reason, event, cx);
+                self.back_to_parent(depth, reason, event, cx);
                 return;
             }
             let refused = self.refuses_submenu_close(depth, reason, event, cx);
-            if self.keyboard_depth() > depth
-                && matches!(reason, ChangeReason::EscapeKey | ChangeReason::ClosePress)
-            {
+            if self.keyboard_depth() > depth && reason == ChangeReason::EscapeKey {
                 // Escape inside a child focuses its trigger even if the
                 // owner vetoes the close or applies it later.
-                self.active = Some(id);
+                self.set_active(id);
                 cx.notify();
             }
             if refused {
@@ -2532,6 +2537,10 @@ impl Menu {
             }
             self.state.open.set(false);
             self.parent_closed(None);
+            self.root_highlight = None;
+            if !self.content_props.keep_mounted {
+                self.clear_descendant_highlights(None);
+            }
             self.opened_by_hover = false;
             self.reset_panel_input(0, false);
             self.finish_controller_close();
@@ -2542,7 +2551,6 @@ impl Menu {
             self.trail.clear();
             self.active = None;
             self.popup_depth = Some(0);
-            self.sheet_highlight = None;
             self.reveal_row = None;
             self.search.reset();
             cx.emit(MenuOpenChanged(None));
@@ -2875,6 +2883,9 @@ impl Menu {
         } else {
             self.state.measured.borrow_mut().truncate(1);
         }
+        if changed {
+            self.root_highlight = None;
+        }
         self.root = index;
         self.state.open.set(true);
         if let Some(bar) = self.menubar_scope() {
@@ -2911,13 +2922,31 @@ impl Menu {
         self.state.measured.borrow_mut().truncate(depth + 1);
     }
 
+    fn enter_panel(&mut self) {
+        let depth = self.trail.len();
+        let first = items(self.panel(depth)).next();
+        if let Some(first) = first {
+            self.set_active(first);
+        } else {
+            self.active = None;
+            self.popup_depth = Some(depth);
+        }
+    }
+
     fn push_submenu(&mut self, id: usize, pointer: bool) {
-        self.sheet_highlight = None;
         self.node(id).open.set(true);
         if self.resolved_sheet
             && let Some(parent) = self.state.measured.borrow_mut().get_mut(self.trail.len())
         {
             parent.inline_opener = Some(id);
+        }
+        if self.resolved_sheet
+            && self
+                .active
+                .is_some_and(|row| row != id && self.rows[row].parent == self.rows[id].parent)
+        {
+            self.active = None;
+            self.popup_depth = Some(self.trail.len());
         }
         self.trail.push(id);
         self.reset_panel_input(self.trail.len(), pointer);
@@ -3092,7 +3121,7 @@ impl Menu {
         }
         self.submenu_hover = None;
         self.truncate_trail(depth);
-        self.active = Some(id);
+        self.set_active(id);
         let item = &self.rows[id].item;
         // A sheet drills in only on an explicit press.
         if !self.resolved_sheet && matches!(item.kind, MenuItemKind::Submenu(_)) && !item.disabled {
@@ -3167,7 +3196,7 @@ impl Menu {
         let submenu = matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_));
         let already_open = self.trail.get(depth) == Some(&id);
         if self.resolved_sheet && already_open {
-            self.back_in_sheet(depth, ChangeReason::TriggerPress, event, cx);
+            self.back_to_parent(depth, ChangeReason::TriggerPress, event, cx);
             return;
         }
         let closing_depth = if already_open { depth + 1 } else { depth };
@@ -3202,15 +3231,13 @@ impl Menu {
         }
         self.submenu_hover = None;
         self.truncate_trail(depth);
-        self.active = Some(id);
+        self.set_active(id);
         if submenu {
             self.push_submenu(id, source == MenuSource::Pointer);
             self.show_open_children();
-            self.active = if self.resolved_sheet && source == MenuSource::Pointer {
-                Some(id)
-            } else {
-                items(self.panel(self.trail.len())).next()
-            };
+            if !(self.resolved_sheet && source == MenuSource::Pointer) {
+                self.enter_panel();
+            }
             if self.resolved_sheet {
                 self.reveal_row = self.active;
             }
@@ -3524,6 +3551,18 @@ impl Menu {
         })
     }
 
+    // Keys on the popup itself resume from that panel's last highlight.
+    // A sheet removes the opener's siblings from navigation.
+    fn current_row(&self) -> Option<usize> {
+        self.active.or_else(|| {
+            let depth = self.popup_depth?;
+            let parent = depth.checked_sub(1).map(|index| self.trail[index]);
+            self.panel_highlight(parent).filter(|id| {
+                !self.resolved_sheet || self.trail.get(depth).is_none_or(|opener| opener == id)
+            })
+        })
+    }
+
     // Opening a controlled descendant need not move focus. Keys and
     // scrolling belong to the panel containing the active row.
     fn keyboard_depth(&self) -> usize {
@@ -3547,6 +3586,7 @@ impl Menu {
             return;
         }
         let stroke = &event.keystroke;
+        let current = self.current_row();
         let depth = self.keyboard_depth();
         if !button {
             // Inline content sees keys in its descendants. Its own
@@ -3604,7 +3644,7 @@ impl Menu {
             } else if matches!(key, "left" | "right")
                 && self.trail.is_empty()
                 && !(key == "right"
-                    && self.active.is_some_and(|id| {
+                    && current.is_some_and(|id| {
                         matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_))
                     }))
             {
@@ -3664,25 +3704,29 @@ impl Menu {
                 self.press_root(self.root, Some(enter_click(bounds)), window, cx);
             }
         } else {
-            let opener = self.trail.iter().position(|&id| Some(id) == self.active);
+            let opener = self.trail.iter().position(|&id| Some(id) == current);
             let depth = if key == "escape" {
                 self.trail.len()
             } else {
                 self.keyboard_depth()
             };
             match key {
-                "escape" | "left" if depth > 0 => {
-                    let reason = if key == "escape" || self.resolved_sheet {
-                        ChangeReason::EscapeKey
-                    } else {
-                        ChangeReason::ClosePress
-                    };
-                    let input = Some(InputEvent::Key(event.clone()));
-                    if self.resolved_sheet && depth < self.trail.len() {
-                        self.back_in_sheet(depth - 1, reason, input, cx);
-                    } else {
-                        self.close_submenu(reason, input, cx);
-                    }
+                "left" if depth > 0 => {
+                    // The back arrow always addresses the focused panel,
+                    // even if its owner is still considering an Escape.
+                    self.back_to_parent(
+                        depth - 1,
+                        ChangeReason::EscapeKey,
+                        Some(InputEvent::Key(event.clone())),
+                        cx,
+                    );
+                }
+                "escape" if depth > 0 => {
+                    self.close_submenu(
+                        ChangeReason::EscapeKey,
+                        Some(InputEvent::Key(event.clone())),
+                        cx,
+                    );
                 }
                 "escape" => self.close_with_reason(
                     ChangeReason::EscapeKey,
@@ -3693,7 +3737,7 @@ impl Menu {
                     if opener.is_some()
                         || (key == "right"
                             && depth > 0
-                            && self.active.is_none()
+                            && current.is_none()
                             && self.popup_depth.is_none()) =>
                 {
                     // Enter an already open panel without proposing another open.
@@ -3703,11 +3747,11 @@ impl Menu {
                     self.search.reset();
                 }
                 "right"
-                    if self.active.is_some_and(|id| {
+                    if current.is_some_and(|id| {
                         matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_))
                     }) =>
                 {
-                    if let Some(id) = self.active {
+                    if let Some(id) = current {
                         self.activate(
                             depth,
                             id,
@@ -3722,7 +3766,7 @@ impl Menu {
                     let next = match key {
                         "home" => indices.first().copied(),
                         "end" => indices.last().copied(),
-                        _ => step(&indices, self.active, key == "down", self.options.wrap),
+                        _ => step(&indices, current, key == "down", self.options.wrap),
                     };
                     if let Some(next) = next {
                         self.focus_item(depth, next, cx);
@@ -3732,7 +3776,7 @@ impl Menu {
                 "enter" | "space"
                     if key == "enter" || !self.search.active(self.epoch.elapsed()) =>
                 {
-                    if let Some(id) = self.active {
+                    if let Some(id) = current {
                         self.activate(
                             depth,
                             id,
@@ -3758,9 +3802,8 @@ impl Menu {
                             }
                         })
                         .collect::<Vec<_>>();
-                    let current = self
-                        .active
-                        .and_then(|active| ids.iter().position(|&id| id == active));
+                    let current =
+                        current.and_then(|active| ids.iter().position(|&id| id == active));
                     if let Some(index) =
                         self.search
                             .search(&labels, current, ch, self.epoch.elapsed())
@@ -3889,7 +3932,7 @@ impl Menu {
         };
         let item = &self.rows[id].item;
         let submenu = matches!(item.kind, MenuItemKind::Submenu(_));
-        let expanded = self.trail.get(depth) == Some(&id);
+        let expanded = self.child_open(id);
         let active = self.active == Some(id);
         let (role, checked) = match item.kind {
             MenuItemKind::Checkbox(checked) => (Role::MenuItemCheckBox, Some(checked)),
@@ -3914,11 +3957,7 @@ impl Menu {
             |parts| {
                 (parts.item)(MenuItemState {
                     item: item.clone(),
-                    highlighted: active
-                        || (self.resolved_sheet
-                            && (expanded
-                                || self.sheet_highlight == Some(id)
-                                    && self.keyboard_depth() < self.trail.len())),
+                    highlighted: self.panel_highlight(self.rows[id].parent) == Some(id),
                     expanded,
                     disabled,
                     pending,
@@ -4083,7 +4122,7 @@ impl Menu {
             Some(Self::outside_input(event, window)),
             cx,
         );
-        self.focus_sheet_opener(id);
+        self.focus_opener(id);
         self.focus.focus(window, cx);
         if self.effective_modal() != Some(MenubarModal::None) {
             window.prevent_default();
@@ -4440,6 +4479,7 @@ impl Menu {
                 ChangeReason::AnchorHidden,
                 None,
                 None,
+                FocusReturn::Skip,
                 cx,
             );
         }
@@ -4737,6 +4777,18 @@ impl Render for Menu {
         // A kept, initially closed sheet already has a viewport unless
         // it belongs to a Menubar. Auto waits for an open session.
         if let Some(presentation) = self.pending_presentation.take() {
+            // An already-open child mounts afresh with an unretained root.
+            // The outer trigger may still have focus when both first appear.
+            if self.is_open()
+                && !self.content_props.keep_mounted
+                && let Some(&id) = self.trail.first()
+                && let Some(trigger) = self.controller_focus(&[], cx)
+                && trigger.is_focused(window)
+            {
+                self.node(id)
+                    .previous
+                    .replace(Some(submenu::PreviousFocus::Trigger(trigger.downgrade())));
+            }
             self.resolved_sheet = bar.is_none()
                 && (presentation == crate::popups::Presentation::Sheet
                     || (presentation == crate::popups::Presentation::Auto
@@ -4820,6 +4872,20 @@ impl Render for Menu {
                 && let Some(parts) = &self.parts
             {
                 let mut content = (parts.content)(self.content_state(0)).id("menu-kept-content");
+                // Kept rows still supply part state. They have no live input,
+                // measurements or virtual focus while their parent is hidden.
+                let mut rows = self.panel(0);
+                for depth in 0.. {
+                    content = content.child(
+                        div()
+                            .id(("menu-kept-rows", depth))
+                            .children(self.render_rows(rows, depth, true, None, cx)),
+                    );
+                    let Some(id) = items(rows).find(|&id| self.child_open(id)) else {
+                        break;
+                    };
+                    rows = &self.rows[id].children;
+                }
                 if !self.resolved_sheet
                     && let Some(arrow) = &self.content_arrow
                 {
