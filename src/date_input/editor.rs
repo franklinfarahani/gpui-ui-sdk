@@ -391,23 +391,10 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         let mut view = Self::detached(options, initial);
         view.label = label.into();
         let disabled = view.options.disabled;
-        view.focus = view
-            .layout
-            .iter()
-            .map(|&field| {
+        view.focus = (0..view.layout.len())
+            .map(|index| {
                 let focus = cx.focus_handle().tab_stop(!disabled);
-                cx.on_blur(&focus, window, move |this, _, cx| {
-                    if let Some(mark) = &this.composition
-                        && mark.field == field
-                    {
-                        this.composition = None;
-                        cx.notify();
-                    }
-                    if this.buffer.as_ref().is_some_and(|(key, _)| *key == field) {
-                        this.flush(cx);
-                    }
-                })
-                .detach();
+                Self::bind_segment_blur(index, &focus, window, cx);
                 focus
             })
             .collect();
@@ -1079,12 +1066,14 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                 && let Some(digit) = digit_character(character)
             {
                 self.digit(field, digit, cx)
-            } else if matches!(
-                character,
-                '/' | '.' | '-' | ':' | ',' | ' ' | '年' | '月' | '日' | '년' | '월' | '일'
-            ) && (advanced
-                || self.fields[field as usize].is_some()
-                || self.buffer.as_ref().is_some_and(|(key, _)| *key == field))
+            } else if (character.is_whitespace()
+                || matches!(
+                    character,
+                    '/' | '.' | '-' | '–' | ':' | ',' | '年' | '月' | '日' | '년' | '월' | '일'
+                ))
+                && (advanced
+                    || self.fields[field as usize].is_some()
+                    || self.buffer.as_ref().is_some_and(|(key, _)| *key == field))
             {
                 if !advanced {
                     self.flush(cx);
@@ -1650,8 +1639,20 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             return;
         }
         self.focus[index] = focus.clone();
-        let field = self.layout[index];
+        Self::bind_segment_blur(index, focus, window, cx);
+    }
+
+    fn bind_segment_blur(
+        index: usize,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.on_blur(focus, window, move |this, _, cx| {
+            if this.auto_advanced_to == Some(index) {
+                this.auto_advanced_to = None;
+            }
+            let field = this.layout[index];
             if this
                 .composition
                 .as_ref()
@@ -2768,6 +2769,35 @@ mod tests {
         cx.simulate_keystrokes("2 0 2 6 年 1 0 月 1 6 日");
         input.read_with(cx, |input, _| {
             assert_eq!(input.iso_value().as_deref(), Some("2026-10-16"))
+        });
+    }
+
+    #[gpui::test]
+    fn separator_advances_after_leaving_and_refocusing_the_segment(cx: &mut TestAppContext) {
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            DateInput::new(
+                "Date",
+                Some(DateInputValue::Date(civil_date(2024, 2, 8).unwrap())),
+                DateInputOptions::for_locale("en-US"),
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.focus(&input);
+        cx.simulate_keystrokes("3");
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert_eq!(input.read(cx).focused_segment(window), Some(1));
+            window.blur(cx);
+        });
+        crate::testing::settle(cx);
+        assert_eq!(input.read_with(cx, |input, _| input.auto_advanced_to), None);
+        cx.update(|window, cx| input.read(cx).focus[1].clone().focus(window, cx));
+        cx.simulate_keystrokes("–");
+        cx.update(|window, cx| {
+            assert_eq!(input.read(cx).focused_segment(window), Some(2));
+            assert_eq!(input.read(cx).iso_value().as_deref(), Some("2024-03-08"));
         });
     }
 

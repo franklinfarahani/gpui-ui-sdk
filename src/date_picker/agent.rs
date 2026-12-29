@@ -101,7 +101,7 @@ impl Control for DatePicker {
         }
         model.value = value.sorted();
         model.drafts = Default::default();
-        model.pending = Default::default();
+        model.anchor = None;
         model.invalid = Default::default();
         drop(lock);
         cx.notify();

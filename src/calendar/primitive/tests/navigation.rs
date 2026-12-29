@@ -12,7 +12,7 @@ struct ObservedParts {
 }
 
 pub(super) struct NavigationCalendar {
-    options: CalendarOptions,
+    pub(super) options: CalendarOptions,
     parts: Rc<RefCell<ObservedParts>>,
     field_disabled: bool,
 }
@@ -323,6 +323,33 @@ fn month_buttons_restore_the_preferred_tab_stop(cx: &mut TestAppContext) {
     assert!(snapshot(&controller).step(1).disabled);
     click(&controller, "previous", cx);
     assert_eq!(snapshot(&controller).tab_stop(), "2026-10-20");
+}
+
+#[gpui::test]
+fn calendar_live_bounds_move_the_tab_stop_to_a_pickable_day(cx: &mut TestAppContext) {
+    let controller = create_calendar_controller();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        calendar(CalendarOptions {
+            controller: Some(controller.clone()),
+            ..opts()
+        })
+    });
+    repaint(cx);
+    focus(&controller, "2026-10-16", cx);
+    assert_eq!(snapshot(&controller).tab_stop(), "2026-10-16");
+
+    view.update(cx, |view, cx| {
+        view.options.min = Some("2026-10-17".into());
+        cx.notify();
+    });
+    repaint(cx);
+    assert_eq!(snapshot(&controller).tab_stop(), "2026-10-17");
+    cx.update(|window, cx| {
+        controller.focus(None, window, cx);
+        let instance = controller.0.instance().unwrap();
+        let part = instance.context.parts().get("day", "2026-10-17").unwrap();
+        assert!(part.focus().is_focused(window));
+    });
 }
 
 #[gpui::test]

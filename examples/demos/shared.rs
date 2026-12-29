@@ -202,6 +202,20 @@ impl Render for Stage {
             "behaviors/reorder-buttons" => 288.,
             "behaviors/reorder-apps" => 448.,
             "behaviors/reorder-form" => 520.,
+            "calendar/range" | "calendar/two-months" | "calendar/formats" => {
+                if window.viewport_size().width >= px(calendar::TWO_MONTH_WIDTH) {
+                    calendar::TWO_MONTH_WIDTH
+                } else {
+                    280.
+                }
+            }
+            "calendar/custom-grid" => 300.,
+            id if id.starts_with("calendar/")
+                || id.starts_with("date-picker/")
+                || id.starts_with("date-input/") =>
+            {
+                280.
+            }
             "behaviors/auto-scroll-day" => 352.,
             "behaviors/auto-scroll-queue" => 384.,
             "behaviors/auto-scroll-board" => 584.,

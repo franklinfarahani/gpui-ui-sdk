@@ -11,7 +11,7 @@ use time::{Date, Duration, Month, Weekday};
 /// Inclusive date limits. When both are set, the minimum takes precedence
 /// and the maximum is raised to it if the limits are reversed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DateBounds {
+pub(crate) struct DateBounds {
     /// Earliest selectable date.
     pub min: Option<Date>,
     /// Latest selectable date.
@@ -26,13 +26,13 @@ impl DateBounds {
 
     /// Returns whether the date is within the inclusive limits.
     #[must_use]
-    pub fn contains(self, date: Date) -> bool {
+    pub(crate) fn contains(self, date: Date) -> bool {
         self.clamp(date) == date
     }
 
     /// Moves a date outside the limits to the nearest boundary.
     #[must_use]
-    pub fn clamp(self, date: Date) -> Date {
+    pub(crate) fn clamp(self, date: Date) -> Date {
         let (min, max) = self.limits();
         date.clamp(min, max)
     }
@@ -79,7 +79,7 @@ impl std::fmt::Debug for DateMatcher {
 impl DateMatcher {
     /// Returns whether this rule matches the date.
     #[must_use]
-    pub fn matches(&self, date: Date) -> bool {
+    pub(crate) fn matches(&self, date: Date) -> bool {
         match self {
             Self::Date(exact) => date == *exact,
             Self::Range { from, to } => (*from..=*to).contains(&date),
@@ -93,7 +93,7 @@ impl DateMatcher {
 
 /// Keys that move focus within the calendar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CalendarKey {
+enum CalendarKey {
     /// Move one visual column left.
     Left,
     /// Move one visual column right.
@@ -135,7 +135,7 @@ fn shift_month(date: Date, months: i32) -> Date {
 /// Computes the next focused date, clamped to the supplied bounds.
 /// Horizontal directions reverse in a right-to-left layout.
 #[must_use]
-pub fn move_date(
+fn move_date(
     from: Date,
     key: CalendarKey,
     shift: bool,
@@ -160,7 +160,7 @@ pub fn move_date(
 
 /// Options for laying out one month in a calendar.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GridOptions {
+struct GridOptions {
     /// First weekday in each row.
     pub week_start: Weekday,
     /// Generate six rows even when fewer cover the month.
@@ -187,7 +187,7 @@ impl Default for GridOptions {
 
 /// One cell in a month grid.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CalendarCell {
+struct CalendarCell {
     /// The date, or an empty slot beyond the representable date limits.
     pub date: Option<Date>,
     /// Whether the cell belongs to an adjacent month or is empty.
@@ -203,7 +203,7 @@ pub struct CalendarCell {
 ///
 /// Never in practice: it moves `month` to day 1, which every month has.
 #[must_use]
-pub fn grid_weeks(month: Date, options: GridOptions) -> Vec<[CalendarCell; 7]> {
+fn grid_weeks(month: Date, options: GridOptions) -> Vec<[CalendarCell; 7]> {
     let first = month.replace_day(1).unwrap();
     let leading = week_offset(first, options.week_start);
     let days = i64::from(first.month().length(first.year()));
@@ -235,7 +235,7 @@ pub fn grid_weeks(month: Date, options: GridOptions) -> Vec<[CalendarCell; 7]> {
 
 /// Rules for completing a date range.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RangeRules {
+pub(crate) struct RangeRules {
     /// Minimum length in days, counting both endpoints.
     pub min_days: Option<u32>,
     /// Maximum length in days, counting both endpoints.
@@ -244,80 +244,9 @@ pub struct RangeRules {
     pub allow_unavailable: bool,
 }
 
-/// Single, multiple or two-press range selection.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Selection {
-    /// Independently toggled dates in chronological order.
-    Multiple(std::collections::BTreeSet<Date>),
-    /// A single selected date, if any.
-    Single(Option<Date>),
-    /// Range selection preserves the last committed value while a new range is pending.
-    Range {
-        /// The last committed range with endpoints in chronological order.
-        value: Option<(Date, Date)>,
-        /// The first press of the pending range.
-        anchor: Option<Date>,
-    },
-}
-
-impl Selection {
-    /// Applies a day press. Returns whether the selection state changed.
-    /// Unavailable dates and dates outside the bounds cannot be endpoints.
-    pub fn press(
-        &mut self,
-        date: Date,
-        bounds: DateBounds,
-        deselectable: bool,
-        rules: RangeRules,
-        unavailable: impl Fn(Date) -> bool,
-    ) -> bool {
-        if !bounds.contains(date) || unavailable(date) {
-            return false;
-        }
-        match self {
-            Self::Multiple(dates) => {
-                if !dates.remove(&date) {
-                    dates.insert(date);
-                }
-                true
-            }
-            Self::Single(value) => {
-                let next = if deselectable && *value == Some(date) {
-                    None
-                } else {
-                    Some(date)
-                };
-                let changed = *value != next;
-                *value = next;
-                changed
-            }
-            Self::Range { value, anchor } => {
-                let Some(start) = *anchor else {
-                    *anchor = Some(date);
-                    return true;
-                };
-                let Some(range) = allowed_range(start, date, bounds, rules, unavailable) else {
-                    return false;
-                };
-                *value = Some(range);
-                *anchor = None;
-                true
-            }
-        }
-    }
-
-    /// Discards a pending range anchor, as when Escape is pressed.
-    pub fn cancel_range(&mut self) -> bool {
-        match self {
-            Self::Range { anchor, .. } => anchor.take().is_some(),
-            Self::Single(_) | Self::Multiple(_) => false,
-        }
-    }
-}
-
 /// Returns sorted, inclusive endpoints if the range meets the selection rules.
 /// Use this to preview a pending range before committing it.
-pub fn allowed_range(
+pub(crate) fn allowed_range(
     a: Date,
     b: Date,
     bounds: DateBounds,
@@ -487,67 +416,6 @@ mod tests {
         assert_eq!(natural.len(), 5);
         let edge = grid_weeks(Date::MAX, GridOptions::default());
         assert!(edge.last().unwrap()[6].date.is_none());
-    }
-
-    #[test]
-    fn single_selection_rejects_blocked_dates_and_can_deselect() {
-        let mut selection = Selection::Single(None);
-        let bounds = DateBounds {
-            min: Some(feb(2)),
-            max: None,
-        };
-        let unavailable = |day| day == feb(3);
-        let rules = RangeRules::default();
-        assert!(!selection.press(feb(1), bounds, true, rules, unavailable));
-        assert!(!selection.press(feb(3), bounds, true, rules, unavailable));
-        assert!(selection.press(feb(2), bounds, true, rules, unavailable));
-        assert_eq!(selection, Selection::Single(Some(feb(2))));
-        assert!(!selection.press(feb(2), bounds, false, rules, unavailable));
-        assert!(selection.press(feb(2), bounds, true, rules, unavailable));
-        assert_eq!(selection, Selection::Single(None));
-    }
-
-    #[test]
-    fn range_retries_invalid_end_then_commits_in_date_order() {
-        let mut selection = Selection::Range {
-            value: Some((feb(1), feb(2))),
-            anchor: None,
-        };
-        let bounds = DateBounds::default();
-        let rules = RangeRules {
-            min_days: Some(2),
-            max_days: Some(4),
-            allow_unavailable: false,
-        };
-        let unavailable = |day| day == feb(11);
-        assert!(selection.press(feb(14), bounds, false, rules, unavailable));
-        assert!(!selection.press(feb(14), bounds, false, rules, unavailable));
-        assert!(!selection.press(feb(9), bounds, false, rules, unavailable));
-        assert!(!selection.press(feb(10), bounds, false, rules, unavailable));
-        assert_eq!(
-            selection,
-            Selection::Range {
-                value: Some((feb(1), feb(2))),
-                anchor: Some(feb(14))
-            }
-        );
-        assert!(selection.press(feb(12), bounds, false, rules, unavailable));
-        assert_eq!(
-            selection,
-            Selection::Range {
-                value: Some((feb(12), feb(14))),
-                anchor: None
-            }
-        );
-        assert!(selection.press(feb(15), bounds, false, rules, unavailable));
-        assert!(selection.cancel_range());
-        assert_eq!(
-            selection,
-            Selection::Range {
-                value: Some((feb(12), feb(14))),
-                anchor: None
-            }
-        );
     }
 
     #[test]

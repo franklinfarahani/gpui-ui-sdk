@@ -226,9 +226,11 @@ pub(super) fn day_state(s: &CalendarStore, p: &CalendarDayProps) -> CalendarDayS
         .is_some_and(|[a, b]| p.value >= *a && p.value <= *b);
     CalendarDayState {
         date: p.value.clone(),
-        label: d.map_or_else(String::new, |_| {
+        label: d.map_or_else(String::new, |day| {
+            // The grid day number stays Gregorian even when the full label
+            // uses the locale's historical calendar fields.
             date::format_date(
-                &p.value,
+                &format!("2000-01-{:02}", day.day()),
                 s.options.locale.as_deref(),
                 Some(DateTimeFormatOptions {
                     day: Some(NumericFormat::Numeric),
@@ -480,8 +482,12 @@ impl PartSpec for CalendarGridPart {
         let instance = Rc::downgrade(&mount.context().instance);
         mount
             .style(|part| {
-                part.on_hover(move |hovered, _, cx| {
-                    if !hovered && let Some(instance) = instance.upgrade() {
+                part.on_hover(move |hovered, window, cx| {
+                    // GPUI also drops hover when keyboard input hides the pointer.
+                    if !hovered
+                        && !window.last_input_was_keyboard()
+                        && let Some(instance) = instance.upgrade()
+                    {
                         instance.hover(None, cx);
                     }
                 })
@@ -794,25 +800,23 @@ fn key_down(
 ) {
     let s = p.instance.get();
     let key = &event.keystroke;
-    if s.root.disabled
-        || window.default_prevented()
-        || key.modifiers.control
-        || key.modifiers.platform
-        || key.modifiers.alt
-    {
+    if s.root.disabled || window.default_prevented() {
         return;
     }
     let input = Some(InputEvent::Key(event.clone()));
-    let navigation = match key.key.as_str() {
-        "escape" if s.root.anchor.is_some() => {
-            if p.instance
-                .set_anchor(None, input, CalendarAnchorChangeReason::EscapeKey, cx)
-            {
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-            return;
+    if key.key == "escape" && s.root.anchor.is_some() {
+        if p.instance
+            .set_anchor(None, input, CalendarAnchorChangeReason::EscapeKey, cx)
+        {
+            window.prevent_default();
+            cx.stop_propagation();
         }
+        return;
+    }
+    if key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
+        return;
+    }
+    let navigation = match key.key.as_str() {
         "enter" | "space" | " " => {
             p.instance.pick(&p.props.value, input, cx);
             window.prevent_default();
@@ -846,7 +850,8 @@ fn key_down(
         weekday(s.week_start()),
         s.options.bounds,
     );
-    if let Some(day) = date::to_iso_date(to)
+    if to != from
+        && let Some(day) = date::to_iso_date(to)
         && p.instance.focus_day(
             day.clone(),
             CalendarFocusedChangeReason::ListNavigation,
@@ -864,6 +869,23 @@ fn key_down(
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_localizes_the_gregorian_day_number_before_the_cutover() {
+        let state = CalendarApi::state(&CalendarOptions {
+            default_month: Some("1582-10".into()),
+            locale: Some("th-TH".into()),
+            ..Default::default()
+        });
+        let day = day_state(
+            &state,
+            &CalendarDayProps {
+                value: "1582-10-14".into(),
+                offset: 0,
+            },
+        );
+        assert_eq!(day.label, "14");
+    }
 
     #[test]
     fn calendar_parts_localize_heading_and_grid_and_hide_inner_outside_days() {

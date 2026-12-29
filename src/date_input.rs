@@ -163,12 +163,21 @@ impl<const DATE: bool, G: SegmentedGranularity> SegmentedOptions<DATE, G> {
         settings
     }
 
-    fn projection(&self, value: Option<&str>) -> DateInputState {
+    fn detached_editor(&self, value: Option<&str>) -> SegmentedInput<DATE> {
         SegmentedInput::<DATE>::detached(
             self.native_options(),
             value.and_then(SegmentedInput::<DATE>::parse_iso),
         )
-        .projection()
+    }
+
+    fn projection(&self, value: Option<&str>) -> DateInputState {
+        self.detached_editor(value).projection()
+    }
+
+    fn initial_value(&self, value: Option<&str>) -> Option<SharedString> {
+        self.detached_editor(Some(value?))
+            .iso_value()
+            .map(Into::into)
     }
 }
 
@@ -394,22 +403,26 @@ impl<const DATE: bool, G: SegmentedGranularity> Primitive for SegmentedApi<DATE,
         )
     }
     fn setup(context: &PrimitiveContext<Self>) -> Self {
+        let options = context.options();
         Self {
             context: context.clone(),
             editor: RefCell::default(),
             form: RefCell::default(),
             problem: Cell::default(),
-            initial: RefCell::new(context.options().default_value.clone().flatten()),
+            initial: RefCell::new(
+                options.initial_value(options.default_value.as_ref().and_then(Option::as_deref)),
+            ),
         }
     }
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
-        if let Some(initial) = context.options().default_value.clone() {
-            self.initial.replace(initial);
+        let options = context.options();
+        if let Some(initial) = &options.default_value {
+            self.initial
+                .replace(options.initial_value(initial.as_deref()));
         }
         if self.native().is_some() {
             return;
         }
-        let options = context.options();
         let state = context.store().get();
         let value = options.value.as_ref().unwrap_or(&state.value);
         let next = options.projection(value.as_deref());
@@ -1510,6 +1523,53 @@ mod tests {
         });
         page.settle();
         assert_eq!(time.get_value(), None);
+    }
+
+    #[gpui::test]
+    fn date_input_reset_keeps_the_captured_default_precision(cx: &mut TestAppContext) {
+        use crate::form::{Form, FormController};
+
+        struct Booking {
+            form: FormController,
+            date: DateInputController,
+            precision: DateInputGranularity,
+            default: Option<Option<SharedString>>,
+        }
+
+        impl Render for Booking {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Form::new()
+                    .controller(&self.form)
+                    .child(DateInput::from_options(DateInputOptions {
+                        controller: Some(self.date.clone()),
+                        granularity: self.precision,
+                        default_value: self.default.clone(),
+                        ..Default::default()
+                    }))
+            }
+        }
+
+        let form = FormController::new();
+        let date = create_date_input_controller();
+        let mut page = crate::testing::mount(cx, |_, _| Booking {
+            form: form.clone(),
+            date: date.clone(),
+            precision: DateInputGranularity::Day,
+            default: Some(Some("2026-11-02T14:30:15".into())),
+        });
+        page.settle();
+        assert_eq!(date.get_value().as_deref(), Some("2026-11-02"));
+        page.root().clone().update(page.context(), |view, cx| {
+            view.precision = DateInputGranularity::Minute;
+            view.default = None;
+            cx.notify();
+        });
+        page.settle();
+        page.context().update(|window, cx| {
+            assert!(date.set_value(Some("2026-12-02T09:15"), Default::default(), cx));
+            form.reset(window, cx);
+        });
+        assert_eq!(date.get_value().as_deref(), Some("2026-11-02T00:00"));
     }
 
     #[gpui::test]

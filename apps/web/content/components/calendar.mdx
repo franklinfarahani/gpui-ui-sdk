@@ -78,6 +78,7 @@ Choose the first endpoint to start a draft. Focus or hover another date to previ
 <Demo
   file="examples/demos/calendar/mod.rs"
   name="calendar/range"
+  height={565}
   caption="Choose a start date, then move to an end date to preview the range. Choose the end to finish, or press Escape to cancel the unfinished range."
 />
 
@@ -140,6 +141,7 @@ Set `months(2)` and compose grids at offsets zero and one. Use `CalendarPageBy::
 <Demo
   file="examples/demos/calendar/mod.rs"
   name="calendar/two-months"
+  height={565}
   caption="Move between October and November with arrow keys. Next advances both visible months to December and January."
 />
 
@@ -190,6 +192,7 @@ Use `weekday_format` and `month_format` to choose the label widths without chang
 <Demo
   file="examples/demos/calendar/mod.rs"
   name="calendar/formats"
+  height={565}
   caption="The weekday headers use two letters and the heading uses short month names: Oct – Nov 2026."
 />
 
@@ -200,6 +203,7 @@ Use each day's state to add secondary content such as a price. Keep the day part
 <Demo
   file="examples/demos/calendar/mod.rs"
   name="calendar/custom-day"
+  height={360}
   caption="Choose a date to see its price selected with it. Dates outside the current month have no price."
 />
 
@@ -240,6 +244,7 @@ The current date is marked independently of selection. Pass `today` to pin it or
 <Demo
   file="examples/demos/calendar/mod.rs"
   name="calendar/time-zone"
+  height={350}
   caption="Find the marked date for today in Pacific/Kiritimati, which may differ from today in your time zone."
 />
 
@@ -250,6 +255,7 @@ Pass the result of `create_calendar_controller()` into `controller`. Use it to s
 <Demo
   file="examples/demos/calendar/mod.rs"
   name="calendar/controller"
+  height={350}
   caption="Press Go to Christmas to select December 25 and move focus there, or Today to jump back to today and select it."
 />
 
@@ -260,6 +266,7 @@ Use the controller to set each preset's range, then focus its first date to reve
 <Demo
   file="examples/demos/calendar/mod.rs"
   name="calendar/presets"
+  height={350}
   caption="Choose Last 7 Days, This Month or Next 30 Days. The range is selected and the calendar shows its start."
 />
 

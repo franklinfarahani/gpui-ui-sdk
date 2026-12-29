@@ -401,6 +401,33 @@ fn civil_month(date: Date) -> ISOMonth {
     format!("{:04}-{:02}", date.year(), u8::from(date.month()))
 }
 
+pub(crate) fn calendar_step(
+    first: &str,
+    months: usize,
+    page_by: CalendarPageBy,
+    bounds: DateBounds,
+    disabled: bool,
+    direction: i64,
+) -> CalendarStepState {
+    let months = months.clamp(1, ISO_MONTH_COUNT) as i64;
+    let amount = match page_by {
+        CalendarPageBy::Month => 1,
+        CalendarPageBy::Page => months,
+    };
+    let month = month_add(first, direction * amount);
+    let disabled = disabled
+        || month == first
+        || (direction < 0
+            && bounds
+                .min
+                .is_some_and(|min| first <= civil_month(min).as_str()))
+        || (direction > 0
+            && bounds
+                .max
+                .is_some_and(|max| month_add(first, months - 1) >= civil_month(max)));
+    CalendarStepState { month, disabled }
+}
+
 fn bounds(o: &CalendarOptions) -> DateBounds {
     DateBounds {
         min: o.min.as_deref().and_then(parse_iso_date),
@@ -481,28 +508,15 @@ impl CalendarStore {
             None
         }
     }
-    fn amount(&self) -> i64 {
-        if self.options.page_by == CalendarPageBy::Month {
-            1
-        } else {
-            self.month_count() as i64
-        }
-    }
     fn step(&self, direction: i64) -> CalendarStepState {
-        let month = month_add(&self.root.month, direction * self.amount());
-        let disabled = self.root.disabled
-            || month == self.root.month
-            || (direction < 0
-                && self
-                    .options
-                    .bounds
-                    .min
-                    .is_some_and(|min| self.root.month <= civil_month(min)))
-            || (direction > 0
-                && self.options.bounds.max.is_some_and(|max| {
-                    month_add(&self.root.month, self.month_count() as i64 - 1) >= civil_month(max)
-                }));
-        CalendarStepState { month, disabled }
+        calendar_step(
+            &self.root.month,
+            self.month_count(),
+            self.options.page_by,
+            self.options.bounds,
+            self.root.disabled,
+            direction,
+        )
     }
     fn visible(&self, day: &str) -> bool {
         let month = month_of(day);
@@ -513,7 +527,10 @@ impl CalendarStore {
         self.root
             .focused
             .as_ref()
-            .filter(|day| self.visible(day))
+            .filter(|day| {
+                self.visible(day)
+                    && parse_iso_date(day).is_some_and(|day| self.options.bounds.contains(day))
+            })
             .cloned()
             .unwrap_or_else(|| self.preferred())
     }
@@ -988,6 +1005,7 @@ impl CalendarApi {
                         return;
                     }
                 } else {
+                    self.hover(Some(day.to_owned()), cx);
                     return;
                 }
                 CalendarValue::Range(endpoints)
@@ -1240,6 +1258,18 @@ impl CalendarController {
         if let Some(instance) = self.0.instance() {
             instance.picked.replace(Some(picked));
         }
+    }
+
+    /// Resolve after the popup has mounted its days. A new opening discards
+    /// the previous session's focused day even when content stayed mounted.
+    pub(crate) fn preferred_day_focus(&self) -> Option<FocusHandle> {
+        let instance = self.0.instance()?;
+        let day = instance.get().preferred();
+        instance
+            .context
+            .parts()
+            .get("day", &day)
+            .map(|part| part.focus().clone())
     }
 
     pub(crate) fn sync_anchor(&self, anchor: Option<ISODate>, cx: &mut App) {

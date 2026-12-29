@@ -171,6 +171,7 @@ impl DatePickerInput {
                     cx.stop_propagation();
                 } else if matches!(key.as_ref(), "down" | "arrowdown")
                     && event.keystroke.modifiers.alt
+                    && !api.is_open()
                 {
                     api.set_open(
                         true,
@@ -227,22 +228,22 @@ impl DatePickerTrigger {
             None,
             PopupTriggerProps {
                 disabled,
-                label: Some(card.api.get_value().first().map_or_else(
-                    || "Choose date".into(),
-                    |day| {
-                        let locale = card
-                            .api
-                            .model
-                            .borrow()
-                            .as_ref()
-                            .and_then(|model| model.options.locale.clone());
-                        format!(
-                            "Choose date, {}",
-                            date::format_date(day, locale.as_deref(), None)
-                        )
-                        .into()
-                    },
-                )),
+                label: card.api.model.borrow().as_ref().map(|model| {
+                    let format =
+                        |day: &str| date::format_date(day, model.options.locale.as_deref(), None);
+                    match &model.value {
+                        DatePickerValue::Single(day) => {
+                            format!("Choose date, {}", format(day)).into()
+                        }
+                        DatePickerValue::Range([start, end]) => {
+                            format!("Choose dates, {} to {}", format(start), format(end)).into()
+                        }
+                        DatePickerValue::None if model.options.mode == DatePickerMode::Range => {
+                            "Choose dates".into()
+                        }
+                        DatePickerValue::None => "Choose date".into(),
+                    }
+                }),
                 ..Default::default()
             },
             TriggerInteraction {
@@ -331,15 +332,13 @@ impl DatePickerContent {
                 let anchor = state
                     .borrow()
                     .as_ref()
-                    .and_then(|state| state.pending[0].clone());
-                if let Some(anchor) = anchor {
-                    calendar.sync_anchor(Some(anchor), cx);
-                }
+                    .and_then(|state| state.anchor.clone());
+                calendar.sync_anchor(anchor, cx);
                 calendar.set_pick_hook(Rc::new(move |event| {
                     if let Some(model) = model.upgrade()
                         && let Some(model) = model.borrow_mut().as_mut()
                     {
-                        model.pending = Default::default();
+                        model.anchor = None;
                         model.drafts = Default::default();
                         model.invalid = Default::default();
                         model.close_after_pick = model.options.close_on_select;
@@ -348,6 +347,8 @@ impl DatePickerContent {
                 }));
             });
         }
+        let calendar = card.api.calendar.clone();
+        let panel = focus.clone();
         popup_content_with_focus(
             &popup,
             focus,
@@ -363,6 +364,7 @@ impl DatePickerContent {
                 keep_mounted: props.keep_mounted,
                 ..Default::default()
             },
+            move || calendar.preferred_day_focus().or(Some(panel)),
             window,
             cx,
             move |state| {
@@ -448,7 +450,7 @@ impl DatePickerClear {
                 .model
                 .borrow()
                 .as_ref()
-                .is_none_or(|model| model.pending[0].is_none());
+                .is_none_or(|model| model.anchor.is_none());
         let state = DatePickerClearState {
             empty,
             disabled: state.disabled || state.read_only,
@@ -503,7 +505,7 @@ impl DatePickerPreset {
         render: impl FnOnce(DatePickerPresetState) -> E,
     ) -> AnyElement {
         let state = DatePickerPresetState {
-            selected: card.api.get_value() == props.value,
+            selected: card.api.get_value() == props.value.clone().normalized(card.state().mode),
             disabled: card
                 .api
                 .model
@@ -512,7 +514,8 @@ impl DatePickerPreset {
                 .is_none_or(|model| !model.accepts(&props.value)),
         };
         let api = card.api.clone();
-        native_date_button(render(state), state.disabled, move |event, window, cx| {
+        let button = render(state).aria_toggled(state.selected.into());
+        native_date_button(button, state.disabled, move |event, window, cx| {
             let (enabled, close) = api.model.borrow().as_ref().map_or((false, false), |model| {
                 (model.accepts(&props.value), model.options.close_on_select)
             });

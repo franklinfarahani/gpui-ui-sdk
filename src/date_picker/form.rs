@@ -35,22 +35,10 @@ impl Control for Member {
             return Validity::default();
         };
         let endpoint = |index: usize| {
-            let text = model.drafts[index].as_deref();
-            match text {
-                Some(text) if text.trim().is_empty() => Ok(None),
-                Some(text) => date::parse_date(
-                    text,
-                    model.options.locale.as_deref(),
-                    date::ParseDateOptions {
-                        reference_date: Some(model.reference()),
-                    },
-                )
-                .map(Some)
-                .ok_or(()),
-                None => Ok(model.pending[index]
-                    .clone()
-                    .or_else(|| model.value.at(index != 0).map(str::to_owned))),
-            }
+            model.drafts[index].as_deref().map_or_else(
+                || Ok(model.value.at(index != 0).map(str::to_owned)),
+                |text| model.parse(text),
+            )
         };
         let candidate = if model.options.mode == DatePickerMode::Single {
             endpoint(0).map(|date| date.map_or(DatePickerValue::None, DatePickerValue::Single))
@@ -61,7 +49,8 @@ impl Control for Member {
                 None => Ok(DatePickerValue::None),
             })
         };
-        if model.invalid.contains(&true)
+        if model.invalid_at(false)
+            || model.invalid_at(true)
             || candidate
                 .as_ref()
                 .map_or(true, |value| !model.accepts(value))
@@ -96,23 +85,25 @@ impl Control for Member {
         } else {
             name
         };
-        if let Some((name, date)) = start.zip(model.value.at(false)) {
-            data.append(name.to_owned(), date.to_owned());
+        if let Some(name) = start {
+            data.append(
+                name.to_owned(),
+                model.value.at(false).unwrap_or_default().to_owned(),
+            );
         }
-        if let Some((name, date)) = model
-            .options
-            .end_name
-            .as_deref()
-            .or(name)
-            .zip(model.value.at(true))
+        if model.options.mode == DatePickerMode::Range
+            && let Some(name) = model.options.end_name.as_deref().or(name)
         {
-            data.append(name.to_owned(), date.to_owned());
+            data.append(
+                name.to_owned(),
+                model.value.at(true).unwrap_or_default().to_owned(),
+            );
         }
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
         let input = self.0.model.borrow().as_ref().and_then(|model| {
-            let end = usize::from(model.invalid[1] && !model.invalid[0]);
+            let end = usize::from(model.invalid_at(true) && !model.invalid_at(false));
             model.inputs[end]
                 .clone()
                 .or_else(|| model.inputs[0].clone())
@@ -140,24 +131,20 @@ impl Control for Member {
 
     fn reset(&self, window: &mut Window, cx: &mut App) {
         let value = self.0.model.borrow().as_ref().and_then(|model| {
-            (model.options.value.is_none() || model.options.default_value != DatePickerValue::None)
-                .then(|| model.options.default_value.clone())
+            (model.options.value.is_none() || model.options.default_value.is_some())
+                .then(|| model.initial.clone())
         });
         if let Some(value) = value {
+            self.0.reset_anchor(cx);
             if let Some(model) = self.0.model.borrow_mut().as_mut() {
-                model.drafts = Default::default();
-                model.invalid = Default::default();
-                model.pending = Default::default();
+                model.clear_drafts();
             }
-            self.0.set_value(
+            self.0.request_value(
                 value,
-                DatePickerChangeOptions {
-                    reason: Some(DatePickerValueChangeReason::Reset),
-                    event: None,
-                },
-                window,
-                cx,
+                proposal(DatePickerValueChangeReason::Reset, None),
+                false,
             );
+            window.refresh();
         }
     }
 }

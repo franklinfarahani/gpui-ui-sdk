@@ -62,7 +62,7 @@ Set `months` to show more than one month, bind a grid for each offset, and use `
 <Demo
   file="examples/demos/date_picker/mod.rs"
   name="date-picker/range"
-  height={335}
+  height={500}
   caption="Choose October 20, then October 23. The calendar stays open after the first date and closes after the second."
 />
 
@@ -143,6 +143,8 @@ Use `Presentation::Auto` to allow a sheet on narrow touch screens. Supply an anc
 ## Forms
 
 A native `Form` receives ISO values under `name`. Use `start_name` and `end_name` to name range endpoints separately. An enclosing `Field` can supply the default name. Set `required` to prevent submitting an empty picker.
+
+A form reset restores `default_value`. For a controlled picker, omit it to keep the current selection or pass `Some(DatePickerValue::None)` to request an empty selection.
 
 <Demo
   file="examples/demos/date_picker/mod.rs"

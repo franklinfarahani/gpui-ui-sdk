@@ -3,10 +3,10 @@ use gpui::{AnyElement, App, Div, SharedString, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     button::Button,
     calendar::{
-        Calendar, CalendarController, CalendarDay, CalendarGrid, CalendarHeading, CalendarMode,
-        CalendarMonthSelect, CalendarNext, CalendarOptions, CalendarPageBy, CalendarPrevious,
-        CalendarSelectState, CalendarValue, CalendarWeek, CalendarWeekday, CalendarWeekdays,
-        CalendarYearSelect, DateMatcher, create_calendar_controller,
+        Calendar, CalendarController, CalendarDay, CalendarDayState, CalendarGrid, CalendarHeading,
+        CalendarMode, CalendarMonthSelect, CalendarNext, CalendarOptions, CalendarPageBy,
+        CalendarPrevious, CalendarSelectState, CalendarValue, CalendarWeek, CalendarWeekday,
+        CalendarWeekdays, CalendarYearSelect, DateMatcher, create_calendar_controller,
     },
     date::{NameWidth, WeekdayWidth, date_parts, today_date},
     select::{Select, SelectContent, SelectItem, SelectTrigger},
@@ -46,11 +46,14 @@ const EXAMPLES: &[(&str, Example)] = &[
         })
         .into_any_element()
     }),
-    ("formats", |_, _| {
-        standard(CalendarOptions {
-            weekday_format: Some(WeekdayWidth::TwoLetter),
-            ..two_months()
-        })
+    ("formats", |window, _| {
+        responsive_two_months(
+            CalendarOptions {
+                weekday_format: Some(WeekdayWidth::TwoLetter),
+                ..two_months()
+            },
+            window,
+        )
         .into_any_element()
     }),
     ("locale", |_, _| {
@@ -80,6 +83,11 @@ const EXAMPLES: &[(&str, Example)] = &[
             mode: CalendarMode::Range,
             min_days: Some(3),
             max_days: Some(8),
+            unavailable: Rc::new(vec![DateMatcher::Range {
+                from: time::Date::from_calendar_date(2026, time::Month::October, 17).unwrap(),
+                to: time::Date::from_calendar_date(2026, time::Month::October, 18).unwrap(),
+            }]),
+            allow_unavailable: true,
             ..Default::default()
         })
         .into_any_element()
@@ -96,14 +104,17 @@ const EXAMPLES: &[(&str, Example)] = &[
             .on_focused_change(|day, _| log(format!("Focus on {day}")));
         render(calendar, 1, false, false, None).into_any_element()
     }),
-    ("range", |_, _| {
-        standard(CalendarOptions {
-            mode: CalendarMode::Range,
-            months: Some(2),
-            month_format: Some(NameWidth::Short),
-            default_value: Some(range("2026-10-12", DAY)),
-            ..Default::default()
-        })
+    ("range", |window, _| {
+        responsive_two_months(
+            CalendarOptions {
+                mode: CalendarMode::Range,
+                months: Some(2),
+                month_format: Some(NameWidth::Short),
+                default_value: Some(range("2026-10-12", DAY)),
+                ..Default::default()
+            },
+            window,
+        )
         .into_any_element()
     }),
     ("read-only", |_, _| {
@@ -118,14 +129,18 @@ const EXAMPLES: &[(&str, Example)] = &[
         render(calendar, 1, false, true, None).into_any_element()
     }),
     ("time-zone", |_, _| {
-        standard(CalendarOptions {
-            time_zone: Some("Pacific/Kiritimati".into()),
-            ..Default::default()
-        })
-        .into_any_element()
+        styles::stack()
+            .child(standard(CalendarOptions {
+                time_zone: Some("Pacific/Kiritimati".into()),
+                ..Default::default()
+            }))
+            .child(styles::hint().child(
+                "Today is marked as it is in Kiritimati, the first place to see each new day.",
+            ))
+            .into_any_element()
     }),
-    ("two-months", |_, _| {
-        standard(two_months()).into_any_element()
+    ("two-months", |window, _| {
+        responsive_two_months(two_months(), window).into_any_element()
     }),
     ("unavailable", |_, _| {
         standard(CalendarOptions {
@@ -179,6 +194,21 @@ fn range(start: &str, end: &str) -> CalendarValue {
     CalendarValue::Range(Some([start.into(), end.into()]))
 }
 
+const DAY_WIDTH: f32 = 37.;
+const MONTH_GAP: f32 = 16.;
+pub(crate) const TWO_MONTH_WIDTH: f32 = 14. * DAY_WIDTH + MONTH_GAP;
+
+fn responsive_two_months(options: CalendarOptions, window: &Window) -> Calendar {
+    render_months(
+        Calendar::with_options(options),
+        2,
+        false,
+        false,
+        None,
+        window.viewport_size().width < px(TWO_MONTH_WIDTH),
+    )
+}
+
 pub(crate) fn standard(options: CalendarOptions) -> Calendar {
     let count = options.months.unwrap_or(1);
     render(Calendar::with_options(options), count, false, false, None)
@@ -190,6 +220,17 @@ fn render(
     prices: bool,
     rtl: bool,
     selectors: Option<Div>,
+) -> Calendar {
+    render_months(calendar, count, prices, rtl, selectors, false)
+}
+
+fn render_months(
+    calendar: Calendar,
+    count: usize,
+    prices: bool,
+    rtl: bool,
+    selectors: Option<Div>,
+    stack_months: bool,
 ) -> Calendar {
     let nav = styles::row()
         .justify_between()
@@ -214,7 +255,9 @@ fn render(
         .children(selectors)
         .child(
             styles::row()
-                .items_start()
+                .gap(px(MONTH_GAP))
+                .when(stack_months, |months| months.flex_col().items_center())
+                .when(!stack_months, |months| months.items_start())
                 .children((0..count).map(|offset| {
                     CalendarGrid::new(offset).with_state(move |grid, state| {
                         let row = |root: CalendarWeek| {
@@ -228,17 +271,24 @@ fn render(
                                     .when(rtl, |row| row.flex_row_reverse())
                                     .children((0..7).map(|index| {
                                         CalendarWeekday::new(index)
-                                            .w(px(37.))
+                                            .w(px(DAY_WIDTH))
                                             .text_center()
-                                            .with_state(|part, state| {
-                                                part.child(state.label.clone())
+                                            .with_state(move |part, state| {
+                                                part.when(
+                                                    prices && !matches!(state.weekday, 0 | 6),
+                                                    |part| part.text_color(styles::colors().muted),
+                                                )
+                                                .child(state.label.clone())
                                             })
                                     })),
                             )
                             .children(state.weeks.iter().map(|week| {
                                 row(CalendarWeek::new()).children(week.iter().map(|cell| {
                                     if cell.hidden {
-                                        div().size(px(37.)).into_any_element()
+                                        div()
+                                            .w(px(DAY_WIDTH))
+                                            .h(day_height(prices))
+                                            .into_any_element()
                                     } else {
                                         day(cell.date.clone(), offset, prices).into_any_element()
                                     }
@@ -313,29 +363,45 @@ fn custom_grid() -> Calendar {
         }))
 }
 
+pub(super) fn style_day(day: CalendarDay, state: &CalendarDayState) -> CalendarDay {
+    let colors = styles::colors();
+    day.when(state.today, |day| day.border_1().border_color(colors.line))
+        .when(state.in_range, |day| day.bg(colors.tint))
+        .when(state.range_start || state.range_end, |day| {
+            day.bg(colors.line_faint)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+        })
+        .when(state.selected && !state.in_range, |day| {
+            day.bg(colors.tint).border_1().border_color(colors.ink)
+        })
+        .when(state.disabled || state.outside, |day| day.opacity(0.55))
+        .when(state.unavailable, |day| {
+            day.text_color(colors.muted).line_through()
+        })
+        .focus_visible(move |day| day.border_1().border_color(colors.ink))
+}
+
 fn day(date: String, offset: usize, prices: bool) -> CalendarDay {
     CalendarDay::new(date, offset)
-        .size(px(37.))
+        .w(px(DAY_WIDTH))
+        .h(day_height(prices))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
         .rounded_sm()
         .with_state(move |part, state| {
-            let colors = styles::colors();
-            part.when(state.in_range || state.selected, |part| {
-                part.bg(colors.surface_2)
-            })
-            .when(state.today, |part| {
-                part.border_1().border_color(colors.line)
-            })
-            .when(state.disabled || state.outside, |part| part.opacity(0.55))
-            .child(state.label.clone())
-            .when(prices && !state.outside && !state.disabled, |part| {
-                let day = state.date[8..].parse::<u32>().unwrap_or_default();
-                part.child(styles::hint().child(format!("${}", 80 + day * 7 % 5 * 10)))
-            })
+            style_day(part, state).child(state.label.clone()).when(
+                prices && !state.outside && !state.disabled,
+                |part| {
+                    let day = state.date[8..].parse::<u32>().unwrap_or_default();
+                    part.child(styles::hint().child(format!("${}", 80 + day * 7 % 5 * 10)))
+                },
+            )
         })
+}
+fn day_height(prices: bool) -> gpui::Pixels {
+    px(if prices { 44. } else { DAY_WIDTH })
 }
 
 fn controlled(multiple: bool, window: &mut Window, cx: &mut App) -> AnyElement {

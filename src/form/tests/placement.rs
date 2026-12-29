@@ -52,11 +52,11 @@ fn date_fixture(
             std::rc::Rc::new(DatePicker::new(
                 DatePickerOptions {
                     name: Some("item".into()),
-                    default_value: if wrapper.empty {
+                    default_value: Some(if wrapper.empty {
                         DatePickerValue::None
                     } else {
                         DatePickerValue::Single("2026-10-16".into())
-                    },
+                    }),
                     required: true,
                     ..Default::default()
                 },

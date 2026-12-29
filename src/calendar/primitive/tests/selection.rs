@@ -71,6 +71,36 @@ fn calendar_click_and_enter_select_with_native_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn single_selection_rejects_blocked_dates_and_can_deselect(cx: &mut TestAppContext) {
+    let controller = create_calendar_controller();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        calendar(CalendarOptions {
+            min: Some("2026-10-16".into()),
+            unavailable: unavailable("2026-10-17"),
+            controller: Some(controller.clone()),
+            ..opts()
+        })
+    });
+    repaint(cx);
+    press(&controller, "2026-10-15", cx);
+    press(&controller, "2026-10-17", cx);
+    assert_eq!(controller.get_value(), Some(CalendarValue::Single(None)));
+    press(&controller, "2026-10-16", cx);
+    press(&controller, "2026-10-16", cx);
+    assert_eq!(
+        controller.get_value(),
+        Some(CalendarValue::Single(Some("2026-10-16".into())))
+    );
+    view.update(cx, |view, cx| {
+        view.options.deselectable = true;
+        cx.notify();
+    });
+    repaint(cx);
+    press(&controller, "2026-10-16", cx);
+    assert_eq!(controller.get_value(), Some(CalendarValue::Single(None)));
+}
+
+#[gpui::test]
 fn calendar_unavailable_day_takes_focus_without_committing(cx: &mut TestAppContext) {
     let (controller, cx) = mounted(
         CalendarOptions {
@@ -218,6 +248,85 @@ fn range_hover_returns_to_keyboard_focus_when_pointer_leaves(cx: &mut TestAppCon
     cx.simulate_mouse_move(gpui::point(px(401.), px(410.)), None, Modifiers::none());
     repaint(cx);
     assert_eq!(range()[1], "2026-10-17");
+}
+
+#[gpui::test]
+fn calendar_refused_range_end_retains_the_anchor_and_updates_preview(cx: &mut TestAppContext) {
+    let (controller, cx) = mounted(
+        CalendarOptions {
+            mode: CalendarMode::Range,
+            min: Some("2026-10-16".into()),
+            min_days: Some(2),
+            ..opts()
+        },
+        cx,
+    );
+    keys("space", cx);
+    cx.simulate_mouse_move(
+        part(&controller, "2026-10-20").bounds().unwrap().center(),
+        None,
+        Modifiers::none(),
+    );
+    repaint(cx);
+    let range = || snapshot(&controller).shown_range().unwrap();
+    assert_eq!(range()[1], "2026-10-20");
+
+    // A key blocked by min leaves the pointer preview alone.
+    keys("left", cx);
+    assert_eq!(range()[1], "2026-10-20");
+
+    // Enter attempts a one-day range on the still-focused anchor.
+    keys("enter", cx);
+    assert_eq!(
+        snapshot(&controller).root.anchor.as_deref(),
+        Some("2026-10-16")
+    );
+    assert_eq!(snapshot(&controller).root.value, CalendarValue::Range(None));
+    assert_eq!(range()[1], "2026-10-16");
+
+    keys("right enter", cx);
+    assert_eq!(
+        snapshot(&controller).root.value,
+        CalendarValue::Range(Some(["2026-10-16".into(), "2026-10-17".into()]))
+    );
+}
+
+#[gpui::test]
+fn range_retries_invalid_end_then_commits_in_date_order(cx: &mut TestAppContext) {
+    let original = range("2026-10-01", "2026-10-02");
+    let (controller, cx) = mounted(
+        CalendarOptions {
+            mode: CalendarMode::Range,
+            default_value: Some(original.clone()),
+            min_days: Some(2),
+            max_days: Some(4),
+            unavailable: unavailable("2026-10-11"),
+            ..opts()
+        },
+        cx,
+    );
+    press(&controller, "2026-10-14", cx);
+    for refused in ["2026-10-14", "2026-10-09", "2026-10-10"] {
+        press(&controller, refused, cx);
+        assert_eq!(
+            snapshot(&controller).root.anchor.as_deref(),
+            Some("2026-10-14")
+        );
+        assert_eq!(controller.get_value(), Some(original.clone()));
+    }
+    press(&controller, "2026-10-12", cx);
+    let committed = range("2026-10-12", "2026-10-14");
+    assert_eq!(controller.get_value(), Some(committed.clone()));
+    assert!(snapshot(&controller).root.anchor.is_none());
+
+    press(&controller, "2026-10-15", cx);
+    assert_eq!(
+        snapshot(&controller).root.anchor.as_deref(),
+        Some("2026-10-15")
+    );
+    keys("escape", cx);
+    assert!(snapshot(&controller).root.anchor.is_none());
+    assert_eq!(controller.get_value(), Some(committed));
 }
 
 #[gpui::test]

@@ -69,11 +69,16 @@ impl Render for Page {
                     let preset = DatePickerPreset::bind(
                         &picker,
                         DatePickerPresetProps {
-                            value: single("2026-10-24"),
+                            value: if picker.state().mode == DatePickerMode::Range {
+                                range("2026-10-09", "2026-10-16")
+                            } else {
+                                single("2026-10-24")
+                            },
                         },
                         |_| {
                             div()
                                 .id("preset-date")
+                                .aria_label("Preset")
                                 .w(px(80.))
                                 .h(px(24.))
                                 .debug_selector(|| "preset-date".into())
@@ -218,7 +223,7 @@ fn selecting_the_held_date_closes_without_a_second_value_proposal(cx: &mut TestA
         Page::new(
             DatePickerOptions {
                 controller: Some(api.clone()),
-                default_value: single("2026-10-17"),
+                default_value: Some(single("2026-10-17")),
                 default_month: Some("2026-10".into()),
                 on_value_change: Some(Rc::new(move |_, _| proposals.set(proposals.get() + 1))),
                 ..Default::default()
@@ -385,7 +390,7 @@ fn date_picker_submits_iso_value_once_under_field_name(cx: &mut TestAppContext) 
         page: cx.new(|cx| {
             Page::new(
                 DatePickerOptions {
-                    default_value: DatePickerValue::Single("2026-10-16".into()),
+                    default_value: Some(DatePickerValue::Single("2026-10-16".into())),
                     locale: Some("de-DE".into()),
                     ..Default::default()
                 },
@@ -442,7 +447,7 @@ fn date_picker_form_refuses_reversed_drafts_then_commits_each_valid_endpoint_onc
                 DatePickerOptions {
                     controller: Some(picker.clone()),
                     mode: DatePickerMode::Range,
-                    default_value: initial.clone(),
+                    default_value: Some(initial.clone()),
                     start_name: Some("arrival".into()),
                     end_name: Some("departure".into()),
                     required: true,
@@ -513,7 +518,7 @@ fn picker_locale_after_initial_render_preserves_the_date(cx: &mut TestAppContext
     let (api, page, cx) = mount_picker(
         cx,
         DatePickerOptions {
-            default_value: single("2026-10-16"),
+            default_value: Some(single("2026-10-16")),
             locale: Some("en-US".into()),
             ..Default::default()
         },
@@ -533,7 +538,7 @@ fn picker_set_locale_refreshes_text_and_mounted_calendar(cx: &mut TestAppContext
     let (api, page, cx) = mount_picker(
         cx,
         DatePickerOptions {
-            default_value: single("2026-10-16"),
+            default_value: Some(single("2026-10-16")),
             locale: Some("en-US".into()),
             default_open: true,
             ..Default::default()
@@ -597,7 +602,7 @@ fn valid_range_end_does_not_discard_an_invalid_start(cx: &mut TestAppContext) {
         cx,
         DatePickerOptions {
             mode: DatePickerMode::Range,
-            default_value: value.clone(),
+            default_value: Some(value),
             ..Default::default()
         },
     );
@@ -605,7 +610,7 @@ fn valid_range_end_does_not_discard_an_invalid_start(cx: &mut TestAppContext) {
         type_date(&api, false, "2026-02-30", w, cx);
         type_date(&api, true, "2026-10-15", w, cx);
     });
-    assert_eq!(api.get_value(), value);
+    assert_eq!(api.get_value(), DatePickerValue::None);
     assert_eq!(api.display(false), "2026-02-30");
     assert!(page.read_with(cx, |view, _| view.picker.state().invalid));
 }
@@ -626,8 +631,8 @@ fn controlled_empty_range_preserves_the_other_endpoint(cx: &mut TestAppContext) 
     });
     assert_eq!(api.get_value(), DatePickerValue::None);
     assert_eq!(
-        api.model.borrow().as_ref().unwrap().pending,
-        [Some("2026-10-14".into()), None]
+        api.model.borrow().as_ref().unwrap().anchor.as_deref(),
+        Some("2026-10-14")
     );
 }
 
@@ -655,6 +660,7 @@ fn picker_observer_can_replace_revert_or_echo_a_value(cx: &mut TestAppContext) {
         });
         redraw(cx);
         assert_eq!(api.get_value(), observed);
+        assert_eq!(api.get_month(), observed.first().map(month_of));
     }
 }
 
@@ -719,7 +725,7 @@ fn picker_bounds_revalidate_held_values_during_range_drafts(cx: &mut TestAppCont
         cx,
         DatePickerOptions {
             mode: DatePickerMode::Range,
-            default_value: original.clone(),
+            default_value: Some(original.clone()),
             ..Default::default()
         },
     );
@@ -768,7 +774,7 @@ fn picker_held_date_tracks_dynamic_validation(cx: &mut TestAppContext) {
     let (api, page, cx) = mount_picker(
         cx,
         DatePickerOptions {
-            default_value: date.clone(),
+            default_value: Some(date.clone()),
             ..Default::default()
         },
     );
@@ -854,7 +860,9 @@ fn picker_calendar_and_form_use_the_same_availability(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn picker_controlled_binding_wins_over_observer_proposals(cx: &mut TestAppContext) {
+fn picker_controlled_typing_reveals_the_input_and_displays_the_owner_value(
+    cx: &mut TestAppContext,
+) {
     let responses = Rc::new(RefCell::new(Vec::new()));
     let observed = responses.clone();
     let (api, page, cx) = mount_picker(
@@ -874,7 +882,8 @@ fn picker_controlled_binding_wins_over_observer_proposals(cx: &mut TestAppContex
     });
     redraw(cx);
     assert_eq!(api.get_value(), single("2027-01-03"));
-    assert_eq!(api.get_month().as_deref(), Some("2027-01"));
+    assert_eq!(api.get_month().as_deref(), Some("2026-11"));
+    assert_eq!(api.display(false), "01/03/2027");
 }
 
 #[gpui::test]
@@ -896,14 +905,14 @@ fn picker_controlled_range_keeps_a_cleared_input_and_the_other_draft_until_owner
     });
     assert_eq!(api.get_value(), original);
     assert_eq!(api.display(false), "");
-    assert_eq!(api.display(true), "2026-10-18");
+    assert_eq!(api.display(true), "10/18/2026");
     page.update(cx, |page, cx| {
         page.options.value = Some(DatePickerValue::None);
         cx.notify();
     });
     redraw(cx);
     assert_eq!(api.display(false), "");
-    assert_eq!(api.display(true), "2026-10-18");
+    assert_eq!(api.display(true), "");
     page.update(cx, |page, cx| {
         page.options.value = Some(original);
         cx.notify();
@@ -924,7 +933,7 @@ fn picker_controller_rejects_malformed_values_and_restore_bypasses_locks(cx: &mu
                     DatePickerOptions {
                         disabled,
                         read_only,
-                        default_value: single("2026-10-16"),
+                        default_value: Some(single("2026-10-16")),
                         ..Default::default()
                     },
                     w,
@@ -1179,10 +1188,15 @@ fn picker_field_disable_closes_calendar_and_preserves_owner_disable(cx: &mut Tes
 #[gpui::test]
 #[cfg(debug_assertions)]
 fn picker_preset_selects_clears_and_enforces_availability(cx: &mut TestAppContext) {
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let heard = reasons.clone();
     let (api, page, cx) = mount_picker(
         cx,
         DatePickerOptions {
             today: Some("2026-10-16".into()),
+            on_value_change: Some(Rc::new(move |_, details| {
+                heard.borrow_mut().push(details.reason)
+            })),
             ..Default::default()
         },
     );
@@ -1197,16 +1211,33 @@ fn picker_preset_selects_clears_and_enforces_availability(cx: &mut TestAppContex
     cx.simulate_click(clear.center(), Modifiers::default());
     redraw(cx);
     assert_eq!(api.get_value(), DatePickerValue::None);
-    page.update(cx, |page, cx| {
-        page.options.max = Some("2026-10-20".into());
-        cx.notify();
-    });
-    cx.update(|w, cx| assert!(api.set_open(true, Default::default(), w, cx)));
-    redraw(cx);
-    let preset = cx.debug_bounds("preset-date").unwrap();
-    cx.simulate_click(preset.center(), Modifiers::default());
-    redraw(cx);
-    assert_eq!(api.get_value(), DatePickerValue::None);
+    for unavailable in [false, true] {
+        page.update(cx, |page, cx| {
+            page.options.max = (!unavailable).then(|| "2026-10-20".into());
+            if unavailable {
+                page.options.unavailable = Rc::new(vec![crate::calendar::DateMatcher::Date(
+                    parse_iso_date("2026-10-24").unwrap(),
+                )]);
+            }
+            cx.notify();
+        });
+        if !api.is_open() {
+            cx.update(|w, cx| assert!(api.set_open(true, Default::default(), w, cx)));
+        }
+        redraw(cx);
+        let preset = cx.debug_bounds("preset-date").unwrap();
+        cx.simulate_click(preset.center(), Modifiers::default());
+        redraw(cx);
+        assert_eq!(api.get_value(), DatePickerValue::None);
+        assert!(api.is_open());
+    }
+    assert_eq!(
+        *reasons.borrow(),
+        [
+            DatePickerValueChangeReason::PresetPress,
+            DatePickerValueChangeReason::ClearPress
+        ]
+    );
 }
 
 #[gpui::test]
@@ -1334,7 +1365,7 @@ fn reselecting_the_held_range_closes_the_picker_without_a_value_event(cx: &mut T
     let (api, _, cx) = mount_picker(
         cx,
         DatePickerOptions {
-            default_value: value.clone(),
+            default_value: Some(value.clone()),
             default_open: true,
             mode: DatePickerMode::Range,
             on_value_change: Some(Rc::new(move |_, _| calls.set(calls.get() + 1))),
@@ -1346,6 +1377,12 @@ fn reselecting_the_held_range_closes_the_picker_without_a_value_event(cx: &mut T
         let bounds = cx.debug_bounds(selector).unwrap();
         cx.simulate_click(bounds.center(), Modifiers::default());
         redraw(cx);
+        if selector.ends_with("14") {
+            assert_eq!(api.display(false), "10/14/2026");
+            assert_eq!(api.display(true), "");
+            assert_eq!(api.get_value(), value);
+            assert!(api.is_open());
+        }
     }
     assert_eq!(api.get_value(), value);
     assert!(!api.is_open());
@@ -1454,7 +1491,7 @@ fn replacing_an_open_date_range_discards_the_calendar_anchor(cx: &mut TestAppCon
     redraw(cx);
     assert_eq!(api.get_value(), replacement);
     assert_eq!(
-        api.model.borrow().as_ref().unwrap().pending[0].as_deref(),
+        api.model.borrow().as_ref().unwrap().anchor.as_deref(),
         Some("2026-10-16")
     );
 }
@@ -1480,12 +1517,7 @@ fn controlled_date_reveal_waits_and_honors_the_month_callback(cx: &mut TestAppCo
             },
         );
         let replacement = single("2026-12-16");
-        if !controlled_month {
-            cx.update(|window, cx| {
-                assert!(api.set_month("2026-11".into(), Default::default(), window, cx));
-            });
-            seen.borrow_mut().clear();
-        }
+        assert_eq!(api.get_month().as_deref(), Some("2026-11"));
         cx.update(|window, cx| {
             assert!(api.set_value(replacement.clone(), Default::default(), window, cx));
         });
@@ -1512,7 +1544,7 @@ fn selected_preset_reveals_its_date_without_a_value_change(cx: &mut TestAppConte
     let (api, _, cx) = mount_picker(
         cx,
         DatePickerOptions {
-            default_value: value.clone(),
+            default_value: Some(value.clone()),
             default_open: true,
             close_on_select: false,
             on_value_change: Some(Rc::new(move |_, _| calls.set(calls.get() + 1))),
@@ -1571,4 +1603,243 @@ fn sheet_picker_stays_nonmodal_on_open(cx: &mut TestAppContext) {
     let state = controller.popup.state();
     assert_eq!(state.presentation, Presentation::Sheet);
     assert_eq!(state.modal, Modal::None);
+}
+
+#[gpui::test]
+fn typed_dates_reveal_only_the_committed_endpoint_outside_the_page(cx: &mut TestAppContext) {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let seen = changes.clone();
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            mode: DatePickerMode::Range,
+            default_month: Some("2026-10".into()),
+            months: Some(2),
+            page_by: CalendarPageBy::Page,
+            locale: Some("en-US".into()),
+            on_month_change: Some(Rc::new(move |month, details| {
+                seen.borrow_mut().push((month, details.reason))
+            })),
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| {
+        type_date(&api, false, "2026-11-20", window, cx);
+        assert_eq!(api.get_month().as_deref(), Some("2026-10"));
+        assert_eq!(api.display(false), "11/20/2026");
+        type_date(&api, true, "2027-01-02", window, cx);
+        assert_eq!(api.get_value(), range("2026-11-20", "2027-01-02"));
+        assert_eq!(api.get_month().as_deref(), Some("2026-12"));
+    });
+    assert_eq!(
+        *changes.borrow(),
+        [("2026-12".into(), DatePickerMonthChangeReason::InputCommit)]
+    );
+}
+
+#[gpui::test]
+fn picker_opens_to_the_bounded_selection_only_after_owner_acceptance(cx: &mut TestAppContext) {
+    let (api, page, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            value: Some(single("2026-03-01")),
+            min: Some("2026-05-04".into()),
+            default_month: Some("2026-10".into()),
+            open: Some(false),
+            ..Default::default()
+        },
+    );
+    assert_eq!(api.get_month().as_deref(), Some("2026-10"));
+    cx.update(|window, cx| {
+        assert!(api.next(Default::default(), window, cx));
+        assert!(api.set_open(true, Default::default(), window, cx));
+        assert_eq!(api.get_month().as_deref(), Some("2026-11"));
+    });
+    page.update(cx, |page, cx| {
+        page.options.open = Some(true);
+        cx.notify();
+    });
+    redraw(cx);
+    assert_eq!(api.get_month().as_deref(), Some("2026-05"));
+}
+
+#[gpui::test]
+fn picker_page_steps_saturate_forward_with_imperative_reasons(cx: &mut TestAppContext) {
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            default_month: Some("2026-10".into()),
+            months: Some(usize::MAX),
+            page_by: CalendarPageBy::Page,
+            on_month_change: Some(Rc::new(|_, details| {
+                assert_eq!(details.reason, DatePickerMonthChangeReason::Imperative)
+            })),
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| {
+        assert!(api.next(Default::default(), window, cx));
+        assert_eq!(api.get_month().as_deref(), Some("9999-12"));
+        assert!(!api.next(Default::default(), window, cx));
+    });
+}
+
+#[gpui::test]
+fn picker_form_distinguishes_omitted_and_empty_defaults_and_submits_empty_ends(
+    cx: &mut TestAppContext,
+) {
+    use crate::foundation::forms::{Control, FormData};
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let seen = changes.clone();
+    let value = range("2026-10-03", "2026-10-05");
+    let (api, page, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            mode: DatePickerMode::Range,
+            name: Some("dates".into()),
+            value: Some(value.clone()),
+            on_value_change: Some(Rc::new(move |value, details| {
+                seen.borrow_mut().push((value, details.reason))
+            })),
+            ..Default::default()
+        },
+    );
+    let member = form::Member(api.clone());
+    cx.update(|window, cx| member.reset(window, cx));
+    assert!(changes.borrow().is_empty());
+    page.update(cx, |page, cx| {
+        page.options.default_value = Some(DatePickerValue::None);
+        cx.notify();
+    });
+    redraw(cx);
+    cx.update(|window, cx| member.reset(window, cx));
+    assert_eq!(api.get_value(), value);
+    assert_eq!(
+        *changes.borrow(),
+        [(DatePickerValue::None, DatePickerValueChangeReason::Reset)]
+    );
+    page.update(cx, |page, cx| {
+        page.options.value = Some(DatePickerValue::None);
+        cx.notify();
+    });
+    redraw(cx);
+    let mut data = FormData::default();
+    member.entries(&mut data);
+    assert_eq!(
+        data.iter()
+            .map(|(key, v)| (key.as_str(), v.as_text().unwrap().as_str()))
+            .collect::<Vec<_>>(),
+        [("dates", ""), ("dates", "")]
+    );
+}
+
+#[gpui::test]
+fn picker_range_trigger_names_both_held_dates_and_invalid_end_receives_focus(
+    cx: &mut TestAppContext,
+) {
+    use crate::foundation::forms::Control;
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            mode: DatePickerMode::Range,
+            value: Some(range("2026-10-16", "2026-10-20")),
+            max: Some("2026-10-19".into()),
+            locale: Some("en-US".into()),
+            ..Default::default()
+        },
+    );
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    cx.update(|window, cx| {
+        let tree = window.debug_a11y_tree_json().unwrap();
+        assert!(
+            tree.contains("Choose dates, Friday, October 16, 2026 to Tuesday, October 20, 2026"),
+            "{tree}"
+        );
+        let member = form::Member(api.clone());
+        assert!(!member.validity().is_valid());
+        member.focus(window, cx);
+        assert!(
+            api.model.borrow().as_ref().unwrap().inputs[1]
+                .as_ref()
+                .unwrap()
+                .is_focused(window, cx)
+        );
+    });
+}
+
+#[gpui::test]
+fn picker_range_controller_and_typed_end_obey_the_same_limits(cx: &mut TestAppContext) {
+    let value = range("2026-10-20", "2026-10-23");
+    let (api, page, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            mode: DatePickerMode::Range,
+            default_value: Some(value.clone()),
+            min_days: Some(3),
+            max_days: Some(5),
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| {
+        assert!(!api.set_value(
+            range("2026-10-20", "2026-10-21"),
+            Default::default(),
+            window,
+            cx
+        ));
+        for text in ["2026-10-10", "2026-10-30"] {
+            type_date(&api, true, text, window, cx);
+            assert_eq!(api.get_value(), value);
+            assert!(page.read(cx).picker.state().invalid);
+        }
+        type_date(&api, true, "2026-10-22", window, cx);
+        assert!(!page.read(cx).picker.state().invalid);
+        assert_eq!(api.get_value(), range("2026-10-20", "2026-10-22"));
+    });
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn picker_range_preset_tracks_live_limits_and_accessible_selection(cx: &mut TestAppContext) {
+    let (api, page, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            mode: DatePickerMode::Range,
+            max_days: Some(7),
+            default_open: true,
+            close_on_select: false,
+            today: Some("2026-10-16".into()),
+            ..Default::default()
+        },
+    );
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    let press = |cx: &mut VisualTestContext| {
+        let preset = cx.debug_bounds("preset-date").unwrap();
+        cx.simulate_click(preset.center(), Modifiers::default());
+        redraw(cx);
+    };
+    press(cx);
+    assert_eq!(api.get_value(), DatePickerValue::None);
+    assert!(api.is_open());
+    page.update(cx, |page, cx| {
+        page.options.max_days = Some(8);
+        cx.notify();
+    });
+    redraw(cx);
+    press(cx);
+    assert_eq!(api.get_value(), range("2026-10-09", "2026-10-16"));
+    assert!(api.is_open());
+    cx.update(|window, _| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["label"] == "Preset" && node["aria"]["toggled"] == "True")
+        );
+    });
 }

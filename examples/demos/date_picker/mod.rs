@@ -1,7 +1,11 @@
 use crate::shared::{log, styles};
-use gpui::{AnyElement, App, Context, Div, FocusHandle, Render, Role, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Bounds, Context, Div, FocusHandle, Pixels, Render, Role, Window, div,
+    prelude::*, px,
+};
 use gpui_ui_sdk::{
     button::Button,
+    date::NameWidth,
     date_picker::{
         DatePicker, DatePickerClear, DatePickerContent, DatePickerContentProps, DatePickerDay,
         DatePickerGrid, DatePickerHeading, DatePickerHint, DatePickerInput, DatePickerInputProps,
@@ -13,7 +17,7 @@ use gpui_ui_sdk::{
     field::{Field, FieldDescription, FieldError, FieldLabel, ValidityKey},
     form::Form,
     kernel::{ChangeDetails, InputEvent},
-    platform::Align,
+    platform::{Align, VirtualAnchor},
     popups::Presentation,
 };
 use std::{
@@ -71,6 +75,7 @@ struct Demo {
     picker: Rc<DatePicker>,
     trigger: FocusHandle,
     content: FocusHandle,
+    field_bounds: Rc<Cell<Bounds<Pixels>>>,
     options: DatePickerOptions,
     value: Rc<RefCell<DatePickerValue>>,
     asking: Rc<Cell<bool>>,
@@ -95,9 +100,11 @@ impl Demo {
             } else {
                 DatePickerMode::Single
             },
-            default_value: initial.clone(),
-            default_month: Some("2026-10".into()),
-            today: Some("2026-10-16".into()),
+            default_value: Some(initial.clone()),
+            default_month: (example == Example::Dismissible).then(|| "2026-10".into()),
+            today: (example == Example::Presets).then(|| "2026-10-16".into()),
+            months: (example == Example::Range).then_some(2),
+            month_format: (example == Example::Range).then_some(NameWidth::Short),
             locale: (example == Example::Locale).then(|| "de-DE".into()),
             min: (example == Example::MinMax).then(|| "2026-10-05".into()),
             max: (example == Example::MinMax).then(|| "2026-11-20".into()),
@@ -127,7 +134,13 @@ impl Demo {
                                 DatePickerValueChangeReason,
                                 InputEvent,
                             >| {
-                                log(format!("{selected:?} ({:?})", details.reason));
+                                if example == Example::Controlled {
+                                    let label = match &selected {
+                                        DatePickerValue::Single(date) => date.as_str(),
+                                        _ => "No date",
+                                    };
+                                    log(format!("{label} ({:?})", details.reason));
+                                }
                                 value.replace(selected);
                                 asking.set(false);
                             },
@@ -144,13 +157,22 @@ impl Demo {
                             },
                         ) as Rc<dyn Fn(_, &mut _)>
             }),
-            on_open_change: (example == Example::Popup).then(|| {
+            on_open_change: matches!(example, Example::Dismissible | Example::Popup).then(|| {
+                let asking = asking.clone();
                 Rc::new(
-                    |open, details: &mut ChangeDetails<DatePickerOpenChangeReason, InputEvent>| {
-                        let action = if open { "Opened" } else { "Closed" };
-                        log(format!("{action} ({:?})", details.reason));
-                    },
-                ) as Rc<dyn Fn(_, &mut _)>
+                        move |open,
+                              details: &mut ChangeDetails<
+                            DatePickerOpenChangeReason,
+                            InputEvent,
+                        >| {
+                            if example == Example::Popup {
+                                let action = if open { "Opened" } else { "Closed" };
+                                log(format!("{action} ({:?})", details.reason));
+                            } else if open {
+                                asking.set(false);
+                            }
+                        },
+                    ) as Rc<dyn Fn(_, &mut _)>
             }),
             on_open_change_complete: (example == Example::Popup).then(|| {
                 Rc::new(|open: bool| {
@@ -165,6 +187,7 @@ impl Demo {
             picker: Rc::new(DatePicker::new(options.clone(), window, cx)),
             trigger: cx.focus_handle().tab_stop(true),
             content: cx.focus_handle(),
+            field_bounds: Rc::default(),
             options,
             asking,
             value,
@@ -209,8 +232,8 @@ impl Render for Demo {
             DatePickerHint::bind(&self.picker, |state| {
                 styles::hint()
                     .when(invalid, |hint| hint.text_color(styles::colors().danger))
-                    .child(if invalid {
-                        "Enter a valid date".to_owned()
+                    .child(if example == Example::Invalid {
+                        format!("Like {}", state.example)
                     } else {
                         state.placeholder
                     })
@@ -218,27 +241,37 @@ impl Render for Demo {
             })
         });
         let picker = self.picker.clone();
+        let asking = self.asking.clone();
+        let field_bounds = self.field_bounds.clone();
+        let anchor = matches!(example, Example::Range | Example::Popup).then(|| {
+            let field_bounds = field_bounds.clone();
+            VirtualAnchor::Rect(Rc::new(move || field_bounds.get())).into()
+        });
+        let months = if example == Example::Range { 2 } else { 1 };
+        let stack_months = window.viewport_size().width < px(520.);
         let content = DatePickerContent::bind(
             &self.picker,
             self.content.clone(),
             DatePickerContentProps {
-                align: example.is_range().then_some(Align::Center),
+                align: (example == Example::Range).then_some(Align::Center),
                 side_offset: (example == Example::Popup).then(|| px(6.)),
                 collision_padding: (example == Example::Popup).then(|| px(16.)),
+                anchor,
                 keep_mounted: example == Example::Popup,
                 ..Default::default()
             },
             window,
             cx,
             move |state, calendar| {
-                let mut content = panel().child(calendar_view(calendar));
+                let mut content = panel().child(calendar_view(calendar, months, stack_months));
                 if example == Example::Presets {
+                    let mut presets = styles::row().flex_wrap();
                     for (id, text, start, end) in [
                         ("week", "Last 7 Days", "2026-10-10", "2026-10-16"),
                         ("month", "Last 30 Days", "2026-09-17", "2026-10-16"),
                         ("october", "This Month", "2026-10-01", "2026-10-31"),
                     ] {
-                        content = content.child(DatePickerPreset::bind(
+                        presets = presets.child(DatePickerPreset::bind(
                             &picker,
                             DatePickerPresetProps {
                                 value: selected_range(start, end),
@@ -250,6 +283,21 @@ impl Render for Demo {
                             },
                         ));
                     }
+                    content = content.child(presets);
+                }
+                if asking.get() {
+                    const MESSAGE: &str = "Pick a check-out date to finish your stay.";
+                    content = content.child(
+                        styles::hint()
+                            .id("date-picker-dismissal-hint")
+                            .role(Role::Alert)
+                            .aria_label(MESSAGE)
+                            .a11y_synthetic_children(|tree| {
+                                tree.parent_node()
+                                    .set_live(gpui::accesskit::Live::Assertive);
+                            })
+                            .child(MESSAGE),
+                    );
                 }
                 if state.presentation == Presentation::Sheet {
                     panel().child(content)
@@ -261,39 +309,46 @@ impl Render for Demo {
         let mut root = styles::stack()
             .child(
                 styles::row()
+                    .on_children_prepainted(move |children, _, _| {
+                        if let Some(bounds) = children.iter().copied().reduce(|a, b| a.union(&b)) {
+                            field_bounds.set(bounds);
+                        }
+                    })
                     .child(start)
+                    .when(example.is_range(), |row| {
+                        row.child(styles::hint().child("–"))
+                    })
                     .children(end)
                     .children(clear)
                     .child(trigger),
             )
             .children(hint)
             .children(content);
-        if self.asking.get() {
-            root = root.child(styles::hint().child("Choose a check-out date before closing."));
-        }
         if example == Example::Controller {
             let set = self.picker.clone();
             let open = self.picker.clone();
-            root = root.child(
-                styles::row()
-                    .child(
-                        button("set-date", "Choose Christmas", "Choose Christmas").on_click(
+            root = styles::stack()
+                .child(
+                    styles::row()
+                        .child(
+                            button("set-date", "Choose Christmas", "Choose Christmas").on_click(
+                                move |_, w, cx| {
+                                    set.api().set_value(
+                                        DatePickerValue::Single("2026-12-25".into()),
+                                        Default::default(),
+                                        w,
+                                        cx,
+                                    );
+                                },
+                            ),
+                        )
+                        .child(button("open-calendar", "Open", "Open").on_click(
                             move |_, w, cx| {
-                                set.api().set_value(
-                                    DatePickerValue::Single("2026-12-25".into()),
-                                    Default::default(),
-                                    w,
-                                    cx,
-                                );
+                                open.api().set_open(true, Default::default(), w, cx);
                             },
-                        ),
-                    )
-                    .child(
-                        button("open-calendar", "Open", "Open").on_click(move |_, w, cx| {
-                            open.api().set_open(true, Default::default(), w, cx);
-                        }),
-                    ),
-            );
+                        )),
+                )
+                .child(root);
         }
         let root = self.picker.bind("date-picker-root", root);
         if example == Example::Form {
@@ -364,8 +419,9 @@ fn date_input(
             let colors = styles::colors();
             input
                 .aria_label(label)
+                .when(end || label == "Check in", |input| input.placeholder(label))
                 .w(px(if end || label == "Check in" {
-                    80.
+                    96.
                 } else {
                     106.
                 }))
@@ -392,7 +448,11 @@ fn panel() -> Div {
         .bg(colors.paper)
 }
 
-fn calendar_view(calendar: gpui_ui_sdk::calendar::Calendar) -> impl IntoElement {
+fn calendar_view(
+    calendar: gpui_ui_sdk::calendar::Calendar,
+    months: usize,
+    stack_months: bool,
+) -> impl IntoElement {
     calendar
         .child(
             div()
@@ -406,49 +466,45 @@ fn calendar_view(calendar: gpui_ui_sdk::calendar::Calendar) -> impl IntoElement 
                 )
                 .child(DatePickerNext::new().px(px(6.)).child("›")),
         )
-        .child(DatePickerGrid::new(0).with_state(|grid, state| {
-            let weekdays =
-                DatePickerWeekdays::new()
-                    .flex()
-                    .children((0..state.weekdays.len()).map(|index| {
-                        DatePickerWeekday::new(index)
-                            .w(px(26.))
-                            .with_state(|day, state| day.child(state.label.clone()))
-                    }));
-            let weeks = state.weeks.iter().map(|week| {
-                DatePickerWeek::new()
-                    .flex()
-                    .children(week.iter().map(|cell| {
-                        if cell.hidden {
-                            div().size(px(26.)).into_any_element()
-                        } else {
-                            DatePickerDay::new(&cell.date, 0)
-                                .size(px(26.))
-                                .rounded_sm()
-                                .with_state(|day, state| {
-                                    let colors = styles::colors();
-                                    day.when(state.selected || state.in_range, |day| {
-                                        day.bg(colors.surface_2)
-                                    })
-                                    .when(state.disabled || state.unavailable, |day| {
-                                        day.text_color(colors.muted)
-                                    })
-                                    .child(
-                                        state
-                                            .date
-                                            .rsplit('-')
-                                            .next()
-                                            .unwrap_or_default()
-                                            .trim_start_matches('0')
-                                            .to_owned(),
-                                    )
-                                })
-                                .into_any_element()
-                        }
-                    }))
-            });
-            grid.child(weekdays).children(weeks)
-        }))
+        .child(
+            styles::row()
+                .items_start()
+                .when(stack_months, |row| row.flex_col().items_center())
+                .children((0..months).map(picker_grid)),
+        )
+}
+
+fn picker_grid(offset: usize) -> DatePickerGrid {
+    DatePickerGrid::new(offset).with_state(move |grid, state| {
+        let weekdays = DatePickerWeekdays::new()
+            .flex()
+            .children((0..state.weekdays.len()).map(|index| {
+                DatePickerWeekday::new(index)
+                    .w(px(34.))
+                    .text_center()
+                    .with_state(|day, state| day.child(state.label.clone()))
+            }));
+        let weeks = state.weeks.iter().map(|week| {
+            DatePickerWeek::new()
+                .flex()
+                .children(week.iter().map(|cell| {
+                    if cell.hidden {
+                        div().w(px(34.)).h(px(26.)).into_any_element()
+                    } else {
+                        DatePickerDay::new(&cell.date, offset)
+                            .w(px(34.))
+                            .h(px(26.))
+                            .text_center()
+                            .rounded_sm()
+                            .with_state(|day, state| {
+                                super::calendar::style_day(day, state).child(state.label.clone())
+                            })
+                            .into_any_element()
+                    }
+                }))
+        });
+        grid.child(weekdays).children(weeks)
+    })
 }
 
 fn render_example(example: Example, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -500,5 +556,41 @@ mod tests {
                 .unwrap_or_default(),
             ""
         );
+    }
+
+    #[gpui::test]
+    fn date_picker_dismissible_demo_announces_a_refused_close(cx: &mut TestAppContext) {
+        let cx = mount("date-picker/dismissible", cx);
+        assert!(nodes("Alert", cx).is_empty());
+        press("tab alt-down", cx);
+        assert!(!nodes("Grid", cx).is_empty());
+        press("escape", cx);
+        assert!(!nodes("Grid", cx).is_empty());
+        assert!(
+            nodes("Alert", cx)
+                .iter()
+                .any(|node| { node["label"] == "Pick a check-out date to finish your stay." })
+        );
+    }
+
+    #[gpui::test]
+    fn date_picker_range_demo_opens_two_calendar_grids(cx: &mut TestAppContext) {
+        let cx = mount("date-picker/range", cx);
+        assert!(nodes("Grid", cx).is_empty());
+        press("tab alt-down", cx);
+        assert_eq!(nodes("Grid", cx).len(), 2);
+        press("right enter", cx);
+        assert_eq!(nodes("Grid", cx).len(), 2);
+        assert!(
+            nodes("TextInput", cx)
+                .iter()
+                .any(|node| node["value"] == "10/13/2026")
+        );
+        press("right right right enter", cx);
+        assert!(nodes("Grid", cx).is_empty());
+        let inputs = nodes("TextInput", cx);
+        for value in ["10/13/2026", "10/16/2026"] {
+            assert!(inputs.iter().any(|node| node["value"] == value));
+        }
     }
 }

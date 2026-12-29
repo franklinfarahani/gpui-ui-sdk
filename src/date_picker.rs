@@ -8,8 +8,8 @@ use crate::{
     calendar::{
         Calendar, CalendarAnchorChangeReason, CalendarController, CalendarMode,
         CalendarMonthChangeReason, CalendarOptions, CalendarPageBy, CalendarValue, DateBounds,
-        DateMatchers, ISOMonth, RangeRules, allowed_range, create_calendar_controller,
-        month_to_show,
+        DateMatchers, ISOMonth, RangeRules, allowed_range, calendar_step,
+        create_calendar_controller, month_to_show,
     },
     date::{
         self, DateTimeFormatOptions, ISODate, MonthFormat, NameWidth, NumericFormat, WeekdayWidth,
@@ -295,9 +295,10 @@ pub struct DatePickerOptions {
     pub mode: DatePickerMode,
     /// The owner's controlled selection.
     pub value: Option<DatePickerValue>,
-    /// The starting selection for an uncontrolled picker.
+    /// Starting selection and form reset target. An omitted default leaves a
+    /// controlled value alone on reset. Use `Some(DatePickerValue::None)` to clear it.
     #[doc(alias = "defaultValue")]
-    pub default_value: DatePickerValue,
+    pub default_value: Option<DatePickerValue>,
     /// Observes or cancels a value proposal.
     #[doc(alias = "onValueChange")]
     pub on_value_change: Option<Listener<DatePickerValue, DatePickerValueChangeReason>>,
@@ -509,12 +510,13 @@ const DATE_PICKER_PRESET: crate::popups::PopupPreset = crate::popups::PopupPrese
 struct Model {
     options: DatePickerOptions,
     value: DatePickerValue,
+    initial: DatePickerValue,
     month: ISOMonth,
+    first_month: Option<ISOMonth>,
     drafts: [Option<String>; 2],
     invalid: [bool; 2],
-    pending: [Option<ISODate>; 2],
+    anchor: Option<ISODate>,
     accepted_for_reveal: bool,
-    retain_on_owner_clear: bool,
     picked: Option<InputEvent>,
     close_after_pick: bool,
     input_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -531,26 +533,79 @@ impl Model {
             .unwrap_or_else(|| date::today_date(self.options.time_zone.as_deref()))
     }
 
-    fn initial_month(&self) -> ISOMonth {
-        self.options
-            .month
-            .clone()
-            .or_else(|| self.value.first().map(month_of))
-            .or_else(|| self.options.default_month.clone())
-            .filter(|month| valid_month(month))
-            .unwrap_or_else(|| {
-                month_of(&date::clamp_date(
-                    &self.reference(),
-                    self.options
-                        .min
-                        .as_deref()
-                        .filter(|date| date::is_iso_date(*date)),
-                    self.options
-                        .max
-                        .as_deref()
-                        .filter(|date| date::is_iso_date(*date)),
-                ))
-            })
+    fn bounded_month(&self, day: &str) -> ISOMonth {
+        month_of(&date::clamp_date(
+            day,
+            self.options
+                .min
+                .as_deref()
+                .filter(|day| date::is_iso_date(*day)),
+            self.options
+                .max
+                .as_deref()
+                .filter(|day| date::is_iso_date(*day)),
+        ))
+    }
+
+    fn opening_month(&self) -> Option<ISOMonth> {
+        if let Some(day) = self.value.first() {
+            let month = self.bounded_month(day);
+            month_to_show(
+                &format!("{month}-01"),
+                &self.month,
+                self.options.months.unwrap_or(1),
+                self.options.page_by,
+            )
+        } else {
+            Some(
+                self.first_month
+                    .clone()
+                    .unwrap_or_else(|| self.bounded_month(&self.reference())),
+            )
+        }
+    }
+
+    fn clear_drafts(&mut self) {
+        self.drafts = Default::default();
+        self.invalid = Default::default();
+    }
+
+    fn date_at(&self, end: bool) -> Option<&str> {
+        if self.options.mode == DatePickerMode::Range
+            && let Some(anchor) = self.anchor.as_deref()
+        {
+            return (!end).then_some(anchor);
+        }
+        self.value.at(end)
+    }
+
+    fn short_date(&self, day: &str) -> String {
+        date::format_date(
+            day,
+            self.options.locale.as_deref(),
+            Some(DateTimeFormatOptions {
+                year: Some(NumericFormat::Numeric),
+                month: Some(MonthFormat::TwoDigit),
+                day: Some(NumericFormat::TwoDigit),
+                ..Default::default()
+            }),
+        )
+        .replace(['\u{200e}', '\u{200f}'], "")
+    }
+
+    fn parse(&self, text: &str) -> Result<Option<ISODate>, ()> {
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+        date::parse_date(
+            text,
+            self.options.locale.as_deref(),
+            date::ParseDateOptions {
+                reference_date: Some(self.reference()),
+            },
+        )
+        .map(Some)
+        .ok_or(())
     }
 
     fn disabled(&self) -> bool {
@@ -632,6 +687,24 @@ impl DatePickerValue {
             days.sort_unstable();
         }
         self
+    }
+
+    fn normalized(self, mode: DatePickerMode) -> Self {
+        match (mode, self.sorted()) {
+            (DatePickerMode::Single, Self::Single(day)) if date::is_iso_date(day.as_str()) => {
+                Self::Single(day)
+            }
+            (DatePickerMode::Single, Self::Range(days)) => days
+                .into_iter()
+                .find(|day| date::is_iso_date(day.as_str()))
+                .map_or(Self::None, Self::Single),
+            (DatePickerMode::Range, Self::Range(days))
+                if days.iter().all(|day| date::is_iso_date(day.as_str())) =>
+            {
+                Self::Range(days)
+            }
+            _ => Self::None,
+        }
     }
 
     fn calendar(&self, mode: DatePickerMode) -> CalendarValue {
@@ -783,7 +856,7 @@ impl DatePickerController {
 
     fn reset_anchor(&self, cx: &mut App) {
         if let Some(model) = self.model.borrow_mut().as_mut() {
-            model.pending = Default::default();
+            model.anchor = None;
         }
         self.calendar.sync_anchor(None, cx);
     }
@@ -816,8 +889,7 @@ impl DatePickerController {
     ) -> bool {
         let value = value.sorted();
         let callback = self.model.borrow().as_ref().and_then(|model| {
-            (model.accepts(&value) && value != model.value)
-                .then(|| model.options.on_value_change.clone())
+            (value != model.value).then(|| model.options.on_value_change.clone())
         });
         let Some(callback) = callback else {
             return false;
@@ -832,12 +904,10 @@ impl DatePickerController {
         };
         if model.options.value.is_none() {
             model.value = value;
+            model.clear_drafts();
         } else {
             model.accepted_for_reveal = reveal;
         }
-        model.drafts = Default::default();
-        model.pending = Default::default();
-        model.invalid = Default::default();
         true
     }
 
@@ -881,7 +951,8 @@ impl DatePickerController {
         window: &mut Window,
         _: &mut App,
     ) -> bool {
-        let accepted = self.request_month(
+        let accepted = Self::request_month(
+            &self.model,
             month,
             proposal(options.reason.unwrap_or_default(), options.event),
         );
@@ -891,17 +962,27 @@ impl DatePickerController {
         accepted
     }
 
+    fn reveal_on_open(model: &RefCell<Option<Model>>) {
+        let target = model.borrow().as_ref().and_then(Model::opening_month);
+        if let Some(month) = target {
+            Self::request_month(
+                model,
+                month,
+                proposal(DatePickerMonthChangeReason::Imperative, None),
+            );
+        }
+    }
+
     fn request_month(
-        &self,
+        model: &RefCell<Option<Model>>,
         month: ISOMonth,
         details: EventDetails<DatePickerMonthChangeReason, InputEvent>,
     ) -> bool {
         if !valid_month(&month) {
             return false;
         }
-        let callback = self.model.borrow().as_ref().and_then(|model| {
-            (!model.options.disabled && month != model.month)
-                .then(|| model.options.on_month_change.clone())
+        let callback = model.borrow().as_ref().and_then(|model| {
+            (month != model.month).then(|| model.options.on_month_change.clone())
         });
         let Some(callback) = callback else {
             return false;
@@ -910,7 +991,7 @@ impl DatePickerController {
         {
             return false;
         }
-        if let Some(model) = self.model.borrow_mut().as_mut()
+        if let Some(model) = model.borrow_mut().as_mut()
             && model.options.month.is_none()
         {
             model.month = month;
@@ -953,42 +1034,21 @@ impl DatePickerController {
     fn step(
         &self,
         direction: i64,
-        mut options: DatePickerChangeOptions<DatePickerMonthChangeReason>,
+        options: DatePickerChangeOptions<DatePickerMonthChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let step = self.model.borrow().as_ref().and_then(|model| {
-            let months = model.options.months.unwrap_or(1).max(1) as i64;
-            let amount = if model.options.page_by == CalendarPageBy::Month {
-                1
-            } else {
-                months
-            };
-            let bound = model.bounds();
-            let blocked = if direction < 0 {
-                bound
-                    .min
-                    .and_then(date::to_iso_date)
-                    .is_some_and(|min| model.month <= month_of(&min))
-            } else {
-                let last = date::add_months(&format!("{}-01", model.month), months - 1);
-                bound
-                    .max
-                    .and_then(date::to_iso_date)
-                    .is_some_and(|max| month_of(&last) >= month_of(&max))
-            };
-            (!blocked && !model.disabled()).then(|| (model.month.clone(), amount))
+        let step = self.model.borrow().as_ref().map(|model| {
+            calendar_step(
+                &model.month,
+                model.options.months.unwrap_or(1),
+                model.options.page_by,
+                model.bounds(),
+                model.disabled(),
+                direction,
+            )
         });
-        let Some((month, amount)) = step else {
-            return false;
-        };
-        let date = date::add_months(&format!("{month}-01"), direction * amount);
-        options.reason.get_or_insert(if direction < 0 {
-            DatePickerMonthChangeReason::PreviousPress
-        } else {
-            DatePickerMonthChangeReason::NextPress
-        });
-        self.set_month(month_of(&date), options, window, cx)
+        step.is_some_and(|step| !step.disabled && self.set_month(step.month, options, window, cx))
     }
 
     /// Focuses the open calendar's day or tab stop.
@@ -1067,23 +1127,9 @@ impl DatePickerController {
             return String::new();
         };
         model.drafts[usize::from(end)].clone().unwrap_or_else(|| {
-            model.pending[usize::from(end)]
-                .as_deref()
-                .or_else(|| model.value.at(end))
-                .filter(|day| date::is_iso_date(*day))
-                .map_or_else(String::new, |day| {
-                    date::format_date(
-                        day,
-                        model.options.locale.as_deref(),
-                        Some(DateTimeFormatOptions {
-                            year: Some(NumericFormat::Numeric),
-                            month: Some(MonthFormat::TwoDigit),
-                            day: Some(NumericFormat::TwoDigit),
-                            ..Default::default()
-                        }),
-                    )
-                    .replace(['\u{200e}', '\u{200f}'], "")
-                })
+            model
+                .date_at(end)
+                .map_or_else(String::new, |day| model.short_date(day))
         })
     }
 
@@ -1093,7 +1139,6 @@ impl DatePickerController {
             && !model.options.read_only
         {
             model.drafts[usize::from(end)] = Some(text);
-            model.invalid[usize::from(end)] = false;
             window.refresh();
         }
     }
@@ -1115,114 +1160,87 @@ impl DatePickerController {
             let Some(text) = model.drafts[index].as_deref() else {
                 return;
             };
-            let parse = |input: &str| {
-                if input.trim().is_empty() {
-                    return Ok(None);
-                }
-                let parsed = date::parse_date(
-                    input,
-                    model.options.locale.as_deref(),
-                    date::ParseDateOptions {
-                        reference_date: Some(model.reference()),
-                    },
-                )
-                .ok_or(())?;
-                let limits = DateBounds {
-                    min: model.options.min.as_deref().and_then(parse_iso_date),
-                    max: model.options.max.as_deref().and_then(parse_iso_date),
-                };
-                if parse_iso_date(&parsed).is_some_and(|day| {
-                    limits.contains(day)
-                        && !model
-                            .options
-                            .unavailable
-                            .iter()
-                            .any(|rule| rule.matches(day))
-                }) {
-                    Ok(Some(parsed))
-                } else {
-                    Err(())
-                }
-            };
             let other = model.drafts[1 - index].as_deref().map_or_else(
-                || {
-                    Ok(model.pending[1 - index]
-                        .clone()
-                        .or_else(|| model.value.at(!end).map(str::to_owned)))
-                },
-                parse,
+                || Ok(model.date_at(!end).map(str::to_owned)),
+                |text| model.parse(text),
             );
-            (parse(text), other, model.options.mode)
+            (model.parse(text), other, model.options.mode)
         };
-        let Ok(parsed) = parsed else {
+        let invalid = |window: &mut Window| {
             if let Some(model) = self.model.borrow_mut().as_mut() {
                 model.invalid[index] = true;
             }
             window.refresh();
-            return;
         };
-        let options = DatePickerChangeOptions {
-            reason: Some(DatePickerValueChangeReason::InputCommit),
-            event: event.clone(),
+        let Ok(parsed) = parsed else {
+            return invalid(window);
         };
-        if mode == DatePickerMode::Single {
-            let value = parsed
+        if parsed.as_deref().is_some_and(|day| {
+            self.model
+                .borrow()
+                .as_ref()
+                .is_none_or(|m| m.blocked_date(day))
+        }) {
+            return invalid(window);
+        }
+        let mut partial = false;
+        let value = if mode == DatePickerMode::Single {
+            parsed
                 .clone()
-                .map_or(DatePickerValue::None, DatePickerValue::Single);
-            self.set_value(value, options, window, cx);
-            if let Some(model) = self.model.borrow_mut().as_mut() {
-                model.drafts[index] = None;
-                model.invalid[index] = false;
-            }
-        } else if let Ok(Some(other)) = &other
-            && let Some(day) = &parsed
-        {
+                .map_or(DatePickerValue::None, DatePickerValue::Single)
+        } else if let (Some(day), Ok(Some(other))) = (&parsed, &other) {
             let (start, end) = if end { (other, day) } else { (day, other) };
             let value = DatePickerValue::Range([start.clone(), end.clone()]);
             if start > end
-                || !self
+                || self
                     .model
                     .borrow()
                     .as_ref()
-                    .is_some_and(|model| model.accepts(&value))
+                    .is_none_or(|model| !model.valid_value(&value))
             {
-                if let Some(model) = self.model.borrow_mut().as_mut() {
-                    model.invalid[index] = true;
-                }
-                window.refresh();
-                return;
+                return invalid(window);
             }
-            self.set_value(value, options, window, cx);
-        } else if other.is_ok() {
-            let other = other.ok().flatten();
-            let previous = self
-                .model
-                .borrow()
-                .as_ref()
-                .map(|model| (model.drafts.clone(), model.invalid));
-            self.clear(options, window, cx);
-            if let Some(model) = self.model.borrow_mut().as_mut() {
-                if let Some((drafts, invalid)) = previous {
-                    model.drafts = drafts;
-                    model.invalid = invalid;
-                }
-                model.pending[index] = parsed.clone();
-                model.pending[1 - index] = other;
-                model.retain_on_owner_clear =
-                    model.options.value.is_some() && model.pending.iter().any(Option::is_some);
-                model.invalid[index] = false;
-                if model.pending == [None, None] {
-                    model.drafts = Default::default();
-                }
+            value
+        } else {
+            partial = parsed.is_some() || other != Ok(None);
+            DatePickerValue::None
+        };
+        let previous = self
+            .model
+            .borrow()
+            .as_ref()
+            .map(|m| (m.drafts[1 - index].clone(), m.invalid[1 - index]));
+        self.reset_anchor(cx);
+        self.request_value(
+            value,
+            proposal(DatePickerValueChangeReason::InputCommit, event.clone()),
+            false,
+        );
+        if let Some(model) = self.model.borrow_mut().as_mut() {
+            model.clear_drafts();
+            if partial {
+                let (draft, invalid) = previous.unwrap_or_default();
+                model.drafts[index] = Some(
+                    parsed
+                        .as_deref()
+                        .map_or_else(String::new, |day| model.short_date(day)),
+                );
+                model.drafts[1 - index] = match &other {
+                    Ok(Some(day)) => Some(model.short_date(day)),
+                    Ok(None) => Some(String::new()),
+                    Err(()) => draft,
+                };
+                model.invalid[1 - index] = invalid;
+                model.anchor = if end {
+                    other.ok().flatten()
+                } else {
+                    parsed.clone()
+                };
             }
-        } else if let Some(model) = self.model.borrow_mut().as_mut() {
-            // An invalid other endpoint must stay visible and keep the held range.
-            model.pending[index] = parsed.clone();
-            model.invalid[index] = false;
         }
         if let Some(day) = parsed {
-            self.set_month(
-                month_of(&day),
+            self.reveal_date(
+                &day,
                 DatePickerChangeOptions {
                     reason: Some(DatePickerMonthChangeReason::InputCommit),
                     event,
@@ -1250,19 +1268,30 @@ impl DatePicker {
             .controller
             .take()
             .unwrap_or_else(create_date_picker_controller);
+        let initial = options
+            .default_value
+            .clone()
+            .unwrap_or_default()
+            .normalized(options.mode);
         let value = options
             .value
             .clone()
-            .unwrap_or_else(|| options.default_value.clone())
-            .sorted();
+            .map_or_else(|| initial.clone(), |v| v.normalized(options.mode));
+        let first_month = options
+            .month
+            .iter()
+            .chain(&options.default_month)
+            .find(|month| valid_month(month))
+            .cloned();
         let mut model = Model {
             value,
+            initial,
+            first_month,
             month: String::new(),
             drafts: Default::default(),
             invalid: Default::default(),
-            pending: Default::default(),
+            anchor: None,
             accepted_for_reveal: false,
-            retain_on_owner_clear: false,
             picked: None,
             close_after_pick: false,
             input_bounds: Rc::default(),
@@ -1270,7 +1299,11 @@ impl DatePicker {
             inputs: Default::default(),
             options: options.clone(),
         };
-        model.month = model.initial_month();
+        model.month = model
+            .first_month
+            .clone()
+            .or_else(|| model.value.first().map(month_of))
+            .unwrap_or_else(|| model.bounded_month(&model.reference()));
         api.model.replace(Some(model));
         if options.open.is_none() && options.default_open {
             api.set_open(true, Default::default(), window, cx);
@@ -1297,16 +1330,15 @@ impl DatePicker {
             let mut lock = self.api.model.borrow_mut();
             let Some(model) = lock.as_mut() else { return };
             let mut reveal = None;
-            if let Some(controlled) = &options.value
-                && &model.value != controlled
+            if let Some(default) = &options.default_value {
+                model.initial = default.clone().normalized(options.mode);
+            }
+            if let Some(controlled) = options.value.clone().map(|v| v.normalized(options.mode))
+                && model.value != controlled
             {
-                model.value = controlled.clone().sorted();
-                let retain = std::mem::take(&mut model.retain_on_owner_clear);
-                if !retain || model.value != DatePickerValue::None {
-                    model.drafts = Default::default();
-                    model.invalid = Default::default();
-                    model.pending = Default::default();
-                }
+                model.value = controlled;
+                model.clear_drafts();
+                model.anchor = None;
                 if std::mem::take(&mut model.accepted_for_reveal) {
                     reveal = model.value.first().map(str::to_owned);
                 }
@@ -1315,9 +1347,6 @@ impl DatePicker {
                 model.month.clone_from(month);
             }
             model.options = options.clone();
-            if opening_from_owner && reveal.is_none() {
-                model.month = model.initial_month();
-            }
             (
                 std::mem::take(&mut model.close_after_pick),
                 model.picked.take(),
@@ -1325,9 +1354,12 @@ impl DatePicker {
                 reveal,
             )
         };
-        if let Some(day) = reveal {
+        if opening_from_owner {
+            DatePickerApi::reveal_on_open(&self.api.model);
+        } else if let Some(day) = reveal {
             self.api.reveal_date(&day, Default::default(), window, cx);
         }
+        let uncontrolled = options.open.is_none();
         let changed = options.on_open_change.clone();
         let model = Rc::downgrade(&self.api.model);
         let open_change = move |open, details: &mut crate::popups::PopupOpenChangeDetails<'_>| {
@@ -1339,10 +1371,10 @@ impl DatePicker {
             {
                 details.cancel();
             } else if open
+                && uncontrolled
                 && let Some(model) = model.upgrade()
-                && let Some(model) = model.borrow_mut().as_mut()
             {
-                model.month = model.initial_month();
+                DatePickerApi::reveal_on_open(&model);
             }
         };
         self.api.popup.configure(
@@ -1387,9 +1419,7 @@ impl DatePicker {
             open: self.api.is_open(),
             disabled: model.disabled(),
             read_only: model.options.read_only,
-            invalid: model.field.invalid
-                || model.invalid.contains(&true)
-                || !model.valid_value(&model.value),
+            invalid: model.invalid_at(false) || model.invalid_at(true),
         }
     }
 
@@ -1440,7 +1470,8 @@ impl DatePicker {
                         DatePickerMonthChangeReason::SelectChange
                     }
                 };
-                if !control.request_month(month, translate(reason, details)) {
+                if !DatePickerApi::request_month(&control.model, month, translate(reason, details))
+                {
                     details.cancel();
                 }
             };
@@ -1449,12 +1480,9 @@ impl DatePicker {
             move |anchor: Option<ISODate>,
                   details: &mut ChangeDetails<CalendarAnchorChangeReason, InputEvent>| {
                 if let Some(model) = control.model.borrow_mut().as_mut() {
+                    model.anchor = anchor;
                     if details.reason == CalendarAnchorChangeReason::EscapeKey {
-                        model.pending = Default::default();
-                        model.drafts = Default::default();
-                        model.invalid = Default::default();
-                    } else if anchor.is_some() {
-                        model.pending[0] = anchor;
+                        model.clear_drafts();
                     }
                 }
             };

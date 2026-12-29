@@ -1091,7 +1091,7 @@ fn schedule_initial_focus<P: 'static, R: 'static>(
     panel: &FocusHandle,
     source: ChangeSource,
     setting: PopupFocusTarget,
-    preferred: Option<FocusHandle>,
+    preferred: impl FnOnce() -> Option<FocusHandle> + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1117,7 +1117,7 @@ fn schedule_initial_focus<P: 'static, R: 'static>(
         drop(popup);
         match setting {
             PopupFocusTarget::Auto if source == ChangeSource::Touch => panel.focus(window, cx),
-            PopupFocusTarget::Auto => match preferred {
+            PopupFocusTarget::Auto => match preferred() {
                 Some(handle) if handle.is_rendered(window) => handle.focus(window, cx),
                 _ => focus_content(&panel, window, cx),
             },
@@ -1249,18 +1249,28 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
     cx: &mut App,
     render: impl Fn(PopupContentState<P>) -> Div + 'static,
 ) -> Option<AnyElement> {
-    render_popup_content(controller, focus, props, inline, false, window, cx, render)
+    render_popup_content(controller, focus, props, inline, None, window, cx, render)
 }
 
 pub(crate) fn popup_content_with_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
     focus: FocusHandle,
     props: PopupContentProps,
+    preferred: impl FnOnce() -> Option<FocusHandle> + 'static,
     window: &mut Window,
     cx: &mut App,
     render: impl Fn(PopupContentState<P>) -> Div + 'static,
 ) -> Option<AnyElement> {
-    render_popup_content(controller, focus, props, false, true, window, cx, render)
+    render_popup_content(
+        controller,
+        focus,
+        props,
+        false,
+        Some(Box::new(preferred)),
+        window,
+        cx,
+        render,
+    )
 }
 
 // Keep the exit visible while presses fall through to the page. GPUI records
@@ -1325,7 +1335,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     focus: FocusHandle,
     props: PopupContentProps,
     inline: bool,
-    focus_on_open: bool,
+    preferred: Option<Box<dyn FnOnce() -> Option<FocusHandle>>>,
     window: &mut Window,
     cx: &mut App,
     render: impl Fn(PopupContentState<P>) -> Div + 'static,
@@ -1477,14 +1487,14 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     );
     watch_content_focus(controller, &focus, window, cx);
     if let Some(source) = focus_pending
-        && (preset.press || focus_on_open)
+        && (preset.press || preferred.is_some())
     {
         schedule_initial_focus(
             controller,
             &focus,
             source,
             props.initial_focus,
-            None,
+            move || preferred.and_then(|resolve| resolve()),
             window,
             cx,
         );
@@ -2199,7 +2209,7 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
             &focus,
             source,
             props.initial_focus,
-            preferred_focus,
+            move || preferred_focus,
             window,
             cx,
         );
