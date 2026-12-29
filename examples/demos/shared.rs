@@ -80,6 +80,35 @@ impl Render for Stage {
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
+            "behaviors/area"
+            | "behaviors/area-picker"
+            | "behaviors/area-color"
+            | "behaviors/area-effect"
+            | "behaviors/area-focal"
+            | "behaviors/hold-delete"
+            | "behaviors/hold-cart"
+            | "behaviors/hold-voice"
+            | "behaviors/preview"
+            | "behaviors/preview-fonts"
+            | "behaviors/preview-themes"
+            | "behaviors/preview-wallpaper"
+            | "behaviors/preview-tabs"
+            | "behaviors/preview-filters"
+            | "behaviors/swipe-actions"
+            | "behaviors/swipe-full"
+            | "behaviors/swipe-mail"
+            | "behaviors/swipe-alerts"
+            | "behaviors/swipe-dismiss"
+            | "behaviors/swipe-groceries" => {
+                let max = match self.id.as_str() {
+                    "behaviors/area-focal" => 302.,
+                    id if id.starts_with("behaviors/area") => 274.,
+                    "behaviors/hold-delete" | "behaviors/hold-cart" => 520.,
+                    "behaviors/preview-wallpaper" => 256.,
+                    _ => 370.,
+                };
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., max)
+            }
             "behaviors/move"
             | "behaviors/resize"
             | "behaviors/spans"

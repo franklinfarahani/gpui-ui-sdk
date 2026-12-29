@@ -1,5 +1,5 @@
 use super::*;
-use crate::number::StepRange;
+use crate::number::{ScrubEase, StepRange, scrub_to};
 
 /// A point in the area's value units.
 pub type AreaValue = Point;
@@ -55,22 +55,23 @@ impl AreaAxis {
     }
 
     fn snap(&self, value: f64) -> f64 {
-        StepRange::new(self.min, self.max, self.step.max(0.0)).map_or_else(
-            || value.max(self.min).min(self.max),
-            |range| range.snap(value),
-        )
+        let range = StepRange {
+            min: self.min,
+            max: self.max,
+            step: self.step,
+        };
+        scrub_to(value, range.into(), false, ScrubEase::Off).value
     }
 }
 
 type CommitHandler = Box<dyn FnMut(AreaValue, Change<'_, AreaReason>)>;
 
 /// Area policy and change callbacks.
-#[derive(Default)]
 pub struct AreaOptions {
-    /// Initial value. Use `Area::sync_value` after an owner update.
-    pub value: AreaValue,
-    /// Receives proposed snapped values and may reject them.
-    pub set: Option<ChangeHandler<AreaValue, AreaReason>>,
+    /// Reads the owner's current point, including changes made outside this gesture.
+    pub value: Box<dyn Fn() -> AreaValue>,
+    /// Writes the snapped point to the owner. Return false to reject it.
+    pub set: ChangeHandler<AreaValue, AreaReason>,
     /// Resolves the horizontal axis. Defaults to a 0–1 range.
     pub x: Option<Box<dyn Fn() -> AreaAxis>>,
     /// Resolves the vertical axis. Defaults to a 0–1 range.
@@ -126,20 +127,16 @@ pub struct AreaThumbAttrs {
 /// Two-dimensional bounded value selection.
 #[derive(Debug)]
 pub struct Area {
-    value: AreaValue,
     options: AreaOptions,
-    disabled: bool,
     gesture: Option<(Gesture, AreaReason)>,
 }
 
-/// Creates an area model from its initial value and interaction policy.
+/// Creates an area model from its owner and interaction policy.
 #[must_use]
 #[doc(alias = "createArea")]
 pub fn create_area(options: AreaOptions) -> Area {
     Area {
-        value: options.value,
         options,
-        disabled: false,
         gesture: None,
     }
 }
@@ -148,22 +145,10 @@ impl Area {
     /// The current value.
     #[must_use]
     pub fn value(&self) -> AreaValue {
-        self.value
+        (self.options.value)()
     }
 
-    /// Syncs the externally managed value and observes any disabled-state changes.
-    pub fn sync_value(&mut self, value: AreaValue) {
-        self.value = value;
-        self.refresh();
-    }
-
-    /// Sets the local disabled state, committing the current drag if it becomes disabled.
-    pub fn set_disabled(&mut self, disabled: bool) {
-        self.disabled = disabled;
-        self.refresh();
-    }
-
-    /// Ends a drag if the dynamic disabled policy now forbids interaction.
+    /// Call after an owner update to end a drag if the area was disabled.
     pub fn refresh(&mut self) {
         if self.disabled() {
             self.cancel();
@@ -171,12 +156,10 @@ impl Area {
     }
 
     fn disabled(&self) -> bool {
-        self.disabled
-            || self
-                .options
-                .disabled
-                .as_ref()
-                .is_some_and(|disabled| disabled())
+        self.options
+            .disabled
+            .as_ref()
+            .is_some_and(|disabled| disabled())
     }
 
     fn axes(&self) -> (AreaAxis, AreaAxis) {
@@ -203,17 +186,7 @@ impl Area {
             x: x.snap(value.x),
             y: y.snap(value.y),
         };
-        if value == self.value
-            || self
-                .options
-                .set
-                .as_mut()
-                .is_some_and(|set| !set(value, details))
-        {
-            return false;
-        }
-        self.value = value;
-        true
+        value != self.value() && (self.options.set)(value, details)
     }
 
     fn at(&self, position: Point, area: Rect, rtl: bool) -> Point {
@@ -310,7 +283,7 @@ impl Area {
 
     fn commit(&mut self, details: Change<'_, AreaReason>) {
         if let Some(commit) = &mut self.options.on_commit {
-            commit(self.value, details);
+            commit((self.options.value)(), details);
         }
     }
 
@@ -320,7 +293,7 @@ impl Area {
         if prevented || self.disabled() || mods.alt || mods.control || mods.platform {
             return false;
         }
-        let mut next = self.value;
+        let mut next = self.value();
         let (x, y) = self.axes();
         let times = if mods.shift { 10.0 } else { 1.0 };
         match event.key.as_str() {
@@ -350,10 +323,11 @@ impl Area {
     /// Value fractions with the vertical axis increasing upward.
     #[must_use]
     pub fn fractions(&self) -> Point {
+        let value = self.value();
         let (x, y) = self.axes();
         Point {
-            x: x.fraction(self.value.x),
-            y: y.fraction(self.value.y),
+            x: x.fraction(value.x),
+            y: y.fraction(value.y),
         }
     }
 
@@ -363,8 +337,8 @@ impl Area {
     pub fn thumb_style(&self) -> AreaThumbStyle {
         let fractions = self.fractions();
         AreaThumbStyle {
-            inline_start: (fractions.x * 10000.0).round() / 10000.0,
-            top: ((1.0 - fractions.y) * 10000.0).round() / 10000.0,
+            inline_start: round_to_grid(fractions.x * 10000., 1.) / 10000.0,
+            top: round_to_grid((1. - fractions.y) * 10000., 1.) / 10000.0,
             fractions,
         }
     }
@@ -374,18 +348,19 @@ impl Area {
     #[doc(alias = "thumbAttrs")]
     pub fn thumb_attrs(&self) -> AreaThumbAttrs {
         let (x, y) = self.axes();
+        let value = self.value();
         let disabled = self.disabled();
         let text = self.options.value_text.as_ref().map_or_else(
             || {
                 format!(
                     "{} {:.0}%, {} {:.0}%",
                     x.label.as_deref().unwrap_or("X"),
-                    (x.fraction(self.value.x) * 100.0).round(),
+                    round_to_grid(x.fraction(value.x) * 100., 1.),
                     y.label.as_deref().unwrap_or("Y"),
-                    (y.fraction(self.value.y) * 100.0).round()
+                    round_to_grid(y.fraction(value.y) * 100., 1.)
                 )
             },
-            |text| text(self.value),
+            |text| text(value),
         );
         AreaThumbAttrs {
             role: gpui::accesskit::Role::Slider,
@@ -394,7 +369,7 @@ impl Area {
             role_description: "2D slider",
             min: x.min,
             max: x.max,
-            now: self.value.x,
+            now: value.x,
             text,
         }
     }

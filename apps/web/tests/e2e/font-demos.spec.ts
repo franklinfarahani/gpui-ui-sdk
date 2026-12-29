@@ -21,7 +21,7 @@ for (const [path, name] of [
       const steps = name === "behaviors/preview" ? 2 : 3;
       for (let i = 0; i < steps; i++) {
         const previous = await target.canvas.screenshot();
-        await page.keyboard.press("ArrowDown");
+        await page.keyboard.press(name === "behaviors/preview" ? "ArrowRight" : "ArrowDown");
         await expect
           .poll(async () => (await target.canvas.screenshot()).equals(previous))
           .toBe(false);

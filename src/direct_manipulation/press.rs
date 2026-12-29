@@ -7,7 +7,7 @@ use gpui::{
     div,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -121,8 +121,8 @@ pub struct RepeatEndDetails<'a> {
     pub input: HoldInput,
     /// Number of delivered steps.
     pub count: usize,
-    /// Whether the repeat ended through cancellation.
-    pub canceled: bool,
+    // NumberInput must not refocus its field after a canceled repeat.
+    pub(crate) canceled: bool,
 }
 
 /// Details of a completed press.
@@ -136,8 +136,8 @@ pub struct HoldEndDetails {
     pub held: bool,
     /// Whether the press was canceled.
     pub canceled: bool,
-    /// Number of hold or repeat steps delivered.
-    pub count: usize,
+    // Only the Repeat adapter exposes the final count.
+    count: usize,
 }
 
 type PressCallback = Rc<dyn Fn(HoldDetails<'_>, &mut Window, &mut App) -> bool>;
@@ -418,6 +418,8 @@ fn bind(
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.finish(HoldEnd::Blur, true, window, cx);
+                // The key may be released in another window.
+                this.suppressed_key = None;
                 this.touch_started = None;
             }
         });
@@ -726,10 +728,19 @@ impl PressBinding {
         content: impl IntoElement,
         cx: &App,
     ) -> AnyElement {
-        Self::element_tab_stop(binding, id, content, true, None, cx)
+        Self::element_tab_stop(
+            binding,
+            id,
+            content,
+            !binding.read(cx).disabled(cx),
+            None,
+            cx,
+        )
     }
 
-    pub(crate) fn element_tab_stop(
+    /// Wraps content with a host-supplied accessible name and Tab policy.
+    /// An unavailable action may stay focusable while its binding blocks activation.
+    pub fn element_tab_stop(
         binding: &Entity<Self>,
         id: impl Into<ElementId>,
         content: impl IntoElement,
@@ -743,13 +754,18 @@ impl PressBinding {
         let key_down = down.clone();
         let key_up = down.clone();
         let activate = down.clone();
+        let refused_tap = Rc::new(Cell::new(false));
+        let refuse_tap = refused_tap.clone();
         let id = id.into();
         let mut target = div()
             .id(id.clone())
-            .track_focus(&this.focus.clone().tab_stop(tab_stop && !disabled))
+            .track_focus(&this.focus.clone().tab_stop(tab_stop))
             .role(accesskit::Role::Button);
         if let Some(label) = label {
             target = target.aria_label(label);
+        }
+        if disabled {
+            target = target.a11y_synthetic_children(|tree| tree.parent_node().set_disabled());
         }
         let target = target
             .child(content)
@@ -772,7 +788,11 @@ impl PressBinding {
                             && !this.start(input, true, window, cx)
                             && this.repeats_on_press
                         {
-                            this.suppress_release = true;
+                            if touch {
+                                refuse_tap.set(true);
+                            } else {
+                                this.suppress_release = true;
+                            }
                             window.prevent_default();
                             cx.stop_propagation();
                         }
@@ -786,8 +806,13 @@ impl PressBinding {
                 let _ = key_down.update(cx, |this, cx| {
                     let key = &event.keystroke.key;
                     let modifiers = event.keystroke.modifiers;
+                    // A fresh down proves that the previous release was missed.
+                    if !event.is_held && this.suppressed_key.as_ref() == Some(key) {
+                        this.suppressed_key = None;
+                    }
                     let consumed = if this.suppressed_key.as_ref() == Some(key)
                         || (this.options.keys.contains(key)
+                            && this.holding()
                             && this.press.as_ref().is_some_and(|press| {
                                 matches!(press.input, PressEvent::Keyboard(_))
                             })) {
@@ -852,9 +877,17 @@ impl PressBinding {
                     }
                 });
                 let fresh_press = motion.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                // GPUI dispatches a recognized tap as adjacent down/up events.
+                // The window's modality can still be touch at a later physical
+                // mouse-up, so read it at the synthetic down.
+                let tap_release = Rc::new(Cell::new(false));
+                let tap_down = tap_release.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        let _ = fresh_press.update(cx, |this, _| this.suppress_release = false);
+                        tap_down.set(window.last_input_was_touch());
+                        if !tap_down.get() {
+                            let _ = fresh_press.update(cx, |this, _| this.suppress_release = false);
+                        }
                     }
                 });
                 window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
@@ -923,9 +956,18 @@ impl PressBinding {
                         return;
                     }
                     let _ = release.update(cx, |this, cx| {
-                        let mut consume = std::mem::take(&mut this.suppress_release);
+                        let touch = tap_release.take();
+                        let mut consume = if touch {
+                            refused_tap.take()
+                        } else {
+                            std::mem::take(&mut this.suppress_release)
+                        };
                         if let Some(press) = &mut this.press
-                            && matches!(press.input, PressEvent::Mouse(_) | PressEvent::Tap(_))
+                            && (match press.input {
+                                PressEvent::Mouse(_) => !touch,
+                                PressEvent::Tap(_) => touch,
+                                _ => false,
+                            })
                         {
                             press.inside = bounds.contains(&event.position);
                             consume |= if this.focus.is_focused(window) {
@@ -960,4 +1002,106 @@ fn step(options: &BindHoldOptions, press: &mut Press, window: &mut Window, cx: &
         .on_hold
         .as_ref()
         .is_none_or(|callback| callback((&press.input).into(), press.count, window, cx))
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
+mod tests {
+    use super::*;
+    use gpui::{
+        InputEvent, Keystroke, Modifiers, Render, Styled, TestAppContext, TouchEvent, TouchId,
+        point, px,
+    };
+
+    struct View(Entity<PressBinding>);
+
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            PressBinding::element(&self.0, "button", div().w(px(120.)).h(px(40.)), cx)
+        }
+    }
+
+    #[gpui::test]
+    fn a_touch_tap_cannot_release_a_held_mouse_button(cx: &mut TestAppContext) {
+        let ends = Rc::new(Cell::new(0));
+        let record = ends.clone();
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            View(bind_hold(
+                BindHoldOptions {
+                    on_end: Some(Rc::new(move |end, _, _| {
+                        assert_eq!(end.input, HoldInput::Mouse);
+                        assert!(!end.canceled);
+                        record.set(record.get() + 1);
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ))
+        });
+        let position = point(px(20.), px(20.));
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(1),
+                        phase,
+                        position,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            assert!(view.read(cx).0.read(cx).holding());
+        });
+        assert_eq!(ends.get(), 0);
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        assert_eq!(ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_new_key_press_replaces_a_canceled_press_with_a_missed_release(cx: &mut TestAppContext) {
+        let ends = Rc::new(RefCell::new(Vec::new()));
+        let record = ends.clone();
+        let (view, cx) = cx.add_window_view(move |window, cx| {
+            View(bind_hold(
+                BindHoldOptions {
+                    on_end: Some(Rc::new(move |end, _, _| {
+                        record.borrow_mut().push(end.canceled)
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ))
+        });
+        cx.update(|window, cx| {
+            view.read(cx).0.read(cx).focus_handle(cx).focus(window, cx);
+            for (key, is_held) in [
+                ("space", false),
+                ("escape", false),
+                ("space", true),
+                ("space", false),
+            ] {
+                window.dispatch_event(
+                    KeyDownEvent {
+                        keystroke: Keystroke::parse(key).unwrap(),
+                        is_held,
+                        prefer_character_input: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            window.dispatch_event(
+                KeyUpEvent {
+                    keystroke: Keystroke::parse("space").unwrap(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+        assert_eq!(*ends.borrow(), [true, false]);
+    }
 }

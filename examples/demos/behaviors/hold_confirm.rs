@@ -8,10 +8,11 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         super::hold_examples::Confirmation {
             key: "confirm-project",
             title: "Delete project",
-            description: "Deleting removes this project.",
+            description: "Press and hold to delete",
             label: "Delete Project",
-            done: "Project deleted.",
+            done: "Launch site deleted.",
             duration: Duration::from_millis(1500),
         },
+        None,
     )
 }

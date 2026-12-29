@@ -3,9 +3,9 @@ use crate::shared::{log, styles};
 use gpui::accesskit::Role;
 use gpui::{App, Context, FocusHandle, MouseButton, Render, Window, canvas, div, prelude::*, px};
 use gpui_ui_sdk::direct_manipulation::{
-    Area, AreaAxis, AreaOptions, Move, MoveBounds, MoveOptions, MoveReason, MoveSnap, Pointer,
-    Positions, Rect, Resize, ResizeBox, ResizeHandle, ResizeOptions, ResizeReason, SnapGuide,
-    create_area, create_move, create_resize,
+    Area, AreaAxis, AreaOptions, AreaReason, Move, MoveBounds, MoveOptions, MoveReason, MoveSnap,
+    Pointer, Positions, Rect, Resize, ResizeBox, ResizeHandle, ResizeOptions, ResizeReason,
+    SnapGuide, create_area, create_move, create_resize,
 };
 use gpui_ui_sdk::{
     button::{Button, ButtonActionDetails},
@@ -13,6 +13,7 @@ use gpui_ui_sdk::{
     focus::{SpatialRect, nearest_in_direction},
     platform::{AnnounceOptions, AnnouncePriority, announce},
     selection::{Lasso, LassoOptions, create_lasso},
+    slider::{Slider, SliderControl, SliderThumb, SliderTrack},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -87,6 +88,7 @@ fn items(title: &str) -> &'static [Item] {
 fn stage_size(title: &str) -> (f64, f64) {
     match title {
         "area-color" | "area-picker" => (272., 272.),
+        "area-focal" => (300., 200.),
         "move-board" | "move-seating" | "move-desktop" | "resize-dashboard" => (272., 320.),
         "resize-region" => (272., 240.),
         "resize-windows" => (360., 220.),
@@ -259,9 +261,204 @@ enum Behavior {
 
 #[derive(Clone, Copy)]
 pub(super) enum Mode {
-    Area { step: f64 },
+    Area,
     Move { step: f64, scale: f64 },
     Resize { step: f64, aspect: bool },
+}
+
+const REST: Point = Point { x: 70., y: 20. };
+
+fn preset(name: &str) -> Option<(f64, Point)> {
+    let (hue, x, y) = match name {
+        "Coral" => (8., 64., 96.),
+        "Marigold" => (40., 86., 98.),
+        "Fern" => (132., 52., 62.),
+        "Lagoon" => (188., 78., 72.),
+        "Iris" => (252., 56., 88.),
+        _ => return None,
+    };
+    Some((hue, Point { x, y }))
+}
+
+fn shade(hue: f64, tone: Point) -> gpui::Rgba {
+    let channel = |n: f64| {
+        let k = (n + hue / 60.) % 6.;
+        let value = tone.y / 100. * (1. - tone.x / 100. * k.min(4. - k).clamp(0., 1.));
+        (value * 255.).round() as u8
+    };
+    gpui::rgba(u32::from_be_bytes([
+        channel(5.),
+        channel(3.),
+        channel(1.),
+        255,
+    ]))
+}
+
+fn hex(hue: f64, tone: Point) -> String {
+    let color = shade(hue, tone);
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        (color.r * 255.).round() as u8,
+        (color.g * 255.).round() as u8,
+        (color.b * 255.).round() as u8
+    )
+}
+
+fn frequency(position: f64) -> String {
+    let hz = 20. * 1000_f64.powf(position / 100.);
+    if hz < 1000. {
+        format!("{} Hz", hz.round())
+    } else if hz < 10000. {
+        format!("{:.1} kHz", hz / 1000.)
+    } else {
+        format!("{:.0} kHz", hz / 1000.)
+    }
+}
+
+fn area_model(title: &'static str, toggle: Rc<Cell<bool>>, bypass: Rc<Cell<bool>>) -> Area {
+    let (initial, x, y) = match title {
+        "area" => (Point { x: 30., y: 70. }, "Warmth", "Energy"),
+        "area-color" => (Point { x: 60., y: 80. }, "Saturation", "Brightness"),
+        "area-picker" => (Point { x: 64., y: 96. }, "Saturation", "Brightness"),
+        "area-effect" => (REST, "Cutoff", "Resonance"),
+        _ => (Point { x: 72., y: 66. }, "X", "Y"),
+    };
+    let value = Rc::new(Cell::new(initial));
+    let read = value.clone();
+    let write = value.clone();
+    let lock = toggle.clone();
+    let axis = |label: &str| AreaAxis {
+        min: 0.,
+        max: 100.,
+        step: 1.,
+        label: Some(label.into()),
+    };
+    create_area(AreaOptions {
+        value: Box::new(move || read.get()),
+        set: Box::new(move |point, details| {
+            write.set(point);
+            if title == "area" {
+                let reason = match details.reason {
+                    AreaReason::TrackPress => "track-press",
+                    AreaReason::Drag => "drag",
+                    AreaReason::StepKey => "step-key",
+                    AreaReason::Imperative => "imperative",
+                };
+                log(format!("Warmth {}, energy {} ({reason})", point.x, point.y));
+            }
+            true
+        }),
+        x: Some(Box::new(move || axis(x))),
+        y: Some(Box::new(move || axis(y))),
+        disabled: Some(Box::new(move || match title {
+            "area-color" => lock.get(),
+            "area-effect" => bypass.get(),
+            _ => false,
+        })),
+        value_text: Some(Box::new(move |Point { x, y }| match title {
+            "area-color" => format!("{x}% saturation, {y}% brightness"),
+            "area-picker" => format!("Saturation {x}%, brightness {y}%"),
+            "area-effect" => format!("Cutoff {}, resonance {y}%", frequency(x)),
+            "area-focal" => format!("{x}% from the left, {}% from the top", 100. - y),
+            _ => format!("Warmth {x}%, Energy {y}%"),
+        })),
+        on_commit: Some(Box::new(move |point, details| match title {
+            "area-color" => log(format!(
+                "Saved {}% saturation, {}% brightness",
+                point.x, point.y
+            )),
+            "area-effect" if details.reason != AreaReason::StepKey && !toggle.get() => {
+                value.set(REST)
+            }
+            _ => {}
+        })),
+    })
+}
+
+// Project the same 300 × 200 drawing into every crop, keeping the focus in frame.
+fn photo(aspect: f32, focus: Point) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            use gpui::{Bounds, PathBuilder, fill, point, rgb, size};
+            let width = 300_f32.min(200. * aspect);
+            let height = width / aspect;
+            let left = (focus.x as f32 * 3. - width / 2.).clamp(0., 300. - width);
+            let top = ((100. - focus.y as f32) * 2. - height / 2.).clamp(0., 200. - height);
+            let sx = bounds.size.width / width;
+            let sy = bounds.size.height / height;
+            let at = |x: f32, y: f32| {
+                point(
+                    bounds.left() + sx * (x - left),
+                    bounds.top() + sy * (y - top),
+                )
+            };
+            window.paint_quad(fill(bounds, rgb(0xbfe0f2)));
+            window.paint_quad(
+                fill(
+                    Bounds::new(at(42., 30.), size(sx * 32., sy * 32.)),
+                    rgb(0xfff6d8),
+                )
+                .corner_radii(sx * 16.),
+            );
+            for (start, crest, end, color) in [
+                (128., 82., 96., 0xa7cfa9),
+                (152., 170., 134., 0x6fa77c),
+                (176., 160., 174., 0x4f8a5f),
+            ] {
+                let mut hill = PathBuilder::fill();
+                hill.move_to(at(0., start));
+                hill.cubic_bezier_to(at(300., end), at(100., start - 35.), at(195., crest + 25.));
+                hill.line_to(at(300., 200.));
+                hill.line_to(at(0., 200.));
+                hill.close();
+                if let Ok(path) = hill.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            }
+            for (x, y, width, height) in [(48., 150., 10., 26.), (62., 154., 8., 20.)] {
+                let mut tree = PathBuilder::fill();
+                tree.move_to(at(x - width, y));
+                tree.line_to(at(x, y - height));
+                tree.line_to(at(x + width, y));
+                tree.close();
+                if let Ok(path) = tree.build() {
+                    window.paint_path(path, rgb(0x3e7350));
+                }
+            }
+            let mut ropes = PathBuilder::stroke(px(1.));
+            ropes.move_to(at(197., 78.));
+            ropes.line_to(at(203., 100.));
+            ropes.line_to(at(227., 100.));
+            ropes.line_to(at(233., 78.));
+            if let Ok(path) = ropes.build() {
+                window.paint_path(path, rgb(0x6b4a35));
+            }
+            for (w, b, color) in [(28., 12., 0xe8634a), (11., 5., 0xf4c04e)] {
+                let mut balloon = PathBuilder::fill();
+                balloon.move_to(at(215., 30.));
+                balloon.cubic_bezier_to(
+                    at(215. - w, 58.),
+                    at(215. - w * 0.6, 30.),
+                    at(215. - w, 43.),
+                );
+                balloon.curve_to(at(215. - b, 88.), at(215. - w, 72.));
+                balloon.line_to(at(215. + b, 88.));
+                balloon.curve_to(at(215. + w, 58.), at(215. + w, 72.));
+                balloon.cubic_bezier_to(at(215., 30.), at(215. + w, 43.), at(215. + w * 0.6, 30.));
+                balloon.close();
+                if let Ok(path) = balloon.build() {
+                    window.paint_path(path, rgb(color));
+                }
+            }
+            window.paint_quad(fill(
+                Bounds::new(at(209., 98.), size(sx * 12., sy * 9.)),
+                rgb(0x8a5a3c),
+            ));
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 struct Pad {
@@ -283,19 +480,13 @@ struct Pad {
     drawing: u32,
     draw_key: String,
     hue: f64,
-    hue_active: bool,
-    effect_pressed: bool,
-    bypass: bool,
+    bypass: Rc<Cell<bool>>,
 }
 
 impl Pad {
     fn start(&mut self, event: Pointer) -> bool {
         match &mut self.behavior {
-            Behavior::Area(area) => {
-                let started = area.pointerdown(event, self.bounds.get(), false);
-                self.effect_pressed = started && self.title == "area-effect";
-                started
-            }
+            Behavior::Area(area) => area.pointerdown(event, self.bounds.get(), false),
             Behavior::Move(movement) if self.title == "move-desktop" => {
                 let surface = self.bounds.get();
                 let scale = display_scale(self.title, self.scale.get(), surface);
@@ -402,7 +593,7 @@ impl Pad {
             Behavior::Resize(resize) => {
                 resize.cancel();
             }
-            Behavior::Area(_) => {}
+            Behavior::Area(area) => area.cancel(),
         }
     }
 
@@ -415,9 +606,6 @@ impl Pad {
         match &mut self.behavior {
             Behavior::Area(area) => {
                 area.pointer_up(event);
-                if std::mem::take(&mut self.effect_pressed) && !self.toggle.get() {
-                    area.sync_value(Point { x: 0.70, y: 0.20 });
-                }
             }
             Behavior::Move(movement) => {
                 movement.pointer_up(event);
@@ -475,7 +663,11 @@ impl Pad {
                         width: 12.,
                         height: 12.,
                     },
-                    format!("{:.0}%, {:.0}%", value.x * 100., value.y * 100.),
+                    match self.title {
+                        "area-picker" => hex(self.hue, value),
+                        "area-effect" => format!("{} · {}%", frequency(value.x), value.y),
+                        _ => area.thumb_attrs().text,
+                    },
                 )
             }
             Behavior::Move(movement) => {
@@ -501,9 +693,10 @@ impl Pad {
 impl Pad {
     fn label(&self) -> &'static str {
         match self.title {
-            "area" => "Warmth and energy",
-            "area-picker" | "area-color" => "Saturation and brightness",
-            "area-effect" => "Effect pad",
+            "area" => "Mix",
+            "area-picker" => "Saturation and brightness",
+            "area-color" => "Color",
+            "area-effect" => "Filter",
             "area-focal" => "Focal point",
             "move-board" => "Party board",
             "move-group" => "Notes",
@@ -517,27 +710,6 @@ impl Pad {
             "resize-region" => "Screenshot area",
             "resize" => "Frame",
             _ => "Stickers",
-        }
-    }
-
-    fn color(&self, value: Point) -> gpui::Rgba {
-        let hue = self.hue / 60.;
-        let c = value.x * value.y;
-        let mid = c * (1. - (hue.rem_euclid(2.) - 1.).abs());
-        let (r, g, b) = match hue as u32 % 6 {
-            0 => (c, mid, 0.),
-            1 => (mid, c, 0.),
-            2 => (0., c, mid),
-            3 => (0., mid, c),
-            4 => (mid, 0., c),
-            _ => (c, 0., mid),
-        };
-        let m = value.y - c;
-        gpui::Rgba {
-            r: (r + m) as f32,
-            g: (g + m) as f32,
-            b: (b + m) as f32,
-            a: 1.,
         }
     }
 
@@ -622,39 +794,49 @@ impl Pad {
         let mut parts = Vec::new();
         if let Behavior::Area(area) = &self.behavior {
             if matches!(self.title, "area-picker" | "area-color") {
-                for row in 0..12 {
-                    for col in 0..12 {
-                        let swatch = self.color(Point {
-                            x: col as f64 / 11.,
-                            y: 1. - row as f64 / 11.,
-                        });
-                        parts.push(
-                            div()
-                                .absolute()
-                                .left(gpui::relative(col as f32 / 12.))
-                                .top(gpui::relative(row as f32 / 12.))
-                                .w(gpui::relative(1. / 12.))
-                                .h(gpui::relative(1. / 12.))
-                                .bg(swatch)
-                                .into_any_element(),
-                        );
-                    }
+                let hue = gpui::hsla((self.hue / 360.) as f32, 1., 0.5, 1.);
+                for (angle, from, to) in [
+                    (90., gpui::white(), hue),
+                    (180., gpui::transparent_black(), gpui::black()),
+                ] {
+                    parts.push(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(gpui::linear_gradient(
+                                angle,
+                                gpui::linear_color_stop(from, 0.),
+                                gpui::linear_color_stop(to, 1.),
+                            ))
+                            .into_any_element(),
+                    );
                 }
             } else if self.title == "area-effect" {
-                let filter = area.value();
+                let filter = area.fractions();
                 let cutoff = 20. * 1_000_f64.powf(filter.x);
                 let q = 0.7 + filter.y * 7.;
                 parts.push(
                     canvas(
                         |_, _, _| (),
                         move |bounds, (), window, _| {
+                            for hz in [100_f32, 1000., 10000.] {
+                                let x =
+                                    bounds.origin.x + bounds.size.width * ((hz / 20.).log10() / 3.);
+                                window.paint_quad(gpui::fill(
+                                    gpui::Bounds::new(
+                                        gpui::point(x, bounds.origin.y),
+                                        gpui::size(px(1.), bounds.size.height),
+                                    ),
+                                    colors.line,
+                                ));
+                            }
                             let mut path = gpui::PathBuilder::stroke(px(2.));
                             for step in 0..=80 {
                                 let x = step as f32 / 80.;
                                 let ratio = 20. * 1_000_f64.powf(f64::from(x)) / cutoff;
                                 let gain = 1. / (1. - ratio * ratio).hypot(ratio / q);
                                 let db = (20. * gain.log10()).clamp(-40., 20.);
-                                let y = (0.05 + (20. - db) / 60. * 0.9) as f32;
+                                let y = (0.05 + (20. - db) / 50. * 0.95) as f32;
                                 let point = gpui::point(
                                     bounds.origin.x + bounds.size.width * x,
                                     bounds.origin.y + bounds.size.height * y,
@@ -675,30 +857,30 @@ impl Pad {
                     .into_any_element(),
                 );
             } else if self.title == "area-focal" {
+                parts.push(photo(1.5, area.value()).into_any_element());
+            }
+            if matches!(self.title, "area" | "area-effect") {
+                let (x, y) = if self.title == "area" {
+                    ("Warmth", "Energy")
+                } else {
+                    ("Cutoff", "Resonance")
+                };
                 parts.push(
                     div()
                         .absolute()
-                        .inset_0()
-                        .bg(gpui::rgb(0x769faa))
-                        .child(
-                            div()
-                                .absolute()
-                                .left_8()
-                                .bottom_0()
-                                .w(px(120.))
-                                .h(px(85.))
-                                .rounded_full()
-                                .bg(gpui::rgb(0x315954)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .right_4()
-                                .top_4()
-                                .size(px(38.))
-                                .rounded_full()
-                                .bg(gpui::rgb(0xf2d486)),
-                        )
+                        .bottom_1()
+                        .right_2()
+                        .text_xs()
+                        .child(x)
+                        .into_any_element(),
+                );
+                parts.push(
+                    div()
+                        .absolute()
+                        .left_2()
+                        .top_1()
+                        .text_xs()
+                        .child(y)
                         .into_any_element(),
                 );
             }
@@ -707,7 +889,7 @@ impl Pad {
                     .rounded_full()
                     .border_2()
                     .border_color(gpui::white())
-                    .bg(self.color(area.value()))
+                    .bg(shade(self.hue, area.value()))
                     .into_any_element(),
             );
             return parts;
@@ -1119,87 +1301,112 @@ impl Pad {
                 .gap_2()
                 .children(actions.iter().map(|&action| {
                     let checked = if action == "Bypass" {
-                        self.bypass
+                        self.bypass.get()
+                    } else if let (Behavior::Area(area), Some((hue, point))) =
+                        (&self.behavior, preset(action))
+                    {
+                        hex(hue, point) == hex(self.hue, area.value())
                     } else if let Some(percent) = action.strip_suffix('%') {
                         percent.parse::<f64>().ok() == Some(self.scale.get() * 100.)
                     } else {
                         matches!(action, "Hold" | "Lock" | "Keep 16:9") && self.toggle.get()
                     };
-                    styles::button(Button::new(), false)
-                        .child(if checked {
+                    let button = if let Some((hue, point)) = preset(action) {
+                        Button::new()
+                            .aria_label(action)
+                            .size_8()
+                            .rounded_full()
+                            .border_2()
+                            .border_color(if checked { colors.ink } else { colors.paper })
+                            .bg(shade(hue, point))
+                            .focus_visible(move |style| style.border_color(colors.ink))
+                    } else {
+                        styles::button(Button::new(), false).child(if checked {
                             format!("✓ {action}")
                         } else {
                             action.into()
                         })
-                        .on_click(cx.listener(move |pad, _: &ButtonActionDetails, _, cx| {
-                            pad.command(action);
-                            cx.notify();
-                        }))
+                    };
+                    button.on_click(cx.listener(move |pad, _: &ButtonActionDetails, _, cx| {
+                        pad.command(action);
+                        cx.notify();
+                    }))
                 }))
                 .into_any_element(),
         ];
         if let Behavior::Area(area) = &self.behavior {
             if self.title == "area-picker" {
-                let bounds = Rc::new(Cell::new(0.));
-                let measured = bounds.clone();
-                let pressed = bounds.clone();
-                let hue = div()
-                    .relative()
-                    .h(px(24.))
-                    .w(px(272.))
-                    .id("hue")
-                    .aria_label("Hue")
+                let view = cx.weak_entity();
+                let app = cx.to_async();
+                let hue = Slider::new()
+                    .min(0.)
+                    .max(359.)
+                    .value(self.hue)
+                    .on_value_change(move |value, _| {
+                        let hue = value.as_ref()[0];
+                        let view = view.clone();
+                        app.spawn(async move |cx| {
+                            cx.update(|cx| {
+                                let _ = view.update(cx, |pad, cx| {
+                                    pad.hue = hue;
+                                    cx.notify();
+                                });
+                            });
+                        })
+                        .detach();
+                    })
+                    .w_full()
+                    .max_w(px(272.))
                     .child(
-                        canvas(
-                            move |rect, _, _| measured.set(f64::from(f32::from(rect.origin.x))),
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .children((0..12).map(|index| {
-                        div()
-                            .absolute()
-                            .left(px(index as f32 * 22.667))
-                            .w(px(23.))
-                            .h_full()
-                            .bg(gpui::hsla(index as f32 / 12., 1., 0.5, 1.))
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px((self.hue / 360. * 270.) as f32))
-                            .w(px(3.))
-                            .h_full()
-                            .bg(gpui::white()),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |pad, event: &gpui::MouseDownEvent, _, cx| {
-                            pad.hue_active = true;
-                            pad.set_hue(event.position.x, pressed.get());
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_move(
-                        cx.listener(move |pad, event: &gpui::MouseMoveEvent, _, cx| {
-                            if pad.hue_active && event.pressed_button == Some(MouseButton::Left) {
-                                pad.set_hue(event.position.x, bounds.get());
-                                cx.notify();
-                            } else {
-                                pad.hue_active = false;
-                            }
-                        }),
+                        SliderControl::new()
+                            .w_full()
+                            .h_6()
+                            .flex()
+                            .items_center()
+                            .child(
+                                SliderTrack::new()
+                                    .relative()
+                                    .w_full()
+                                    .h_3()
+                                    .rounded_full()
+                                    .children((0..6).map(|i| {
+                                        let stop = |n| gpui::hsla(n as f32 / 6., 1., 0.5, 1.);
+                                        div()
+                                            .absolute()
+                                            .h_full()
+                                            .w(gpui::relative(1. / 6.))
+                                            .left(gpui::relative(i as f32 / 6.))
+                                            .bg(gpui::linear_gradient(
+                                                90.,
+                                                gpui::linear_color_stop(stop(i), 0.),
+                                                gpui::linear_color_stop(stop(i + 1), 1.),
+                                            ))
+                                    }))
+                                    .child(
+                                        SliderThumb::new()
+                                            .aria_label("Hue")
+                                            .size_4()
+                                            .rounded_full()
+                                            .border_2()
+                                            .border_color(gpui::white())
+                                            .bg(gpui::hsla((self.hue / 360.) as f32, 1., 0.5, 1.))
+                                            .focus_visible(move |thumb| {
+                                                thumb.border_color(colors.ink)
+                                            }),
+                                    ),
+                            ),
                     );
-                result.push(hue.into_any_element());
+                result.insert(0, hue.into_any_element());
             }
-            if matches!(self.title, "area-color" | "area-picker" | "area-effect") {
-                result.push(
+            if matches!(self.title, "area-color" | "area-picker") {
+                result.insert(
+                    0,
                     div()
-                        .w(px(80.))
-                        .h(px(24.))
+                        .w_full()
+                        .max_w(px(272.))
+                        .h_6()
                         .rounded_md()
-                        .bg(self.color(area.value()))
+                        .bg(shade(self.hue, area.value()))
                         .into_any_element(),
                 );
             }
@@ -1208,34 +1415,32 @@ impl Pad {
                 result.push(
                     div()
                         .flex()
+                        .items_center()
                         .gap_2()
-                        .children([(96., 54.), (54., 54.)].map(|(width, height)| {
-                            div()
-                                .relative()
-                                .overflow_hidden()
-                                .w(px(width))
-                                .h(px(height))
-                                .bg(gpui::rgb(0x769faa))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px((1. - point.x) as f32 * width - 40.))
-                                        .bottom(px((point.y - 1.) as f32 * height))
-                                        .w(px(100.))
-                                        .h(px(38.))
-                                        .rounded_full()
-                                        .bg(gpui::rgb(0x315954)),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(px((1. - point.x) as f32 * width + 15.))
-                                        .top(px(point.y as f32 * height - 15.))
-                                        .size(px(18.))
-                                        .rounded_full()
-                                        .bg(gpui::rgb(0xf2d486)),
-                                )
-                        }))
+                        .children(
+                            [
+                                ("Banner", 3., 120.),
+                                ("Square", 1., 64.),
+                                ("Story", 9. / 16., 45.),
+                            ]
+                            .map(|(name, aspect, width)| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .overflow_hidden()
+                                            .rounded_md()
+                                            .w(px(width))
+                                            .h(px(width / aspect))
+                                            .child(photo(aspect, point)),
+                                    )
+                                    .child(name)
+                            }),
+                        )
                         .into_any_element(),
                 );
             }
@@ -1282,36 +1487,27 @@ impl Pad {
         result
     }
 
-    fn set_hue(&mut self, x: gpui::Pixels, left: f64) {
-        self.hue = ((f64::from(f32::from(x)) - left) / 272.).clamp(0., 1.) * 359.99;
-    }
-
     fn command(&mut self, action: &str) {
         match &mut self.behavior {
             Behavior::Area(area) => match action {
                 "Lock" => {
                     self.toggle.set(!self.toggle.get());
-                    area.set_disabled(self.toggle.get());
+                    area.refresh();
                 }
                 "Hold" => self.toggle.set(!self.toggle.get()),
                 "Bypass" => {
-                    self.bypass = !self.bypass;
-                    area.set_disabled(self.bypass);
+                    self.bypass.set(!self.bypass.get());
+                    area.refresh();
                 }
                 "Reset" => {
-                    area.set(Point { x: 0.60, y: 0.80 });
+                    area.set(Point { x: 60., y: 80. });
                 }
                 color => {
-                    let (hue, x, y) = match color {
-                        "Coral" => (8., 0.64, 0.96),
-                        "Marigold" => (40., 0.86, 0.98),
-                        "Fern" => (132., 0.52, 0.62),
-                        "Lagoon" => (188., 0.78, 0.72),
-                        "Iris" => (252., 0.56, 0.88),
-                        _ => return,
+                    let Some((hue, point)) = preset(color) else {
+                        return;
                     };
                     self.hue = hue;
-                    area.set(Point { x, y });
+                    area.set(point);
                 }
             },
             Behavior::Move(movement) => match action {
@@ -1372,7 +1568,7 @@ impl Pad {
 impl Render for Pad {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
-        if self.activation.is_none() && !matches!(self.behavior, Behavior::Area(_)) {
+        if self.activation.is_none() {
             self.activation = Some(cx.observe_window_activation(window, |pad, window, cx| {
                 if !window.is_window_active() {
                     pad.cancel_manipulation();
@@ -1441,7 +1637,22 @@ impl Render for Pad {
                             Behavior::Area(area) => Some(area.thumb_attrs()),
                             _ => None,
                         },
-                        |element, attrs| element.role(attrs.role).aria_value(attrs.text),
+                        |element, attrs| {
+                            element
+                                .track_focus(&self.focus.clone().tab_stop(attrs.focusable))
+                                .role(attrs.role)
+                                .aria_value(attrs.text)
+                                .a11y_synthetic_children(move |tree| {
+                                    let node = tree.parent_node();
+                                    node.set_role_description(attrs.role_description);
+                                    node.set_min_numeric_value(attrs.min);
+                                    node.set_max_numeric_value(attrs.max);
+                                    node.set_numeric_value(attrs.now);
+                                    if attrs.disabled {
+                                        node.set_disabled();
+                                    }
+                                })
+                        },
                     )
                     .relative()
                     .overflow_hidden()
@@ -1478,9 +1689,7 @@ impl Render for Pad {
                     .on_mouse_move(cx.listener(|pad, event: &gpui::MouseMoveEvent, _, cx| {
                         if event.pressed_button == Some(MouseButton::Left) {
                             pad.movement(event.into());
-                        } else if event.pressed_button.is_none()
-                            && !matches!(pad.behavior, Behavior::Area(_))
-                        {
+                        } else if event.pressed_button.is_none() {
                             // The host missed mouse-up. Commit the last held sample.
                             pad.end(event.into());
                         }
@@ -1508,10 +1717,7 @@ impl Render for Pad {
                     })),
             )
             .child(div().text_sm().child(match self.title {
-                "area" => format!("Warmth and energy: {value}"),
-                "area-picker" | "area-color" => format!("Saturation and brightness: {value}"),
-                "area-effect" => format!("Cutoff and resonance: {value}"),
-                "area-focal" => format!("Focal point: {value}"),
+                "area" | "area-picker" | "area-color" | "area-effect" | "area-focal" => value,
                 _ => format!("{}: {value}", self.active),
             }))
             .when(!controls_first, |element| {
@@ -1551,28 +1757,9 @@ pub(super) fn pad(
                 announcement.replace(Some(message));
             }
         };
+        let bypass = Rc::new(Cell::new(false));
         let behavior = match mode {
-            Mode::Area { step } => Behavior::Area(create_area(AreaOptions {
-                value: match title {
-                    "area" => Point { x: 0.30, y: 0.70 },
-                    "area-color" => Point { x: 0.60, y: 0.80 },
-                    "area-effect" => Point { x: 0.70, y: 0.20 },
-                    "area-picker" => Point { x: 0.64, y: 0.96 },
-                    _ => Point { x: 0.5, y: 0.5 },
-                },
-                x: Some(Box::new(move || AreaAxis {
-                    step,
-                    ..Default::default()
-                })),
-                y: Some(Box::new(move || AreaAxis {
-                    step,
-                    ..Default::default()
-                })),
-                on_commit: Some(Box::new(|value, _| {
-                    log(format!("Committed {:.2}, {:.2}", value.x, value.y))
-                })),
-                ..Default::default()
-            })),
+            Mode::Area => Behavior::Area(area_model(title, toggle.clone(), bypass.clone())),
             Mode::Move { step, .. } => {
                 let positions: Positions = items(title)
                     .iter()
@@ -1827,7 +2014,7 @@ pub(super) fn pad(
         Pad {
             behavior,
             title,
-            active: if matches!(mode, Mode::Area { .. }) {
+            active: if matches!(mode, Mode::Area) {
                 ITEM
             } else if title == "resize-slide" {
                 "Photo"
@@ -1845,12 +2032,8 @@ pub(super) fn pad(
             drawing: 1,
             draw_key: String::new(),
             hue: if title == "area-picker" { 8. } else { 210. },
-            hue_active: false,
-            effect_pressed: false,
-            bypass: false,
-            focus: cx
-                .focus_handle()
-                .tab_stop(matches!(mode, Mode::Area { .. })),
+            bypass,
+            focus: cx.focus_handle().tab_stop(matches!(mode, Mode::Area)),
             slide_focus: RefCell::new(Vec::new()),
             activation: None,
             item_focus: RefCell::new(Default::default()),
@@ -1964,9 +2147,35 @@ mod tests {
     }
 
     #[gpui::test]
+    fn area_focus_keys_and_disabled_presses_use_the_owner_value(cx: &mut TestAppContext) {
+        use crate::tests::{focused, mount, press};
+        let view = mount("behaviors/area-color", cx);
+        let center = view.debug_bounds("manipulation-pad").unwrap().center();
+        view.simulate_mouse_down(center, MouseButton::Left, Default::default());
+        view.simulate_mouse_up(center, MouseButton::Left, Default::default());
+        view.run_until_parked();
+        assert_eq!(focused(view)["label"], "Color");
+        assert_eq!(
+            crate::shared::LOGGED.take(),
+            ["Saved 50% saturation, 50% brightness"]
+        );
+        press("shift-right", view);
+        assert_eq!(
+            crate::shared::LOGGED.take(),
+            ["Saved 60% saturation, 50% brightness"]
+        );
+        press("tab", view);
+        crate::tests::complete_key("space", view);
+        view.simulate_mouse_down(center, MouseButton::Left, Default::default());
+        view.simulate_mouse_up(center, MouseButton::Left, Default::default());
+        view.run_until_parked();
+        assert!(crate::shared::LOGGED.take().is_empty());
+    }
+
+    #[gpui::test]
     fn pads_publish_native_pointer_changes_at_release(cx: &mut TestAppContext) {
         for (id, prefix) in [
-            ("area", "Committed"),
+            ("area-color", "Saved"),
             ("move", "Cactus moved to"),
             ("resize", "108 × 76 at 96, 60 (drag)"),
         ] {

@@ -17,7 +17,7 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-
 
 ## What It Does
 
-The native behavior keeps a committed value and updates the surface during input. The examples below bind GPUI pointer and keyboard events to the behavior.
+Pick two values together. A press moves the thumb under the pointer, and a drag follows it to the edges. Arrow keys continue from the same point. Each axis has its own range and step. Your view can redraw a preview on each change and save it when the gesture ends.
 
 ## Use It
 
@@ -25,15 +25,39 @@ Retain the behavior in the view and rebuild its elements from the current model 
 
 ### Keep the Point in State
 
-Store a `Point` with one value for each axis.
+Store a `Point` or read the coordinates from two fields you already own. In the mixer below, x is warmth and y is energy.
 
 ### Add the Behavior
 
-Create the model with `create_area` and retain it for the life of the view.
+Pass `AreaOptions` to `create_area`. The `value` callback reads the current point. The `set` callback receives a snapped proposal and its reason. Write it to your state and return `true` to accept it, or return `false` to reject it. A commit reads the point back from your state.
+
+```rust
+use gpui_ui_sdk::direct_manipulation::{AreaAxis, AreaOptions, Point, create_area};
+use std::{cell::Cell, rc::Rc};
+
+let mix = Rc::new(Cell::new(Point { x: 30., y: 70. }));
+let read = mix.clone();
+let area = create_area(AreaOptions {
+    value: Box::new(move || read.get()),
+    set: Box::new(move |next, _| {
+        mix.set(next);
+        true
+    }),
+    x: Some(Box::new(|| AreaAxis {
+        min: 0., max: 100., step: 1., label: Some("Warmth".into()),
+    })),
+    y: Some(Box::new(|| AreaAxis {
+        min: 0., max: 100., step: 1., label: Some("Energy".into()),
+    })),
+    value_text: None,
+    on_commit: None,
+    disabled: None,
+});
+```
 
 ### Connect the Surface and the Thumb
 
-Measure the surface during prepaint. Pass its bounds into `pointerdown` and `pointer_move`, and render a focusable thumb from `thumb_style`.
+Measure the surface during prepaint. Pass its bounds and the current text direction into `pointerdown` and `pointer_move`. Focus the thumb when the press starts and route the release to `pointer_up`, even outside the surface. In right-to-left layouts, measure `inline_start` from the right and pass the same direction to `keydown`.
 
 <Demo
   name="behaviors/area"
@@ -42,11 +66,11 @@ Measure the surface during prepaint. Pass its bounds into `pointerdown` and `poi
 
 ## Choose Each Axis
 
-Set the minimum, maximum, normal step and large step on each `AreaAxis`.
+Each `AreaAxis` runs from 0 to 1 in steps of 0.01 by default. Supply `min`, `max`, `step` and an optional label. The y axis increases upward. To store a percentage from the top, use `100. - point.y`.
 
 ## Act When It Settles
 
-Use `on_commit` to save on release or after an accepted keyboard change.
+Use `on_commit` to save on release or after an accepted keyboard change. A release reports `TrackPress` until a drag changes the point, then `Drag`. A canceled drag commits the current value. Call `teardown` when removing the view to discard the gesture silently.
 
 <Demo
   name="behaviors/area-color"
@@ -55,23 +79,23 @@ Use `on_commit` to save on release or after an accepted keyboard change.
 
 ## Turn It Off
 
-Call `set_disabled` when the application locks the surface.
+Read the lock from `disabled`, and call `refresh` when the lock changes. Disabling the surface during a drag ends it and commits the current point once. Remove the disabled thumb from Tab navigation.
 
 ## Set It from Code
 
-Use `set` for a preset or reset action.
+Call `area.set(point)` to apply a preset or reset. It respects snapping and reports `Imperative`. The disabled flag blocks user input. Code can still set the point without firing a commit.
 
 ## Draw from the Value
 
-Use the current point to update the preview as the user drags.
+Use `fractions()` to draw a crosshair or adjust a swatch. Multiply `thumb_style().inline_start` and `top` by the surface width and height, then subtract half the thumb size to center it.
 
 ## Respond to a Change
 
-Use `on_change` for live effects and `on_commit` to save the settled value.
+Read `details.reason` in the setter to distinguish a press, drag, key step or programmatic update. An unchanged snapped point skips the setter. Request a redraw after an accepted change.
 
 ## What's Read Out
 
-Give focusable parts an accessible label and use the behavior’s change information to announce updates.
+Give the thumb a name. `thumb_attrs()` describes one slider with x as its numeric value and both percentages in its text. Set `value_text` to supply units such as hertz.
 
 ## Examples
 
@@ -82,7 +106,7 @@ Give focusable parts an accessible label and use the behavior’s change informa
   caption="Drag the point onto the part of the photo that matters, and watch the crops follow it. Focus the point and use the arrow keys to fine tune it."
 />
 
-The GPUI preview uses a drawn landscape for the source and both crop shapes. Moving the focal point changes which portion each preview shows.
+The GPUI preview uses a drawn landscape for the source and all three crops. Moving the focal point changes which portion each preview shows.
 
 ### Effect Pad
 
@@ -93,7 +117,7 @@ The GPUI preview uses a drawn landscape for the source and both crop shapes. Mov
 
 ## Keyboard
 
-Focus the part before using arrow keys. Escape cancels the active gesture where the behavior supports cancellation.
+The arrows step along one axis. Shift multiplies the step by ten. Page Up and Page Down move a tenth of the y range. Home and End move to the ends of x. Pass the key and the window’s default-prevented state to `keydown`, then prevent the default action if it returns `true`.
 
 ## API Reference
 

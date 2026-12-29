@@ -18,6 +18,11 @@ function behaviors(names: string[], ...files: string[]) {
 
 behaviors(
   [
+    "area",
+    "area-picker",
+    "area-color",
+    "area-focal",
+    "area-effect",
     "move",
     "move-board",
     "move-snap",
@@ -35,6 +40,25 @@ behaviors(
     "resize-region",
   ],
   "manipulation_pads",
+);
+behaviors(
+  [
+    "preview-fonts",
+    "preview",
+    "preview-themes",
+    "preview-tabs",
+    "preview-wallpaper",
+    "preview-filters",
+  ],
+  "preview_examples",
+);
+behaviors(
+  ["swipe-mail", "swipe-actions", "swipe-full", "swipe-alerts", "swipe-groceries"],
+  "swipe_examples",
+);
+behaviors(
+  ["hold-delete", "hold-confirm", "hold-repeat", "hold-cart", "hold-voice"],
+  "hold_examples",
 );
 behaviors(
   ["spans", "spans-calendar", "spans-week", "spans-edit", "spans-roadmap", "spans-video"],

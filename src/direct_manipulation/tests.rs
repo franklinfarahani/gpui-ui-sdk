@@ -1,7 +1,10 @@
 use super::*;
 use crate::canvas::{ConnectOptions, ConnectReason, ConnectRole, create_connect};
 use crate::selection::{LassoDraftKey, LassoOptions, LassoReason, create_lasso};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 fn pointer(x: f64, y: f64) -> Pointer {
     Pointer::mouse(Point { x, y }, Modifiers::default())
@@ -357,8 +360,28 @@ fn swipe_keeps_the_first_touch_scroll_anchor_when_a_second_row_receives_input(
         group.read_with(cx, |group, _| {
             assert!(group.draft().is_none());
             assert_eq!(group.open().map(|open| open.side), after);
-            assert_eq!(group.open().map(|open| open.key.as_ref()), Some("a"));
+            assert_eq!(
+                group.open().as_ref().map(|open| open.key.as_ref()),
+                Some("a")
+            );
         });
+    }
+}
+
+fn area_options(initial: Point) -> AreaOptions {
+    let point = Rc::new(Cell::new(initial));
+    let read = point.clone();
+    AreaOptions {
+        value: Box::new(move || read.get()),
+        set: Box::new(move |next, _| {
+            point.set(next);
+            true
+        }),
+        x: None,
+        y: None,
+        disabled: None,
+        value_text: None,
+        on_commit: None,
     }
 }
 
@@ -366,8 +389,10 @@ fn swipe_keeps_the_first_touch_scroll_anchor_when_a_second_row_receives_input(
 fn area_maps_rtl_and_bottom_up_axes_and_commits_last_change() {
     let commits = Rc::new(RefCell::new(Vec::new()));
     let recorded = commits.clone();
+    let disabled = Rc::new(Cell::new(false));
+    let locked = disabled.clone();
     let mut area = create_area(AreaOptions {
-        value: Point::default(),
+        disabled: Some(Box::new(move || locked.get())),
         x: Some(Box::new(|| AreaAxis {
             step: 0.1,
             label: Some("Saturation".into()),
@@ -376,7 +401,7 @@ fn area_maps_rtl_and_bottom_up_axes_and_commits_last_change() {
         on_commit: Some(Box::new(move |at, change| {
             recorded.borrow_mut().push((at, change.reason))
         })),
-        ..Default::default()
+        ..area_options(Point::default())
     });
     let bounds = rect(0.0, 0.0, 200.0, 100.0);
     assert!(area.pointerdown(pointer(50.0, 20.0), bounds, false));
@@ -384,7 +409,8 @@ fn area_maps_rtl_and_bottom_up_axes_and_commits_last_change() {
     assert_eq!(area.thumb_attrs().text, "Saturation 30%, Y 80%");
     assert_eq!(area.thumb_style().top, 0.2);
     area.pointer_move(pointer(150.0, 50.0), bounds, true);
-    area.set_disabled(true);
+    disabled.set(true);
+    area.refresh();
     assert_eq!(commits.borrow().len(), 1);
     area.pointer_move(pointer(190.0, 90.0), bounds, true);
     area.pointer_up(pointer(190.0, 90.0));
@@ -393,7 +419,8 @@ fn area_maps_rtl_and_bottom_up_axes_and_commits_last_change() {
         *commits.borrow(),
         [(Point { x: 0.3, y: 0.5 }, AreaReason::Drag)]
     );
-    area.set_disabled(false);
+    disabled.set(false);
+    area.refresh();
     assert!(area.keydown(&key("right"), true, false));
     assert_eq!(area.value(), Point { x: 0.2, y: 0.5 });
     assert!(area.keydown(&key("pageup"), false, false));
@@ -407,6 +434,29 @@ fn area_maps_rtl_and_bottom_up_axes_and_commits_last_change() {
     assert_eq!(commits.borrow().len(), 3);
 }
 
+fn preview_options() -> PreviewOptions {
+    let chosen = Rc::new(RefCell::new(Some("light".to_string())));
+    let reader = chosen.clone();
+    PreviewOptions {
+        value: Some(Box::new(move || reader.borrow().clone())),
+        choose: Some(Box::new(move |key, _| {
+            chosen.replace(Some(key.to_string()));
+            true
+        })),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn area_commits_the_value_the_owner_reports_even_after_an_accepted_proposal() {
+    let mut area = create_area(AreaOptions {
+        set: Box::new(|_, _| true),
+        on_commit: Some(Box::new(|at, _| assert_eq!(at, Point::default()))),
+        ..area_options(Point::default())
+    });
+    assert!(area.keydown(&key("right"), false, false));
+}
+
 #[test]
 fn preview_scrubs_through_options_and_keeps_only_on_release_or_confirmation() {
     let parts = [
@@ -414,14 +464,13 @@ fn preview_scrubs_through_options_and_keeps_only_on_release_or_confirmation() {
         part("blue", rect(10.0, 0.0, 20.0, 10.0)),
     ];
     let mut preview = create_preview(PreviewOptions {
-        value: Some("light".into()),
         disabled: Some(Box::new(|key| key == "off")),
-        ..Default::default()
+        ..preview_options()
     });
     preview.pointer_down(pointer(5.0, 5.0), "dark", &parts);
     preview.pointer_move(pointer(15.0, 5.0));
-    assert_eq!(preview.current(), Some("blue"));
-    assert_eq!(preview.value(), Some("light"));
+    assert_eq!(preview.current().as_deref(), Some("blue"));
+    assert_eq!(preview.value().as_deref(), Some("light"));
     assert!(!preview.pointer_up(pointer(25.0, 5.0)));
     assert_eq!(preview.current(), None);
     assert!(!preview.show(Some("off"), Change::new(PreviewReason::Imperative, None)));
@@ -430,11 +479,11 @@ fn preview_scrubs_through_options_and_keeps_only_on_release_or_confirmation() {
         Change::new(PreviewReason::ListNavigation, None)
     ));
     assert!(preview.key_down(&key("enter"), "blue"));
-    assert_eq!(preview.value(), Some("dark"));
+    assert_eq!(preview.value().as_deref(), Some("dark"));
     assert_eq!(preview.current(), None);
     preview.pointer_down(pointer(5.0, 5.0), "dark", &parts);
     assert!(preview.pointer_up(pointer(15.0, 5.0)));
-    assert_eq!(preview.value(), Some("blue"));
+    assert_eq!(preview.value().as_deref(), Some("blue"));
 }
 
 #[test]
@@ -668,15 +717,14 @@ fn movement_escape_clears_draft_without_committing() {
 #[test]
 fn preview_escape_clears_and_ignores_chosen_or_disabled_options() {
     let mut preview = create_preview(PreviewOptions {
-        value: Some("light".into()),
         disabled: Some(Box::new(|key| key == "off")),
-        ..Default::default()
+        ..preview_options()
     });
     let details = Change::new(PreviewReason::Imperative, None);
     assert!(preview.show(Some("dark"), details));
     assert!(preview.key_down(&key("escape"), "dark"));
     assert_eq!(preview.current(), None);
-    assert_eq!(preview.value(), Some("light"));
+    assert_eq!(preview.value().as_deref(), Some("light"));
     assert!(!preview.show(Some("light"), details));
     assert!(!preview.show(Some("off"), details));
 }
@@ -688,10 +736,9 @@ fn area_keyboard_moves_each_axis_on_its_decimal_grid() {
         ..Default::default()
     };
     let mut area = create_area(AreaOptions {
-        value: Point { x: 0.5, y: 0.5 },
         x: Some(Box::new(axis)),
         y: Some(Box::new(axis)),
-        ..Default::default()
+        ..area_options(Point { x: 0.5, y: 0.5 })
     });
     for stroke in ["right", "up", "up"] {
         assert!(area.keydown(&key(stroke), false, false));
@@ -709,8 +756,8 @@ fn area_delivers_track_drag_and_keyboard_reasons_to_change_and_commit() {
     let commits = Rc::new(RefCell::new(Vec::new()));
     let change_events = changes.clone();
     let commit_events = commits.clone();
+    let mut options = area_options(Point { x: 0.5, y: 0.5 });
     let mut area = create_area(AreaOptions {
-        value: Point { x: 0.5, y: 0.5 },
         x: Some(Box::new(|| AreaAxis {
             step: 0.1,
             label: Some("Saturation".into()),
@@ -721,14 +768,14 @@ fn area_delivers_track_drag_and_keyboard_reasons_to_change_and_commit() {
             label: Some("Brightness".into()),
             ..Default::default()
         })),
-        set: Some(Box::new(move |_, details| {
+        set: Box::new(move |value, details| {
             change_events.borrow_mut().push(details.reason);
-            true
-        })),
+            (options.set)(value, details)
+        }),
         on_commit: Some(Box::new(move |_, details| {
             commit_events.borrow_mut().push(details.reason);
         })),
-        ..Default::default()
+        ..options
     });
     let surface = rect(0.0, 0.0, 200.0, 100.0);
     let press = pointer(50.0, 20.0);
@@ -753,27 +800,32 @@ fn area_delivers_track_drag_and_keyboard_reasons_to_change_and_commit() {
 }
 
 #[test]
-fn preview_escape_during_scrub_reports_the_key_and_ignores_release() {
+fn preview_escape_during_scrub_reports_the_last_pointer_and_ignores_release() {
+    let field = Rc::new(RefCell::new(None));
     let mut preview = create_preview(PreviewOptions {
-        value: Some("light".into()),
-        set: Some(Box::new(|preview, details| {
+        key: Some(field.clone()),
+        set: Some(Box::new(move |preview, details| {
             if preview.is_none() {
                 assert_eq!(details.reason, PreviewReason::FocusOut);
-                assert!(matches!(details.event, Some(Input::Key(event)) if event.key == "escape"));
+                assert!(
+                    matches!(details.event, Some(Input::Pointer(event)) if event.position == pointer(35.,30.).position)
+                );
             }
+            field.replace(preview);
             true
         })),
-        ..Default::default()
+        ..preview_options()
     });
     let dark = part("dark", rect(0.0, 0.0, 50.0, 50.0));
     let within_dark = pointer(25.0, 25.0);
     assert!(preview.pointer_down(within_dark, "dark", &[dark]));
-    assert_eq!(preview.current(), Some("dark"));
+    preview.pointer_move(pointer(35., 30.));
+    assert_eq!(preview.current().as_deref(), Some("dark"));
     assert!(preview.key_down(&key("escape"), "dark"));
     assert!(!preview.dragging());
     assert_eq!(preview.current(), None);
     assert!(!preview.pointer_up(within_dark));
-    assert_eq!(preview.value(), Some("light"));
+    assert_eq!(preview.value().as_deref(), Some("light"));
 }
 
 #[test]
@@ -905,7 +957,7 @@ fn preview_uses_the_named_slot_and_clears_its_native_field(cx: &mut gpui::TestAp
     let mut preview = create_preview(PreviewOptions {
         key: Some(field.clone()),
         slot: Some("choice"),
-        ..Default::default()
+        ..preview_options()
     });
     let parts = crate::kernel::Parts::default();
     let _handles = cx.update(|app| {
@@ -921,7 +973,7 @@ fn preview_uses_the_named_slot_and_clears_its_native_field(cx: &mut gpui::TestAp
     assert_eq!(field.borrow().as_deref(), Some("blue"));
     assert!(preview.pointer_up(pointer(15., 5.)));
     assert!(field.borrow().is_none());
-    assert_eq!(preview.value(), Some("blue"));
+    assert_eq!(preview.value().as_deref(), Some("blue"));
 }
 
 fn resize_start() -> ResizeBox {

@@ -23,15 +23,15 @@ A preview temporarily displays a choice before the owner commits it. The chosen 
 
 ### Keep the Preview in State
 
-Store the `Preview` in the owning view. Use `value` for the chosen key and `current` for a temporary preview.
+Store the `Preview` in the owning view. The `value` reader reports the chosen key and the optional shared `key` field holds the preview. With no field, the behavior stores the preview locally.
 
 ### Add the Behavior
 
-Call `create_preview` with the initial key and optional validation callbacks. The displayed option is `current().or(value())`.
+Pass the live `value` reader and a `choose` callback to `create_preview`. Have the callback update the chosen key and return whether it accepted the choice. Display `preview.current().or_else(|| preview.value())`.
 
 ### Connect the Options
 
-Use `show` to preview from navigation and `choose` to commit. For a scrub, pass the measured option bounds and route the pointer down, move and up events.
+Use `show` to preview from navigation and `choose` to commit. For a scrub, register the options in the configured slot and call `pointerdown`, or supply measured bounds to `pointer_down`. Forward move, release and cancellation for the owning pointer even when it leaves the option group.
 
 <Demo
   name="behaviors/preview"
@@ -49,7 +49,7 @@ Call `show` from hover when the interaction should preview without a press.
 
 ## Put the Page Back When Focus Leaves
 
-Use `clear` on focus exit, with `PreviewReason::FocusOut`. A pointer release outside the option strip clears a scrub preview.
+Use `clear` on focus exit, with `PreviewReason::FocusOut`. When the host loses the active gesture, call `cancel` to end the scrub and restore the chosen option. Releasing outside the measured options also clears the preview.
 
 ## Turn an Option Off
 
@@ -57,15 +57,15 @@ Set the `disabled` predicate to refuse preview and choice. Contrast is unavailab
 
 ## Respond to a Preview
 
-Update the actual font, background, wallpaper or photo as the preview changes. Commit the owner choice on an accepted selection.
+Read the current preview to show a temporary font, background, wallpaper or filter. If you supply a controlled `set` callback, write accepted changes to the shared preview field. Keep the committed indicator tied to the chosen value.
 
 ## Preview from Code
 
-Call `show` with `PreviewReason::Imperative` to preview a key from another control. Use `sync` for changes the owner already made.
+Call `show` with `PreviewReason::Imperative` to preview a key from another control. Update the owner fields directly when changing the chosen or previewed key elsewhere.
 
 ## What's Read Out
 
-Provide a label and an announcement callback for keyboard previews. The demo exposes the preview and chosen values with a status node.
+Provide a label and an announcement callback for keyboard previews. Keyboard navigation announces the temporary option without changing the committed indicator.
 
 ## Preview an Order
 
@@ -89,7 +89,7 @@ Hover or navigate the options to see the wallpaper on the desktop before choosin
 
 ### Photo Filters
 
-The filter strip previews effects on a bundled photo. Release within the strip to keep the filter.
+The filter strip previews effects on a sailboat scene. Release on an option to keep its filter.
 
 <Demo
   name="behaviors/preview-filters"
@@ -98,7 +98,7 @@ The filter strip previews effects on a bundled photo. Release within the strip t
 
 ## Keyboard
 
-Arrow keys move within the option group. Enter or Space commits the preview. Escape clears it. Alt+Arrow moves a tab.
+Arrow keys move within the option group. Enter or Space commits the preview. Escape clears it. Arrow keys select tabs. Alt with a horizontal arrow, Home or End reorders the focused tab.
 
 ## API Reference
 

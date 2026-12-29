@@ -546,10 +546,8 @@ fn touch(id: u64, phase: TouchPhase, x: f32, y: f32, window: &mut Window, cx: &m
     );
 }
 
-#[gpui::test]
-fn touch_swipe_release_uses_recent_movement_and_the_reveal_threshold(cx: &mut TestAppContext) {
-    let clock = cx.background_executor.clone();
-    let (view, cx) = cx.add_window_view(|window, cx| {
+fn swipe_view(cx: &mut TestAppContext) -> (Entity<SwipeView>, &mut gpui::VisualTestContext) {
+    cx.add_window_view(|window, cx| {
         let group = create_swipe_actions(SwipeActionsOptions::default(), window, cx);
         let observe = cx.observe(&group, |_, _, cx| cx.notify());
         SwipeView {
@@ -566,7 +564,13 @@ fn touch_swipe_release_uses_recent_movement_and_the_reveal_threshold(cx: &mut Te
             },
             _observe: observe,
         }
-    });
+    })
+}
+
+#[gpui::test]
+fn touch_swipe_release_uses_recent_movement_and_the_reveal_threshold(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let (view, cx) = swipe_view(cx);
 
     for (id, wait, opened) in [(1, 60, false), (2, 20, true)] {
         cx.update(|window, cx| {
@@ -676,25 +680,58 @@ fn an_unmounted_swipe_clears_the_owners_draft_and_ignores_later_input(cx: &mut T
 }
 
 #[gpui::test]
-fn touch_pan_opens_only_on_horizontal_movement(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let group = create_swipe_actions(SwipeActionsOptions::default(), window, cx);
-        let observe = cx.observe(&group, |_, _, cx| cx.notify());
-        SwipeView {
-            group,
-            row: SwipeRow {
-                key: "row".into(),
-                rtl: false,
-                focus: cx.focus_handle(),
-                start: SwipeStrip {
-                    width: px(80.0),
-                    buttons: vec![cx.focus_handle()],
-                },
-                end: Default::default(),
-            },
-            _observe: observe,
-        }
+fn swipe_window_blur_settles_the_last_offset_without_flicking(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    let (view, original) = swipe_view(cx);
+    original.update(|window, _| window.activate_window());
+    original.run_until_parked();
+    original.simulate_mouse_down(
+        point(px(10.), px(20.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    original.simulate_mouse_move(
+        point(px(65.), px(20.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    let group = view.read_with(original, |view, _| view.group.clone());
+    assert!(group.read_with(original, |group, _| group.draft().is_some()));
+    let (_, other) = cx.add_window_view(|_, _| EmptyView);
+    other.update(|window, _| window.activate_window());
+    while clock.tick() {}
+    group.read_with(cx, |group, _| {
+        assert!(group.draft().is_none());
+        assert_eq!(group.open().unwrap().side, SwipeSide::Start);
     });
+}
+
+#[gpui::test]
+fn recognized_touch_taps_close_swipe_content_and_outside_but_leave_actions_alone(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = swipe_view(cx);
+    // Open without a fling. GPUI reserves the first touch during momentum for stopping it.
+    for (id, x, open) in [(1, 20., true), (2, 130., false), (3, 300., false)] {
+        cx.update(|window, cx| {
+            let SwipeView { group, row, .. } = view.read(cx);
+            let row = row.clone();
+            group.clone().update(cx, |group, cx| {
+                assert!(group.show(&row, SwipeSide::Start, false, window, cx));
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            touch(id, TouchPhase::Started, x, 20., window, cx);
+            touch(id, TouchPhase::Ended, x, 20., window, cx);
+            assert_eq!(view.read(cx).group.read(cx).open().is_some(), open, "x={x}");
+        });
+    }
+}
+
+#[gpui::test]
+fn touch_pan_opens_only_on_horizontal_movement(cx: &mut TestAppContext) {
+    let (view, cx) = swipe_view(cx);
     cx.update(|window, cx| {
         touch(1, TouchPhase::Started, 20.0, 20.0, window, cx);
         touch(1, TouchPhase::Moved, 22.0, 75.0, window, cx);
@@ -2007,6 +2044,13 @@ fn swipe_publishes_drafts_and_only_runs_enabled_full_swipes_on_release(cx: &mut 
         assert_eq!(hits.get(), usize::from(!lock));
         disabled.set(false);
     }
+    cx.simulate_mouse_down(press(10.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(press(205.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(press(205.), None, Modifiers::default());
+    assert_eq!(hits.get(), 2);
+    assert_eq!(live.get(), None);
+    cx.simulate_mouse_up(press(205.), MouseButton::Left, Modifiers::default());
+    assert_eq!(hits.get(), 2);
     cx.update(|w, app| {
         let v = view.read(app);
         let group = v.group.clone();

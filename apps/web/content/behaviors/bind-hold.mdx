@@ -23,7 +23,7 @@ A hold binding tracks a press from native input and runs a separate action after
 
 ### Bind an Element
 
-Create the binding once with `bind_hold`. Put the element returned from `PressBinding::element` in the view to get mouse, touch, keyboard, and accessibility handlers.
+Create the binding once with `bind_hold`. Put the element returned from `PressBinding::element` in the view to get mouse, touch, keyboard, and accessibility handlers. Use `PressBinding::element_tab_stop` to name an icon button and control whether Tab reaches it, even at a quantity limit. The default hold delay is 500 ms.
 
 ### Show the Progress
 
@@ -34,17 +34,19 @@ Use `holding` to start drawing the progress fill and the same duration as the ho
   caption="Press and hold Delete Project until it fills. Let go early and nothing is deleted. From the keyboard, focus it and hold Space."
 />
 
+Tell people that the button needs holding in its label or description.
+
 ### Respond When a Press Ends
 
-Use `on_end` to distinguish release from cancellation. `HoldEndDetails` reports whether the timer fired, the input source and the number of callbacks.
+Use `on_end` to distinguish release from cancellation. `HoldEndDetails` reports the input source, the event that ended the press, whether the timer fired and whether the press was canceled. A release within the button before the delay may run `on_click`. A held or canceled press suppresses that click. A standalone accessibility activation can run the same click action.
 
 ## Cancel a Press
 
-Escape, focus loss and window deactivation cancel a press. Moving farther than the configured tolerance before the hold starts cancels a hold.
+Escape, focus loss and window deactivation cancel a press. The binding consumes Escape during a press so it does not also dismiss a surrounding dialog. Moving farther than the configured tolerance cancels a press before the hold starts. The default tolerance is 10 pixels. Once held, movement leaves the press active.
 
 ## Repeat While Held
 
-Use `bind_repeat` with `on_step` for a control that steps immediately, then repeats. The zoom example moves in increments of 5%.
+Use `bind_repeat` with `on_step` for a control that steps on mouse or key down, then repeats. The defaults wait 400 ms before repeating every 60 ms. A native touch steps on a recognized tap or hold, so starting a scroll on the control does not step. A standalone activation steps once.
 
 <Demo
   name="behaviors/hold-repeat"
@@ -53,27 +55,27 @@ Use `bind_repeat` with `on_step` for a control that steps immediately, then repe
 
 ## Stop at a Limit
 
-Return false from `on_step` to stop repeating. The zoom is limited to 25–400%, and each cart item has its own maximum.
+Return `false` from `on_step` to stop repeating. The zoom is limited to 25–400%, and each cart item has its own maximum. `count` starts at 1. `on_end` receives the number of steps when the press finishes.
 
 ## Slide Off the Button
 
-A repeat press pauses outside the control and resumes when the held pointer returns. Releasing ends the press.
+A repeat press pauses outside the control and resumes when the held pointer returns. Releasing ends the press. A tap must start and end inside the button to step.
 
 ## Choose the Keys
 
-The defaults are Space and Enter. Set `keys` to limit the binding, as the voice example does with Space.
+The defaults are Space and Enter. Set `keys` to limit the binding to specific keys. An empty list leaves key events available to the surrounding view. Standalone accessibility activation continues to work.
 
 ## Wait Before the First Run
 
-Use a hold with a delay and optional repeat interval when it should wait before its first callback.
+Use a hold with a delay and optional repeat interval when it should wait before its first callback. `on_hold` gets a count starting at 1. Returning `false` stops future ticks while the press stays active until release or cancellation.
 
 ## Choose Which Presses Count
 
-A disabled predicate prevents a binding from starting or repeating. The `on_press` callback can refuse a particular interaction.
+A disabled predicate prevents a binding from starting or repeating. The `on_press` callback receives the native starting event and input source and can refuse the interaction. Secondary mouse buttons, additional touch contacts, modified activation keys with Alt, Control or Command and prevented keydowns do not start a hold.
 
 ## On Touch Screens
 
-GPUI reports native long presses. The native recognizer sets the minimum touch delay.
+GPUI reports recognized taps and long presses. The native recognizer sets the minimum touch delay. A gesture that becomes scrolling before recognition leaves the binding idle. Touch timing and movement before recognition follow GPUI's recognizer. Browser context menus and touch callouts have no native binding counterpart, and GPUI does not expose pen contact as a distinct Hold event.
 
 ## Clean Up
 
@@ -83,7 +85,7 @@ The binding owns its subscriptions and timer task. Drop the owning view to dispo
 
 ### Cart Quantities
 
-The quantity and total change as the binding steps.
+The quantity and subtotal change as the binding steps. Each product stops at its own limit. The binding announces the final quantity once when the press ends.
 
 <Demo
   name="behaviors/hold-cart"
@@ -92,7 +94,7 @@ The quantity and total change as the binding steps.
 
 ### Voice Message
 
-The demo tracks elapsed recording time and adds a timed voice-message entry on release. It simulates the conversation without capturing microphone audio.
+Press Enter in the composer to send a text message. Holding the microphone starts a simulated recording after 300 ms, counts seconds up to 15 and allows 24 pixels of movement before the hold. Release to add the timed message or press Escape to discard it. The demo does not capture microphone audio.
 
 <Demo
   name="behaviors/hold-voice"
@@ -116,6 +118,12 @@ Focus a hold control with Tab. Hold Space or Enter where enabled. Let go to fini
 ### What the Callbacks Receive
 
 <Fields file="src/direct_manipulation/press.rs" name="HoldEndDetails" />
+
+<Fields file="src/direct_manipulation/press.rs" name="HoldDetails" />
+
+<Fields file="src/direct_manipulation/press.rs" name="RepeatDetails" />
+
+<Fields file="src/direct_manipulation/press.rs" name="RepeatEndDetails" />
 
 ### Functions
 

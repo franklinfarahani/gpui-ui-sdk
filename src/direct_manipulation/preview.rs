@@ -32,11 +32,12 @@ pub struct PreviewOptions {
     pub key: Option<std::rc::Rc<std::cell::RefCell<Option<String>>>>,
     /// Slot whose option bounds are sampled on press.
     pub slot: Option<crate::kernel::SlotName>,
-    /// Initial chosen key. Use `Preview::sync` after an owner update.
-    pub value: Option<String>,
-    /// Receives changes to the preview and may reject them.
+    /// Reads the owner's currently chosen key.
+    pub value: Option<Box<dyn Fn() -> Option<String>>>,
+    /// Writes a controlled preview change to the shared `key` field.
+    /// Return false to reject it. Omit this callback to let Preview write the field.
     pub set: Option<ChangeHandler<Option<String>, PreviewReason>>,
-    /// Receives the chosen key and may reject it.
+    /// Writes the chosen key. Return false to reject it.
     pub choose: Option<PreviewChoice>,
     /// Disables previewing and choosing a key.
     pub disabled: Option<KeyFilter>,
@@ -58,7 +59,6 @@ impl std::fmt::Debug for PreviewOptions {
 #[derive(Debug)]
 pub struct Preview {
     options: PreviewOptions,
-    value: Option<String>,
     current: Option<String>,
     gesture: Option<(Gesture, Vec<PartBounds>)>,
 }
@@ -66,38 +66,28 @@ pub struct Preview {
 /// Creates a preview model with the current chosen option.
 #[must_use]
 #[doc(alias = "createPreview")]
-pub fn create_preview(mut options: PreviewOptions) -> Preview {
-    let value = options.value.take();
-    let current = options
-        .key
-        .as_ref()
-        .and_then(|field| field.borrow().clone());
+pub fn create_preview(options: PreviewOptions) -> Preview {
     Preview {
         options,
-        value,
-        current,
+        current: None,
         gesture: None,
     }
 }
 
 impl Preview {
-    /// The committed key.
+    /// The owner's committed key.
     #[must_use]
-    pub fn value(&self) -> Option<&str> {
-        self.value.as_deref()
+    pub fn value(&self) -> Option<String> {
+        self.options.value.as_ref().and_then(|value| value())
     }
-    /// The previewed key.
+
+    /// The previewed key, read from the owner when a field is provided.
     #[must_use]
-    pub fn current(&self) -> Option<&str> {
-        self.current.as_deref()
-    }
-    /// Syncs a choice or preview changed outside this model.
-    pub fn sync(&mut self, value: Option<String>, current: Option<String>) {
-        self.value = value;
-        if let Some(field) = &self.options.key {
-            field.replace(current.clone());
+    pub fn current(&self) -> Option<String> {
+        match &self.options.key {
+            Some(field) => field.borrow().clone(),
+            None => self.current.clone(),
         }
-        self.current = current;
     }
 
     fn enabled(&self, key: &str) -> bool {
@@ -110,43 +100,32 @@ impl Preview {
     }
 
     fn set(&mut self, next: Option<String>, details: Change<'_, PreviewReason>) -> bool {
-        if let Some(field) = &self.options.key {
-            self.current = field.borrow().clone();
-        }
-        if next == self.current
-            || self
-                .options
-                .set
-                .as_mut()
-                .is_some_and(|set| !set(next.clone(), details))
-        {
+        if next == self.current() {
             return false;
         }
-        if let Some(field) = &self.options.key {
-            field.replace(next.clone());
+        if let Some(set) = &mut self.options.set {
+            return set(next, details);
         }
-        self.current = next;
+        if let Some(field) = &self.options.key {
+            field.replace(next);
+        } else {
+            self.current = next;
+        }
         true
     }
 
     /// Shows an option without choosing it. The chosen or a disabled option clears the preview.
     pub fn show(&mut self, key: Option<&str>, details: Change<'_, PreviewReason>) -> bool {
-        let next = key
-            .filter(|key| self.enabled(key) && Some(*key) != self.value())
-            .map(str::to_string);
-        if !self.set(next, details) {
+        let next = key.filter(|key| self.enabled(key) && Some(*key) != self.value().as_deref());
+        if !self.set(next.map(str::to_string), details) {
             return false;
         }
-        if let Some(next) = self
-            .current
-            .as_ref()
-            .filter(|_| details.reason == PreviewReason::ListNavigation)
-        {
+        if let Some(next) = next.filter(|_| details.reason == PreviewReason::ListNavigation) {
             let label = self
                 .options
                 .label
                 .as_ref()
-                .map_or_else(|| next.clone(), |label| label(next));
+                .map_or_else(|| next.to_string(), |label| label(next));
             let text = self.options.message.as_ref().map_or_else(
                 || format!("Previewing {label}. Enter to keep it."),
                 |message| message(&label),
@@ -167,8 +146,9 @@ impl Preview {
 
     /// Chooses an explicit key or the current preview, then clears a valid preview.
     pub fn choose(&mut self, key: Option<&str>, event: Option<Input<'_>>) -> bool {
+        let current = self.current();
         let Some(target) = key
-            .or(self.current())
+            .or(current.as_deref())
             .filter(|key| self.enabled(key))
             .map(str::to_string)
         else {
@@ -179,10 +159,7 @@ impl Preview {
             .options
             .choose
             .as_mut()
-            .is_none_or(|choose| choose(&target, details));
-        if accepted {
-            self.value = Some(target);
-        }
+            .is_some_and(|choose| choose(&target, details));
         self.clear(details);
         accepted
     }
@@ -238,10 +215,12 @@ impl Preview {
             return;
         }
         let key = under(parts, event.position).map(str::to_string);
-        self.show(
-            key.as_deref(),
-            Change::new(PreviewReason::ItemHover, Some(Input::Pointer(event))),
-        );
+        if key != self.current() {
+            self.show(
+                key.as_deref(),
+                Change::new(PreviewReason::ItemHover, Some(Input::Pointer(event))),
+            );
+        }
     }
 
     /// Chooses the option under the release point, or clears outside the options.
@@ -260,7 +239,8 @@ impl Preview {
         let (_, parts) = self.gesture.take().unwrap();
         let landed = under(&parts, event.position);
         let input = Some(Input::Pointer(event));
-        if let Some(key) = landed.filter(|key| Some(*key) != self.value()) {
+        let value = self.value();
+        if let Some(key) = landed.filter(|key| Some(*key) != value.as_deref()) {
             return self.choose(Some(key), input);
         }
         self.clear(Change::new(
@@ -274,13 +254,27 @@ impl Preview {
         false
     }
 
-    /// Cancels a pointer scrub without choosing.
+    /// Cancels the scrub if this pointer owns it.
+    pub fn pointer_cancel(&mut self, event: Pointer) -> bool {
+        if self
+            .gesture
+            .as_ref()
+            .is_none_or(|(gesture, _)| !gesture.matches(event))
+        {
+            return false;
+        }
+        self.gesture = None;
+        self.clear(Change::new(
+            PreviewReason::FocusOut,
+            Some(Input::Pointer(event)),
+        ));
+        true
+    }
+
+    /// Cancels a pointer scrub without choosing, such as on host focus loss.
     pub fn cancel(&mut self) {
-        if let Some((gesture, _)) = self.gesture.take() {
-            self.clear(Change::new(
-                PreviewReason::FocusOut,
-                Some(Input::Pointer(gesture.down)),
-            ));
+        if let Some((gesture, _)) = &self.gesture {
+            self.pointer_cancel(gesture.down);
         }
     }
 
@@ -288,27 +282,35 @@ impl Preview {
     pub fn key_down(&mut self, event: &Keystroke, key: &str) -> bool {
         match event.key.as_str() {
             "enter" | "space" => {
-                let target = self.current().unwrap_or(key).to_string();
+                let target = self.current().unwrap_or_else(|| key.to_string());
                 self.choose(Some(&target), Some(Input::Key(event)));
                 true
             }
-            "escape" if self.dragging() => {
-                self.gesture = None;
-                self.clear(Change::new(
-                    PreviewReason::FocusOut,
-                    Some(Input::Key(event)),
-                ));
-                true
-            }
-            "escape" if self.current.is_some() => {
-                self.clear(Change::new(
-                    PreviewReason::EscapeKey,
-                    Some(Input::Key(event)),
-                ));
+            "escape" => {
+                // The drag listener handles Escape before option keydown.
+                if let Some((gesture, _)) = self.gesture.take() {
+                    self.clear(Change::new(
+                        PreviewReason::FocusOut,
+                        Some(Input::Pointer(gesture.last)),
+                    ));
+                } else if self.current().is_some() {
+                    self.clear(Change::new(
+                        PreviewReason::EscapeKey,
+                        Some(Input::Key(event)),
+                    ));
+                } else {
+                    return false;
+                }
                 true
             }
             _ => false,
         }
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
@@ -317,4 +319,109 @@ fn under(parts: &[PartBounds], position: Point) -> Option<&str> {
         .iter()
         .find(|part| part.rect.contains(position))
         .map(|part| part.key.as_str())
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn preview_reads_owner_fields_and_does_not_publish_an_unapplied_proposal() {
+        let previewed = Rc::new(RefCell::new(None));
+        let chosen = Rc::new(RefCell::new(Some("light".to_string())));
+        let read = chosen.clone();
+        let write = chosen.clone();
+        let mut preview = create_preview(PreviewOptions {
+            key: Some(previewed.clone()),
+            value: Some(Box::new(move || read.borrow().clone())),
+            set: Some(Box::new(|_, _| true)),
+            choose: Some(Box::new(move |key, _| {
+                write.replace(Some(key.to_string()));
+                true
+            })),
+            ..Default::default()
+        });
+        let details = Change::new(PreviewReason::Imperative, None);
+        assert!(preview.show(Some("dark"), details));
+        assert_eq!(preview.current(), None);
+        previewed.replace(Some("blue".into()));
+        assert_eq!(preview.current().as_deref(), Some("blue"));
+        assert!(preview.choose(None, None));
+        assert_eq!(preview.value().as_deref(), Some("blue"));
+        assert_eq!(preview.current().as_deref(), Some("blue"));
+        chosen.replace(Some("dark".into()));
+        previewed.replace(None);
+        assert!(!preview.show(Some("dark"), details));
+    }
+
+    #[test]
+    fn preview_proposes_navigation_then_clears_with_item_press_after_enter() {
+        let previewed = Rc::new(RefCell::new(None));
+        let write = previewed.clone();
+        let chosen = Rc::new(RefCell::new(Some("light".to_string())));
+        let read = chosen.clone();
+        let commit = chosen.clone();
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let mut preview = create_preview(PreviewOptions {
+            key: Some(previewed),
+            value: Some(Box::new(move || read.borrow().clone())),
+            set: Some(Box::new(move |next, details| {
+                recorded.borrow_mut().push(details.reason);
+                write.replace(next);
+                true
+            })),
+            choose: Some(Box::new(move |key, _| {
+                commit.replace(Some(key.to_string()));
+                true
+            })),
+            ..Default::default()
+        });
+        assert!(preview.show(
+            Some("dark"),
+            Change::new(PreviewReason::ListNavigation, None)
+        ));
+        assert_eq!(preview.value().as_deref(), Some("light"));
+        assert_eq!(preview.current().as_deref(), Some("dark"));
+        let enter = Keystroke::parse("enter").unwrap();
+        assert!(preview.key_down(&enter, "dark"));
+        assert_eq!(preview.value().as_deref(), Some("dark"));
+        assert_eq!(preview.current(), None);
+        assert_eq!(
+            *events.borrow(),
+            [PreviewReason::ListNavigation, PreviewReason::ItemPress]
+        );
+    }
+
+    #[test]
+    fn preview_rejected_choice_still_clears_the_preview() {
+        let mut preview = create_preview(PreviewOptions {
+            choose: Some(Box::new(|_, _| false)),
+            ..Default::default()
+        });
+        let details = Change::new(PreviewReason::Imperative, None);
+        assert!(preview.show(Some("dark"), details));
+        assert!(!preview.choose(None, None));
+        assert_eq!(preview.current(), None);
+    }
+
+    #[test]
+    fn preview_only_owner_can_cancel_and_drop_clears_active_scrub() {
+        let previewed = Rc::new(RefCell::new(None));
+        let mut preview = create_preview(PreviewOptions {
+            key: Some(previewed.clone()),
+            ..Default::default()
+        });
+        let press = Pointer::mouse(Point { x: 20., y: 10. }, Default::default());
+        assert!(preview.pointer_down(press, "dark", &[]));
+        let foreign = Pointer {
+            id: press.id + 1,
+            ..press
+        };
+        assert!(!preview.pointer_cancel(foreign));
+        assert!(preview.dragging());
+        drop(preview);
+        assert_eq!(previewed.borrow().as_deref(), None);
+    }
 }

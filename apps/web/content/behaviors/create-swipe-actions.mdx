@@ -17,7 +17,13 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-
 
 ## What It Does
 
-Move a row sideways to reveal its leading or trailing commands. The group keeps at most one row open and decides where the release settles.
+Move a row sideways to reveal its leading or trailing commands.
+
+- **Pickup.** A press becomes a swipe after moving at least 8 pixels with more horizontal than vertical movement. A vertical gesture stays available for scrolling.
+- **Settling.** Past half the strip width, release keeps the actions open. A flick at 0.3 pixels per millisecond or faster opens or closes the strip in the direction of movement.
+- **Long swipes.** An optional callback runs when a swipe goes far enough.
+- **One row at a time.** Opening a row closes the previous one. Pressing elsewhere also closes the open row.
+- **Keyboard.** Left and Right open and traverse a strip. Escape closes it and returns focus to the row.
 
 ## Use It
 
@@ -25,7 +31,7 @@ Create one shared native behavior for the collection and give each participating
 
 ### Keep the Open Row in State
 
-The optional key shares the open row and side with the owner. Keep the live drag offset separate from the committed open state.
+The controller can keep its open row internally or share it through the optional `key` field. That field holds an `Option<SwipeOpen>` and is read live. Each open value records the row's key and logical side. Use the separate `draft` writer to observe the transient offset.
 
 ### Add the Behavior
 
@@ -33,24 +39,26 @@ Use `create_swipe_actions` when the owning view is created. Pass `SwipeActionsOp
 
 ### Connect the Row
 
-Pass a stable key and focus handle in `SwipeRow`. Give each side its measured width and ordered action handles.
+Pass a stable key and a focus handle in `SwipeRow`. Configure whether that handle participates in Tab navigation. Give each side its width and ordered action handles. The native wrapper measures the row during layout.
 
 ### Connect the Content
 
-Use `SwipeActions::bind_row` to connect pointer and keyboard handling to the row. It translates the native content and places the strip beneath it.
+Use `SwipeActions::bind_row` to connect the pointer and keyboard handlers to the row. It clips and translates the moving content over its action strip. Give the content an opaque background so it covers the strip while closed. The wrapper repaints when the draft changes.
 
 ### Connect the Actions
 
-The strip renderer receives its side and whether its controls are active. Only active actions enter the tab order. Keep the action order consistent with its focus handles.
+The strip renderer receives its side and whether its controls are active. While previewing a strip, omit button handlers, focus handles and accessibility roles. For an open strip, use the ordered handles for arrow navigation and keep the actions out of the Tab order.
 
 <Demo
   name="behaviors/swipe-actions"
   caption="Swipe a message left to reveal Delete. From the keyboard, focus a row and press Left to reach its action, then Escape to close it."
 />
 
+The examples use Up and Down to move between rows after the swipe handler has had a chance to handle the key.
+
 ## Run an Action with a Long Swipe
 
-Set `full_swipe` to the fraction of the row required for a full swipe, and use `on_full_swipe` to run the side’s default action. Return true to close after accepting the action.
+Supply a `full_swipe` reader to set the fraction of the row required for a full swipe. Its default is 0.6. `on_full_swipe` receives the row key, side and release input. Return `true` after performing the action to close the row. Returning `false` lets the normal release rules decide how the row settles. With no callback, dragging past the strip adds resistance.
 
 <Demo
   name="behaviors/swipe-full"
@@ -59,19 +67,21 @@ Set `full_swipe` to the fraction of the row required for a full swipe, and use `
 
 ## Keep a Row in Place
 
-Supply `disabled` so a pinned or busy row ignores attempts to open its strips.
+Supply `disabled` so a pinned or busy row ignores attempts to open its strips. If the row becomes disabled during a drag, release clears the draft and closes the strip without running an action.
 
 ## Open and Close from Code
 
-Call `show` with the row and side to reveal a strip. Choose whether to focus the first action. Call `close` to hide the strip.
+Call `show` with the row and side to reveal a strip. Choose whether to focus the first action. Call `close` to hide the strip. Use `close_with_focus` with the mounted row to restore its focus as Escape does. Use `open` to read which row is open, and clear the open state when an action removes that row.
 
 ## Style a Swipe
 
-Read the current drag draft to reflect the displacement and whether releasing would invoke the action. The native wrapper applies the row translation.
+Use `content_attrs` to read the horizontal offset, visual side, whether a swipe is live, and whether release would run the full-swipe callback. The native wrapper applies the translation. Use the full flag to preview the outcome only on sides whose callbacks accept a full swipe.
+
+Set `rtl` on the row for right-to-left layout. The start strip moves to the right edge, a leftward swipe reveals it, and the direction of focus traversal reverses.
 
 ## Drag to Dismiss
 
-A toast can use either direction and a threshold of one third of its width. Use the live threshold flag to color the surface beneath the row, and remove the toast on an accepted full swipe.
+A toast can slide away without an action strip. Use a [drag binding](/behaviors/bind-drag/) with Escape cancellation. Give `scrub_to` a snap point at zero with a threshold 30% of the measured width. During the drag, show “Release to dismiss” after the offset leaves the snap range. Releasing inside the range or canceling restores the toast. A Dismiss button gives keyboard users the same action.
 
 <Demo
   name="behaviors/swipe-dismiss"
@@ -84,7 +94,7 @@ The same group handles reversible notification actions and shopping-list changes
 
 ### Notifications
 
-A backup in progress stays put. For the other notifications, expose Mute and Clear on the trailing side and invoke Clear on a full swipe.
+A backup in progress stays put. For the other notifications, expose Mute and Clear on the trailing side and invoke Clear on a full swipe. Mute restores focus to the row when invoked from the action strip.
 
 <Demo
   name="behaviors/swipe-alerts"
@@ -93,7 +103,7 @@ A backup in progress stays put. For the other notifications, expose Mute and Cle
 
 ### Grocery List
 
-Give each grocery a leading Bought action and a trailing Remove action. Keep the form and purchased state in the owner.
+Give each grocery a leading Bought action and a trailing Remove action. A long swipe toward Bought marks it immediately. A long swipe toward Remove only opens the strip, so removal needs a deliberate press. Press Space or Enter on the row to toggle the purchased state, or enter a name into the form to add an item.
 
 <Demo
   name="behaviors/swipe-groceries"
@@ -102,7 +112,15 @@ Give each grocery a leading Bought action and a trailing Remove action. Keep the
 
 ## Keyboard
 
-Left and Right open a side and move between actions. Escape closes the strip and returns focus to the row. Native buttons handle their own Enter and Space activation.
+| Key                          | What it does                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------ |
+| Left or Right on a row       | Opens the side a swipe in that direction would reveal and focuses its first action.        |
+| Left or Right in a strip     | Moves between actions. Moving past the action closest to the row content closes the strip. |
+| Escape                       | Closes the strip and focuses the row.                                                      |
+| Up and Down on a row         | Moves between rows in the examples.                                                        |
+| Enter and Space on an action | Activates the action.                                                                      |
+
+Modified keystrokes and arrows toward an unavailable side pass through. The adapter uses GPUI mouse events and horizontal touch pan events. GPUI does not expose distinct contact IDs on the pan events, so the controller keeps the first active pan anchor until it ends.
 
 ## API Reference
 

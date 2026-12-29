@@ -2954,16 +2954,6 @@
       "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
     },
     {
-      "path": "direct_manipulation::Area::set_disabled",
-      "kind": "method",
-      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
-    },
-    {
-      "path": "direct_manipulation::Area::sync_value",
-      "kind": "method",
-      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
-    },
-    {
       "path": "direct_manipulation::Area::teardown",
       "kind": "method",
       "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
@@ -2996,11 +2986,6 @@
     {
       "path": "direct_manipulation::HoldEnd",
       "kind": "enum",
-      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
-    },
-    {
-      "path": "direct_manipulation::HoldEndDetails::count",
-      "kind": "field",
       "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
     },
     {
@@ -3079,6 +3064,16 @@
       "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
     },
     {
+      "path": "direct_manipulation::PressBinding::element_tab_stop",
+      "kind": "method",
+      "reason": "GPUI needs an explicit Tab stop and accessible name for a bound button. Some disabled controls stay in the Tab order, as in the cart."
+    },
+    {
+      "path": "direct_manipulation::Preview::pointer_cancel",
+      "kind": "method",
+      "reason": "GPUI hosts forward cancellation for a specific contact. A second contact cannot dismiss a scrub it does not own."
+    },
+    {
       "path": "direct_manipulation::PressBinding",
       "kind": "struct",
       "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
@@ -3102,11 +3097,6 @@
       "path": "direct_manipulation::Rect",
       "kind": "struct",
       "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
-    },
-    {
-      "path": "direct_manipulation::RepeatEndDetails::canceled",
-      "kind": "field",
-      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
     },
     {
       "path": "direct_manipulation::Resize::boxes",
@@ -3324,6 +3314,11 @@
       "reason": "GPUI does not expose inherited writing direction, so the caller supplies RTL."
     },
     {
+      "path": "direct_manipulation::SwipeActions::close_with_focus",
+      "kind": "method",
+      "reason": "Rust separates the optional focus argument of close. The GPUI host supplies the mounted row and window to restore focus."
+    },
+    {
       "path": "direct_manipulation::SwipeActions::draft",
       "kind": "method",
       "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
@@ -3332,6 +3327,11 @@
       "path": "direct_manipulation::SwipeRelease",
       "kind": "enum",
       "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::SwipeRelease::MouseMove",
+      "kind": "variant",
+      "reason": "A buttonless GPUI move ends a swipe after a missed release. The full-swipe callback receives that move as the source event."
     },
     {
       "path": "direct_manipulation::SwipeRow",
