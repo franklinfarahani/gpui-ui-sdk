@@ -79,53 +79,69 @@ impl Menu {
     }
 
     pub(super) fn child_inputs(&self, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
-        if self.resolved_sheet {
-            if self.child_layers.is_empty() {
-                return Vec::new();
-            }
+        let mut inputs = Vec::new();
+        if self.resolved_sheet && !self.child_layers.is_empty() {
+            // All inline panels share a press target and viewport.
             let menu = cx.weak_entity();
-            return vec![crate::platform::bind_popup_input(
+            inputs.push(crate::platform::bind_popup_input(
                 None,
                 None,
+                |_, _| false,
                 move |_, event, window, cx| {
                     if let Some(InputEvent::MouseDown(event)) = event {
                         _ = menu.update(cx, |menu, cx| menu.press_sheet(&event, window, cx));
                     }
                 },
-            )];
+            ));
         }
-
-        self.child_layers
-            .iter()
-            .map(|&id| self.popover_input(id, cx))
-            .collect()
+        inputs.extend(self.child_layers.iter().map(|&id| self.child_input(id, cx)));
+        inputs
     }
 
-    // Register independently: another menu can open between two siblings.
-    fn popover_input(&self, id: usize, cx: &Context<Self>) -> gpui::AnyElement {
-        let hit = cx.weak_entity();
-        let menu = hit.clone();
-        let contains: crate::platform::PopupContains = Rc::new(move |at, _, cx| {
-            hit.upgrade()
-                .is_some_and(|menu| menu.read(cx).popover_contains(id, at))
-        });
-        let layer =
-            crate::platform::bind_popup_input(None, Some(contains), move |_, event, window, cx| {
-                let Some(InputEvent::MouseDown(event)) = event else {
-                    return;
-                };
-                _ = menu.update(cx, |menu, cx| {
-                    if !menu.child_open(id) {
-                        return;
-                    }
-                    menu.dismiss_child(id, &event, window, cx);
-                    if menu.effective_modal() != Some(MenubarModal::None) {
-                        menu.consume_outside(&event, window, cx);
-                    }
-                });
+    // Another menu can open between two children, even in a sheet.
+    fn child_input(&self, id: usize, cx: &Context<Self>) -> gpui::AnyElement {
+        let menu = cx.weak_entity();
+        let key = menu.clone();
+        let contains = (!self.resolved_sheet).then(|| {
+            let hit = menu.clone();
+            let contains: crate::platform::PopupContains = Rc::new(move |at, _, cx| {
+                hit.upgrade()
+                    .is_some_and(|menu| menu.read(cx).popover_contains(id, at))
             });
+            contains
+        });
+        let sheet = self.resolved_sheet;
+        let layer = crate::platform::bind_popup_input(
+            None,
+            contains,
+            move |window, cx| {
+                key.upgrade()
+                    .is_some_and(|menu| menu.read(cx).child_escape_target(id, window).is_some())
+            },
+            move |_, event, window, cx| match event {
+                Some(InputEvent::Key(_)) => {
+                    _ = menu.update(cx, |menu, cx| {
+                        if let Some(target) = menu.child_escape_target(id, window) {
+                            menu.escape_panel(target, event, window, cx);
+                        }
+                    });
+                }
+                Some(InputEvent::MouseDown(event)) if !sheet => {
+                    _ = menu.update(cx, |menu, cx| {
+                        if !menu.child_open(id) {
+                            return;
+                        }
+                        menu.dismiss_child(id, &event, window, cx);
+                        if menu.effective_modal() != Some(MenubarModal::None) {
+                            menu.consume_outside(&event, window, cx);
+                        }
+                    });
+                }
+                _ => {}
+            },
+        );
         div()
-            .id(("menu-press", id))
+            .id(("menu-layer", id))
             .absolute()
             .size_0()
             .child(div().id(self.node(id).layer_generation.get()).child(layer))

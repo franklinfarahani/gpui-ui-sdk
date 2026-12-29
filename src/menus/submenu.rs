@@ -374,9 +374,19 @@ impl Menu {
         })
     }
 
+    // An open change rearms direct children, not the entire subtree.
+    pub(super) fn reset_child_escape(&self, parent: Option<usize>) {
+        for row in items(self.children_of(parent)) {
+            if let Some(node) = &self.rows[row].submenu {
+                node.escape_requested.set(false);
+            }
+        }
+    }
+
     // The actual change, including a direct owner write, asks any child
     // that is still open. It cannot veto the already committed parent.
     pub(super) fn parent_closed(&mut self, parent: Option<usize>) {
+        self.reset_child_escape(parent);
         let children: Vec<_> = items(self.children_of(parent))
             .filter(|&id| self.child_open(id))
             .collect();
@@ -828,6 +838,8 @@ impl Menu {
         if self.node(id).open.replace(true) {
             return;
         }
+        self.node(id).escape_requested.set(false);
+        self.reset_child_escape(Some(id));
         self.node(id).raise_layer();
         if !self.keeps_child(id) {
             self.child_layers.push(id);
@@ -939,7 +951,10 @@ impl Menu {
         {
             return false;
         }
-        if self.panel_rows(panel).shows(item) {
+        if self.is_open()
+            && self.panel_input.contains_key(&panel)
+            && self.panel_rows(panel).shows(item)
+        {
             self.set_active(item);
         } else {
             self.set_highlight(item);

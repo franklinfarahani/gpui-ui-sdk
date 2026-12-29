@@ -159,7 +159,7 @@ impl SelectApi {
                     .layer
                     .borrow()
                     .as_ref()
-                    .is_none_or(|layer| layer.topmost(cx)) =>
+                    .is_none_or(|layer| layer.topmost(window, cx)) =>
             {
                 self.hide(how(ChangeReason::EscapeKey, Some(input)), true, window, cx);
                 used(window, cx);

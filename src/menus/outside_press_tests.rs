@@ -645,10 +645,81 @@ fn a_held_grandchild_can_accept_parent_close_after_vetoing_the_press(cx: &mut Te
     }
 }
 
+#[gpui::test]
+fn uncontrolled_grandchild_can_accept_escape_without_focusing_inert_rows(cx: &mut TestAppContext) {
+    use MenuOpenChangeReason::EscapeKey;
+    for presentation in [
+        crate::popups::Presentation::Popover,
+        crate::popups::Presentation::Sheet,
+    ] {
+        for settled in [false, true] {
+            let grand = MenuItem::submenu(
+                "grand",
+                "Grand",
+                vec![MenuItem::action("save", "Save").into()],
+            )
+            .on_submenu_open_change(|open, details| {
+                if !open && details.reason != EscapeKey {
+                    details.cancel();
+                }
+            });
+            let child = MenuItem::submenu("child", "Child", vec![grand.into()]);
+            let (mut view, root) = fixture_with_content(
+                cx,
+                false,
+                MenuOptions {
+                    open: Some(true),
+                    presentation,
+                    modal: Some(MenubarModal::None),
+                    items: vec![child.into()],
+                    exit_duration: Duration::from_millis(500),
+                    ..Default::default()
+                },
+                None,
+                true,
+            );
+            let (menu, grand, trigger) = view.read(|host, _, cx| {
+                (
+                    host.menu.clone(),
+                    root.submenu(&["Detached menu", "child", "grand"], cx)
+                        .unwrap(),
+                    root.trigger_element(cx).unwrap().focus,
+                )
+            });
+            menu.update(view.context(), |menu, cx| {
+                assert!(menu.set_controlled_submenu_open(&["Detached menu", "child"], true, cx));
+            });
+            view.settle();
+            let result = view
+                .context()
+                .update(|w, cx| grand.open(Default::default(), w, cx));
+            view.settle();
+            menu.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(false, cx)
+            });
+            view.settle();
+            if settled {
+                advance(&mut view, 600);
+            }
+            assert!(grand.is_open());
+            view.read(|_, w, _| assert!(trigger.is_focused(w)));
+            view.keys("escape");
+            assert!(!grand.is_open());
+            let result = result.now_or_never().unwrap();
+            assert_eq!(result.reason, PopupResultReason::Closed(EscapeKey));
+            assert_eq!(result.source, ChangeSource::Keyboard);
+            view.read(|_, w, cx| {
+                assert!(trigger.is_focused(w));
+                assert!(menu.read(cx).active.is_none());
+            });
+        }
+    }
+}
+
 mod nested {
     use super::*;
     use crate::popups::Presentation;
-    use MenuOpenChangeReason::{ItemPress, OutsidePress, ParentClose, TriggerPress};
+    use MenuOpenChangeReason::{EscapeKey, ItemPress, OutsidePress, ParentClose, TriggerPress};
 
     type Details = crate::kernel::ChangeDetails<MenuOpenChangeReason, InputEvent>;
     type Request = (&'static str, bool, MenuOpenChangeReason);
@@ -680,6 +751,15 @@ mod nested {
                 move |open: bool, details: &mut Details| {
                     events.borrow_mut().push((name, open, details.reason));
                     match details.reason {
+                        EscapeKey => {
+                            assert_eq!(details.source, ChangeSource::Keyboard);
+                            assert!(
+                                matches!(&details.event, Some(InputEvent::Key(key)) if key.keystroke.key == "escape")
+                            );
+                            if veto {
+                                details.cancel();
+                            }
+                        }
                         OutsidePress => {
                             assert_eq!(details.source, ChangeSource::Mouse);
                             assert!(matches!(details.event, Some(InputEvent::MouseDown(_))));
@@ -701,7 +781,8 @@ mod nested {
                                 assert!(matches!(details.event, Some(InputEvent::Click(_))));
                             }
                         }
-                        MenuOpenChangeReason::AnchorHidden => {
+                        MenuOpenChangeReason::AnchorHidden
+                        | MenuOpenChangeReason::SubmenuSwitch => {
                             assert_eq!(details.source, ChangeSource::Programmatic);
                             assert!(details.event.is_none());
                         }
@@ -809,6 +890,228 @@ mod nested {
             assert_eq!(self.press("outside-button"), requests);
             self.view
                 .read(|host, _, _| assert_eq!(host.clicks.get(), clicks + usize::from(!consumed)));
+        }
+
+        fn page_focus(&mut self) -> FocusHandle {
+            let focus = self.view.read(|host, _, _| host.after.clone());
+            self.view.context().update(|w, cx| focus.focus(w, cx));
+            focus
+        }
+
+        fn escape(&mut self, expected: &[Request]) {
+            self.events.take();
+            let result = self.view.context().update(|w, cx| {
+                w.dispatch_event(
+                    gpui::PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                )
+            });
+            self.view.settle();
+            assert_eq!(self.events.take(), expected);
+            assert_eq!(result.propagate, expected.is_empty());
+            assert_eq!(result.default_prevented, !expected.is_empty());
+        }
+    }
+
+    const GRAND_ESCAPE: Request = ("grand", false, EscapeKey);
+    const CHILD_ESCAPE: Request = ("child", false, EscapeKey);
+    const OTHER_ESCAPE: Request = ("other", false, EscapeKey);
+
+    #[gpui::test]
+    fn escape_checks_the_immediate_parent_even_under_an_inert_root(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Popover, Presentation::Sheet] {
+            for keep in [false, true] {
+                for veto in [false, true] {
+                    let mut t = Tree::with_presentation(
+                        cx,
+                        MenubarModal::None,
+                        [keep, true],
+                        veto,
+                        presentation,
+                    );
+                    for key in ["root", "child", "grand"] {
+                        t.write(key, true);
+                    }
+                    let grand = t.view.read(|_, _, cx| {
+                        t.root
+                            .submenu(&["Detached menu", "child", "grand"], cx)
+                            .unwrap()
+                    });
+                    let result = t
+                        .view
+                        .context()
+                        .update(|w, cx| grand.open(Default::default(), w, cx));
+                    t.write("root", false);
+                    let page = t.page_focus();
+                    t.escape(&[GRAND_ESCAPE]);
+                    t.escape(if veto { &[GRAND_ESCAPE] } else { &[] });
+                    advance(&mut t.view, 600);
+                    t.escape(if keep && veto { &[GRAND_ESCAPE] } else { &[] });
+                    t.view.read(|host, w, cx| {
+                        assert!(page.is_focused(w));
+                        assert!(host.menu.read(cx).active.is_none());
+                    });
+                    if keep && !veto {
+                        t.write("grand", false);
+                        let result = result.now_or_never().unwrap();
+                        // Losing the popover anchor at exit completion makes
+                        // a later proposal before the owner writes false.
+                        let (reason, source) = if presentation == Presentation::Popover {
+                            (
+                                MenuOpenChangeReason::AnchorHidden,
+                                ChangeSource::Programmatic,
+                            )
+                        } else {
+                            (EscapeKey, ChangeSource::Keyboard)
+                        };
+                        assert_eq!(result.reason, PopupResultReason::Closed(reason));
+                        assert_eq!(result.source, source);
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn escape_resets_on_direct_parent_change_but_not_root_reversal(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Popover, Presentation::Sheet] {
+            let mut t =
+                Tree::with_presentation(cx, MenubarModal::None, [true; 2], false, presentation);
+            for key in ["root", "child", "grand"] {
+                t.write(key, true);
+            }
+            t.write("root", false);
+            t.page_focus();
+            t.escape(&[GRAND_ESCAPE]);
+            t.write("root", true);
+            t.escape(&[("grand", false, ParentClose), CHILD_ESCAPE]);
+            t.expect_focus("child");
+            t.write("child", false);
+            t.escape(&[("root", false, EscapeKey)]);
+            t.write("child", true);
+            t.escape(&[GRAND_ESCAPE]);
+            t.expect_focus("grand");
+        }
+    }
+
+    #[gpui::test]
+    fn interleaved_escape_respects_focused_parent_and_window_order(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Popover, Presentation::Sheet] {
+            for reset in [true, false] {
+                let mut t =
+                    Tree::with_presentation(cx, MenubarModal::None, [true; 2], false, presentation);
+                let other = t.mount_other();
+                t.write("root", true);
+                t.view
+                    .context()
+                    .update(|w, cx| drop(other.open(Default::default(), w, cx)));
+                t.view.settle();
+                t.write("child", true);
+                t.page_focus();
+                t.escape(&[CHILD_ESCAPE]);
+                t.expect_focus("child");
+                if reset {
+                    t.page_focus();
+                    t.escape(&[OTHER_ESCAPE]);
+                }
+                t.escape(&[("child", false, ParentClose), ("root", false, EscapeKey)]);
+                t.write("root", false);
+                if !reset {
+                    t.escape(&[OTHER_ESCAPE]);
+                }
+                t.escape(&[]);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn sibling_escape_uses_window_order_until_the_parent_gets_focus(cx: &mut TestAppContext) {
+        use MenuOpenChangeReason::SubmenuSwitch;
+        const SIBLING_ESCAPE: Request = ("sibling", false, EscapeKey);
+        const SWITCH: Request = ("child", false, SubmenuSwitch);
+        for presentation in [Presentation::Sheet, Presentation::Popover] {
+            for first in ["child", "sibling"] {
+                let mut t =
+                    Tree::with_presentation(cx, MenubarModal::None, [true; 2], false, presentation);
+                let last = if first == "child" { "sibling" } else { "child" };
+                for key in ["root", first, last] {
+                    t.write(key, true);
+                }
+                let result = t.view.context().update(|window, cx| {
+                    t.root.submenu(&["Detached menu", last], cx).unwrap().open(
+                        crate::menu::MenuOpenOptions {
+                            focus: MenuInitialFocus::None,
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                });
+                let page = t.page_focus();
+                if last == "sibling" {
+                    t.escape(&[SIBLING_ESCAPE, SWITCH]);
+                } else {
+                    t.escape(&[CHILD_ESCAPE]);
+                }
+                if presentation == Presentation::Sheet {
+                    t.view.read(|_, w, _| assert!(page.is_focused(w)));
+                } else {
+                    t.expect_focus(last);
+                }
+                let (reason, source) = if first == "child" {
+                    t.escape(&[CHILD_ESCAPE]);
+                    (EscapeKey, ChangeSource::Keyboard)
+                } else if presentation == Presentation::Sheet {
+                    t.escape(&[SIBLING_ESCAPE, SWITCH]);
+                    (SubmenuSwitch, ChangeSource::Programmatic)
+                } else {
+                    t.escape(&[("child", false, ParentClose), ("root", false, EscapeKey)]);
+                    (ParentClose, ChangeSource::Keyboard)
+                };
+                t.write(last, false);
+                let result = result.now_or_never().unwrap();
+                assert_eq!(result.reason, PopupResultReason::Closed(reason));
+                assert_eq!(result.source, source);
+                t.write(last, true);
+                t.page_focus();
+                if last == "sibling" {
+                    t.escape(&[SIBLING_ESCAPE, SWITCH]);
+                } else {
+                    t.escape(&[CHILD_ESCAPE]);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn reversing_exit_rearms_the_child_above_a_newer_menu(cx: &mut TestAppContext) {
+        for presentation in [Presentation::Sheet, Presentation::Popover] {
+            for modal in [
+                MenubarModal::None,
+                MenubarModal::Pointer,
+                MenubarModal::Full,
+            ] {
+                let mut t = Tree::with_presentation(cx, modal, [true; 2], false, presentation);
+                let other = t.mount_other();
+                t.write("root", true);
+                t.write("child", true);
+                t.escape(&[CHILD_ESCAPE]);
+                t.write("root", false);
+                t.view
+                    .context()
+                    .update(|w, cx| drop(other.open(Default::default(), w, cx)));
+                t.view.settle();
+                t.write("root", true);
+                t.escape(&[CHILD_ESCAPE]);
+                t.expect_focus("child");
+                t.write("root", false);
+                t.escape(&[OTHER_ESCAPE]);
+                t.escape(&[]);
+            }
         }
     }
 

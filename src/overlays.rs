@@ -2573,7 +2573,7 @@ impl Render for OverlayHost {
                     && this
                         .entries
                         .last()
-                        .is_some_and(|entry| entry.layer.topmost(cx))
+                        .is_some_and(|entry| entry.layer.topmost(window, cx))
                     && let Some(id) = this.escape_target(window, cx)
                 {
                     let handled = this

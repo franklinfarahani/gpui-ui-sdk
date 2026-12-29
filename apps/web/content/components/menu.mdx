@@ -165,6 +165,10 @@ Set `MenuOptions::delay` to adjust how long the pointer rests on a submenu item 
 
 Use arrows to change the highlight. Home and End reach the available ends, Enter selects the highlighted item, and Escape closes one level. Typing uses the labels to find a matching row.
 
+If a controlled submenu accepts an Escape request but stays open, the next Escape can dismiss its parent. Cancel the request in `on_submenu_open_change` to keep receiving Escape in the submenu.
+
+A submenu can receive Escape only while its immediate parent is open. If you keep two nested levels open after closing the root, the innermost submenu can still receive Escape until it unmounts.
+
 ## Focus After Closing
 
 From the popup or a menu item, Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.

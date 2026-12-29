@@ -1680,6 +1680,27 @@ fn sheet_back_cannot_focus_a_hidden_trigger_and_asks_the_first_open_child(cx: &m
 }
 
 #[gpui::test]
+fn naming_escape_in_a_controller_close_does_not_use_the_next_key(cx: &mut TestAppContext) {
+    for presentation in [Presentation::Sheet, Presentation::Popover] {
+        let mut t = Siblings::with_presentation(cx, false, false, presentation);
+        t.write("a", true);
+        t.view.context().update(|_, cx| {
+            assert!(t.first.close(
+                MenuCloseOptions {
+                    reason: Some(Reason::EscapeKey),
+                    ..Default::default()
+                },
+                cx
+            ));
+        });
+        assert_eq!(t.events.take(), [("a", false, Reason::EscapeKey)]);
+        t.view.keys("escape");
+        assert_eq!(t.events.take(), [("a", false, Reason::EscapeKey)]);
+        t.view.read(|menu, _, _| assert!(menu.is_open()));
+    }
+}
+
+#[gpui::test]
 fn escape_visits_the_top_popover_then_the_first_registered_child(cx: &mut TestAppContext) {
     use Reason::{EscapeKey, SubmenuSwitch};
     for reverse in [false, true] {

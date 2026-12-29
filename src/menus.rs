@@ -2476,26 +2476,43 @@ impl Menu {
         true
     }
 
-    fn back_to_parent(
+    // A controller can name EscapeKey too. Only the Menu's own back
+    // and Escape handlers remember an accepted request for the next key.
+    fn request_back(
         &mut self,
         id: usize,
         reason: ChangeReason,
         event: Option<InputEvent>,
         cx: &mut Context<Self>,
     ) {
-        let parent = self.parent_panel(id);
         if self.close_child(id, reason, event, None, FocusReturn::Skip, cx)
             && self.child_open(id)
             && reason == ChangeReason::EscapeKey
         {
             self.node(id).escape_requested.set(true);
         }
-        // Core focuses the opener even when its owner declines or delays.
-        if self.focus_item(parent, id, cx) && self.panel_rows(parent).shows(id) {
+    }
+
+    fn back_to_parent(
+        &mut self,
+        id: usize,
+        reason: ChangeReason,
+        event: Option<InputEvent>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let parent = self.parent_panel(id);
+        self.request_back(id, reason, event, cx);
+        // Core highlights the opener even when its owner declines or delays.
+        let focused = self.focus_item(parent, id, cx)
+            && self.is_open()
+            && self.active == Some(id)
+            && self.panel_rows(parent).shows(id);
+        if focused {
             self.reveal_row = Some(id);
         }
         self.search.reset();
         cx.notify();
+        focused
     }
 
     fn focus_opener(&mut self, id: usize) {
@@ -2565,55 +2582,70 @@ impl Menu {
         !self.close_child(id, reason, event, None, FocusReturn::Skip, cx)
     }
 
-    fn close_submenu(
-        &mut self,
-        reason: ChangeReason,
-        event: Option<InputEvent>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(&top) = self.trail.last() else {
-            return;
-        };
-        let id = if reason == ChangeReason::EscapeKey {
-            // A layer above the focused popup handles Escape first. Once
-            // its owner delays that close, the parent can still ask its
-            // first registered open child before closing itself.
-            let focused = self.keyboard_panel();
-            let first = self.open_panel_child(focused);
-            if self.node(top).escape_requested.get() {
-                let Some(child) = first.filter(|&row| !self.node(row).escape_requested.get())
-                else {
-                    self.close_with_reason(reason, event, cx);
-                    return;
-                };
-                child
-            } else if self.resolved_sheet || first != Some(top) {
-                self.back_to_parent(top, reason, event, cx);
-                return;
-            } else {
-                top
+    fn takes_escape(&self, panel: PanelId) -> bool {
+        match panel {
+            Root => self.is_open(),
+            Child(id) => {
+                self.child_open(id)
+                    && !self.node(id).escape_requested.get()
+                    && match self.parent_panel(id) {
+                        Root => self.is_open(),
+                        Child(parent) => self.child_open(parent),
+                    }
             }
-        } else if self.resolved_sheet {
-            self.back_to_parent(top, reason, event, cx);
-            return;
-        } else {
-            top
-        };
-        if !self.close_child(id, reason, event, None, FocusReturn::Skip, cx) {
-            return;
         }
-        if self.child_open(id) {
-            if reason == ChangeReason::EscapeKey {
-                self.node(id).escape_requested.set(true);
-            }
-            return;
+    }
+
+    // Core's focused content compares newer layers with its first open
+    // child's order, even after that child has declined a second Escape.
+    fn focused_parent(&self, id: usize, window: &Window) -> bool {
+        let parent = self.parent_panel(id);
+        self.is_open()
+            && self.focus.is_focused(window)
+            && self.keyboard_panel() == parent
+            && items(self.panel(parent)).find(|&row| self.child_open(row)) == Some(id)
+    }
+
+    fn child_escape_target(&self, id: usize, window: &Window) -> Option<PanelId> {
+        if self.takes_escape(Child(id)) {
+            return Some(Child(id));
         }
         let parent = self.parent_panel(id);
-        if let Some(input) = self.panel_input.get_mut(&parent) {
-            input.pointer = false;
+        (self.focused_parent(id, window) && self.takes_escape(parent)).then_some(parent)
+    }
+
+    fn escape_panel(
+        &mut self,
+        panel: PanelId,
+        event: Option<InputEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reason = ChangeReason::EscapeKey;
+        let Child(id) = panel else {
+            self.close_with_reason(reason, event, cx);
+            if !self.is_open() {
+                self.return_after_key(window, cx);
+            }
+            return;
+        };
+        let parent = self.parent_panel(id);
+        if !self.resolved_sheet && self.focused_parent(id, window) {
+            // A pointer preview left focus in the parent. Its key handler
+            // asks the child to close without moving focus to the opener.
+            self.request_back(id, reason, event, cx);
+            if !self.child_open(id) {
+                if let Some(input) = self.panel_input.get_mut(&parent) {
+                    input.pointer = false;
+                }
+                self.search.reset();
+                cx.notify();
+            }
+            return;
         }
-        self.search.reset();
-        cx.notify();
+        if self.back_to_parent(id, reason, event, cx) {
+            self.focus.focus(window, cx);
+        }
     }
 
     fn close_root(&mut self, cx: &mut Context<Self>) {
@@ -3050,6 +3082,7 @@ impl Menu {
             self.layer_group =
                 format!("menu-panels-{}-{}", cx.entity_id(), self.open_session).into();
             self.attach_children(None);
+            self.reset_child_escape(None);
         }
         if let Some(bar) = self.menubar_scope() {
             bar.changed(cx.entity_id(), true, cx);
@@ -3161,7 +3194,6 @@ impl Menu {
             self.active = None;
             self.focused_popup = Some(parent);
         }
-        self.node(id).escape_requested.set(false);
         self.trail.push(id);
         let input = self.node(id).covered_input.take().unwrap_or(PanelInput {
             pointer,
@@ -3998,18 +4030,15 @@ impl Menu {
                         );
                     }
                 }
-                "escape" if !self.trail.is_empty() => {
-                    self.close_submenu(
-                        ChangeReason::EscapeKey,
-                        Some(InputEvent::Key(event.clone())),
-                        cx,
-                    );
+                "escape" => {
+                    let target = self
+                        .child_layers
+                        .iter()
+                        .rev()
+                        .find_map(|&id| self.child_escape_target(id, window))
+                        .unwrap_or(Root);
+                    self.escape_panel(target, Some(InputEvent::Key(event.clone())), window, cx);
                 }
-                "escape" => self.close_with_reason(
-                    ChangeReason::EscapeKey,
-                    Some(InputEvent::Key(event.clone())),
-                    cx,
-                ),
                 "right" | "enter" | "space"
                     if opener.is_some()
                         || (key == "right"
@@ -4935,9 +4964,11 @@ impl Menu {
         // The Menubar triggers are external to the panel and keep their own
         // hitboxes. The dismissal callback consumes outside presses for a
         // modal menu without blocking movement among those triggers.
+        let root = menu.clone();
         crate::platform::bind_popup_input(
             panel,
             Some(contains),
+            move |_, cx| root.upgrade().is_some_and(|menu| menu.read(cx).is_open()),
             move |reason, event, window, cx| {
                 _ = menu.update(cx, |menu, cx| {
                     let reason = crate::popups::layer_reason(reason);
@@ -4946,13 +4977,10 @@ impl Menu {
                     }
                     if let Some(InputEvent::MouseDown(event)) = &event {
                         menu.outside_pointer(event, window, cx);
-                    } else if reason == ChangeReason::EscapeKey && !menu.trail.is_empty() {
-                        menu.close_submenu(reason, event, cx);
+                    } else if reason == ChangeReason::EscapeKey {
+                        menu.escape_panel(Root, event, window, cx);
                     } else {
                         menu.close_with_reason(reason, event, cx);
-                        if reason == ChangeReason::EscapeKey && !menu.is_open() {
-                            menu.return_after_key(window, cx);
-                        }
                     }
                 });
             },

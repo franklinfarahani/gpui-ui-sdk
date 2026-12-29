@@ -97,8 +97,10 @@ fn point_hit(contains: Contains) -> PopupContains {
     Rc::new(move |at, _, _| contains(at))
 }
 
+type TakesEscape = Box<dyn Fn(&Window, &App) -> bool>;
+
 struct LayerOptions {
-    takes_escape: bool,
+    takes_escape: Option<TakesEscape>,
     shield_content: bool,
     scope: Option<DialogLayer>,
     on_dismiss: OnDismiss,
@@ -118,13 +120,14 @@ struct Entry {
 }
 
 impl Entry {
-    fn takes_escape(&self) -> bool {
+    fn takes_escape(&self, window: &Window, cx: &App) -> bool {
         !self.persistent
             && self
                 .options
                 .borrow()
                 .as_ref()
-                .is_none_or(|options| options.takes_escape)
+                .and_then(|options| options.takes_escape.as_ref())
+                .is_none_or(|takes| takes(window, cx))
     }
 
     fn is_dialog(&self) -> bool {
@@ -196,12 +199,12 @@ impl NativeLayer {
         Self(entry)
     }
 
-    pub(crate) fn topmost(&self, cx: &mut App) -> bool {
+    pub(crate) fn topmost(&self, window: &Window, cx: &mut App) -> bool {
         cx.default_global::<Stack>()
             .live(self.0.window)
             .iter()
             .rev()
-            .find(|entry| entry.takes_escape())
+            .find(|entry| entry.takes_escape(window, cx))
             .is_some_and(|entry| Rc::ptr_eq(entry, &self.0))
     }
 
@@ -262,7 +265,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         el,
         top_layer,
         LayerOptions {
-            takes_escape: true,
+            takes_escape: None,
             shield_content: false,
             scope: None,
             contains: contains.map(point_hit),
@@ -274,25 +277,23 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
     )
 }
 
-// A popup without a live surface still participates in press planning.
-// It contributes no hitbox and cannot take Escape. Keeping the same element
-// ID across exit preserves its position relative to other open layers.
+// Menu layers can outlive their surfaces. Keep the same element ID across
+// exit for press ordering and decide Escape eligibility at dispatch time.
 #[track_caller]
 pub(crate) fn bind_popup_input(
     panel: Option<AnyElement>,
     contains: Option<PopupContains>,
+    takes_escape: impl Fn(&Window, &App) -> bool + 'static,
     on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     use gpui::Styled;
-    if let Some(panel) = panel {
-        return bind_popup_layer(panel, contains, false, false, false, on_dismiss);
-    }
+    let shield_content = panel.is_some();
     layer_element(
-        gpui::div().absolute().size_0(),
+        panel.unwrap_or_else(|| gpui::div().absolute().size_0().into_any_element()),
         false,
         LayerOptions {
-            takes_escape: false,
-            shield_content: false,
+            takes_escape: Some(Box::new(takes_escape)),
+            shield_content,
             scope: None,
             contains,
             modal: false,
@@ -316,7 +317,7 @@ pub(crate) fn bind_popup_layer(
         el,
         false,
         LayerOptions {
-            takes_escape: true,
+            takes_escape: None,
             shield_content: true,
             scope: None,
             contains,
@@ -505,7 +506,7 @@ pub(crate) fn bind_dialog_layer(
         el,
         false,
         LayerOptions {
-            takes_escape: true,
+            takes_escape: None,
             shield_content: true,
             scope: Some(scope),
             modal,
@@ -520,7 +521,7 @@ pub(crate) fn bind_dialog_layer(
 fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &mut App) + 'static {
     let entry = entry.clone();
     move |event, window, cx| {
-        if event.keystroke.key != "escape" {
+        if event.keystroke.key != "escape" || window.default_prevented() {
             return;
         }
         let Some(entry) = entry.upgrade() else { return };
@@ -533,7 +534,7 @@ fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &m
             .live(entry.window)
             .into_iter()
             .rfind(|layer| {
-                layer.takes_escape()
+                layer.takes_escape(window, cx)
                     && layer
                         .options
                         .borrow()
@@ -553,6 +554,7 @@ fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &m
             return;
         }
         if topmost.is_some_and(|topmost| Rc::ptr_eq(&topmost, &entry)) {
+            window.prevent_default();
             cx.stop_propagation();
             let key = gpui::KeyDownEvent {
                 keystroke: event.keystroke.clone(),
@@ -738,7 +740,7 @@ impl Element for Layer {
                     .default_global::<Stack>()
                     .live(back.window)
                     .into_iter()
-                    .rfind(|layer| layer.takes_escape())
+                    .rfind(|layer| layer.takes_escape(window, cx))
                 else {
                     return;
                 };
