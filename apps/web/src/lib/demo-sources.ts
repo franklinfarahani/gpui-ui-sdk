@@ -184,6 +184,27 @@ examples(
 
 examples(
   [
+    "basic",
+    "commit",
+    "controlled",
+    "controller",
+    "disabled",
+    "edge",
+    "field",
+    "form",
+    "format",
+    "large-step",
+    "min-steps",
+    "multiple",
+    "range",
+    "rtl",
+    "step",
+  ].map((name) => `slider/${name}`),
+  "slider/mod",
+);
+
+examples(
+  [
     "demo",
     "inline",
     "auto-highlight",

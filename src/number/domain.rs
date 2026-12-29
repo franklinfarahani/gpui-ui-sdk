@@ -1,11 +1,12 @@
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
 use super::{
-    NumberArrows, NumberDirection, NumberKeyOptions, NumberOrientation, key_move, steps::grid_move,
+    NumberArrows, NumberDirection, NumberKeyOptions, NumberOrientation, key_move,
+    steps::{grid_max, grid_move},
     value_at,
 };
 use super::{
     ScrubEase, StepRange,
-    steps::{GridArithmetic, grid_max, grid_scrub, grid_step},
+    steps::{GridArithmetic, grid_scrub, grid_step},
 };
 
 /// Conversion between track positions and domain values. Custom functions must
@@ -129,6 +130,7 @@ impl StepRange {
         Some(Self { min, max, step })
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
     /// Returns the highest reachable grid value, or the maximum for a continuous range.
     #[must_use]
     pub(crate) fn max_on_grid(self) -> f64 {
@@ -249,6 +251,7 @@ impl StepRange {
         self.snap(self.value_at(fraction, scale))
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
     /// Parses and commits a numeric field using Rust decimal syntax.
     /// Blank input clears the value. Invalid input preserves the previous value.
     #[must_use]

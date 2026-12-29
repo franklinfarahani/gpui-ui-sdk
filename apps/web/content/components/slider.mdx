@@ -24,7 +24,18 @@ Import the component parts from `gpui_ui_sdk::slider`.
 
 ## Composition
 
-Place each SliderThumb inside SliderTrack. Put the track in SliderControl and use SliderValue to show the formatted value.
+`SliderControl` handles presses around the track. A press moves the nearest thumb and starts a drag. Give the control a larger target than the track.
+
+```text
+Slider
+├── SliderValue
+└── SliderControl
+    └── SliderTrack
+        ├── SliderIndicator
+        └── SliderThumb
+```
+
+Put one `SliderThumb` on the track for each value. `SliderIndicator` fills the track up to a single thumb or between the outermost thumbs. The optional `SliderValue` shows the formatted values separated by an en dash. Each thumb handles focus and accessibility actions directly in GPUI.
 
 ## Usage
 
@@ -32,7 +43,7 @@ Set `default_value` for the initial value, or `value` when the owner controls up
 
 ## Range
 
-An array of two values renders two ordered thumb positions.
+Pass a pair of values and render two thumbs with indices 0 and 1. Give each thumb a name, such as “Minimum price” and “Maximum price”.
 
 <Demo name="slider/range" caption="Move either end of Price. The thumbs stay in order." />
 
@@ -47,7 +58,7 @@ Give each thumb its own index and accessible name.
 
 ## Vertical
 
-Set `NumberOrientation::Vertical` and give the control a vertical track.
+Set `NumberOrientation::Vertical` and give the control a height. The minimum is at the bottom. Arrow Up increases the value.
 
 <Demo
   name="slider/vertical"
@@ -56,7 +67,7 @@ Set `NumberOrientation::Vertical` and give the control a vertical track.
 
 ## Field
 
-Use the Field label to name and focus the control.
+Place the slider in a `Field`. Its `FieldLabel` names the control and focuses the first thumb when clicked. Use `FieldDescription` for additional instructions.
 
 <Demo
   name="slider/field"
@@ -74,7 +85,7 @@ The slider keeps its value while refusing input and focus.
 
 ## Controlled
 
-Supply the ordered values and update them after accepted proposals.
+Pass `value` and update it in response to `on_value_change`. A number stays a number and a range stays a range, even with one thumb. Inspect `details.reason` and `details.thumb` to identify the interaction.
 
 <Demo
   name="slider/controlled"
@@ -83,13 +94,13 @@ Supply the ordered values and update them after accepted proposals.
 
 ## Step and Bounds
 
-Set `min`, `max` and `step` for the desired grid.
+Steps start at `min`. If a step would pass `max`, the last reachable value is the highest step below it. For example, steps of 3 from 0 to 10 stop at 9.
 
 <Demo name="slider/step" caption="Move Year in steps of five, and Opacity in steps of 0.05." />
 
 ## Large Step
 
-Set `large_step` for Page Up, Page Down and Shift+Arrow.
+Page Up, Page Down and Shift+Arrow move by `large_step`, which defaults to ten steps.
 
 <Demo
   name="slider/large-step"
@@ -116,7 +127,7 @@ Use `ThumbAlignment::Edge` to put the whole thumb inside the track at either lim
 
 ## Format and Locale
 
-Formatting changes displayed values. Submitted values remain numeric.
+Use `NumberFormat::Options` for currency, units or percentages and `NumberFormat::Custom` for your own formatter. Set `locale` to choose the language and regional conventions. Formatting applies to the visible value and the accessible value text. The form still submits the original numbers.
 
 <Demo
   name="slider/format"
@@ -134,7 +145,7 @@ Use the commit event for actions that take place once after a completed gesture.
 
 ## Controller
 
-Read or set the value and focus a thumb through the controller.
+Create a handle with `create_slider_controller()` and pass it to `controller`. Use `get_value` to read the current value and `focus` to move focus to a thumb. `set_value` clamps, sorts and snaps the values and reports an imperative change.
 
 <Demo
   name="slider/controller"
@@ -143,7 +154,7 @@ Read or set the value and focus a thumb through the controller.
 
 ## Form
 
-A named slider contributes its values to the owning form. `form` can associate it across the element tree.
+A named slider submits one entry. A single value is a number string, and a range joins the values with slashes, such as `200/800`. Set `form` to the form ID to associate a slider outside that form. Reset proposes the default value. A controlled slider with no default keeps its value.
 
 <Demo
   name="slider/form"
@@ -152,7 +163,7 @@ A named slider contributes its values to the owning form. `form` can associate i
 
 ## Read-Only
 
-A read-only slider can receive focus while it refuses changes.
+Set `read_only(true)` to keep the slider focusable and included in form submissions while blocking pointer, keyboard, controller and accessibility adjustments.
 
 ## Custom Rendering
 
@@ -165,15 +176,15 @@ Use thumb state to render its value above the handle.
 
 ## Styling
 
-Apply GPUI styles to each part.
+Give the control room for pointer input, then size and style the track and thumbs. Slider positions the indicator and thumbs from the current values. Use `focus_visible` on the thumb for keyboard focus styling, and `with_state` to style an active drag.
 
 ### SliderIndicator [#styling-sliderindicator]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The indicator follows the slider values. Set its thickness and background to draw the filled portion of the track.
 
 ### SliderThumb [#styling-sliderthumb]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The thumb exposes `percent` along the track and `thumb_value` for custom labels.
 
 ## Data Attributes
 
@@ -181,27 +192,27 @@ Native parts expose state to their render callbacks and to GPUI accessibility.
 
 ### Slider [#data-attributes-slider]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The root state includes the current values, orientation, drag state and input restrictions.
 
 ### SliderValue [#data-attributes-slidervalue]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The value part adds formatted text for the current values.
 
 ### SliderControl [#data-attributes-slidercontrol]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The control receives shared slider state and handles track presses.
 
 ### SliderTrack [#data-attributes-slidertrack]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The track receives shared slider state. Its bounds define the value scale.
 
 ### SliderIndicator [#data-attributes-sliderindicator]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+The indicator receives shared slider state and uses the values to position its fill.
 
 ### SliderThumb [#data-attributes-sliderthumb]
 
-Use the part state in `with_state` to style the corresponding GPUI element.
+Each thumb receives its own ordered index, value and percentage along the track.
 
 ## API Reference
 
@@ -215,7 +226,11 @@ Set the thumb index to match its position in the ordered values.
 
 ### State
 
+<Fields file="src/slider/parts.rs" name="SliderState" />
+
 <Fields file="src/slider/parts.rs" name="SliderThumbState" />
+
+<Fields file="src/slider/parts.rs" name="SliderValueState" />
 
 ### Reasons
 
@@ -227,15 +242,15 @@ Set the thumb index to match its position in the ordered values.
 
 ### Events
 
-Track proposals with `on_value_change` and accepted final values with `on_value_commit`.
+Use `on_value_change` to accept a proposal or call `details.cancel()` to veto it. The `thumb` field identifies the moving thumb and is `None` for whole-value changes. A drag or a sequence of held keys calls `on_value_commit` once if the final value differs from the starting value. A controller write on its own sends no commit.
 
 ## Accessibility
 
-Give each focusable thumb a name. Range bounds are exposed to native accessibility.
+A field label names a single thumb or the group for a range. Give each range thumb its own accessible name. Each thumb exposes its formatted value and bounds, including any gap required by its neighbors.
 
 ### Keyboard
 
-Use arrows for small steps, Shift+Arrow or Page keys for a large step, and Home or End for bounds.
+Use arrows for small steps, Shift+Arrow or Page keys for a large step, and Home or End for bounds. Escape during a drag requests the starting value and stops the drag without a commit.
 
 ### Tested Behavior
 
@@ -243,7 +258,8 @@ Use arrows for small steps, Shift+Arrow or Page keys for a large step, and Home 
   file="src/slider/tests.rs"
   only={[
     "range_controller_normalizes_values_and_honors_locks",
-    "controlled_preview_veto_and_signed_zero",
+    "centered_indicator_and_thumb_ranges_follow_controller_and_accessible_writes",
+    "range_thumb_keeps_identity_when_dragging_toward_its_neighbor_and_vetoed",
     "interrupted_range_drag_commits_before_starting_a_replacement",
   ]}
 />

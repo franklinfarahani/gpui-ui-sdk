@@ -23,14 +23,14 @@ impl std::fmt::Debug for SliderBinding {
     }
 }
 impl SliderBinding {
-    /// Registers an uncontrolled slider. The application supplies all parts and styling.
+    /// Registers a slider. The application supplies all parts and styling.
     pub fn new(
         label: impl Into<SharedString>,
         options: SliderOptions,
         compose: impl Fn(Slider) -> Slider + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut controller = create_slider_controller();
+        let mut controller = options.controller.clone().unwrap_or_default();
         controller.1 = Some(cx.weak_entity());
         let current = SliderApi::state(&options).value;
         Self {
@@ -47,11 +47,16 @@ impl SliderBinding {
     pub fn get_value(&self) -> &SliderValues {
         &self.current
     }
-    fn locked(&self) -> bool {
-        self.controller
-            .0
-            .instance()
-            .map_or_else(|| self.options.locked(), |p| p.context.options().locked())
+    fn mounted(&self) -> Option<Rc<PrimitiveInstance<SliderApi>>> {
+        // The application can reattach its controller to a different slider.
+        // A registration may only drive its own composed instance.
+        self.controller.0.instance().filter(|p| {
+            p.options().controller.as_ref().and_then(|c| c.1.as_ref()) == self.controller.1.as_ref()
+        })
+    }
+    fn live_options(&self) -> Rc<SliderOptions> {
+        self.mounted()
+            .map_or_else(|| Rc::new(self.options.clone()), |p| p.options())
     }
     fn emit(
         &mut self,
@@ -77,47 +82,65 @@ impl SliderBinding {
     }
     /// Writes through the mounted primitive, or prepares its value before the first mount.
     pub fn set_value(&mut self, v: impl Into<SliderValues>, cx: &mut Context<Self>) {
-        let v = v.into().snapped(&self.options);
-        let v = match self.current {
-            SliderValues::Single(_) => {
-                SliderValues::Single(v.as_ref().first().copied().unwrap_or(self.options.min))
-            }
-            SliderValues::Range(_) => SliderValues::Range(v.as_ref().to_vec()),
-        };
-        if self.locked() || self.current == v {
+        let options = self.live_options();
+        let v = v
+            .into()
+            .snapped(&options)
+            .shaped(&self.current, options.min);
+        if options.locked() || self.current == v {
             return;
         }
-        if let Some(p) = self.controller.0.instance() {
-            // This registration already has the entity borrowed for the agent's write.
-            if !p.propose(v.clone(), interaction(Reason::Imperative, None), None) {
+        let details = interaction(Reason::Imperative, None);
+        let value = if let Some(p) = self.mounted() {
+            // The entity is already borrowed here. Emit once, with the
+            // owner's actual value, instead of re-entering it via request.
+            if !p.propose(v, details.clone(), None) {
                 return;
             }
             p.context.notify(cx);
+            p.get_value()
+        } else {
+            if crate::kernel::dispatch(&v, details.clone(), |v, d| options.change(v, d, None))
+                || options.value.is_some()
+            {
+                return;
+            }
+            v
+        };
+        if value == self.current {
+            return;
         }
-        self.emit(
-            self.current.clone(),
-            v,
-            None,
-            None,
-            &interaction(Reason::Imperative, None),
-            cx,
-        );
+        self.emit(self.current.clone(), value, None, None, &details, cx);
+        if details.source == ChangeSource::Agent
+            && let Some(cb) = &options.on_value_commit
+        {
+            cb(
+                &self.current,
+                &SliderValueCommitDetails {
+                    thumb: None,
+                    details,
+                },
+            );
+        }
     }
 }
 impl EventEmitter<RequestedChange> for SliderBinding {}
 impl Focusable for SliderBinding {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.controller
-            .0
-            .instance()
-            .and_then(|p| p.context.parts().first("thumb"))
+        self.mounted()
+            .and_then(|p| p.context.parts().get("thumb", "0"))
             .map_or_else(|| cx.focus_handle(), |h| h.focus().clone())
     }
 }
 impl Render for SliderBinding {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let mut options = self.options.clone();
-        if !self.controller.0.is_attached() {
+        // Only seed a value written before mount. Supplying an artificial
+        // default to a controlled composition would change form reset.
+        if !self.controller.0.is_attached()
+            && options.value.is_none()
+            && self.current != SliderApi::state(&options).value
+        {
             options.default_value = Some(self.current.clone());
         }
         options.controller = Some(self.controller.clone());
@@ -140,18 +163,20 @@ impl crate::agent::Control for SliderBinding {
     fn inspect(&self) -> State {
         let mut state = State::writable(json!(self.current));
         state.editing = self.editing;
+        let options = self.live_options();
+        state.properties.insert("min".into(), options.min.into());
+        state.properties.insert("max".into(), options.max.into());
         state
             .properties
-            .insert("min".into(), self.options.min.into());
+            .insert("step".into(), options.range().step.into());
         state
             .properties
-            .insert("max".into(), self.options.range().max_on_grid().into());
-        let locked = self.locked();
-        state.properties.insert("disabled".into(), locked.into());
-        if locked {
+            .insert("disabled".into(), options.disabled.into());
+        state
+            .properties
+            .insert("readOnly".into(), options.read_only.into());
+        if options.locked() {
             state.actions.clear();
-        } else if matches!(self.current, SliderValues::Single(_)) {
-            state.actions.extend(["increment", "decrement"]);
         }
         state
     }
@@ -161,10 +186,11 @@ impl crate::agent::Control for SliderBinding {
         args: &[Value],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.locked() {
+        let options = self.live_options();
+        if options.locked() {
             return Err("Slider is not editable".into());
         }
-        let range = self.options.range();
+        let range = options.range();
         let v = match (action, args, &self.current) {
             ("setValue", [v], SliderValues::Single(_)) => {
                 SliderValues::Single(v.as_f64().ok_or("Expected a number")?)
@@ -177,24 +203,27 @@ impl crate::agent::Control for SliderBinding {
                         .ok_or("Expected numbers")?,
                 )
             }
-            ("increment" | "decrement", [], SliderValues::Single(n)) => {
-                SliderValues::Single(range.step_by(*n, if action == "increment" { 1 } else { -1 }))
-            }
             _ => return Err("Invalid slider action".into()),
         };
         if v.as_ref()
             .iter()
-            .any(|n| !(range.min..=range.max_on_grid()).contains(n))
+            .any(|n| !(range.min..=range.max).contains(n))
         {
             return Err("Slider value is out of range".into());
-        }
-        if action != "setValue" && self.current == v {
-            return Err("Slider is at its limit".into());
         }
         self.set_value(v, cx);
         Ok(())
     }
 }
+pub(super) fn sync(binding: &WeakEntity<SliderBinding>, value: SliderValues, cx: &mut App) {
+    let _ = binding.update(cx, |b, cx| {
+        if b.current != value {
+            b.current = value;
+            cx.notify();
+        }
+    });
+}
+
 pub(super) fn changed(
     binding: &WeakEntity<SliderBinding>,
     previous: SliderValues,

@@ -16,7 +16,10 @@ use crate::{
     parts::{PartElement, PartSpec, Root, RootPart},
 };
 use gpui::{App, Bounds, IntoElement, Pixels, Point, Role, SharedString, Window};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 mod parts;
 pub use parts::*;
 mod binding;
@@ -82,7 +85,20 @@ impl SliderValues {
     fn move_thumb(&mut self, i: usize, target: f64, o: &SliderOptions) {
         let (lo, hi) = o.bounds(self.as_ref(), i);
         if let Some(v) = self.slice().get_mut(i) {
-            *v = number::clamp(o.range().snap(target), lo, hi);
+            let snapped =
+                number::scrub_to(target, o.range().into(), false, number::ScrubEase::Off).value;
+            let next = number::clamp(snapped, lo, hi);
+            // A thumb staying put preserves even the sign of an existing zero.
+            if *v != next {
+                *v = next;
+            }
+        }
+    }
+    fn shaped(self, like: &Self, min: f64) -> Self {
+        match (like, self) {
+            (Self::Single(_), Self::Range(v)) => Self::Single(v.first().copied().unwrap_or(min)),
+            (Self::Range(_), Self::Single(v)) => Self::Range(vec![v]),
+            (_, v) => v,
         }
     }
     fn snapped(self, o: &SliderOptions) -> Self {
@@ -312,6 +328,23 @@ impl SliderOptions {
             0.
         }
     }
+    fn change(
+        &self,
+        v: &SliderValues,
+        d: &mut ChangeDetails<Reason, InputEvent>,
+        thumb: Option<usize>,
+    ) {
+        if let Some(cb) = &self.on_value_change {
+            let mut change = SliderValueChangeDetails {
+                thumb,
+                details: d.clone(),
+            };
+            cb(v, &mut change);
+            if change.canceled() {
+                d.cancel();
+            }
+        }
+    }
     fn locked(&self) -> bool {
         self.disabled || self.read_only
     }
@@ -332,6 +365,7 @@ struct Edit {
 #[derive(Debug)]
 struct Gesture {
     edit: Edit,
+    release: Option<InputEvent>,
     track: Bounds<Pixels>,
     offset: f64,
     stack: (usize, usize),
@@ -341,6 +375,7 @@ struct Gesture {
 pub struct SliderApi {
     context: PrimitiveContext<Self>,
     value: Change<SliderStore, (), SliderValues>,
+    last: Cell<Option<usize>>,
     keys: RefCell<Option<Edit>>,
     gesture: RefCell<Option<Gesture>>,
     locked_edit: RefCell<Option<Edit>>,
@@ -407,6 +442,7 @@ impl Primitive for SliderApi {
         Self {
             context: context.clone(),
             value,
+            last: Default::default(),
             keys: Default::default(),
             gesture: Default::default(),
             locked_edit: Default::default(),
@@ -480,13 +516,7 @@ impl SliderApi {
         if o.locked() {
             return false;
         }
-        let next = value.into().snapped(&o);
-        let next = match self.get_value() {
-            SliderValues::Single(_) => {
-                SliderValues::Single(next.as_ref().first().copied().unwrap_or(o.min))
-            }
-            SliderValues::Range(_) => SliderValues::Range(next.as_ref().to_vec()),
-        };
+        let next = value.into().snapped(&o).shaped(&self.get_value(), o.min);
         self.request(
             next,
             details.reason.unwrap_or(Reason::Imperative),
@@ -514,16 +544,7 @@ impl SliderApi {
     ) -> bool {
         let o = self.context.options();
         self.value.request(value, details, |v, d| {
-            if let Some(cb) = &o.on_value_change {
-                let mut change = SliderValueChangeDetails {
-                    thumb,
-                    details: d.clone(),
-                };
-                cb(v, &mut change);
-                if change.canceled() {
-                    d.cancel();
-                }
-            }
+            o.change(v, d, thumb);
             #[cfg(debug_assertions)]
             crate::kernel::dev::events::Write {
                 component: Self::NAME,
@@ -549,6 +570,9 @@ impl SliderApi {
         let details = interaction(reason, event);
         let accepted = self.propose(value, details.clone(), thumb);
         if accepted {
+            if thumb.is_some() {
+                self.last.set(thumb);
+            }
             self.context.notify(cx);
             if let Some(binding) = o.controller.as_ref().and_then(|c| c.1.as_ref()) {
                 binding::changed(binding, prev, self.get_value(), thumb, &details, cx);
@@ -579,7 +603,7 @@ impl SliderApi {
         }
         .commit(serde_json::json!(v));
         if let Some(cb) = &o.on_value_commit {
-            cb(&v, &details);
+            crate::kernel::with_source(details.source, || cb(&v, &details));
         }
         if let Some(binding) = o.controller.as_ref().and_then(|c| c.1.as_ref()) {
             binding::committed(binding, edit.start, v, &details, cx);
@@ -720,3 +744,6 @@ fn submitted_number(value: f64) -> String {
 }
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "slider")))]
 mod tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "slider")))]
+mod assertions;

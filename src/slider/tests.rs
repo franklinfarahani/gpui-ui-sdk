@@ -106,12 +106,20 @@ impl Render for View {
                     SliderTrack::new()
                         .relative()
                         .size_full()
-                        .children((0..2).map(|i| {
-                            SliderThumb::new()
-                                .index(i)
-                                .size(px(16.))
-                                .aria_label(if i == 0 { "Low" } else { "High" })
-                        })),
+                        .child(SliderIndicator::new())
+                        .children(
+                            (0..self
+                                .0
+                                .default_value
+                                .as_ref()
+                                .map_or(2, |v| v.as_ref().len()))
+                                .map(|i| {
+                                    SliderThumb::new()
+                                        .index(i)
+                                        .size(px(16.))
+                                        .aria_label(if i == 0 { "Low" } else { "High" })
+                                }),
+                        ),
                 ),
             )
             .child(SliderValue::new())
@@ -184,7 +192,7 @@ fn edge_alignment_and_keyboard_follow_measured_thumb_bounds(cx: &mut TestAppCont
 fn thumb_ranges_follow_live_neighbors_and_the_number_of_values(cx: &mut TestAppContext) {
     let c = create_slider_controller();
     let ctrl = c.clone();
-    let (_, cx) = cx.add_window_view(move |_, _| {
+    let (view, cx) = cx.add_window_view(move |_, _| {
         View(SliderOptions {
             controller: Some(ctrl),
             default_value: Some([10., 30., 50., 70.].into()),
@@ -196,13 +204,43 @@ fn thumb_ranges_follow_live_neighbors_and_the_number_of_values(cx: &mut TestAppC
     cx.run_until_parked();
     let track = cx.debug_bounds("slider-track").unwrap();
     let at = |x| point(track.left() + track.size.width * x, track.center().y);
-    cx.simulate_mouse_down(at(0.3), MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_move(at(0.6), MouseButton::Left, Modifiers::default());
-    cx.simulate_mouse_up(at(0.6), MouseButton::Left, Modifiers::default());
-    assert_eq!(c.get_value().unwrap().as_ref(), [10., 45., 50., 70.]);
-    cx.update(|w, app| c.focus(Some(0), w, app));
+    cx.simulate_mouse_down(at(0.45), MouseButton::Left, Modifiers::default());
+    assert_eq!(c.get_value().unwrap().as_ref(), [10., 30., 45., 70.]);
+    for (f, value) in [(0.48, 48.), (0.9, 65.)] {
+        cx.simulate_mouse_move(at(f), MouseButton::Left, Modifiers::default());
+        cx.update(|w, app| w.simulate_next_frame(app));
+        assert_eq!(c.get_value().unwrap().as_ref(), [10., 30., value, 70.]);
+    }
+    cx.simulate_mouse_up(at(0.9), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(at(0.1), MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(at(0.15), MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(at(0.15), MouseButton::Left, Default::default());
+    cx.update(|w, app| c.focus(Some(3), w, app));
+    cx.simulate_keystrokes("right");
+    assert_eq!(c.get_value().unwrap().as_ref(), [15., 30., 65., 71.]);
     cx.simulate_keystrokes("end");
-    assert_eq!(c.get_value().unwrap().as_ref(), [40., 45., 50., 70.]);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("end").unwrap(),
+    });
+    assert_eq!(c.get_value().unwrap().as_ref(), [15., 30., 65., 100.]);
+    cx.update(|window, app| {
+        let instance = c.0.instance().unwrap();
+        let context = PartContext {
+            props: Rc::new(SliderThumbProps { index: 1 }),
+            handle: instance.context.parts().get("thumb", "1").unwrap(),
+            instance,
+            around: Default::default(),
+        };
+        SliderThumbPart::slot().adjust.unwrap()(
+            &context,
+            gpui::accesskit::Action::SetValue,
+            Some(&gpui::accesskit::ActionData::NumericValue(25.)),
+            window,
+            app,
+        );
+        assert_eq!(c.get_value(), Some([15., 25., 65., 100.].into()));
+        assert!(c.set_value([5., 40., 60., 95.], Default::default(), app));
+    });
     for v in [vec![5., 40., 60., 80., 95.], vec![5., 40., 60.]] {
         cx.update(|_, app| assert!(c.set_value(v.clone(), Default::default(), app)));
         cx.run_until_parked();
@@ -213,6 +251,68 @@ fn thumb_ranges_follow_live_neighbors_and_the_number_of_values(cx: &mut TestAppC
         });
         assert!(tree.contains("35") && tree.contains("55"), "{tree}");
     }
+    for options in [
+        SliderOptions {
+            max: 80.,
+            ..Default::default()
+        },
+        SliderOptions {
+            step: 5.,
+            ..Default::default()
+        },
+        SliderOptions {
+            min_steps_between_thumbs: 0.,
+            ..Default::default()
+        },
+        SliderOptions {
+            locale: Some("ar-EG".into()),
+            ..Default::default()
+        },
+        SliderOptions {
+            orientation: NumberOrientation::Vertical,
+            ..Default::default()
+        },
+    ] {
+        view.update(cx, |v, cx| {
+            v.0 = SliderOptions {
+                controller: Some(c.clone()),
+                default_value: Some([10., 30., 50., 70.].into()),
+                ..options
+            };
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        let instance = c.0.instance().unwrap();
+        let o = instance.options();
+        let mut fresh = (*o).clone();
+        fresh.controller = None;
+        fresh.value = Some([5., 40., 60.].into());
+        let other = define_primitive::<SliderApi>().create("fresh", fresh);
+        assert_eq!(instance.get(), other.get());
+        let part = SliderThumbPart::slot()
+            .part(&PartContext {
+                props: Rc::new(SliderThumbProps { index: 1 }),
+                handle: instance.context.parts().get("thumb", "1").unwrap(),
+                instance,
+                around: Default::default(),
+            })
+            .unwrap();
+        assert_eq!(part.state().orientation, o.orientation);
+        assert_eq!(part.attrs().value.as_deref(), Some(o.format(40.).as_str()));
+        let gap = o.min_steps_between_thumbs * o.step;
+        assert_eq!(
+            part.attrs().numeric_range,
+            Some((5. + gap, 60. - gap, Some(40.)))
+        );
+    }
+    cx.update(|w, app| c.0.instance().unwrap().reset(w, app));
+    assert_eq!(c.get_value(), Some([10., 30., 50., 70.].into()));
+    view.update(cx, |v, cx| {
+        v.0.disabled = true;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    cx.update(|_, app| assert!(!c.set_value([5., 40., 60.], Default::default(), app)));
 }
 
 #[gpui::test]
@@ -235,6 +335,9 @@ fn dropped_slider_previews_preserve_shape_and_signed_zero_text(cx: &mut TestAppC
                 proposed.value = Some(next.clone());
                 assert!(p.preview(&proposed, false).is_some());
                 assert!(p.preview(&options, false).is_none());
+                let unchanged = p.subscribe(|| panic!("a dropped preview notified the owner"));
+                p.set_options(options.clone());
+                drop(unchanged);
                 p.set_options(proposed.clone());
                 options = proposed;
                 let v = p.get_value();
@@ -389,7 +492,19 @@ fn removing_the_slider_mid_drag_discards_its_commit(cx: &mut TestAppContext) {
 fn slider_touch_ignores_a_second_finger_and_commits_on_cancel(cx: &mut TestAppContext) {
     use gpui::{TouchEvent, TouchId, TouchPhase::*};
     let log = Rc::new(GestureLog::default());
-    let (_, cx) = log.mount(cx);
+    let (view, cx) = log.mount(cx);
+    view.update(cx, |view, cx| {
+        let commit = view.0.on_value_commit.take().unwrap();
+        view.0.on_value_commit = Some(Rc::new(move |value, details| {
+            assert_eq!(details.source, ChangeSource::Touch);
+            assert!(
+                matches!(&details.event, Some(InputEvent::TouchDrag(t)) if t.phase == Cancelled)
+            );
+            commit(value, details);
+        }));
+        cx.notify();
+    });
+    crate::testing::settle(cx);
     for (id, phase, x) in [
         (1, Started, 20.),
         (2, Started, 160.),
@@ -685,7 +800,12 @@ fn mounted_slider_guards_parts_and_agent_when_disabled(app: &mut TestAppContext)
         });
         assert_eq!(value(cx), 10.0.into());
         assert_eq!(changes.get(), before.0 + 3 * usize::from(!locked));
-        assert_eq!(commits.get(), before.1 + input_events);
+        // Pinned agent.test.ts:3481 commits an applied setValue once. A
+        // direct or inherited lock still blocks both change and commit.
+        assert_eq!(
+            commits.get(),
+            before.1 + input_events + usize::from(!locked)
+        );
     }
 }
 
@@ -854,4 +974,232 @@ fn slider_control_touch_tap_moves_and_commits_the_nearest_thumb(cx: &mut TestApp
     }
     assert_eq!(log.controller.get_value().unwrap().as_ref(), [25., 100.]);
     assert_eq!(log.commits.borrow().as_slice(), [[25., 100.].into()]);
+}
+
+#[gpui::test]
+fn release_identifies_the_final_event_after_a_coalesced_move(cx: &mut TestAppContext) {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let changes = log.clone();
+    let commits = log.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        View(SliderOptions {
+            default_value: Some([0., 100.].into()),
+            on_value_change: Some(Rc::new(move |_, d| {
+                changes.borrow_mut().push(d.event.clone())
+            })),
+            on_value_commit: Some(Rc::new(move |_, d| {
+                commits.borrow_mut().push(d.event.clone())
+            })),
+            ..Default::default()
+        })
+    });
+    let at = |x| point(px(x), px(16.));
+    cx.simulate_mouse_down(at(20.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(60.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(70.), MouseButton::Left, Modifiers::default());
+    assert!(
+        matches!(&log.borrow()[..], [Some(InputEvent::MouseDown(_)), Some(InputEvent::MouseMove(m)), Some(InputEvent::MouseUp(u))] if m.position == at(60.) && u.position == at(70.)),
+        "{log:?}"
+    );
+}
+
+#[gpui::test]
+fn overlapping_thumbs_keep_the_last_adjusted_thumb_on_top(cx: &mut TestAppContext) {
+    let controller = create_slider_controller();
+    let c = controller.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| {
+        View(SliderOptions {
+            controller: Some(c),
+            default_value: Some([48., 52.].into()),
+            ..Default::default()
+        })
+    });
+    cx.update(|w, app| controller.focus(Some(0), w, app));
+    cx.simulate_keystrokes("right");
+    crate::testing::settle(cx);
+    let track = cx.debug_bounds("slider-track").unwrap();
+    cx.simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+    let p = controller.0.instance().unwrap();
+    cx.update(|w, _| {
+        assert!(
+            p.context
+                .parts()
+                .get("thumb", "0")
+                .unwrap()
+                .focus()
+                .is_focused(w)
+        )
+    });
+    cx.simulate_mouse_move(
+        track.center() - point(px(20.), px(0.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        track.center() - point(px(20.), px(0.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert_eq!(controller.get_value(), Some([39., 52.].into()));
+}
+
+#[gpui::test]
+fn agent_uses_live_grid_and_commits_only_applied_values(cx: &mut TestAppContext) {
+    use crate::agent::Control as _;
+    use serde_json::json;
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let log = commits.clone();
+    let controlled = Rc::new(std::cell::Cell::new(false));
+    let owner = controlled.clone();
+    let controller = create_slider_controller();
+    let mounted = controller.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        SliderBinding::new(
+            "Price",
+            SliderOptions {
+                default_value: Some(10.0.into()),
+                controller: Some(mounted),
+                on_value_commit: Some(Rc::new(move |value, details| {
+                    log.borrow_mut()
+                        .push((value.clone(), details.source, details.thumb))
+                })),
+                ..Default::default()
+            },
+            move |s| {
+                let s = if owner.get() { s.value(20.) } else { s };
+                s.max(40.).step(5.).child(
+                    SliderControl::new()
+                        .h_8()
+                        .child(SliderThumb::new().size_4()),
+                )
+            },
+            cx,
+        )
+    });
+    crate::testing::settle(cx);
+    view.update(cx, |slider, cx| {
+        assert_eq!(slider.inspect().actions, ["setValue"]);
+        assert!(slider.apply("setValue", &[json!(75)], cx).is_err());
+        crate::kernel::with_source(ChangeSource::Agent, || {
+            slider.apply("setValue", &[json!(12.5)], cx)
+        })
+        .unwrap();
+        assert_eq!(slider.get_value().as_ref(), [15.]);
+        slider.set_value(25., cx);
+    });
+    assert_eq!(
+        *commits.borrow(),
+        [(15.0.into(), ChangeSource::Agent, None)]
+    );
+    assert_eq!(controller.get_value(), Some(25.0.into()));
+    cx.update(|_, app| assert!(controller.set_value(31., Default::default(), app)));
+    assert_eq!(
+        view.read_with(cx, |view, _| view.inspect().value),
+        json!(30.)
+    );
+    controlled.set(true);
+    view.update(cx, |_, cx| cx.notify());
+    crate::testing::settle(cx);
+    view.update(cx, |slider, cx| {
+        assert_eq!(slider.inspect().value, json!(20.));
+        crate::kernel::with_source(ChangeSource::Agent, || {
+            slider.apply("setValue", &[json!(30)], cx)
+        })
+        .unwrap();
+        assert_eq!(slider.get_value().as_ref(), [20.]);
+        assert_eq!(slider.inspect().value, json!(20.));
+    });
+    assert_eq!(commits.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn centered_indicator_and_thumb_ranges_follow_controller_and_accessible_writes(
+    cx: &mut TestAppContext,
+) {
+    use gpui::accesskit::{Action, ActionData};
+    let c = create_slider_controller();
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|_, _| {
+        let log = commits.clone();
+        let proposals = changes.clone();
+        View(SliderOptions {
+            default_value: Some([20., 80.].into()),
+            controller: Some(c.clone()),
+            on_value_change: Some(Rc::new(move |v, d| {
+                proposals.borrow_mut().push((v.clone(), d.reason, d.thumb));
+                if v.as_ref()[1] == 92. {
+                    d.cancel();
+                }
+            })),
+            on_value_commit: Some(Rc::new(move |v, d| {
+                log.borrow_mut()
+                    .push((v.clone(), d.reason, d.source, d.thumb))
+            })),
+            ..Default::default()
+        })
+    });
+    crate::testing::settle(cx);
+    let track = cx.debug_bounds("slider-track").unwrap();
+    let indicator = cx.debug_bounds("slider-indicator").unwrap();
+    let instance = c.0.instance().unwrap();
+    let low = instance.context.parts().get("thumb", "0").unwrap();
+    assert_eq!(
+        low.bounds().unwrap().center().x,
+        track.left() + track.size.width * 0.2
+    );
+    assert_eq!(indicator.left(), low.bounds().unwrap().center().x);
+    assert_eq!(indicator.size.width, px(120.));
+    let context = PartContext {
+        props: Rc::new(SliderThumbProps { index: 1 }),
+        handle: instance.context.parts().get("thumb", "1").unwrap(),
+        instance,
+        around: Default::default(),
+    };
+    let slot = SliderThumbPart::slot();
+    assert_eq!(
+        slot.part(&context).unwrap().attrs().numeric_range,
+        Some((20., 100., Some(80.)))
+    );
+    cx.update(|w, app| {
+        assert!(c.set_value([90.4, 120.], Default::default(), app));
+        assert_eq!(
+            changes.take(),
+            [([90., 100.].into(), Reason::Imperative, None)]
+        );
+        assert!(commits.borrow().is_empty());
+        let mut adjust = |action, data: Option<ActionData>| {
+            slot.adjust.unwrap()(&context, action, data.as_ref(), w, app)
+        };
+        adjust(Action::SetValue, Some(ActionData::NumericValue(70.)));
+        adjust(Action::Increment, None);
+        adjust(Action::Increment, None);
+        adjust(Action::SetValue, Some(ActionData::NumericValue(f64::NAN)));
+        adjust(Action::Decrement, None);
+        adjust(Action::SetValue, Some(ActionData::Value(" 95 ".into())));
+    });
+    assert_eq!(c.get_value(), Some([90., 95.].into()));
+    assert_eq!(
+        *commits.borrow(),
+        [90., 91., 90., 95.].map(|n| (
+            [90., n].into(),
+            Reason::AccessibilityAdjust,
+            ChangeSource::Virtual,
+            Some(1)
+        ))
+    );
+    assert_eq!(changes.borrow().len(), 5);
+}
+
+#[test]
+fn slider_uses_the_shared_fifteen_digit_step_count_at_half_steps() {
+    let o = SliderOptions::default();
+    assert_eq!(
+        SliderValues::Single(0.4999999999999996).snapped(&o),
+        1.0.into()
+    );
+    assert_eq!(
+        SliderValues::Single(0.499999999999999).snapped(&o),
+        0.0.into()
+    );
 }

@@ -3,6 +3,7 @@ use crate::shared::{log, styles};
 use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
+    kernel::ChangeReason,
     slider::{Slider, create_slider_controller},
 };
 
@@ -16,11 +17,13 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .gap_2()
                 .children(["Mute", "Louder", "Read", "Focus"].map(|label| {
                     let controller = controller.clone();
-                    styles::button(Button::new(), false).child(label).on_click(
-                        move |_, window, cx| {
+                    styles::button(Button::new().aria_label(label), false)
+                        .child(label)
+                        .on_click(move |_, window, cx| {
                             let current =
                                 controller.get_value().map_or(0., |value| value.as_ref()[0]);
                             match label {
@@ -28,17 +31,12 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                     controller.set_value(0., Default::default(), cx);
                                 }
                                 "Louder" => {
-                                    controller.set_value(
-                                        (current + 10.).min(100.),
-                                        Default::default(),
-                                        cx,
-                                    );
+                                    controller.set_value(current + 10., Default::default(), cx);
                                 }
                                 "Read" => log(format!("Volume is {current}")),
                                 _ => controller.focus(None, window, cx),
                             }
-                        },
-                    )
+                        })
                 })),
         )
         .child(slider(
@@ -48,9 +46,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .default_value(40.)
                 .on_value_change(|value, details| {
                     log(format!(
-                        "Volume {} ({:?})",
+                        "Volume {} ({})",
                         value.as_ref()[0],
-                        details.reason
+                        ChangeReason::from(details.reason).as_str()
                     ))
                 }),
             &["Volume"],

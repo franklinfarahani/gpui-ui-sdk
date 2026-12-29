@@ -1,6 +1,15 @@
 use super::slider;
 use gpui::{App, IntoElement, Window};
-use gpui_ui_sdk::slider::Slider;
+use gpui_ui_sdk::{
+    number::{NumberFormat, NumberFormatOptions, NumberStyle},
+    slider::Slider,
+};
+use std::sync::LazyLock;
+
+static PERCENT: LazyLock<NumberFormatOptions> = LazyLock::new(|| NumberFormatOptions {
+    style: NumberStyle::Unit("percent".into()),
+    ..Default::default()
+});
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     slider(
@@ -11,9 +20,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
             .step(1.)
             .large_step(25.)
             .default_value(100.)
-            .format(gpui_ui_sdk::number::NumberFormat::Custom(&|value| {
-                format!("{value}%")
-            })),
+            .format(NumberFormat::Options(&PERCENT)),
         &["Zoom"],
     )
 }

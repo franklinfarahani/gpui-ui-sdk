@@ -1,7 +1,7 @@
 use super::slider;
 use crate::shared::{log, styles};
 use gpui::{App, Context, Render, Window, div, prelude::*};
-use gpui_ui_sdk::{button::Button, slider::Slider};
+use gpui_ui_sdk::{button::Button, kernel::ChangeReason, slider::Slider};
 
 const INITIAL: [f64; 2] = [0.3, 0.7];
 struct Temperature([f64; 2]);
@@ -16,14 +16,16 @@ impl Render for Temperature {
             .flex_col()
             .gap_2()
             .child(
-                styles::button(Button::new(), false)
-                    .child("Reset")
-                    .on_click(move |_, _, cx| {
-                        let _ = reset.update(cx, |view, cx| {
-                            view.0 = INITIAL;
-                            cx.notify();
-                        });
-                    }),
+                div().flex().child(
+                    styles::button(Button::new().aria_label("Reset"), false)
+                        .child("Reset")
+                        .on_click(move |_, _, cx| {
+                            let _ = reset.update(cx, |view, cx| {
+                                view.0 = INITIAL;
+                                cx.notify();
+                            });
+                        }),
+                ),
             )
             .child(slider(
                 "Temperature",
@@ -39,7 +41,10 @@ impl Render for Temperature {
                             cx.update(|cx| {
                                 let _ = view.update(cx, |view, cx| {
                                     view.0 = [minimum, maximum];
-                                    log(format!("{minimum:.1} – {maximum:.1} ({reason:?})"));
+                                    log(format!(
+                                        "{minimum} – {maximum} ({})",
+                                        ChangeReason::from(reason).as_str()
+                                    ));
                                     cx.notify();
                                 });
                             });

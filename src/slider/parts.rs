@@ -119,6 +119,9 @@ impl PartSpec for SliderRootPart {
     fn slot() -> SlotDefinition<SliderApi, (), SliderState> {
         SlotDefinition::new("root", state).attrs(|s, p| Attrs {
             role: (s.value.as_ref().len() > 1).then_some(Role::Group),
+            label: (s.value.as_ref().len() > 1)
+                .then(|| Around::find(&p.around, None, None).props().label)
+                .flatten(),
             disabled: p.instance.context.options().disabled,
             ..Default::default()
         })
@@ -139,6 +142,15 @@ impl RootPart for SliderRootPart {
         cx: &mut App,
     ) {
         Around::find(scope, instance.context.options().form.as_ref(), None).join(instance.clone());
+        if let Some(binding) = instance
+            .context
+            .options()
+            .controller
+            .as_ref()
+            .and_then(|c| c.1.as_ref())
+        {
+            binding::sync(binding, instance.get_value(), cx);
+        }
         if let Some(edit) = instance.locked_edit.take() {
             let instance = Rc::downgrade(instance);
             cx.defer(move |cx| {
@@ -467,8 +479,11 @@ impl PartSpec for SliderControlPart {
                     })),
                     on_end: Some(Box::new(move |_, _, cx| {
                         if let Some(p) = ending.upgrade()
-                            && let Some(g) = p.gesture.take()
+                            && let Some(mut g) = p.gesture.take()
                         {
+                            if let Some(release) = g.release {
+                                g.edit.event = Some(release);
+                            }
                             p.commit(g.edit, cx);
                             p.context.notify(cx);
                         }
@@ -478,12 +493,48 @@ impl PartSpec for SliderControlPart {
             })
             .clone();
         let weak = Rc::downgrade(api);
-        m.child(binding.touch_handle(move |e, w, cx| {
-            weak.upgrade()
-                .is_some_and(|p| p.begin(e.start_position, InputEvent::TouchDrag(e.clone()), w, cx))
-        }))
-        .child(binding.listener())
-        .build(w, cx)
+        // Capture the terminal event separately. The drag listener may still
+        // deliver a queued move immediately before calling on_end.
+        let mouse = weak.clone();
+        let touch = weak.clone();
+        let release = gpui::canvas(
+            |_, _, _| (),
+            move |_, (), w, _| {
+                w.on_mouse_event(move |e: &gpui::MouseUpEvent, phase, _, _| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && e.button == gpui::MouseButton::Left
+                        && let Some(p) = mouse.upgrade()
+                        && let Some(g) = p.gesture.borrow_mut().as_mut()
+                        && !matches!(g.edit.event, Some(InputEvent::TouchDrag(_)))
+                    {
+                        g.release = Some(InputEvent::MouseUp(e.clone()));
+                    }
+                });
+                w.on_mouse_event(move |e: &gpui::TouchDragEvent, phase, _, _| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && matches!(
+                            e.phase,
+                            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+                        )
+                        && let Some(p) = touch.upgrade()
+                        && let Some(g) = p.gesture.borrow_mut().as_mut()
+                        && matches!(g.edit.event, Some(InputEvent::TouchDrag(_)))
+                    {
+                        g.release = Some(InputEvent::TouchDrag(e.clone()));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size(gpui::px(0.));
+        m.child(release)
+            .child(binding.touch_handle(move |e, w, cx| {
+                weak.upgrade().is_some_and(|p| {
+                    p.begin(e.start_position, InputEvent::TouchDrag(e.clone()), w, cx)
+                })
+            }))
+            .child(binding.listener())
+            .build(w, cx)
     }
 }
 impl PartSpec for SliderThumbPart {
@@ -544,7 +595,17 @@ impl PartSpec for SliderThumbPart {
                 let i = p.props.index;
                 let v = s.value.as_ref().get(i).copied().unwrap_or(o.min);
                 let (lo, hi) = o.bounds(s.value.as_ref(), i);
+                let field = Around::find(&p.around, o.form.as_ref(), None).props();
+                let flags = [
+                    o.read_only.then_some("Read only"),
+                    o.required.then_some("Required"),
+                    field.description.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
                 Attrs {
+                    invalid: field.invalid,
                     numeric_range: Some((lo, hi, Some(v))),
                     orientation: Some(if o.orientation == NumberOrientation::Vertical {
                         gpui::Orientation::Vertical
@@ -553,7 +614,7 @@ impl PartSpec for SliderThumbPart {
                     }),
                     value: Some(o.format(v).into()),
                     disabled: o.disabled,
-                    description: o.read_only.then(|| "Read only".into()),
+                    description: (!flags.is_empty()).then(|| flags.join(". ").into()),
                     ..Default::default()
                 }
             })
@@ -578,11 +639,11 @@ impl PartSpec for SliderThumbPart {
             };
             let range = api.context.options().range();
             let target = match (action, data) {
-                (Action::Increment, _) => range.step_by(v, 1),
-                (Action::Decrement, _) => range.step_by(v, -1),
-                (Action::SetValue, Some(ActionData::NumericValue(n))) => *n,
+                (Action::Increment, _) => number::step_value(v, 1., range),
+                (Action::Decrement, _) => number::step_value(v, -1., range),
+                (Action::SetValue, Some(ActionData::NumericValue(n))) if n.is_finite() => *n,
                 (Action::SetValue, Some(ActionData::Value(s))) => {
-                    let Some(n) = range.commit_text(s, None) else {
+                    let Some(n) = s.trim().parse::<f64>().ok().filter(|n| n.is_finite()) else {
                         return;
                     };
                     n
@@ -620,9 +681,21 @@ impl PartSpec for SliderThumbPart {
         } else {
             (t, 0.5, shift, 0.5)
         };
-        m.style(|d| d.absolute().left(relative(x)).top(relative(y)))
-            .translate(-dx, -dy)
-            .build(w, cx)
+        // A single thumb is the field's label target. In a range the
+        // field names the group and the caller names the individual thumbs.
+        let label = (v.as_ref().len() == 1 && p.props.index == 0)
+            .then(|| Around::find(&p.around, o.form.as_ref(), None).props().label)
+            .flatten();
+        m.style(|d| {
+            let d = d.absolute().left(relative(x)).top(relative(y));
+            if let Some(label) = label {
+                d.aria_label(label)
+            } else {
+                d
+            }
+        })
+        .translate(-dx, -dy)
+        .build(w, cx)
     }
 }
 
@@ -734,8 +807,9 @@ impl SliderApi {
         let thumb = parts
             .all("thumb")
             .into_iter()
-            .rev()
-            .find(|h| h.bounds().is_some_and(|b| b.contains(&at)));
+            .filter(|h| h.bounds().is_some_and(|b| b.contains(&at)))
+            // Ties follow paint order, except for the most recently moved thumb.
+            .max_by_key(|h| self.last.get().is_some_and(|i| h.key().parse() == Ok(i)));
         let pressed = thumb
             .as_ref()
             .and_then(|h| h.key().parse::<usize>().ok())
@@ -787,6 +861,7 @@ impl SliderApi {
                 reason: Reason::TrackPress,
                 event: Some(event),
             },
+            release: None,
             track: rect,
             offset,
             stack: (first, last),
@@ -834,13 +909,16 @@ impl SliderApi {
     }
 }
 fn value_at(o: &SliderOptions, b: Bounds<Pixels>, at: Point<Pixels>) -> f64 {
+    let ratio = |distance: Pixels, length: Pixels| {
+        f64::from(f32::from(distance)) / f64::from(f32::from(length))
+    };
     let f = if o.orientation == NumberOrientation::Vertical {
-        (b.bottom() - at.y) / b.size.height
+        ratio(b.bottom() - at.y, b.size.height)
     } else if o.rtl {
-        (b.right() - at.x) / b.size.width
+        ratio(b.right() - at.x, b.size.width)
     } else {
-        (at.x - b.left()) / b.size.width
+        ratio(at.x - b.left(), b.size.width)
     };
     let f = if f.is_finite() { f.clamp(0., 1.) } else { 0. };
-    o.min + f64::from(f) * (o.max - o.min)
+    o.min + f * (o.max - o.min)
 }

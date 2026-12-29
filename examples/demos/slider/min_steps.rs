@@ -11,7 +11,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
             .min_steps_between_thumbs(16.)
             .default_value([540., 1020.])
             .format(gpui_ui_sdk::number::NumberFormat::Custom(&|minutes| {
-                format!("{:02}:{:02}", minutes as u32 / 60, minutes as u32 % 60)
+                format!("{}:{:02}", minutes as u32 / 60, minutes as u32 % 60)
             })),
         &["Opens", "Closes"],
     )
