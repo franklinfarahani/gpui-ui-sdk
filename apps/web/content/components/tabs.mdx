@@ -130,7 +130,9 @@ Set `keep_mounted` on a panel when its GPUI children should remain mounted while
 
 ## Find in Page
 
-Set `hidden_until_found` on the tabs or an individual panel to keep its children mounted while hidden. When application search finds a match, call `TabsController::select` with `TabsValueChangeReason::FindInPage`. GPUI leaves indexing and search to the application.
+Set `TabsOptions::hidden_until_found` to retain all panels for application search. A panel can override that setting with `TabsPanelProps::hidden_until_found`. Retained panels stay mounted while hidden.
+
+When your application finds a match, call `TabsController::select` with `TabsValueChangeReason::FindInPage`. For controlled tabs, apply the proposed value to reveal the panel. GPUI leaves indexing and search to the application.
 
 <Demo
   name="tabs/find-in-page"

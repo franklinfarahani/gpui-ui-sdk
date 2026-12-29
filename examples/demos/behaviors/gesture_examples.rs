@@ -5,10 +5,8 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     button::Button,
-    motion::{
-        SectorOptions, VelocityOptions, VelocityTracker, create_velocity_tracker, project_distance,
-        rubber_band, sector_of, solve_spring,
-    },
+    gesture::{create_velocity_tracker, project_distance, rubber_band, sector_of, solve_spring},
+    motion::{SectorOptions, VelocityOptions, VelocityTracker},
 };
 use std::time::Duration;
 
@@ -140,18 +138,14 @@ impl Gestures {
         let executor = cx.background_executor().clone();
         let start = executor.now();
         self.animation = Some(cx.spawn(async move |view, cx| {
-            let stop = f64::from(spring.settle_time());
             loop {
                 executor.timer(Duration::from_millis(16)).await;
                 let elapsed = executor.now().duration_since(start).as_secs_f64() * 1000.;
-                let complete = elapsed >= stop;
+                let offset = spring.position(elapsed);
+                let complete = offset.abs() < 0.5 && spring.velocity(elapsed).abs() < 0.02;
                 if view
                     .update(cx, |this, cx| {
-                        this.position = if complete {
-                            target
-                        } else {
-                            target + spring.position(elapsed)
-                        };
+                        this.position = if complete { target } else { target + offset };
                         cx.notify();
                     })
                     .is_err()

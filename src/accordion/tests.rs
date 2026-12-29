@@ -239,6 +239,46 @@ fn accordion_search_reason_applies_only_to_the_accepted_opening(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn synchronous_accordion_owner_echo_uses_the_search_reason(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mounted = Rc::new(RefCell::new(std::rc::Weak::<
+            crate::kernel::PrimitiveInstance<AccordionApi>,
+        >::new()));
+        let instance = define_primitive::<AccordionApi>().create(
+            "group",
+            AccordionOptions {
+                value: Some(vec![]),
+                on_value_change: Some({
+                    let mounted = mounted.clone();
+                    Rc::new(move |value, _| {
+                        mounted
+                            .borrow()
+                            .upgrade()
+                            .unwrap()
+                            .set_options(AccordionOptions {
+                                value: Some(value.to_vec()),
+                                ..Default::default()
+                            });
+                    })
+                }),
+                ..Default::default()
+            },
+        );
+        mounted.replace(Rc::downgrade(&instance));
+        assert!(instance.open(
+            "a",
+            AccordionChangeOptions {
+                reason: Some(AccordionValueChangeReason::FindInPage),
+                ..Default::default()
+            },
+            cx
+        ));
+        assert!(instance.is_open("a"));
+        assert_eq!(instance.opened.borrow()["a"], PanelOpening::Instant);
+    });
+}
+
+#[gpui::test]
 fn accordion_renders_only_open_regions_and_marks_their_triggers_expanded(cx: &mut TestAppContext) {
     struct Regions;
     impl Render for Regions {
@@ -1001,4 +1041,56 @@ fn retained_panel_builds_its_custom_content_even_while_closed(cx: &mut TestAppCo
     });
     view.settle();
     assert!(controller.0.instance().unwrap().get().exiting.is_empty());
+}
+
+#[gpui::test]
+fn accordion_closed_panel_retention_follows_live_root_and_panel_props(cx: &mut TestAppContext) {
+    struct ClosedPanels {
+        controller: AccordionController,
+        findable: bool,
+        override_findable: Option<bool>,
+    }
+    impl Render for ClosedPanels {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new()
+                .controller(self.controller.clone())
+                .hidden_until_found(self.findable)
+                .child(
+                    AccordionItem::new()
+                        .value("reply")
+                        .child(AccordionTrigger::new().child("Reply"))
+                        .child(
+                            AccordionPanel::with_props(AccordionPanelProps {
+                                hidden_until_found: self.override_findable,
+                                ..Default::default()
+                            })
+                            .child("Draft"),
+                        ),
+                )
+        }
+    }
+    let controller = create_accordion_controller();
+    let mut view = crate::testing::mount(cx, |_, _| ClosedPanels {
+        controller: controller.clone(),
+        findable: false,
+        override_findable: None,
+    });
+    let root = view.root().clone();
+    for (findable, panel, expected) in [
+        (false, None, false),
+        (true, None, true),
+        (true, Some(false), false),
+        (false, Some(true), true),
+        (false, None, false),
+    ] {
+        root.update(view.context(), |view, cx| {
+            view.findable = findable;
+            view.override_findable = panel;
+            cx.notify();
+        });
+        view.settle();
+        let instance = controller.0.instance().unwrap();
+        assert_eq!(instance.get().panels.contains(&"reply".into()), expected);
+        assert!(!controller.is_open("reply"));
+    }
 }

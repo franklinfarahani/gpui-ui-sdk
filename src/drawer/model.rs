@@ -469,10 +469,9 @@ impl Model {
         }
     }
     pub(super) fn progress(&self) -> f32 {
-        self.points
-            .borrow()
-            .last()
-            .map_or(0., |p| (self.extent.get() / p.extent).clamp(0., 1.) as f32)
+        self.points.borrow().last().map_or(0., |p| {
+            crate::motion::progress_amount(self.extent.get(), p.extent) as f32
+        })
     }
 }
 impl Model {

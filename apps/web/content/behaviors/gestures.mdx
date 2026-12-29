@@ -17,7 +17,9 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/gestures.mdx"
 
 ## What It Does
 
-The gesture helpers calculate motion from pointer samples. The app owns input admission, layout, and what happens when a gesture settles.
+Import the five gesture functions from `gpui_ui_sdk::gesture`. Their options and result types live in `gpui_ui_sdk::motion`.
+
+The helpers calculate motion from pointer samples. The app owns input admission, layout, and what happens when a gesture settles.
 
 ## Use It
 
@@ -52,6 +54,8 @@ Use `solve_spring` with displacement from the target and initial velocity. Read 
 ## Resist Past an Edge
 
 Apply `rubber_band` beyond a boundary. The returned visual travel grows more slowly than physical travel.
+
+The default coefficient is 0.55. Use `motion::rubber_band_with_coefficient` to supply the optional third argument.
 
 <Demo
   name="behaviors/gesture-band"

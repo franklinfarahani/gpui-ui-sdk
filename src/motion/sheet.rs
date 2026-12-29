@@ -1,5 +1,5 @@
 use super::{
-    Spring, choose_snap_target, gesture::nearest_snap, rubber_band_inverse, rubber_band_slope,
+    Spring, choose_snap_target, rubber_band_inverse, rubber_band_slope,
     rubber_band_with_coefficient, solve_spring,
 };
 
@@ -76,10 +76,11 @@ impl Default for SheetPhysics {
 
 /// Why the sheet moved to a new snap point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SheetSnapReason {
+pub(crate) enum SheetSnapReason {
     /// A pointer release or scroll rest.
     Swipe,
     /// A change in content geometry.
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "motion")))]
     ContentResize,
     /// A programmatic move.
     Imperative,
@@ -87,16 +88,16 @@ pub enum SheetSnapReason {
 
 /// Scroll boundaries under the finger. Absent when it started outside scrollable content.
 #[derive(Clone, Copy, Debug)]
-pub struct SheetScroll {
+pub(crate) struct SheetScroll {
     /// Whether the content is at the edge where the sheet can shrink.
-    pub at_start: bool,
+    pub(crate) at_start: bool,
     /// Whether the content has reached the opposite edge.
-    pub at_end: bool,
+    pub(crate) at_end: bool,
 }
 
 /// Commands for the owning driver to apply after each sheet event.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SheetEffect {
+pub(crate) enum SheetEffect {
     /// Stops the active animation and places the sheet at this extent.
     Move {
         /// Extent in pixels.
@@ -198,7 +199,7 @@ enum Phase {
 /// Driver-independent sheet state. The driver supplies input coordinates and
 /// timestamps, and applies movement, scroll, and settlement effects.
 #[derive(Debug)]
-pub struct SheetMachine {
+pub(crate) struct SheetMachine {
     // Zero is the dismissed extent. Public snap indices exclude it.
     candidates: Vec<f64>,
     dimension: f64,
@@ -214,7 +215,7 @@ impl SheetMachine {
     /// Creates a sheet with strictly ascending, positive snap extents.
     /// A missing resting index initializes the sheet closed.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         snap_extents: &[f64],
         resting: Option<usize>,
         dimension: f64,
@@ -242,12 +243,6 @@ impl SheetMachine {
             resting,
             phase: Phase::Idle,
         })
-    }
-
-    /// Returns the last snap at which the sheet rested.
-    #[must_use]
-    pub fn resting_index(&self) -> Option<usize> {
-        self.resting
     }
 
     // Keep the current extent and drag anchor when the driver remeasures.
@@ -281,7 +276,7 @@ impl SheetMachine {
 
     /// Samples the extent and its velocity, positive toward larger extents.
     #[must_use]
-    pub fn motion(&self, time: f64) -> (f64, f64) {
+    pub(crate) fn motion(&self, time: f64) -> (f64, f64) {
         match self.phase {
             Phase::Settling {
                 to,
@@ -311,7 +306,7 @@ impl SheetMachine {
     }
 
     /// Starts tracking a pointer. Its main-axis coordinate grows toward the attached edge.
-    pub fn down(&mut self, time: f64, x: f64, y: f64, mouse: bool) -> Vec<SheetEffect> {
+    pub(crate) fn down(&mut self, time: f64, x: f64, y: f64, mouse: bool) -> Vec<SheetEffect> {
         let slop = if mouse {
             self.physics.mouse_slop
         } else {
@@ -333,7 +328,12 @@ impl SheetMachine {
     }
 
     /// Updates a tracked drag. Provide scroll boundaries when over scrollable content.
-    pub fn drag_to(&mut self, x: f64, y: f64, scroll: Option<SheetScroll>) -> Vec<SheetEffect> {
+    pub(crate) fn drag_to(
+        &mut self,
+        x: f64,
+        y: f64,
+        scroll: Option<SheetScroll>,
+    ) -> Vec<SheetEffect> {
         match self.phase {
             Phase::Pending(origin) => {
                 let dy = y - origin.y;
@@ -431,7 +431,7 @@ impl SheetMachine {
     }
 
     /// Releases a pointer with its measured velocity along the sheet axis.
-    pub fn up(&mut self, time: f64, finger_velocity: f64) -> Vec<SheetEffect> {
+    pub(crate) fn up(&mut self, time: f64, finger_velocity: f64) -> Vec<SheetEffect> {
         let drag = match self.phase {
             Phase::Pending(_) | Phase::Scrolling { .. } => {
                 self.phase = Phase::Idle;
@@ -493,7 +493,7 @@ impl SheetMachine {
     }
 
     /// Cancels a gesture, returning to the last resting or interrupted snap.
-    pub fn cancel(&mut self, time: f64) -> Vec<SheetEffect> {
+    pub(crate) fn cancel(&mut self, time: f64) -> Vec<SheetEffect> {
         match self.phase {
             Phase::Dragging(drag) => {
                 let target = drag.resume.map(|(index, _)| index).or(self.resting);
@@ -513,68 +513,6 @@ impl SheetMachine {
             }
             _ => Vec::new(),
         }
-    }
-
-    /// Records completion of the active settle.
-    pub fn settled(&mut self) {
-        if let Phase::Settling { to, target, .. } = self.phase {
-            self.extent = to;
-            self.resting = target;
-            self.phase = Phase::Idle;
-        }
-    }
-
-    /// Reports the extent where a scroll-driven sheet came to rest.
-    pub fn rest(&mut self, extent: f64) -> Vec<SheetEffect> {
-        let previous = self.resting;
-        self.phase = Phase::Idle;
-        if extent < 1.0 && self.dismissible {
-            self.extent = 0.0;
-            self.resting = None;
-            return vec![SheetEffect::Dismiss {
-                reason: SheetSnapReason::Swipe,
-            }];
-        }
-        self.extent = extent;
-        self.resting = nearest_snap(&self.candidates[1..], extent);
-        match self.resting {
-            Some(index) if previous != Some(index) => vec![SheetEffect::Snap {
-                index,
-                reason: SheetSnapReason::Swipe,
-            }],
-            _ => Vec::new(),
-        }
-    }
-
-    /// Retargets the spring, preserving its present position and velocity.
-    pub fn snap_to(
-        &mut self,
-        index: usize,
-        time: f64,
-        reason: SheetSnapReason,
-    ) -> Vec<SheetEffect> {
-        if index >= self.candidates.len() - 1 || matches!(self.phase, Phase::Dragging(_)) {
-            return Vec::new();
-        }
-        self.settle(Some(index), self.motion(time), time, reason)
-    }
-
-    /// Animates programmatic dismissal from the present position and velocity.
-    pub fn close(&mut self, time: f64) -> Vec<SheetEffect> {
-        self.settle(None, self.motion(time), time, SheetSnapReason::Imperative)
-    }
-
-    /// Dips the resting sheet toward closing and lets it spring back.
-    pub fn nudge(&mut self, time: f64) -> Vec<SheetEffect> {
-        if !matches!(self.phase, Phase::Idle) || self.resting.is_none() {
-            return Vec::new();
-        }
-        self.settle(
-            self.resting,
-            (self.extent, -1.0),
-            time,
-            SheetSnapReason::Imperative,
-        )
     }
 
     fn show(&mut self, extent: f64) -> Vec<SheetEffect> {
@@ -683,7 +621,75 @@ impl SheetMachine {
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "motion")))]
 mod tests {
+    use super::super::gesture::nearest_snap;
     use super::*;
+
+    // Replay the upstream scroll and programmatic driver events alongside
+    // the pointer events used by the GPUI driver.
+    impl SheetMachine {
+        /// Returns the last snap at which the sheet rested.
+        #[must_use]
+        fn resting_index(&self) -> Option<usize> {
+            self.resting
+        }
+
+        /// Records completion of the active settle.
+        fn settled(&mut self) {
+            if let Phase::Settling { to, target, .. } = self.phase {
+                self.extent = to;
+                self.resting = target;
+                self.phase = Phase::Idle;
+            }
+        }
+
+        /// Reports the extent where a scroll-driven sheet came to rest.
+        fn rest(&mut self, extent: f64) -> Vec<SheetEffect> {
+            let previous = self.resting;
+            self.phase = Phase::Idle;
+            if extent < 1.0 && self.dismissible {
+                self.extent = 0.0;
+                self.resting = None;
+                return vec![SheetEffect::Dismiss {
+                    reason: SheetSnapReason::Swipe,
+                }];
+            }
+            self.extent = extent;
+            self.resting = nearest_snap(&self.candidates[1..], extent);
+            match self.resting {
+                Some(index) if previous != Some(index) => vec![SheetEffect::Snap {
+                    index,
+                    reason: SheetSnapReason::Swipe,
+                }],
+                _ => Vec::new(),
+            }
+        }
+
+        /// Retargets the spring, preserving its present position and velocity.
+        fn snap_to(
+            &mut self,
+            index: usize,
+            time: f64,
+            reason: SheetSnapReason,
+        ) -> Vec<SheetEffect> {
+            if index >= self.candidates.len() - 1 || matches!(self.phase, Phase::Dragging(_)) {
+                return Vec::new();
+            }
+            self.settle(Some(index), self.motion(time), time, reason)
+        }
+
+        /// Dips the resting sheet toward closing and lets it spring back.
+        fn nudge(&mut self, time: f64) -> Vec<SheetEffect> {
+            if !matches!(self.phase, Phase::Idle) || self.resting.is_none() {
+                return Vec::new();
+            }
+            self.settle(
+                self.resting,
+                (self.extent, -1.0),
+                time,
+                SheetSnapReason::Imperative,
+            )
+        }
+    }
 
     const TOP: Option<SheetScroll> = Some(SheetScroll {
         at_start: true,

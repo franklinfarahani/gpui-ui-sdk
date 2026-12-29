@@ -4,9 +4,9 @@
 use crate::{
     disclosure::{PendingReason, create_pending_reason, focus_pressed_trigger},
     kernel::{
-        Attrs, Cause, Change, ChangeDetails, ChangeSource, Controller, EventDetails, Focusable,
-        InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, Scope, SlotDefinition,
-        SlotFactory, StatePatch, create_change, create_controller,
+        Attrs, Change, ChangeDetails, ChangeReason, ChangeSource, Controller, EventDetails,
+        Focusable, InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, Scope,
+        SlotDefinition, SlotFactory, StatePatch, create_change, create_controller,
     },
     motion::{PanelBinding, PanelOpening, PanelOptions, bind_panel},
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
@@ -255,15 +255,19 @@ impl CollapsibleApi {
     /// Requests a new open state.
     #[doc(alias = "setOpen")]
     pub fn set_open(&self, open: bool, options: CollapsibleChangeOptions, cx: &mut App) -> bool {
+        if self.is_open() == open {
+            return false;
+        }
         let reason = options.reason.unwrap_or_default();
         let current = self.options();
-        let source = options.event.as_ref().map_or_else(
-            || {
-                Cause::current()
-                    .source
-                    .unwrap_or(ChangeSource::Programmatic)
-            },
-            InputEvent::source,
+        let source = match reason {
+            CollapsibleOpenChangeReason::Imperative => ChangeReason::Imperative,
+            CollapsibleOpenChangeReason::TriggerPress => ChangeReason::TriggerPress,
+            CollapsibleOpenChangeReason::FindInPage => ChangeReason::FindInPage,
+        }
+        .source(
+            options.event.as_ref().map(InputEvent::source),
+            Default::default(),
         );
         self.pending
             .borrow_mut()

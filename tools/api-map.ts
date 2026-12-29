@@ -63,6 +63,7 @@ const map = {
   listbox: reexports("listbox"),
   tree: reexports("tree"),
   async_options: reexports("async-options"),
+  gesture: reexports("gesture"),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

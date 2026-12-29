@@ -2219,11 +2219,6 @@
       "reason": "design.md forced adaptations: Rust associates the exported files.ts validator with the rules that own its generic callback"
     },
     {
-      "path": "disclosure::PendingReason",
-      "kind": "struct",
-      "reason": "design.md forced adaptations: Rust needs a named type for the object returned by the upstream function or constant"
-    },
-    {
       "path": "selection::ByCellRange",
       "kind": "struct",
       "reason": "design.md forced adaptations: Rust needs a named type for the object returned by the upstream function or constant"

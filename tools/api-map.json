@@ -439,6 +439,13 @@
   "lists::AsyncOptionsStatus",
   "lists::createAsyncOptions"
  ],
+ "gesture": [
+  "motion::createVelocityTracker",
+  "motion::projectDistance",
+  "motion::rubberBand",
+  "motion::sectorOf",
+  "motion::solveSpring"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",

@@ -196,6 +196,11 @@ fn controlled_open_waits_and_uses_the_proposed_reason(cx: &mut TestAppContext) {
             Some((true, CollapsibleOpenChangeReason::FindInPage))
         );
         assert!(!instance.is_open());
+        assert!(!instance.close(Default::default(), cx));
+        assert_eq!(
+            proposed.get(),
+            Some((true, CollapsibleOpenChangeReason::FindInPage))
+        );
         instance.set_options(CollapsibleOptions {
             open: Some(true),
             ..Default::default()
@@ -219,6 +224,89 @@ fn controlled_open_waits_and_uses_the_proposed_reason(cx: &mut TestAppContext) {
             ..Default::default()
         });
         assert_eq!(instance.opened.get(), PanelOpening::Animate);
+        instance.set_options(CollapsibleOptions {
+            open: Some(false),
+            ..Default::default()
+        });
+        assert!(instance.open(
+            CollapsibleChangeOptions {
+                reason: Some(CollapsibleOpenChangeReason::FindInPage),
+                event: None,
+            },
+            cx
+        ));
+        instance.pending.borrow_mut().expire();
+        instance.set_options(CollapsibleOptions {
+            open: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(instance.opened.get(), PanelOpening::Animate);
+    });
+}
+
+#[gpui::test]
+fn synchronous_disclosure_owner_echo_uses_the_search_reason(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mounted = Rc::new(RefCell::new(std::rc::Weak::<
+            crate::kernel::PrimitiveInstance<CollapsibleApi>,
+        >::new()));
+        let instance = define_primitive::<CollapsibleApi>().create(
+            "disclosure",
+            CollapsibleOptions {
+                open: Some(false),
+                on_open_change: Some({
+                    let mounted = mounted.clone();
+                    Rc::new(move |open, _| {
+                        mounted
+                            .borrow()
+                            .upgrade()
+                            .unwrap()
+                            .set_options(CollapsibleOptions {
+                                open: Some(open),
+                                ..Default::default()
+                            });
+                    })
+                }),
+                ..Default::default()
+            },
+        );
+        mounted.replace(Rc::downgrade(&instance));
+        assert!(instance.open(
+            CollapsibleChangeOptions {
+                reason: Some(CollapsibleOpenChangeReason::FindInPage),
+                ..Default::default()
+            },
+            cx
+        ));
+        assert!(instance.is_open());
+        assert_eq!(instance.opened.get(), PanelOpening::Instant);
+    });
+}
+
+#[gpui::test]
+fn disclosure_imperative_source_uses_the_shared_reason_vocabulary(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let sources = Rc::new(RefCell::new(Vec::new()));
+        let instance = define_primitive::<CollapsibleApi>().create(
+            "disclosure",
+            CollapsibleOptions {
+                on_open_change: Some({
+                    let sources = sources.clone();
+                    Rc::new(move |_, details| sources.borrow_mut().push(details.source))
+                }),
+                ..Default::default()
+            },
+        );
+        crate::kernel::with_source(ChangeSource::Mouse, || {
+            assert!(instance.open(Default::default(), cx));
+        });
+        crate::kernel::with_source(ChangeSource::Agent, || {
+            assert!(instance.close(Default::default(), cx));
+        });
+        assert_eq!(
+            sources.take(),
+            [ChangeSource::Programmatic, ChangeSource::Agent]
+        );
     });
 }
 

@@ -1,8 +1,7 @@
 //! Upstream `foundation/disclosure/disclosure.ts`.
 //!
-//! Use `create_pending_reason(reason)` to track the source of a controlled
-//! change. Native panels use the motion binding. GPUI has no browser
-//! find-in-page or HTML hidden attributes.
+//! Shared implementation for Accordion and Collapsible. Native panels use the
+//! motion binding. GPUI has no browser find-in-page or HTML hidden attributes.
 
 use std::time::Duration;
 use web_time::Instant;
@@ -13,34 +12,38 @@ use crate::motion::PanelBinding;
 
 /// The source of a controlled change while its acknowledgement is pending.
 #[derive(Debug)]
-pub struct PendingReason<Reason> {
+pub(crate) struct PendingReason<Reason> {
     none: Reason,
     asked: Option<(Reason, Instant)>,
 }
 
 /// Starts tracking controlled changes with the supplied fallback reason.
 #[must_use]
-#[doc(alias = "createPendingReason")]
-pub fn create_pending_reason<Reason>(none: Reason) -> PendingReason<Reason> {
+pub(crate) fn create_pending_reason<Reason>(none: Reason) -> PendingReason<Reason> {
     PendingReason { none, asked: None }
 }
 
 impl<Reason: Clone> PendingReason<Reason> {
     /// Records a reason for the next option delivery.
-    pub fn set(&mut self, reason: Reason) {
+    pub(crate) fn set(&mut self, reason: Reason) {
         self.asked = Some((reason, Instant::now()));
     }
 
     #[cfg(all(
         test,
-        any(not(sdk_focus), sdk_focus = "accordion", sdk_focus = "disclosure")
+        any(
+            not(sdk_focus),
+            sdk_focus = "accordion",
+            sdk_focus = "collapsible",
+            sdk_focus = "disclosure"
+        )
     ))]
     pub(crate) fn expire(&mut self) {
         self.asked.as_mut().unwrap().1 -= Duration::from_millis(100);
     }
 
     /// Consumes the reason once if fewer than 100 milliseconds have elapsed.
-    pub fn take(&mut self) -> Reason {
+    pub(crate) fn take(&mut self) -> Reason {
         self.asked
             .take()
             .filter(|(_, asked_at)| asked_at.elapsed() < Duration::from_millis(100))
@@ -93,8 +96,11 @@ pub(crate) fn render_panel<S: crate::parts::PartSpec>(
 }
 
 /// Focuses a pressed trigger if it does not already hold native focus.
-#[doc(alias = "focusPressedTrigger")]
-pub fn focus_pressed_trigger(focus: Option<&FocusHandle>, window: &mut Window, cx: &mut App) {
+pub(crate) fn focus_pressed_trigger(
+    focus: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if let Some(focus) = focus.filter(|focus| !focus.is_focused(window)) {
         focus.focus(window, cx);
     }

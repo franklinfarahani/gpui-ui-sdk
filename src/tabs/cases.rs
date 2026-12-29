@@ -22,6 +22,8 @@ struct Example {
     disabled: Option<usize>,
     keys: Vec<usize>,
     absent_panel: Option<usize>,
+    hidden_until_found: [Option<bool>; 3],
+    keep_mounted: Option<usize>,
     panels: Rc<Cell<[bool; 3]>>,
     exit_duration: Duration,
     focus: gpui::FocusHandle,
@@ -48,8 +50,9 @@ impl Render for Example {
                     .map(|i| {
                         TabsPanel::with_props(TabsPanelProps {
                             value: KEYS[i].into(),
+                            hidden_until_found: self.hidden_until_found[i],
+                            keep_mounted: self.keep_mounted == Some(i),
                             exit_duration: self.exit_duration,
-                            ..Default::default()
                         })
                         .child(Panel(i, self.panels.clone()))
                         .children((i == 0).then(|| div().id("inside").track_focus(&self.focus)))
@@ -67,6 +70,8 @@ fn mount(
         options,
         keys: vec![0, 1, 2],
         absent_panel: None,
+        hidden_until_found: [None; 3],
+        keep_mounted: None,
         disabled: None,
         panels: Rc::default(),
         exit_duration: Duration::ZERO,
@@ -100,6 +105,24 @@ fn controlled() -> TabsOptions {
     }
 }
 #[gpui::test]
+fn only_selected_and_explicitly_kept_tab_panels_mount(cx: &mut TestAppContext) {
+    let (controller, view, cx) = mount(
+        cx,
+        TabsOptions {
+            default_value: Some(Some(KEYS[0].into())),
+            ..Default::default()
+        },
+    );
+    assert_eq!(panels(&view, cx), [true, false, false]);
+    view.update(cx, |view, cx| {
+        view.keep_mounted = Some(1);
+        cx.notify();
+    });
+    assert_eq!(panels(&view, cx), [true, true, false]);
+    assert_eq!(controller.get_value().as_deref(), Some(KEYS[0]));
+}
+
+#[gpui::test]
 fn controlled_agent_panels_stay_mounted_until_the_owner_leaves_them(cx: &mut TestAppContext) {
     let (c, v, cx) = mount(cx, controlled());
     assert!(select(&c, 1, true, cx));
@@ -130,10 +153,12 @@ fn agent_tab_moves_keep_human_panels_until_the_human_leaves(cx: &mut TestAppCont
         (0, false, [true, false, false]),
         (2, false, [false, false, true]),
         (1, true, [false, true, true]),
+        // Reselecting the current tab is a no-op. The agent still owns it.
         (1, false, [false, true, true]),
-        (0, true, [true, true, true]),
+        (0, true, [true, false, true]),
     ] {
-        select(&c, i, agent, cx);
+        let changes = c.get_value().as_deref() != Some(KEYS[i]);
+        assert_eq!(select(&c, i, agent, cx), changes);
         assert_eq!(panels(&v, cx), expected);
     }
 }
@@ -586,6 +611,11 @@ fn app_search_reveals_a_retained_tab_and_respects_controlled_refusal(cx: &mut Te
     };
     assert_eq!(panels(&view, cx), [true; 3]);
     assert_eq!(shown(cx), 1);
+    view.update(cx, |view, cx| {
+        view.hidden_until_found[2] = Some(false);
+        cx.notify();
+    });
+    assert_eq!(panels(&view, cx), [true, true, false]);
     let reveal = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| {
             controller.select(
@@ -616,9 +646,79 @@ fn app_search_reveals_a_retained_tab_and_respects_controlled_refusal(cx: &mut Te
     );
     view.update(cx, |view, cx| {
         view.options.hidden_until_found = false;
+        view.hidden_until_found[0] = Some(true);
+        cx.notify();
+    });
+    assert_eq!(panels(&view, cx), [true, true, false]);
+    assert_eq!(shown(cx), 1);
+    view.update(cx, |view, cx| {
+        view.hidden_until_found[0] = None;
         cx.notify();
     });
     assert_eq!(panels(&view, cx), [false, true, false]);
+}
+
+#[gpui::test]
+fn synchronous_agent_echo_retains_the_users_panel(cx: &mut TestAppContext) {
+    let (controller, view, cx) = mount(cx, controlled());
+    let api = controller.0.instance().unwrap();
+    let owner = view.downgrade();
+    let echo = controller.clone();
+    api.set_options(TabsOptions {
+        on_value_change: Some(Rc::new(move |next, _, _, cx| {
+            owner
+                .update(cx, |view, _| view.options.value = Some(next.clone()))
+                .unwrap();
+            let api = echo.0.instance().unwrap();
+            api.set_options(TabsOptions {
+                value: Some(next.clone()),
+                ..(*api.options()).clone()
+            });
+        })),
+        ..(*api.options()).clone()
+    });
+    assert!(select(&controller, 1, true, cx));
+    assert_eq!(controller.get_value().as_deref(), Some(KEYS[1]));
+    assert_eq!(panels(&view, cx), [true, true, false]);
+}
+
+#[gpui::test]
+fn reentrant_controlled_selection_uses_the_applied_value_for_panel_metadata(
+    cx: &mut TestAppContext,
+) {
+    let callback_controller = Rc::new(RefCell::new(None::<TabsController>));
+    let captured = callback_controller.clone();
+    let (controller, view, cx) = mount(
+        cx,
+        TabsOptions {
+            value: Some(Some(KEYS[1].into())),
+            on_value_change: Some(Rc::new(move |next, _, window, cx| {
+                if next.as_deref() == Some(KEYS[0]) {
+                    let controller = captured.borrow().as_ref().unwrap().clone();
+                    assert!(with_source(None, || controller.select(
+                        KEYS[2].into(),
+                        TabsChangeOptions {
+                            reason: Some(TabsValueChangeReason::FindInPage),
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    )));
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    callback_controller.replace(Some(controller.clone()));
+    let api = controller.0.instance().unwrap();
+    assert!(select(&controller, 0, true, cx));
+    assert_eq!(controller.get_value().as_deref(), Some(KEYS[1]));
+    assert_eq!(api.direction.get(), TabsDirection::None);
+    owner(&view, 2, cx);
+    assert_eq!(api.direction.get(), TabsDirection::Right);
+    assert_eq!(panels(&view, cx), [false, false, true]);
+    owner(&view, 1, cx);
+    assert_eq!(api.direction.get(), TabsDirection::Left);
 }
 
 #[gpui::test]

@@ -394,11 +394,20 @@ impl Primitive for TabsApi {
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
         let old = self.value.get();
         let controlled = context.options().value.clone();
-        let source = self.value.sync_with(controlled, TabsStore::sync_value);
-        self.prune_exit_tasks();
-        if old != self.value.get() {
-            self.panel_change(old, source == Some(crate::kernel::ChangeSource::Agent));
+        let source = self.value.sync_projected(controlled.clone());
+        if let Some(next) = controlled
+            && old != next
+        {
+            self.apply_selection(
+                old.as_ref(),
+                next.as_ref(),
+                source == Some(crate::kernel::ChangeSource::Agent),
+            );
+            self.context.store().update(vec![()], true, |state| {
+                state.sync_value(next);
+            });
         }
+        self.prune_exit_tasks();
     }
 
     fn slots() -> crate::kernel::SlotFactory<Self> {
@@ -479,16 +488,34 @@ impl TabsApi {
 
     // An agent can visit several panels without discarding the person's
     // local edits. Release a retained panel once they leave it themselves.
-    fn panel_change(&self, old: Option<SharedString>, agent: bool) {
+    fn apply_selection(
+        &self,
+        old: Option<&SharedString>,
+        next: Option<&SharedString>,
+        agent: bool,
+    ) {
         if let Some(key) = old {
             if !agent {
-                self.retained.borrow_mut().remove(&key);
-            } else if self.agent_on.borrow().as_ref() != Some(&key) {
-                self.retained.borrow_mut().insert(key);
+                self.retained.borrow_mut().remove(key);
+            } else if self.agent_on.borrow().as_ref() != Some(key) {
+                self.retained.borrow_mut().insert(key.clone());
             }
         }
         self.agent_on
-            .replace(if agent { self.value.get() } else { None });
+            .replace(if agent { next.cloned() } else { None });
+        let options = self.context.options();
+        let tabs = self.tabs();
+        let index = |key: Option<&SharedString>| tabs.iter().position(|tab| Some(tab.key()) == key);
+        let direction = match (index(old), index(next)) {
+            (Some(a), Some(b)) if a != b => match options.orientation {
+                TabsOrientation::Horizontal if (a < b) != options.rtl => TabsDirection::Right,
+                TabsOrientation::Horizontal => TabsDirection::Left,
+                TabsOrientation::Vertical if a < b => TabsDirection::Down,
+                TabsOrientation::Vertical => TabsDirection::Up,
+            },
+            _ => TabsDirection::None,
+        };
+        self.direction.set(direction);
     }
 
     fn reconcile(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -655,49 +682,25 @@ impl TabsApi {
             return false;
         }
         let options = self.context.options();
-        let tabs = self.tabs();
         let old = self.get_value();
-        let index = |key: Option<&SharedString>| tabs.iter().position(|tab| Some(tab.key()) == key);
-        let direction = match (
-            index(old.as_ref()),
-            index(value.as_ref()),
-            options.orientation,
-        ) {
-            (Some(a), Some(b), TabsOrientation::Horizontal) if a < b => TabsDirection::Right,
-            (Some(a), Some(b), TabsOrientation::Horizontal) if a > b => TabsDirection::Left,
-            (Some(a), Some(b), TabsOrientation::Vertical) if a < b => TabsDirection::Down,
-            (Some(a), Some(b), TabsOrientation::Vertical) if a > b => TabsDirection::Up,
-            _ => TabsDirection::None,
-        };
         let agent = how.source == crate::kernel::ChangeSource::Agent;
-        if !agent && old == value {
-            self.agent_on.take();
-        }
-        let accepted = self.value.request(value, how, |next, details| {
-            if let Some(callback) = &options.on_value_change {
-                callback(next, details, window, cx);
-            }
-            // A subscriber can read panel presence synchronously during the
-            // write. Preserve the old panel before the store announces it.
-            if !details.canceled() && self.value.get() == old {
-                if agent
-                    && self.agent_on.borrow().as_ref() != old.as_ref()
-                    && let Some(key) = &old
-                {
-                    self.retained.borrow_mut().insert(key.clone());
+        let accepted = self.value.request_with_effect(
+            value.clone(),
+            how,
+            |next, details| {
+                if let Some(callback) = &options.on_value_change {
+                    callback(next, details, window, cx);
                 }
-                self.direction.set(match (direction, options.rtl) {
-                    (TabsDirection::Right, true) => TabsDirection::Left,
-                    (TabsDirection::Left, true) => TabsDirection::Right,
-                    _ => direction,
-                });
-            }
-        });
+            },
+            || {
+                if options.value.is_none() {
+                    // Install the panel metadata before subscribers see the selection.
+                    self.apply_selection(old.as_ref(), value.as_ref(), agent);
+                }
+            },
+        );
         if accepted {
             self.prune_exit_tasks();
-            if options.value.is_none() && old != self.value.get() {
-                self.panel_change(old, agent);
-            }
             self.context.notify(cx);
         }
         accepted

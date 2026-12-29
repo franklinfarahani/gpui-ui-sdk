@@ -27,7 +27,7 @@ pub fn rubber_band_with_coefficient(overshoot: f64, dimension: f64, coefficient:
 
 /// Returns the input travel that produces the displayed overshoot.
 #[must_use]
-pub fn rubber_band_inverse(shown: f64, dimension: f64, coefficient: f64) -> f64 {
+pub(crate) fn rubber_band_inverse(shown: f64, dimension: f64, coefficient: f64) -> f64 {
     if shown <= 0.0 || dimension <= 0.0 || coefficient <= 0.0 {
         return 0.0;
     }
@@ -37,7 +37,7 @@ pub fn rubber_band_inverse(shown: f64, dimension: f64, coefficient: f64) -> f64 
 
 /// Returns the slope of displayed overshoot as a function of input travel.
 #[must_use]
-pub fn rubber_band_slope(overshoot: f64, dimension: f64, coefficient: f64) -> f64 {
+pub(crate) fn rubber_band_slope(overshoot: f64, dimension: f64, coefficient: f64) -> f64 {
     if overshoot <= 0.0 || dimension <= 0.0 {
         return 1.0;
     }
@@ -46,7 +46,7 @@ pub fn rubber_band_slope(overshoot: f64, dimension: f64, coefficient: f64) -> f6
 
 /// Chooses a resting extent from ascending candidates, including zero if dismissible.
 #[must_use]
-pub fn choose_snap_target(
+pub(crate) fn choose_snap_target(
     extent: f64,
     velocity: f64,
     candidates: &[f64],
@@ -93,7 +93,7 @@ pub(super) fn nearest_snap(candidates: &[f64], extent: f64) -> Option<usize> {
 
 /// Dimming ramps from the largest undimmed point to its next snap point.
 #[must_use]
-pub fn dim_amount(extent: f64, snap_extents: &[f64], undimmed: Option<usize>) -> f64 {
+pub(crate) fn dim_amount(extent: f64, snap_extents: &[f64], undimmed: Option<usize>) -> f64 {
     let (lower, upper) = match undimmed {
         Some(index) if index < snap_extents.len() => {
             (snap_extents[index], snap_extents.get(index + 1).copied())
@@ -110,16 +110,17 @@ pub fn dim_amount(extent: f64, snap_extents: &[f64], undimmed: Option<usize>) ->
 
 /// Fraction of the full travel shown, clamped during overdrag.
 #[must_use]
-pub fn progress_amount(extent: f64, snap_extents: &[f64]) -> f64 {
-    match snap_extents.last() {
-        Some(&largest) if largest > 0. => (extent / largest).clamp(0., 1.),
-        _ => 0.,
+pub(crate) fn progress_amount(extent: f64, largest: f64) -> f64 {
+    if largest > 0. {
+        (extent / largest).clamp(0., 1.)
+    } else {
+        0.
     }
 }
 
 /// Expansion ramps from the second-largest snap point to the largest.
 #[must_use]
-pub fn expand_amount(extent: f64, snap_extents: &[f64]) -> f64 {
+pub(crate) fn expand_amount(extent: f64, snap_extents: &[f64]) -> f64 {
     let Some((&upper, preceding)) = snap_extents.split_last() else {
         return 0.0;
     };
@@ -341,7 +342,7 @@ impl Spring {
 
     /// Samples displacement and velocity together.
     #[must_use]
-    pub fn sample(self, t: f64) -> (f64, f64) {
+    pub(crate) fn sample(self, t: f64) -> (f64, f64) {
         match self.0 {
             Coefficients::Critical {
                 omega,
@@ -381,7 +382,8 @@ impl Spring {
 
     /// Finds the first millisecond within 0.5px and 0.02px/ms of rest, up to 10 seconds.
     #[must_use]
-    pub fn settle_time(self) -> u32 {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "motion")))]
+    pub(super) fn settle_time(self) -> u32 {
         (0..=10_000)
             .find(|&t| {
                 let (position, velocity) = self.sample(f64::from(t));
@@ -394,6 +396,52 @@ impl Spring {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "motion")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sheet_calculations_match_upstream_reference() {
+        use serde_json::{Value, json};
+
+        for line in include_str!("../../tests/reference.jsonl").lines() {
+            let case: Vec<Value> = serde_json::from_str(line).unwrap();
+            let number = |index: usize| case[index].as_f64().unwrap();
+            let close = |actual: f64, expected: f64| {
+                (actual - expected).abs() <= 1e-10 * expected.abs().max(1.)
+            };
+            let matches = match case[0].as_str().unwrap() {
+                "spring" => {
+                    case[5]
+                        == solve_spring(number(1), number(2), number(3), number(4)).settle_time()
+                }
+                "sheet" => {
+                    let extent = number(1);
+                    let stops = &[100., 340., 600.];
+                    close(dim_amount(extent, stops, None), number(2))
+                        && close(dim_amount(extent, stops, Some(1)), number(3))
+                        && close(expand_amount(extent, stops), number(4))
+                        && close(progress_amount(extent, stops[2]), number(5))
+                }
+                "fling" => {
+                    let target = |skip| {
+                        choose_snap_target(
+                            number(1),
+                            number(2),
+                            &[0., 100., 340., 600.],
+                            0.998,
+                            0.25,
+                            skip,
+                        )
+                    };
+                    case[4] == json!(target(false)) && case[5] == json!(target(true))
+                }
+                "resistance" => {
+                    close(rubber_band_inverse(number(3), number(2), 0.55), number(4))
+                        && close(rubber_band_slope(number(1), number(2), 0.55), number(5))
+                }
+                _ => continue,
+            };
+            assert!(matches, "{line}");
+        }
+    }
 
     #[test]
     fn ios_projection_and_resistance() {
@@ -419,6 +467,25 @@ mod tests {
             }
         }
         assert!((701..760).contains(&solve_spring(0.5, 1.0, 500.0, 0.0).settle_time()));
+    }
+
+    #[test]
+    fn velocity_options_apply_to_the_retained_samples() {
+        let mut tracker = create_velocity_tracker(VelocityOptions {
+            capacity: 2,
+            max_speed: 3.,
+            stale_after: 5.,
+            horizon: 10.,
+        });
+        tracker.add(0., 100.);
+        tracker.add(2., 0.);
+        tracker.add(4., 10.);
+        assert_eq!(tracker.velocity(9.), 3.);
+        assert_eq!(tracker.velocity(10.), 0.);
+        tracker.add(15., 5.);
+        assert_eq!(tracker.velocity(15.), 0.);
+        tracker.add(25., 0.);
+        assert_eq!(tracker.velocity(25.), -0.5);
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! completion on its executor. There are no DOM attributes or browser
 //! find-in-page events.
 
-pub mod gesture;
+mod gesture;
 mod presence;
 mod sheet;
 pub(crate) mod snap_points;

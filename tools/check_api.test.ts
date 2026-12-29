@@ -197,6 +197,18 @@ test("the Drawer entry requires its own re-export of the sheet physics definitio
   expect(entryExports("drawer", [source, drawer], [source], mapped).keys).toEqual(new Set([surfaceKey(drawer)]))
 })
 
+test("Gesture re-exports all five Motion functions at the entry root", () => {
+  const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
+  expect(api.gesture).toEqual([
+    "motion::createVelocityTracker", "motion::projectDistance", "motion::rubberBand", "motion::sectorOf", "motion::solveSpring",
+  ])
+  const source: RustItem = { id: 1, name: "sector_of", kind: "function", path: "motion::sector_of", aliases: [] }
+  const nested = { ...source, path: "motion::gesture::sector_of" }
+  const route = { ...source, path: "gesture::sector_of" }
+  expect(entryExports("gesture", [nested, { ...route, id: 2 }], [source], new Set()).missing).toEqual([source.path])
+  expect(entryExports("gesture", [route], [source], new Set()).keys).toEqual(new Set([surfaceKey(route)]))
+})
+
 test("Shortcuts exposes the same three Platform functions", () => {
   const api = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8"))
   expect(api.shortcuts).toEqual(["platform::ariaKeyshortcuts", "platform::formatShortcut", "platform::matchesShortcut"])

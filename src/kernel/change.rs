@@ -550,7 +550,15 @@ struct Channel<T> {
     pending: Option<(T, ChangeSource)>,
     #[cfg(debug_assertions)]
     warning: Option<super::Subscription>,
-    active: Vec<Rc<T>>,
+    active: Vec<Proposal<T>>,
+}
+
+#[derive(Debug)]
+struct Proposal<T> {
+    value: Rc<T>,
+    sequence: u64,
+    revision: u64,
+    source: ChangeSource,
 }
 
 struct Active<'a, T>(&'a RefCell<Channel<T>>);
@@ -606,6 +614,18 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         {
             return None;
         }
+        // A controlled owner can reply inside the callback, before the
+        // proposal becomes pending. Only the current request owns that reply.
+        let immediate = channel
+            .active
+            .last()
+            .filter(|request| {
+                channel.controlled
+                    && request.sequence == channel.sequence
+                    && request.revision == channel.control_revision
+                    && controlled.as_ref() == Some(request.value.as_ref())
+            })
+            .map(|request| request.source);
         channel.control_revision += 1;
         channel.controlled = controlled.is_some();
         #[cfg(debug_assertions)]
@@ -615,9 +635,11 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         let pending = channel.pending.take();
         drop(channel);
         let value = controlled?;
-        let source = pending
-            .filter(|(asked, _)| asked == &value)
-            .map(|(_, source)| source);
+        let source = immediate.or_else(|| {
+            pending
+                .filter(|(asked, _)| asked == &value)
+                .map(|(_, source)| source)
+        });
         apply(value);
         source
     }
@@ -740,26 +762,46 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         let value = Rc::new(value);
         let (sequence, revision, controlled) = {
             let mut channel = self.channel.borrow_mut();
-            if channel.active.last() == Some(&value) {
+            if channel
+                .active
+                .last()
+                .is_some_and(|request| request.value == value)
+            {
                 return false;
             }
             channel.sequence += 1;
             if self.get() == *value {
                 return false;
             }
-            channel.active.push(value.clone());
-            (
-                channel.sequence,
-                channel.control_revision,
-                channel.controlled,
-            )
+            let sequence = channel.sequence;
+            let revision = channel.control_revision;
+            channel.active.push(Proposal {
+                value: value.clone(),
+                sequence,
+                revision,
+                source,
+            });
+            (sequence, revision, channel.controlled)
         };
         let _active = Active(&self.channel);
         if canceled(&value) {
             return false;
         }
         let mut channel = self.channel.borrow_mut();
-        if channel.sequence != sequence || channel.control_revision != revision {
+        if channel.sequence != sequence {
+            return true;
+        }
+        if channel.control_revision != revision {
+            // An exact synchronous echo needs the same opening intent as a
+            // delayed echo, but must not enqueue another pending proposal.
+            let echoed = controlled
+                && channel.controlled
+                && channel.control_revision == revision + 1
+                && self.get() == *value;
+            drop(channel);
+            if echoed {
+                effect();
+            }
             return true;
         }
         if controlled {

@@ -1,6 +1,5 @@
-use crate::motion::Listen;
-use crate::motion::gesture::{
-    VelocityOptions, VelocityTracker, create_velocity_tracker, rubber_band,
+use crate::motion::{
+    Listen, VelocityOptions, VelocityTracker, create_velocity_tracker, rubber_band,
 };
 use gpui::{
     AnyElement, App, AppContext, Context, DispatchPhase, Element, ElementId, Entity, FocusHandle,

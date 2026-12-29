@@ -108,6 +108,8 @@ Supply `value` on each render and handle `on_value_change` in the owner. [State 
 
 By default the panel’s children leave the view when it closes. Use `keep_mounted(true)` on the panel or root to retain hidden content such as a draft in a field.
 
+An explicit panel setting overrides the root setting, including `keep_mounted(false)`.
+
 <Demo
   name="accordion/keep-mounted"
   height={320}
@@ -118,6 +120,8 @@ By default the panel’s children leave the view when it closes. Use `keep_mount
 ## Find in Page
 
 GPUI has no browser text index for canvas content. Use `hidden_until_found(true)` to retain closed panels and search the underlying answers in the application. Request a reveal through the controller with reason `FindInPage` to open a match without animating its entrance.
+
+Each panel can override the root’s `hidden_until_found` setting. In a controlled accordion, apply the requested value within 100 milliseconds to preserve the reveal reason.
 
 <Demo
   name="accordion/find-in-page"

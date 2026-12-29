@@ -157,6 +157,14 @@ Import `PanelBinding`, `bind_panel` and `supports_hidden_until_found` from
 `motion`. The `drawer` module re-exports the sheet physics presets and type,
 snap points, drivers, sides and keyframes.
 
+Import the five gesture functions from `gesture` or `motion`. The old
+`motion::gesture` path has been removed. Use `motion::VelocityOptions`
+and `motion::SectorOptions` for the optional settings. Rust has no default
+arguments, so `motion::rubber_band_with_coefficient` takes the optional
+third argument explicitly. Sample a spring with `position(t)` and
+`velocity(t)`. The sheet state machine, its effects, and Disclosure's
+pending reason and focus helpers are internal to the SDK.
+
 Remove `Input::auto_complete` calls. GPUI has no browser autofill service.
 Hosts that support autofill can read `forms::InputHints::auto_complete`.
 
@@ -262,7 +270,7 @@ state when the field exposes an error.
 | `tree-checked-states` | [`lists::tree_checked_states`] |
 | `bind-panel` | [`motion::bind_panel`] |
 | `animate-in` | [`motion::animate_in`] |
-| `gestures` | [`motion::gesture`] |
+| `gestures` | [`gesture`] |
 | `create-popup` | [`popups::create_popup`] |
 | `position` | [`platform::position`] |
 | `bind-layer` | [`platform::bind_layer`] |
@@ -279,7 +287,7 @@ state when the field exposes an error.
 | `async-options` | [`async_options::AsyncOptions`] |
 | `color` | [`color::Color`] |
 | `date` | [`date`] |
-| `gesture` | [`motion::gesture`] |
+| `gesture` | [`gesture`] |
 | `history` | [`page::create_history`] |
 | `image` | [`image::crop_image`] |
 | `number` | [`number::NumberFormat`] |

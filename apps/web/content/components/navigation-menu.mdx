@@ -154,6 +154,10 @@ Register a `NavigationMenuBinding` with the page agent using the same controller
 
 Set `keep_mounted` on content whose children should remain mounted while hidden.
 
+Set `hidden_until_found` to retain a closed panel for application search. GPUI has no browser find-in-page index or `beforematch` event.
+
+When a match is selected, pass its panel key to the controller’s `set_value` with `NavigationMenuValueChangeReason::FindInPage`. The usual change callback can veto the request.
+
 ## Close on Select
 
 Links close the menu by default unless the root or link sets `close_on_select` to false. The link's setting takes precedence.

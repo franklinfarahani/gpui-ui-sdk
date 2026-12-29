@@ -10,7 +10,8 @@ use gpui_ui_sdk::{
         month_names, parse_date, start_of_week, weekday, weekday_names,
     },
     forms::{CheckboxCheckedChangeReason, CheckedState},
-    motion::gesture,
+    gesture,
+    motion::SectorOptions,
     number::StepRange,
 };
 use serde_json::{Value, json};
@@ -28,49 +29,18 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
         let matches = match string(0) {
             "spring" => {
                 let solver = gesture::solve_spring(number(1), number(2), number(3), number(4));
-                case[5] == solver.settle_time()
-                    && case[6].as_array().unwrap().iter().all(|sample| {
-                        let (position, velocity) = solver.sample(sample[0].as_f64().unwrap());
-                        close(position, sample[1].as_f64().unwrap())
-                            && close(velocity, sample[2].as_f64().unwrap())
-                    })
+                case[6].as_array().unwrap().iter().all(|sample| {
+                    let time = sample[0].as_f64().unwrap();
+                    close(solver.position(time), sample[1].as_f64().unwrap())
+                        && close(solver.velocity(time), sample[2].as_f64().unwrap())
+                })
             }
-            "sheet" => {
-                let extent = number(1);
-                let stops = &[100., 340., 600.];
-                close(gesture::dim_amount(extent, stops, None), number(2))
-                    && close(gesture::dim_amount(extent, stops, Some(1)), number(3))
-                    && close(gesture::expand_amount(extent, stops), number(4))
-                    && close(gesture::progress_amount(extent, stops), number(5))
-            }
-            "fling" => {
-                let target = |skip| {
-                    gesture::choose_snap_target(
-                        number(1),
-                        number(2),
-                        &[0., 100., 340., 600.],
-                        0.998,
-                        0.25,
-                        skip,
-                    )
-                };
-                close(gesture::project_distance(number(2), 0.998), number(3))
-                    && case[4] == json!(target(false))
-                    && case[5] == json!(target(true))
-            }
-            "resistance" => {
-                close(gesture::rubber_band(number(1), number(2)), number(3))
-                    && close(
-                        gesture::rubber_band_inverse(number(3), number(2), 0.55),
-                        number(4),
-                    )
-                    && close(
-                        gesture::rubber_band_slope(number(1), number(2), 0.55),
-                        number(5),
-                    )
-            }
+            // Motion unit tests replay the private sheet, settle, and resistance calculations.
+            "sheet" => true,
+            "fling" => close(gesture::project_distance(number(2), 0.998), number(3)),
+            "resistance" => close(gesture::rubber_band(number(1), number(2)), number(3)),
             "sector" => {
-                let options = gesture::SectorOptions {
+                let options = SectorOptions {
                     start: number(4),
                     ..Default::default()
                 };

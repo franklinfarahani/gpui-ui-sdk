@@ -62,6 +62,12 @@ pub mod focus;
 pub mod form;
 pub mod forms;
 pub mod gauge;
+/// Gesture physics from the Core `gesture` entry. Options and result types live in [`motion`].
+pub mod gesture {
+    pub use crate::motion::{
+        create_velocity_tracker, project_distance, rubber_band, sector_of, solve_spring,
+    };
+}
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid", sdk_focus = "selection")))]
 mod grid;
 #[doc(alias = "hover-card")]

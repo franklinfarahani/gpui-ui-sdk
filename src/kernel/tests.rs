@@ -147,6 +147,42 @@ fn event_and_cascade_sources_follow_the_shared_reason_rules() {
 }
 
 #[test]
+fn synchronous_owner_replies_use_only_the_current_proposal() {
+    let value = create_change(Store::new(0, []), "value", |v| v, |v, next| *v = next);
+    value.sync(Some(0));
+    let effects = std::cell::Cell::new(0);
+    assert!(value.request_with_effect(
+        1,
+        details(),
+        |_, _| {
+            assert!(value.request_with_effect(
+                2,
+                EventDetails {
+                    source: ChangeSource::Agent,
+                    ..details()
+                },
+                |_, _| assert_eq!(value.sync(Some(2)), Some(ChangeSource::Agent)),
+                || effects.set(effects.get() + 1),
+            ));
+        },
+        || panic!("superseded by a nested request"),
+    ));
+    assert_eq!(effects.get(), 1);
+    assert_eq!(value.sync(Some(0)), None);
+    assert_eq!(value.sync(Some(2)), None);
+    assert!(value.request_with_effect(
+        3,
+        details(),
+        |_, _| {
+            assert_eq!(value.sync(Some(4)), None);
+            assert_eq!(value.sync(Some(3)), None);
+        },
+        || panic!("independent owner changes"),
+    ));
+    assert_eq!(value.get(), 3);
+}
+
+#[test]
 fn reentrant_proposals_use_the_last_value() {
     let store = Store::new(0, []);
     let number = create_change(store, "value", |value| value, |held, value| *held = value);

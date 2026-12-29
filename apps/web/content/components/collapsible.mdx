@@ -48,7 +48,7 @@ Use `keep_mounted(true)` to preserve nested editor state while the panel is clos
 
 ## Find in Page
 
-GPUI has no browser Find integration. The Find cardamom control forwards the `FindInPage` reason to the native controller and reveals Ingredients.
+GPUI has no browser Find integration. Set `hidden_until_found(true)` on the panel to retain its hidden content for application search. The Find cardamom control forwards the `FindInPage` reason to the native controller and reveals Ingredients without animating its entrance.
 
 <Demo
   name="collapsible/find-in-page"
