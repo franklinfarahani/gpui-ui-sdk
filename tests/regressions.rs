@@ -16,6 +16,69 @@ use gpui_ui_sdk::{
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
+#[gpui::test]
+fn autocomplete_can_cancel_just_the_surrounding_form(cx: &mut TestAppContext) {
+    use gpui::{Context, Entity, ParentElement, Render, Window};
+    use gpui_ui_sdk::{
+        autocomplete::{Autocomplete, AutocompleteOptions},
+        form::Form,
+        kernel::InputEvent,
+        lists::ListItem,
+    };
+    use std::cell::RefCell;
+
+    type Log = Rc<RefCell<Vec<String>>>;
+    struct Search(Entity<Autocomplete>, Log);
+    impl Render for Search {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let log = self.1.clone();
+            Form::new()
+                .on_submit(move |data, _, _| {
+                    let text = data.get("city").unwrap();
+                    log.borrow_mut().push(format!("form {text}"));
+                })
+                .child(self.0.clone())
+        }
+    }
+
+    let log = Log::default();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let output = log.clone();
+        let field = cx.new(|cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    name: Some("city".into()),
+                    items: Rc::from([ListItem::new("yvr", "Vancouver").into()]),
+                    auto_highlight: true,
+                    submit_on_select: true,
+                    on_submit: Some(Rc::new(move |text, details| {
+                        assert!(matches!(details.event, Some(InputEvent::Key(ref e)) if e.keystroke.key == "enter"));
+                        let mut events = output.borrow_mut();
+                        events.push(format!("search {text}"));
+                        if events.len() <= 2 {
+                            details.prevent_default();
+                        }
+                    })),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        Search(field, log.clone())
+    });
+    view.update_in(cx, |view, window, cx| {
+        view.0.update(cx, |field, cx| field.focus(window, cx))
+    });
+    cx.simulate_keystrokes("v a enter");
+    cx.simulate_keystrokes("ctrl-a z z enter");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        *log.borrow(),
+        ["search Vancouver", "search zz", "search zz", "form zz"]
+    );
+}
+
 #[test]
 fn crop_rejects_oversized_resize_buffers() {
     let source = image::DynamicImage::new_rgba8(1, 1);

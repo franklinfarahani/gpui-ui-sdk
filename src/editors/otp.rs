@@ -154,18 +154,29 @@ impl OtpInput {
             read_only,
             required,
         } = options;
+        let resized = self.model.slots().count() != capacity;
+        // Compare an owner redraw against the committed code while the IME
+        // owns a draft. Both snapshots must use the current pattern on commit.
+        if let Some(mark) = &mut self.composition {
+            if disabled || read_only || resized || mark.original.model.value() != value {
+                self.composition = None;
+            } else {
+                mark.original.model.set_pattern(pattern.clone());
+                mark.base.set_pattern(pattern.clone());
+            }
+        }
+        let replace = resized || (!self.is_composing() && self.value() != value);
         let changed = self.label != label
             || self.disabled != disabled
             || self.read_only != read_only
             || self.required != required
-            || self.value() != value
-            || self.model.slots().count() != capacity;
+            || replace;
         self.label = label;
         self.disabled = disabled;
         self.read_only = read_only;
         self.required = required;
         let previous = self.model.selection();
-        if self.model.slots().count() != capacity {
+        if resized {
             self.model = Model::new(capacity, pattern);
             if self.focused {
                 self.model.focus();
@@ -173,12 +184,11 @@ impl OtpInput {
         } else {
             self.model.set_pattern(pattern);
         }
-        if self.value() != value {
+        if replace {
             self.model.set_value(value);
             self.model.select(previous);
             self.deletion_caret = None;
             self.shift_selection = None;
-            self.composition = None;
         }
         if self.disabled && self.focused {
             self.focused = false;
@@ -293,9 +303,7 @@ impl OtpInput {
     /// Restores the initial code.
     #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
     fn reset(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(composition) = self.composition.take() {
-            self.restore(composition.original);
-        }
+        self.cancel_composition(cx);
         let initial = self.initial.clone();
         let was_initial = self.value() == initial;
         let changed = self.edit(OtpEdit::Reset, cx, |model| model.set_value(&initial));
@@ -602,6 +610,18 @@ impl OtpInput {
         self.shift_selection
             .is_some_and(|(anchor, head)| head < anchor)
     }
+
+    pub(crate) fn cancel_composition(&mut self, cx: &mut Context<Self>) {
+        if let Some(mark) = self.composition.take() {
+            self.restore(mark.original);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn is_composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
     fn marked_range(&self) -> Option<Range<usize>> {
         self.composition
             .as_ref()

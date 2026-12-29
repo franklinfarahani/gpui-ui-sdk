@@ -57,6 +57,16 @@ impl<R: Into<ChangeReason>> From<AutocompleteChangeOptions<R>> for ChangeOptions
 pub struct AutocompleteSubmitDetails {
     /// A key or pointer event if this was a user action.
     pub event: Option<InputEvent>,
+    prevented: Rc<std::cell::Cell<bool>>,
+}
+
+impl AutocompleteSubmitDetails {
+    /// Skip the surrounding form's submission. GPUI input events are snapshots,
+    /// so this carries the DOM event's cancellation back to the control.
+    #[doc(alias = "preventDefault")]
+    pub fn prevent_default(&self) {
+        self.prevented.set(true);
+    }
 }
 /// A chosen suggestion. The value distinguishes entries with the same label.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -302,7 +312,13 @@ impl Autocomplete {
         combo.controller = options.controller.map(|controller| controller.0);
         combo.submit = options.on_submit.map(|callback| {
             Rc::new(move |text: &SharedString, event| {
-                callback(text, AutocompleteSubmitDetails { event })
+                let details = AutocompleteSubmitDetails {
+                    event,
+                    ..Default::default()
+                };
+                let prevented = details.prevented.clone();
+                callback(text, details);
+                !prevented.get()
             }) as Rc<crate::combobox::SubmitText>
         });
         combo.announcement = options.announcement;

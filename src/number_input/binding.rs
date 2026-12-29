@@ -1448,7 +1448,18 @@ impl NumberInputBinding {
                     return;
                 }
                 let key = &event.keystroke;
-                if key.key == "enter" && !key.modifiers.modified() {
+                if key.key == "enter" {
+                    if key.modifiers.modified() || window.default_prevented() {
+                        #[cfg(target_family = "wasm")]
+                        if form.strong_count() > 0 {
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if event.is_held {
+                        return;
+                    }
                     this.commit_in(
                         Some(NumberInputEvent::Input(InputEvent::Key(event.clone()))),
                         cx,
@@ -1456,7 +1467,6 @@ impl NumberInputBinding {
                     if let Some(form) = form.upgrade() {
                         window.defer(cx, move |window, cx| form.submit_implicitly(window, cx));
                     }
-                    cx.stop_propagation();
                 } else if let Some(target) = number_key(key).and_then(|number| {
                     this.key_target(number, key.modifiers.shift, key.modifiers.alt)
                 }) {

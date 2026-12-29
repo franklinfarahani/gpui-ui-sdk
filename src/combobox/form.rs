@@ -11,6 +11,7 @@ struct FormState {
     name: Option<SharedString>,
     values: Vec<SharedString>,
     text_value: bool,
+    has_input: bool,
     disabled: bool,
     read_only: bool,
     required: bool,
@@ -37,6 +38,7 @@ impl Member {
                     .collect()
             },
             text_value: combo.options.text_value,
+            has_input: !combo.popup_editor() || combo.is_open(),
             disabled: combo.is_disabled(),
             read_only: combo.options.read_only,
             required: combo.options.required,
@@ -46,7 +48,7 @@ impl Member {
 
 impl Control for Member {
     fn kind(&self) -> ControlKind {
-        if self.state.borrow().text_value {
+        if self.state.borrow().has_input {
             ControlKind::Text
         } else {
             ControlKind::Value

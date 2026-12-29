@@ -627,19 +627,14 @@ impl PartSpec for InputPart {
                 let stroke = &event.keystroke;
                 // Enter submits the form the field is in.
                 if stroke.key == "enter"
-                    && !stroke.modifiers.modified()
-                    && !event.is_held
-                    && !window.default_prevented()
+                    && !part.instance.disabled()
+                    && !part
+                        .instance
+                        .text()
+                        .is_some_and(|editor| editor.read(cx).is_composing())
+                    && let Some(form) = part.instance.form.borrow().upgrade()
                 {
-                    let form = part.instance.form.borrow().upgrade();
-                    if let Some(form) = form {
-                        window.prevent_default();
-                        // GPUI Web cancels the DOM keydown only when propagation
-                        // stops. Otherwise beforeinput dispatches a second Enter.
-                        #[cfg(target_family = "wasm")]
-                        cx.stop_propagation();
-                        form.submit_implicitly(window, cx);
-                    }
+                    form.submit_on_enter(event, window, cx);
                 }
             },
         )

@@ -705,11 +705,7 @@ impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedRootPart<D
             }
         })
         .on_key_down(|part, event, window, cx| {
-            if event.keystroke.key != "enter"
-                || event.keystroke.modifiers.modified()
-                || event.is_held
-                || window.default_prevented()
-            {
+            if event.keystroke.key != "enter" || window.default_prevented() {
                 return;
             }
             let Some(editor) = part.instance.native() else {
@@ -720,9 +716,10 @@ impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedRootPart<D
             }
             let form = part.instance.form.borrow().upgrade();
             if let Some(form) = form {
-                part.instance.project(&editor, cx);
-                window.prevent_default();
-                form.submit_implicitly(window, cx);
+                if !event.is_held && !event.keystroke.modifiers.modified() {
+                    part.instance.project(&editor, cx);
+                }
+                form.submit_on_enter(event, window, cx);
             }
         })
     }
@@ -1431,6 +1428,29 @@ mod tests {
             controller.reset(window, cx);
             assert_eq!(clock.get_value().as_deref(), Some("09:15"));
         });
+    }
+
+    #[gpui::test]
+    fn time_enter_submits_the_buffered_digit_once(cx: &mut TestAppContext) {
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let clock = create_time_input_controller();
+        let mut page = crate::testing::mount(cx, |_, _| FormView {
+            controller: crate::form::FormController::new(),
+            clock: clock.clone(),
+            submitted: submitted.clone(),
+        });
+        page.context()
+            .update(|window, cx| clock.focus(Some("minute"), window, cx));
+        page.keys("4");
+        assert_eq!(clock.get_value().as_deref(), Some("09:15"));
+        page.keys("enter");
+        assert_eq!(submitted.borrow().as_slice(), [SharedString::from("09:04")]);
+        page.context().simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        assert_eq!(submitted.borrow().as_slice(), [SharedString::from("09:04")]);
     }
 
     #[gpui::test]

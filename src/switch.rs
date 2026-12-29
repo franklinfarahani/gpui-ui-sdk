@@ -308,13 +308,6 @@ impl SwitchApi {
             .parts()
             .ensure("root", &SharedString::default(), cx)
     }
-
-    fn submit_implicitly(&self, window: &mut Window, cx: &mut App) {
-        let form = self.form.borrow().upgrade();
-        if let Some(form) = form {
-            form.submit_implicitly(window, cx);
-        }
-    }
 }
 
 impl Control for PrimitiveInstance<SwitchApi> {
@@ -430,10 +423,11 @@ impl PartSpec for SwitchPart {
             .on_key_down(|part, event, window, cx| {
                 let stroke = &event.keystroke;
                 // Enter submits the form, like on a native switch, and never toggles.
-                if stroke.key == "enter" && !stroke.modifiers.modified() {
-                    window.prevent_default();
-                    if !event.is_held {
-                        part.instance.submit_implicitly(window, cx);
+                if stroke.key == "enter" {
+                    if let Some(form) = part.instance.form() {
+                        form.submit_on_enter(event, window, cx);
+                    } else if !stroke.modifiers.modified() {
+                        window.prevent_default();
                     }
                 }
             })

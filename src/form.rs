@@ -10,9 +10,9 @@ use crate::{
     parts::{FormWindow, Provide, use_instance},
 };
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    WindowId, accesskit::Role, div,
+    AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, KeyDownEvent,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, WindowId, accesskit::Role, div,
 };
 use std::{
     cell::RefCell,
@@ -155,6 +155,21 @@ impl FormApi {
         }
         for owner in self.owners.live() {
             owner.reset(cx);
+        }
+    }
+
+    /// Called by the form-bound control while dispatching its Enter keydown.
+    pub(crate) fn submit_on_enter(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+        // GPUI Web uses propagation to cancel the DOM keydown. Otherwise
+        // beforeinput replays even a repeat or modified key as a fresh Enter.
+        #[cfg(target_family = "wasm")]
+        cx.stop_propagation();
+        if event.keystroke.modifiers.modified() || window.default_prevented() {
+            return;
+        }
+        window.prevent_default();
+        if !event.is_held {
+            self.submit_implicitly(window, cx);
         }
     }
 

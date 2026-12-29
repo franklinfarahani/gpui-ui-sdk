@@ -218,7 +218,7 @@ Set `name` to submit the current text, including text that matches no suggestion
 
 ## Search
 
-Use `on_submit` for Enter without a highlighted suggestion. Turn on `submit_on_select` to run the same search after a choice.
+Use `on_submit` for Enter without a highlighted suggestion. Turn on `submit_on_select` to run the same search after a choice. Call `details.prevent_default()` inside `on_submit` to keep the surrounding form from submitting.
 
 <Demo
   name="autocomplete/search"

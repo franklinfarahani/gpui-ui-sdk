@@ -13,7 +13,7 @@ use crate::{
     editors::{OtpEdit, OtpInput as NativeEditor},
     field::{Around, FieldProps},
     form::FormApi,
-    foundation::forms::{Control, FormData, Missing, Validity, ValidityKey},
+    foundation::forms::{Control, ControlKind, FormData, Missing, Validity, ValidityKey},
     inputs::OtpInput as Model,
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeSource, CommitDetails, Controller,
@@ -657,6 +657,14 @@ impl OTPInputApi {
 }
 
 impl Control for PrimitiveInstance<OTPInputApi> {
+    fn kind(&self) -> ControlKind {
+        if self.part().is_some() {
+            ControlKind::Text
+        } else {
+            ControlKind::Value
+        }
+    }
+
     fn part(&self) -> Option<Rc<crate::kernel::PartHandle>> {
         self.context.parts().get("control", "")
     }
@@ -702,6 +710,9 @@ impl Control for PrimitiveInstance<OTPInputApi> {
         self.part()?.bounds()
     }
     fn reset(&self, _: &mut Window, cx: &mut App) {
+        if let Some(editor) = self.editor.borrow().clone() {
+            editor.update(cx, |editor, cx| editor.cancel_composition(cx));
+        }
         let options = self.context.options();
         if options.value.is_some() && options.default_value.is_none() {
             return;
@@ -730,12 +741,16 @@ impl PartSpec for RootPartSpec {
         SlotDefinition::new("root", |_, part: &Part| part.instance.projection()).on_key_down(
             |part, event, window, cx| {
                 if event.keystroke.key == "enter"
-                    && !event.is_held
-                    && !event.keystroke.modifiers.modified()
+                    && !part.instance.disabled()
+                    && !part
+                        .instance
+                        .editor
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|editor| editor.read(cx).is_composing())
                     && let Some(form) = part.instance.form.borrow().upgrade()
                 {
-                    window.prevent_default();
-                    form.submit_implicitly(window, cx);
+                    form.submit_on_enter(event, window, cx);
                 }
             },
         )
@@ -1082,8 +1097,63 @@ mod tests {
     use gpui::{TestAppContext, prelude::*};
 
     #[gpui::test]
+    fn otp_enter_submits_only_after_the_composition_commits(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        struct CodeForm {
+            code: OtpInputController,
+            submissions: Rc<RefCell<Vec<SharedString>>>,
+        }
+
+        impl gpui::Render for CodeForm {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let submissions = self.submissions.clone();
+                crate::form::Form::new()
+                    // Validation must not hide a submit of the incomplete code.
+                    .no_validate(true)
+                    .on_submit(move |data, _, _| {
+                        let code = data.get("code").and_then(|value| value.as_text()).unwrap();
+                        submissions.borrow_mut().push(code.clone());
+                    })
+                    .child(
+                        OtpInput::new()
+                            .controller(&self.code)
+                            .name("code")
+                            .child(OtpInputControl::new()),
+                    )
+            }
+        }
+
+        let code = create_otp_input_controller();
+        let submissions = Rc::new(RefCell::new(Vec::new()));
+        let mut page = crate::testing::mount(cx, |_, _| CodeForm {
+            code: code.clone(),
+            submissions: submissions.clone(),
+        });
+        page.context().update(|window, cx| code.focus(window, cx));
+        page.context().simulate_input("12");
+        let instance = code.0.instance().unwrap();
+        let editor = instance.editor.borrow().clone().unwrap();
+        editor.update_in(page.context(), |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, "３", None, window, cx);
+        });
+        page.settle();
+        assert!(editor.read_with(page.context(), |editor, _| editor.is_composing()));
+        assert_eq!(code.get_value().as_ref(), "12");
+        page.keys("enter");
+        assert!(submissions.borrow().is_empty());
+        editor.update_in(page.context(), |editor, window, cx| {
+            editor.replace_text_in_range(None, "３", window, cx);
+        });
+        page.settle();
+        page.keys("enter");
+        assert_eq!(submissions.borrow().as_slice(), [SharedString::from("123")]);
+    }
+
+    #[gpui::test]
     fn form_reset_uses_the_default_code_without_committing(cx: &mut TestAppContext) {
         use crate::form::{Form, FormController};
+        use gpui::EntityInputHandler;
 
         struct ResetFixture {
             form: FormController,
@@ -1146,6 +1216,17 @@ mod tests {
             assert_eq!(*proposals.borrow(), expected);
             assert!(commits.borrow().is_empty());
             assert_eq!(code.get_value().as_ref(), remaining);
+            let editor = code.0.instance().unwrap().editor.borrow().clone().unwrap();
+            editor.update_in(page.context(), |editor, window, cx| {
+                editor.replace_and_mark_text_in_range(Some(0..1), "９", None, window, cx);
+                assert!(editor.is_composing());
+            });
+            page.context().update(|window, cx| form.reset(window, cx));
+            page.settle();
+            editor.read_with(page.context(), |editor, _| {
+                assert!(!editor.is_composing());
+                assert_eq!(editor.value(), remaining);
+            });
         }
     }
 

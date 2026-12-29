@@ -55,6 +55,37 @@ fn submitted(log: &Log) -> impl Fn(&FormData, &mut Window, &mut App) + 'static {
     }
 }
 
+#[gpui::test]
+fn a_second_editor_blocks_implicit_submit_without_a_default_button(cx: &mut TestAppContext) {
+    use crate::{
+        number_input::{NumberInput, NumberInputControl},
+        otp_input::{OtpInput, OtpInputControl},
+    };
+    for second in ["none", "number", "otp"] {
+        let input = crate::input::create_input_controller();
+        let control = input.clone();
+        let (cx, log) = mount(cx, move |log| {
+            let form = Form::new()
+                .on_submit(submitted(log))
+                .child(Input::new().name("q").controller(&control));
+            match second {
+                "number" => form.child(NumberInput::new().child(NumberInputControl::new())),
+                "otp" => form.child(OtpInput::new().child(OtpInputControl::new())),
+                _ => form,
+            }
+        });
+        cx.update(|window, cx| input.focus(window, cx));
+        cx.simulate_keystrokes("a enter");
+        cx.run_until_parked();
+        assert_eq!(input.get_value().as_ref(), "a");
+        if second == "none" {
+            assert_eq!(*log.borrow(), ["submitted q=a"]);
+        } else {
+            assert!(log.borrow().is_empty(), "second={second}");
+        }
+    }
+}
+
 /// Clicks near the top left of what `selector` tags, where its control is.
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx

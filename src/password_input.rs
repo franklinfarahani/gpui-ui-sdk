@@ -590,13 +590,16 @@ impl PartSpec for ControlPart {
             })
             .on_key_down(|p, event, w, cx| {
                 if event.keystroke.key == "enter"
-                    && !event.keystroke.modifiers.modified()
-                    && !event.is_held
-                    && !w.default_prevented()
+                    && !p.instance.disabled()
+                    && !p
+                        .instance
+                        .editor
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|editor| editor.read(cx).is_composing())
                     && let Some(form) = p.instance.form.borrow().upgrade()
                 {
-                    w.prevent_default();
-                    form.submit_implicitly(w, cx);
+                    form.submit_on_enter(event, w, cx);
                 }
             })
     }

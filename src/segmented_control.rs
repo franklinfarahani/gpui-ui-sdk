@@ -892,12 +892,11 @@ impl PartSpec for SegmentedControlItemPart {
                 }
                 return;
             }
-            if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                window.prevent_default();
-                if !event.is_held
-                    && let Some(form) = part.instance.form()
-                {
-                    form.submit_implicitly(window, cx);
+            if event.keystroke.key == "enter" {
+                if let Some(form) = part.instance.form() {
+                    form.submit_on_enter(event, window, cx);
+                } else if !event.keystroke.modifiers.modified() {
+                    window.prevent_default();
                 }
                 return;
             }

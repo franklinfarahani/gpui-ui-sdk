@@ -175,7 +175,7 @@ type ItemText = dyn Fn(&Value) -> SharedString;
 type ItemEquality = dyn Fn(&Value, &Value) -> bool;
 type Announcement = dyn Fn(&ListAnnouncement) -> Option<SharedString>;
 
-pub(crate) type SubmitText = dyn Fn(&SharedString, Option<InputEvent>);
+pub(crate) type SubmitText = dyn Fn(&SharedString, Option<InputEvent>) -> bool;
 
 /// Options shared by single and multiple comboboxes.
 #[derive(Clone)]
@@ -2390,6 +2390,24 @@ impl ComboboxApi {
         }
     }
 
+    // Returns whether the callback or this binding handled the default action.
+    fn submit_text(&self, event: Option<InputEvent>, window: &mut Window, cx: &mut App) -> bool {
+        if self
+            .options
+            .submit
+            .as_ref()
+            .is_some_and(|submit| !submit(&self.input_value(), event))
+        {
+            return true;
+        }
+        if self.bound_to_form {
+            self.submit_form(window, cx);
+            return true;
+        }
+        // The standalone native Input can submit its own form.
+        false
+    }
+
     fn submit_form(&self, window: &mut Window, cx: &mut App) {
         let form = self.native_form.clone();
         if form.strong_count() > 0 {
@@ -2481,19 +2499,10 @@ impl ComboboxApi {
                 value: self.options.control.to_key(&value),
                 label: query.clone(),
             };
-            if self.change_query(
-                query.clone(),
-                QueryWrite::Suggestion(item),
-                how.clone(),
-                window,
-                cx,
-            ) {
+            if self.change_query(query, QueryWrite::Suggestion(item), how.clone(), window, cx) {
                 self.change_open(false, how.clone(), window, cx);
                 if self.options.submit_on_select {
-                    if let Some(submit) = &self.options.submit {
-                        submit(&query, how.event);
-                    }
-                    self.submit_form(window, cx);
+                    self.submit_text(how.event, window, cx);
                 }
             }
             self.focus(window, cx);
@@ -2983,13 +2992,19 @@ impl ComboboxApi {
             return;
         }
         let key = event.keystroke.key.as_str();
+        if key == "enter" && (event.is_held || window.default_prevented()) {
+            #[cfg(target_family = "wasm")]
+            if self.native_form.strong_count() > 0
+                || self.is_open()
+                || self.options.submit.is_some()
+            {
+                cx.stop_propagation();
+            }
+            return;
+        }
         let input = Some(InputEvent::Key(event.clone()));
         match key {
-            "enter"
-                if self.is_open()
-                    && self.select_all_highlighted.borrow().is_some()
-                    && !event.is_held =>
-            {
+            "enter" if self.is_open() && self.select_all_highlighted.borrow().is_some() => {
                 let scope = self
                     .select_all_highlighted
                     .borrow()
@@ -3014,11 +3029,7 @@ impl ComboboxApi {
                     cx,
                 );
             }
-            "enter"
-                if self.options.text_value
-                    && !event.is_held
-                    && self.get_highlighted(cx).is_none() =>
-            {
+            "enter" if self.options.text_value && self.get_highlighted(cx).is_none() => {
                 self.change_open(
                     false,
                     ComboboxChangeOptions {
@@ -3028,23 +3039,17 @@ impl ComboboxApi {
                     window,
                     cx,
                 );
-                if let Some(submit) = &self.options.submit {
-                    submit(&self.input_value(), input);
-                }
-                if self.bound_to_form {
-                    self.submit_form(window, cx);
+                if self.submit_text(input, window, cx) {
                     window.prevent_default();
                     cx.stop_propagation();
                 }
-                // The standalone native Input can submit its own form.
                 return;
             }
             "enter"
-                if !event.is_held
-                    && (self.is_open()
-                        || (self.options.multiple
-                            && self.options.allow_custom_value
-                            && !self.get_query().trim().is_empty())) =>
+                if self.is_open()
+                    || (self.options.multiple
+                        && self.options.allow_custom_value
+                        && !self.get_query().trim().is_empty()) =>
             {
                 if self.is_open() && self.create_highlighted.get() {
                     self.create(input, window, cx);
@@ -3081,11 +3086,17 @@ impl ComboboxApi {
                 }
             }
             "enter"
-                if !self.is_open()
-                    && self.options.multiple
-                    && self.get_query().is_empty()
-                    && !event.is_held =>
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.read(cx).focus().is_focused(window)) =>
             {
+                // A closed field with no custom chip to add leaves Enter to
+                // the form. Defer submission, but cancel web replay now.
+                #[cfg(target_family = "wasm")]
+                if self.native_form.strong_count() > 0 {
+                    cx.stop_propagation();
+                }
                 self.submit_form(window, cx);
                 return;
             }

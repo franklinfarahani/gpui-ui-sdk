@@ -769,12 +769,11 @@ impl PartSpec for RadioPart {
             );
         })
         .on_key_down(|part, event, window, cx| {
-            if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
-                window.prevent_default();
-                if !event.is_held
-                    && let Some(form) = part.instance.form()
-                {
-                    form.submit_implicitly(window, cx);
+            if event.keystroke.key == "enter" {
+                if let Some(form) = part.instance.form() {
+                    form.submit_on_enter(event, window, cx);
+                } else if !event.keystroke.modifiers.modified() {
+                    window.prevent_default();
                 }
                 return;
             }
@@ -1266,19 +1265,22 @@ mod tests {
 
     #[gpui::test]
     fn mounted_radio_group_submits_one_value_without_a_hidden_input(cx: &mut TestAppContext) {
-        use crate::form::{Form, FormController};
-        use gpui::InteractiveElement as _;
+        use crate::form::Form;
+        use gpui::{InteractiveElement as _, KeyDownEvent, Keystroke};
+        use std::cell::Cell;
 
         struct Fixture {
             radio: RadioGroupController,
-            form: FormController,
+            cancel_enter: Rc<Cell<bool>>,
+            bubbled_enters: Rc<Cell<usize>>,
             submissions: Rc<std::cell::RefCell<Vec<Vec<String>>>>,
         }
         impl gpui::Render for Fixture {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 let submissions = self.submissions.clone();
-                Form::new()
-                    .controller(&self.form)
+                let cancel_enter = self.cancel_enter.clone();
+                let bubbled_enters = self.bubbled_enters.clone();
+                let form = Form::new()
                     .on_submit(move |data, _, _| {
                         submissions.borrow_mut().push(
                             data.iter()
@@ -1314,15 +1316,33 @@ mod tests {
                                 ),
                             ),
                         ),
-                    )
+                    );
+                gpui::div()
+                    .capture_key_down(move |event, window, _| {
+                        if event.keystroke.key == "enter" && cancel_enter.get() {
+                            window.prevent_default();
+                        }
+                    })
+                    .on_key_down(move |event, window, _| {
+                        if event.keystroke.key == "enter" {
+                            assert_eq!(
+                                window.default_prevented(),
+                                !event.keystroke.modifiers.modified()
+                            );
+                            bubbled_enters.set(bubbled_enters.get() + 1);
+                        }
+                    })
+                    .child(form)
             }
         }
         let radio = create_radio_group_controller();
-        let form = FormController::new();
+        let cancel_enter = Rc::new(Cell::new(false));
+        let bubbled_enters = Rc::new(Cell::new(0));
         let submissions = Rc::new(std::cell::RefCell::new(Vec::new()));
         let mut view = crate::testing::mount(cx, |_, _| Fixture {
             radio: radio.clone(),
-            form: form.clone(),
+            cancel_enter: cancel_enter.clone(),
+            bubbled_enters: bubbled_enters.clone(),
             submissions: submissions.clone(),
         });
         #[cfg(debug_assertions)]
@@ -1339,9 +1359,19 @@ mod tests {
             assert!(view.part("apple-mark").is_none());
             assert!(view.part("cherry-mark").is_some());
         }
-        view.context().update(|window, cx| form.submit(window, cx));
+        view.keys("enter");
+        view.context().simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        view.keys("shift-enter");
+        cancel_enter.set(true);
+        view.keys("enter");
         view.settle();
         assert_eq!(*submissions.borrow(), [vec!["fruit=cherry".to_owned()]]);
+        assert_eq!(bubbled_enters.get(), 4);
+        assert_eq!(radio.get_value().as_deref(), Some("cherry"));
     }
 
     #[gpui::test]

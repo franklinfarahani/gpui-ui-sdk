@@ -4399,6 +4399,11 @@
       "reason": "foundation/kernel/primitive.ts setOptions updates the same root. GPUI retains the Autocomplete entity and its editor across renders, so the owner needs one operation to replace focus policy, suggestions and callbacks."
     },
     {
+      "path": "autocomplete::AutocompleteSubmitDetails::prevent_default",
+      "kind": "method",
+      "reason": "components/autocomplete/autocomplete.ts:110,220–221 lets onSubmit cancel the surrounding form via event.preventDefault(). GPUI supplies an immutable event snapshot, so the callback signals cancellation through its submit details."
+    },
+    {
       "path": "autocomplete::AutocompleteArrow::bind",
       "kind": "method",
       "reason": "The GPUI adapter needs a binding to omit the arrow for sheet presentation."

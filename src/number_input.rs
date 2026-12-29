@@ -11,7 +11,7 @@ pub use parts::*;
 
 use crate::{
     field::Around,
-    foundation::forms::{Control, FormData, Validity, ValidityKey},
+    foundation::forms::{Control, ControlKind, FormData, Validity, ValidityKey},
     kernel::{
         ChangeDetails, ChangeOptions, ChangeReason, ChangeSource, CommitDetails, Controller,
         EventDetails, InputEvent, Primitive, PrimitiveContext, PrimitiveInstance, PropKind,
@@ -443,6 +443,14 @@ impl NumberInputApi {
 }
 
 impl Control for PrimitiveInstance<NumberInputApi> {
+    fn kind(&self) -> ControlKind {
+        if self.part().is_some() {
+            ControlKind::Text
+        } else {
+            ControlKind::Value
+        }
+    }
+
     fn part(&self) -> Option<Rc<crate::kernel::PartHandle>> {
         self.context.parts().get("control", "")
     }
@@ -757,6 +765,33 @@ mod tests {
             }
             assert_eq!(changes.get(), before + 4 * usize::from(!disabled));
         }
+    }
+
+    #[gpui::test]
+    fn enter_submits_the_committed_number_once(cx: &mut TestAppContext) {
+        let controller = create_number_input_controller();
+        let submitted = Rc::new(RefCell::new(None));
+        let commits = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| NumberForm {
+            controller: controller.clone(),
+            form: crate::form::FormController::new(),
+            submitted: submitted.clone(),
+            commits: commits.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| controller.focus(window, cx));
+        cx.simulate_keystrokes("ctrl-a 9 enter");
+        cx.run_until_parked();
+        assert_eq!(submitted.take().as_deref(), Some("6"));
+        assert_eq!(commits.get(), 1);
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+        assert!(submitted.borrow().is_none());
+        assert_eq!(commits.get(), 1);
     }
 
     #[gpui::test]

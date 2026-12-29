@@ -600,16 +600,11 @@ impl PartSpec for CheckboxPart {
             .on_key_down(|part, event, window, cx| {
                 let stroke = &event.keystroke;
                 // Enter submits the form, like on a native checkbox, and never toggles.
-                if stroke.key == "enter" && !stroke.modifiers.modified() {
-                    window.prevent_default();
+                if stroke.key == "enter" {
                     if let Some(form) = part.instance.api().form() {
-                        // GPUI Web otherwise dispatches another Enter from
-                        // beforeinput, including on held-key repeats.
-                        #[cfg(target_family = "wasm")]
-                        cx.stop_propagation();
-                        if !event.is_held {
-                            form.submit_implicitly(window, cx);
-                        }
+                        form.submit_on_enter(event, window, cx);
+                    } else if !stroke.modifiers.modified() {
+                        window.prevent_default();
                     }
                 }
             })

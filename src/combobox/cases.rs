@@ -718,9 +718,13 @@ fn native_form_submits_selected_keys_instead_of_search_text(cx: &mut TestAppCont
     });
     view.update_in(cx, |view, window, cx| {
         view.combo.update(cx, |combo, cx| {
+            combo.focus(window, cx);
             combo.set_query("unfinished search", Default::default(), window, cx);
         });
-        view.form.submit(window, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    crate::testing::settle(cx);
+    view.read_with(cx, |view, _| {
         assert_eq!(
             view.submitted
                 .borrow()
@@ -2947,13 +2951,34 @@ fn empty_closed_multiple_combobox_allows_native_form_submission(cx: &mut TestApp
         view.combo.update(cx, |combo, cx| combo.focus(window, cx));
     });
     crate::testing::settle(cx);
-    cx.simulate_keystrokes("enter");
+    let result = cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        )
+    });
+    assert!(result.propagate);
+    assert!(!result.default_prevented);
     crate::testing::settle(cx);
     view.read_with(cx, |view, cx| {
         let combo = view.combo.read(cx);
         assert!(!combo.is_open());
         assert!(combo.get_value().values().is_empty());
         assert!(view.submitted.borrow().iter().next().is_none());
+        view.submitted.borrow_mut().append("sentinel", "submitted");
+    });
+    cx.simulate_event(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    crate::testing::settle(cx);
+    view.read_with(cx, |view, _| {
+        assert!(view.submitted.borrow().get("sentinel").is_some());
     });
 }
 
