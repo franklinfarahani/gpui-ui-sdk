@@ -293,6 +293,16 @@ fn result(view: &mut Mounted<Fixture>) -> impl Future<Output = MenuResult> + use
 
 #[gpui::test]
 fn secondary_repositions_the_active_area_but_reopens_from_another(cx: &mut TestAppContext) {
+    use crate::kernel::ChangeSource;
+    use MenuOpenChangeReason::{OutsidePress, TriggerPress};
+
+    #[derive(Debug, PartialEq)]
+    enum Proposal {
+        Payload(crate::lists::Value),
+        Open(bool, MenuOpenChangeReason),
+    }
+    use Proposal::{Open, Payload};
+
     for modal in [None, Some(MenubarModal::None), Some(MenubarModal::Full)] {
         let controller = create_menu_controller();
         let changes = Rc::new(RefCell::new(Vec::new()));
@@ -301,16 +311,33 @@ fn secondary_repositions_the_active_area_but_reopens_from_another(cx: &mut TestA
             &controller,
             MenuOptions {
                 modal,
+                on_payload_change: Some(Rc::new({
+                    let changes = changes.clone();
+                    move |value, details| {
+                        assert_eq!(details.source, ChangeSource::Mouse);
+                        assert_eq!(details.reason, MenuPayloadChangeReason::TriggerPress);
+                        let Some(InputEvent::MouseDown(event)) = &details.event else {
+                            panic!("missing context press")
+                        };
+                        changes.borrow_mut().push((
+                            Payload(value.unwrap().clone()),
+                            event.position,
+                            event.button,
+                        ));
+                    }
+                })),
                 on_open_change: Some(Rc::new({
                     let changes = changes.clone();
                     move |open, details| {
-                        assert_eq!(details.source, crate::kernel::ChangeSource::Mouse);
+                        assert_eq!(details.source, ChangeSource::Mouse);
                         let Some(InputEvent::MouseDown(event)) = &details.event else {
                             panic!("missing mouse down")
                         };
-                        changes
-                            .borrow_mut()
-                            .push((open, details.reason, event.position));
+                        changes.borrow_mut().push((
+                            Open(open, details.reason),
+                            event.position,
+                            event.button,
+                        ));
                     }
                 })),
                 ..Default::default()
@@ -328,24 +355,28 @@ fn secondary_repositions_the_active_area_but_reopens_from_another(cx: &mut TestA
         assert_eq!(controller.anchor().unwrap().origin, moved);
         assert!(session.as_mut().now_or_never().is_none());
         press(&mut view, second, MouseButton::Right);
+        let closed = session.now_or_never().unwrap();
         assert_eq!(
-            session.now_or_never().unwrap().reason,
+            closed.reason,
             PopupResultReason::Closed(MenuOpenChangeReason::OutsidePress)
         );
+        assert_eq!(closed.source, ChangeSource::Mouse);
+        assert_eq!(closed.return_value, None);
         assert_eq!(controller.get_payload(), Some("second".into()));
         assert_eq!(view.part("second-open"), Some(second));
         assert_eq!(controller.anchor().unwrap().origin, second);
         let child = second - point(px(10.), px(10.));
         press(&mut view, child, MouseButton::Left);
         assert!(!controller.is_open());
-        use MenuOpenChangeReason::{OutsidePress, TriggerPress};
         assert_eq!(
             &*changes.borrow(),
             &[
-                (true, TriggerPress, first),
-                (false, OutsidePress, second),
-                (true, TriggerPress, second),
-                (false, OutsidePress, child)
+                (Payload("first".into()), first, MouseButton::Right),
+                (Open(true, TriggerPress), first, MouseButton::Right),
+                (Open(false, OutsidePress), second, MouseButton::Right),
+                (Payload("second".into()), second, MouseButton::Right),
+                (Open(true, TriggerPress), second, MouseButton::Right),
+                (Open(false, OutsidePress), child, MouseButton::Left)
             ]
         );
     }

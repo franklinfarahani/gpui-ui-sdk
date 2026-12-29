@@ -6321,7 +6321,20 @@ mod tests {
             .context_only()
             .on_open_change(move |open, details| {
                 if open {
-                    sources.borrow_mut().push(details.source);
+                    assert_eq!(details.reason, MenuOpenChangeReason::TriggerPress);
+                    let position = match details.event.as_ref().unwrap() {
+                        InputEvent::Key(event) => {
+                            assert_eq!(event.keystroke.key, "f10");
+                            assert!(event.keystroke.modifiers.shift);
+                            None
+                        }
+                        InputEvent::MouseDown(event) => {
+                            assert_eq!(event.button, MouseButton::Right);
+                            Some(event.position)
+                        }
+                        event => panic!("unexpected context input {event:?}"),
+                    };
+                    sources.borrow_mut().push((details.source, position));
                 }
             })
         });
@@ -6333,11 +6346,15 @@ mod tests {
         });
         let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
         cx.simulate_mouse_down(trigger, MouseButton::Right, Modifiers::default());
+        menu.read_with(cx, |menu, _| {
+            assert!(menu.is_open());
+            assert_eq!(menu.state.point(), Some(trigger));
+        });
         assert_eq!(
             *sources.borrow(),
             [
-                crate::kernel::ChangeSource::Keyboard,
-                crate::kernel::ChangeSource::Mouse
+                (crate::kernel::ChangeSource::Keyboard, None),
+                (crate::kernel::ChangeSource::Mouse, Some(trigger))
             ]
         );
     }

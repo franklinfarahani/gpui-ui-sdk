@@ -231,6 +231,129 @@ fn context_takeover_moves_the_anchor_and_preserves_the_result(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn canceled_context_open_preserves_the_press_through_rollback_and_replay(cx: &mut TestAppContext) {
+    use crate::kernel::Cause;
+    use ChangeSource::{Agent, Mouse, Pen, Programmatic, Touch};
+
+    let controller = create_menu_controller();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let mut view = mount(cx, |window, cx| {
+        Menu::from_options(
+            "Files",
+            MenuOptions {
+                controller: Some(controller.clone()),
+                items: vec![MenuItem::action("copy", "Copy").into()],
+                on_payload_change: Some(Rc::new({
+                    let calls = calls.clone();
+                    move |value, details| {
+                        calls.borrow_mut().push((
+                            if value.is_some() {
+                                "payload"
+                            } else {
+                                "restore"
+                            },
+                            ChangeReason::from(details.reason),
+                            details.source,
+                            details.event.clone(),
+                        ));
+                    }
+                })),
+                on_open_change: Some(Rc::new({
+                    let controller = controller.clone();
+                    let calls = calls.clone();
+                    move |open, details| {
+                        assert!(open);
+                        assert_eq!(controller.get_payload(), Some("area".into()));
+                        calls.borrow_mut().push((
+                            "open",
+                            ChangeReason::from(details.reason),
+                            details.source,
+                            details.event.clone(),
+                        ));
+                        details.cancel();
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .context_trigger(MenuContextTrigger::new(
+            MenuContextTriggerProps {
+                payload: Some("area".into()),
+                ..Default::default()
+            },
+            |_| div().size(px(100.)),
+        ))
+    });
+    let at = view.read(|_, _, cx| controller.trigger_element(cx).unwrap().bounds.center());
+    let check = |reason, source| {
+        assert!(!controller.is_open());
+        assert_eq!(controller.get_payload(), None);
+        let calls = calls.take();
+        assert_eq!(
+            calls.iter().map(|c| c.0).collect::<Vec<_>>(),
+            ["payload", "open", "restore"]
+        );
+        for (_, why, from, event) in &calls {
+            assert_eq!((*why, *from), (reason, source));
+            let Some(InputEvent::MouseDown(event)) = event else {
+                panic!("missing context press");
+            };
+            assert_eq!(event.button, MouseButton::Right);
+            assert_eq!(event.position, at);
+        }
+        calls[1].3.clone()
+    };
+    view.context()
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    view.context()
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    view.settle();
+    let event = check(ChangeReason::TriggerPress, Mouse);
+
+    // A controller can reuse the press. Its default reason is imperative,
+    // and an agent acting on another input's behalf overrides the event.
+    let touch = Cause {
+        source: Some(Touch),
+        acting_for: None,
+    };
+    let agent = Cause {
+        source: Some(Agent),
+        acting_for: Some(Pen),
+    };
+    for (cause, reason, source) in [
+        (touch, None, Programmatic),
+        (touch, Some(MenuPayloadChangeReason::TriggerPress), Mouse),
+        (agent, Some(MenuPayloadChangeReason::TriggerPress), Pen),
+    ] {
+        let result = view
+            .context()
+            .update(|window, cx| {
+                cause.run(|| {
+                    controller.open(
+                        MenuOpenOptions {
+                            reason,
+                            event: event.clone(),
+                            payload: Some(Some("area".into())),
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .now_or_never()
+            .unwrap();
+        let reason = ChangeReason::from(reason.unwrap_or(MenuPayloadChangeReason::Imperative));
+        check(reason, source);
+        assert_eq!(result.reason, PopupResultReason::Closed(reason.into()));
+        assert_eq!(result.source, source);
+        assert_eq!(result.return_value, None);
+    }
+}
+
+#[gpui::test]
 fn context_takeover_moves_even_when_the_payload_is_vetoed(cx: &mut TestAppContext) {
     let controller = create_menu_controller();
     let proposals = Rc::new(RefCell::new(Vec::new()));

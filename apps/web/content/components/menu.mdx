@@ -127,6 +127,8 @@ Use `MenuContextTrigger` to open a menu at the pointer on right-click or long pr
 
 Set `disabled` to let context gestures pass through without opening the menu. Use `payload` to pass data from the area to the menu.
 
+The open and payload callbacks report `Mouse` for a right-click, `Keyboard` for a context key and `Touch` for a long press. GPUI delivers the right button press without the separate browser `contextmenu` event that can report `Virtual`.
+
 <Demo
   name="menu/context-menu"
   caption="Right-click or long-press the area, or focus it and press Shift+F10. Choose an action and the console logs it."

@@ -1165,6 +1165,12 @@ pub struct MenuContextTriggerState {
 }
 
 /// An app element that opens a menu from a context gesture.
+///
+/// The open and payload callbacks report the GPUI input that opened the menu.
+/// A right mouse press reports `Mouse`, a context key reports `Keyboard`, and
+/// a long press reports `Touch`. GPUI delivers the right button down without
+/// the separate DOM `contextmenu` event or the pointer dimensions and pressure
+/// that core uses to distinguish virtual input.
 #[derive(Clone)]
 pub struct MenuContextTrigger {
     pub(crate) props: MenuContextTriggerProps,
