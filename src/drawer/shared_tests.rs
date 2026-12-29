@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     dialog::{DialogContent, DialogContentProps, DialogOptions},
-    kernel::ChangeReason,
     platform::{ShortcutPlatform, format_shortcut},
     popups::{Modal, PopupChangeOptions, PopupOpenOptions},
     shortcuts::{SHORTCUTS, bind_shortcuts},
@@ -337,7 +336,7 @@ fn drawer_imperative_close_keeps_focus_already_on_the_page(cx: &mut TestAppConte
     let mut view = mount_drawer(
         cx,
         DrawerOptions {
-            modal: Modal::None,
+            modal: DialogModal::None,
             ..Default::default()
         },
     );
@@ -363,7 +362,7 @@ fn drawer_trigger_payload_handover_and_open_veto_use_the_mounted_roles(cx: &mut 
     let mut view = mount_drawer(
         cx,
         DrawerOptions {
-            modal: Modal::None,
+            modal: DialogModal::None,
             on_payload_change: Some(Rc::new({
                 let payloads = Rc::clone(&payloads);
                 let refuse = Rc::clone(&refuse_payload);
@@ -482,7 +481,7 @@ async fn drawer_repeated_open_calls_share_a_close_outcome_and_keep_the_opener(
             ));
             assert!(api.close(Default::default(), None, w, cx));
             let options = PopupChangeOptions {
-                reason: Some(ChangeReason::TriggerPress),
+                reason: Some(DrawerOpenChangeReason::TriggerPress),
                 ..Default::default()
             };
             assert!(if toggle {
@@ -507,7 +506,7 @@ fn drawer_untitled_content_uses_trigger_name_and_shortcut_uses_native_platform(
     let mut view = mount_drawer(
         cx,
         DrawerOptions {
-            modal: Modal::None,
+            modal: DialogModal::None,
             ..Default::default()
         },
     );

@@ -74,6 +74,27 @@ pub enum Modal {
     TrapFocus,
 }
 
+/// Modality for dialog surfaces that do not support pointer-only capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogModal {
+    /// Allow interaction outside the panel.
+    None,
+    /// Block outside interaction and contain keyboard focus.
+    Full,
+    /// Only contain keyboard focus.
+    TrapFocus,
+}
+
+impl From<DialogModal> for Modal {
+    fn from(mode: DialogModal) -> Self {
+        match mode {
+            DialogModal::None => Self::None,
+            DialogModal::Full => Self::Full,
+            DialogModal::TrapFocus => Self::TrapFocus,
+        }
+    }
+}
+
 /// How a popup presents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Presentation {
@@ -183,20 +204,61 @@ pub fn popup_state<P>(open: Option<bool>, default_open: Option<bool>) -> PopupSt
     }
 }
 
+// Keep both directions of each component's reason conversion in sync.
+macro_rules! popup_reasons {
+    ($name:ident, $($variant:ident),+ $(,)?) => {
+        impl From<ChangeReason> for $name {
+            fn from(reason: ChangeReason) -> Self {
+                match reason {
+                    $(ChangeReason::$variant => Self::$variant,)+
+                    _ => Self::Imperative,
+                }
+            }
+        }
+
+        impl From<$name> for ChangeReason {
+            fn from(reason: $name) -> Self {
+                match reason {
+                    $($name::$variant => Self::$variant,)+
+                }
+            }
+        }
+    };
+}
+pub(crate) use popup_reasons;
+
 /// Metadata for a controller change.
-#[derive(Clone, Debug, Default)]
-pub struct PopupChangeOptions {
+#[derive(Clone, Debug)]
+pub struct PopupChangeOptions<Reason = ChangeReason> {
     /// Why the popup changes.
-    pub reason: Option<ChangeReason>,
+    pub reason: Option<Reason>,
     /// The input event that caused the change.
     pub event: Option<InputEvent>,
 }
 
+impl<Reason> Default for PopupChangeOptions<Reason> {
+    fn default() -> Self {
+        Self {
+            reason: None,
+            event: None,
+        }
+    }
+}
+
+impl<Reason: Into<ChangeReason>> PopupChangeOptions<Reason> {
+    pub(crate) fn into_shared(self) -> PopupChangeOptions {
+        PopupChangeOptions {
+            reason: self.reason.map(Into::into),
+            event: self.event,
+        }
+    }
+}
+
 /// Options for opening a popup.
 #[derive(Debug)]
-pub struct PopupOpenOptions<P = ()> {
+pub struct PopupOpenOptions<P = (), Reason = ChangeReason> {
     /// Why the popup opens.
-    pub reason: Option<ChangeReason>,
+    pub reason: Option<Reason>,
     /// The input event opening the popup.
     pub event: Option<InputEvent>,
     /// The payload made available to the content.
@@ -207,7 +269,7 @@ pub struct PopupOpenOptions<P = ()> {
     pub signal: Option<oneshot::Receiver<()>>,
 }
 
-impl<P> Default for PopupOpenOptions<P> {
+impl<P, Reason> Default for PopupOpenOptions<P, Reason> {
     fn default() -> Self {
         Self {
             reason: None,
@@ -564,6 +626,7 @@ struct Popup<P, R> {
     tooltip_interaction: TriggerInteraction,
     final_focus: PopupFocusTarget,
     mounts: usize,
+    root_owned: bool,
 }
 
 impl<P, R> Drop for Popup<P, R> {
@@ -617,7 +680,10 @@ impl<P, R> Popup<P, R> {
     }
 }
 
-pub(crate) struct PopupLease<P, R>(std::rc::Weak<RefCell<Popup<P, R>>>);
+pub(crate) struct PopupLease<P, R> {
+    owner: std::rc::Weak<RefCell<Popup<P, R>>>,
+    keeps_alive: bool,
+}
 
 impl<P, R> std::fmt::Debug for PopupLease<P, R> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -627,18 +693,28 @@ impl<P, R> std::fmt::Debug for PopupLease<P, R> {
 
 impl<P, R> Drop for PopupLease<P, R> {
     fn drop(&mut self) {
-        if let Some(popup) = self.0.upgrade() {
+        if self.keeps_alive
+            && let Some(popup) = self.owner.upgrade()
+        {
             let mut popup = popup.borrow_mut();
             popup.mounts -= 1;
             if popup.mounts == 0 {
                 if let Some(sheet) = &popup.drawer {
                     sheet.detach();
+                }
+                if popup.drawer.is_some() || popup.root_owned {
                     popup.options = PopupOptions::default();
                     popup.rules = None;
-                    popup.state.payload = None;
-                    popup.state.trigger = None;
+                    popup.state = popup_state(None, None);
+                    popup.geometry = None;
+                    popup.arrow_anchor = None;
                     popup.trigger_label = None;
-                    popup.triggers.clear();
+                    if popup.drawer.is_some() {
+                        popup.triggers.clear();
+                    }
+                    popup.anchor = None;
+                    popup.opener = None;
+                    popup.return_path.clear();
                 }
                 popup.unbind_labels();
                 popup.exit.take();
@@ -675,9 +751,14 @@ impl<P, R> PopupController<P, R> {
         self.0.borrow_mut().anchor = Some(anchor);
     }
 
-    pub(crate) fn detached_drawer(&self) -> bool {
+    pub(crate) fn detached(&self) -> bool {
         let popup = self.0.borrow();
-        popup.drawer.is_some() && popup.mounts == 0
+        (popup.drawer.is_some() || popup.root_owned) && popup.mounts == 0
+    }
+
+    pub(crate) fn with_root_owner(self) -> Self {
+        self.0.borrow_mut().root_owned = true;
+        self
     }
 
     pub(crate) fn drawer(&self) -> Option<Rc<crate::drawer::Model>> {
@@ -823,6 +904,7 @@ pub(crate) fn create_popup_for<P, R>(
         content_blur_held: false,
         final_focus: PopupFocusTarget::Trigger,
         mounts: 0,
+        root_owned: false,
     })))
 }
 
@@ -931,9 +1013,26 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         }
     }
 
-    pub(crate) fn mount(&self) -> PopupLease<P, R> {
+    pub(crate) fn mount_root(&self) -> PopupLease<P, R> {
         self.0.borrow_mut().mounts += 1;
-        PopupLease(Rc::downgrade(&self.0))
+        PopupLease {
+            owner: Rc::downgrade(&self.0),
+            keeps_alive: true,
+        }
+    }
+
+    pub(crate) fn mount(&self) -> PopupLease<P, R> {
+        // A Popover may have external triggers that outlive its owner. Only
+        // the root keeps its controller attached. A standalone popup instead
+        // retains its session as long as any of its parts is still bound.
+        if self.0.borrow().root_owned {
+            PopupLease {
+                owner: Rc::downgrade(&self.0),
+                keeps_alive: false,
+            }
+        } else {
+            self.mount_root()
+        }
     }
 
     pub(crate) fn set_tooltip_interaction(&self, interaction: TriggerInteraction) {
@@ -1036,7 +1135,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> bool {
-        if self.detached_drawer() {
+        if self.detached() {
             return false;
         }
         if !open || self.is_open() {
@@ -1087,6 +1186,39 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         self.open_when(true, options, window, cx)
     }
 
+    // Component controllers narrow both the opening payload reason and the
+    // eventual close reason. Unmount is an outcome only, never a close request.
+    pub(crate) fn open_typed<PayloadReason: Into<ChangeReason>, Reason: From<ChangeReason>>(
+        &self,
+        options: PopupOpenOptions<P, PayloadReason>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> impl Future<Output = PopupResult<R, PopupResultReason<Reason>>> + use<P, R, PayloadReason, Reason>
+    {
+        let pending = self.open(
+            PopupOpenOptions {
+                reason: options.reason.map(Into::into),
+                payload: options.payload,
+                event: options.event,
+                anchor: options.anchor,
+                signal: options.signal,
+            },
+            window,
+            cx,
+        );
+        async move {
+            let result = pending.await;
+            PopupResult {
+                reason: match result.reason {
+                    ChangeReason::Unmount => PopupResultReason::Unmount,
+                    reason => PopupResultReason::Closed(reason.into()),
+                },
+                return_value: result.return_value,
+                source: result.source,
+            }
+        }
+    }
+
     // A locked editor cannot start a session, but can still await an
     // already open one. Check before writing a payload or calling the host.
     pub(crate) fn open_when(
@@ -1101,7 +1233,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             .signal
             .as_mut()
             .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(()))));
-        if self.detached_drawer() {
+        if self.detached() {
             let _ = send.send(result(ChangeReason::Unmount, None, None));
         } else if !already_aborted && !can_open && !self.is_open() {
             let _ = send.send(result(
@@ -1110,6 +1242,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 None,
             ));
         } else if !already_aborted {
+            // The controller supersedes a scheduled pointer entry, even if
+            // the app closes the panel before that entry would have fired.
+            self.0.borrow_mut().next_hover.take();
             let options_change = PopupChangeOptions {
                 reason: options.reason,
                 event: options.event,
@@ -1120,6 +1255,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 && self.write_payload(options.payload, &options_change);
             if !needs_open || self.accepts(true, &options_change, None) {
                 let mut popup = self.0.borrow_mut();
+                if !needs_open && popup.opening_reason == ChangeReason::TriggerHover {
+                    popup.opening_reason = ChangeReason::Imperative;
+                }
                 if needs_open || (payload_changed && options.anchor.is_some()) {
                     popup.open_anchor = options.anchor;
                 }
@@ -1236,6 +1374,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     ) -> bool {
         if self.is_open() == open {
             return false;
+        }
+        if open && options.reason != Some(ChangeReason::TriggerHover) {
+            self.0.borrow_mut().next_hover.take();
         }
         if !open
             && options.reason == Some(ChangeReason::Back)

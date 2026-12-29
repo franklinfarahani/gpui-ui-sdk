@@ -30,6 +30,7 @@ pub(crate) struct Model {
     pub(super) opacity: Cell<f32>,
     pub(super) wheel: Cell<u64>,
     pub(super) wheel_active: Cell<bool>,
+    pub(super) scroll_coast: Cell<u64>,
     pub(super) size: Cell<f64>,
     pub(super) points: RefCell<Vec<ResolvedSnapPoint>>,
     pub(super) gesture: RefCell<Option<surface::Gesture>>,
@@ -86,11 +87,7 @@ impl<P, R> From<&DrawerOptions<P, R>> for Sheet {
                 .or_else(|| o.snap_points.first().copied())
                 .unwrap_or(SnapPoint::Content),
             change: o.on_snap_point_change.clone(),
-            modal: if o.modal == Modal::Pointer {
-                Modal::Full
-            } else {
-                o.modal
-            },
+            modal: o.modal.into(),
             above: o.modal_above,
             outside: o.close_on_outside_press,
         }
@@ -137,6 +134,7 @@ impl Model {
 
     fn reset_layout(&self) {
         self.cancel_wheel();
+        self.cancel_scroll_coast();
         self.points.borrow_mut().clear();
         self.gesture.take();
         self.motion.set(None);
@@ -167,6 +165,7 @@ impl Model {
     }
     pub(crate) fn visibility(&self, open: bool, exiting: bool, window: &mut Window, cx: &App) {
         self.cancel_wheel();
+        self.cancel_scroll_coast();
         self.open.set(open);
         self.opacity.set(1.);
         self.asleep.set(false);

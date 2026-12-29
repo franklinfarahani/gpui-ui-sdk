@@ -3,10 +3,10 @@ use gpui::{App, Context, Entity, FocusHandle, Render, Window, div, prelude::*, p
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
     input::{Input, InputType},
-    kernel::{ChangeReason, InputEvent},
+    kernel::InputEvent,
     popover::{
-        Popover, PopoverContent, PopoverContentProps, PopoverDescription, PopoverShortcut,
-        PopoverTitle, PopoverTrigger, PopoverTriggerProps,
+        Popover, PopoverContent, PopoverContentProps, PopoverDescription, PopoverOpenChangeReason,
+        PopoverShortcut, PopoverTitle, PopoverTrigger, PopoverTriggerProps,
     },
     popups::PopupChangeOptions,
     shortcuts::{SHORTCUTS, Shortcuts, bind_shortcuts},
@@ -112,7 +112,7 @@ impl Render for Preview {
                             .on_click(move |event, window, cx| {
                                 controller.close(
                                     PopupChangeOptions {
-                                        reason: Some(ChangeReason::ClosePress),
+                                        reason: Some(PopoverOpenChangeReason::ClosePress),
                                         event: Some(InputEvent::Click(event.clone())),
                                     },
                                     None,

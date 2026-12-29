@@ -1,7 +1,7 @@
 //! Typecheck the public calls in Core's change-options and date-picker-reasons
 //! fixtures. Never invoke detached controllers to simulate an interaction.
 
-use gpui_ui_sdk::kernel::{ChangeOptions, ChangeReason, InputEvent};
+use gpui_ui_sdk::kernel::{ChangeOptions, InputEvent};
 
 type WriterChecks = fn(InputEvent, &mut gpui::Window, &mut gpui::App);
 
@@ -287,7 +287,7 @@ const _: WriterChecks = |event, window, cx| {
 
 const _: WriterChecks = |event, window, cx| {
     use gpui_ui_sdk::{
-        popover::create_popover_controller,
+        popover::{PopoverOpenChangeReason, create_popover_controller},
         popups::PopupChangeOptions,
         radio::{RadioGroupValueChangeReason, create_radio_group_controller},
         resizable::{ResizableLayoutChangeReason, create_resizable_controller},
@@ -309,7 +309,7 @@ const _: WriterChecks = |event, window, cx| {
 
     let _: bool = create_popover_controller::<(), String>().close(
         PopupChangeOptions {
-            reason: Some(ChangeReason::Imperative),
+            reason: Some(PopoverOpenChangeReason::Imperative),
             event: Some(event.clone()),
         },
         None,

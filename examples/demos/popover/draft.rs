@@ -4,10 +4,10 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     input::editor::{Textarea, TextareaOptions},
-    kernel::{ChangeReason, InputEvent},
+    kernel::InputEvent,
     popover::{
-        Popover, PopoverClose, PopoverContent, PopoverDescription, PopoverOptions, PopoverTitle,
-        PopoverTrigger, PopoverTriggerProps,
+        Popover, PopoverClose, PopoverContent, PopoverDescription, PopoverOpenChangeReason,
+        PopoverOptions, PopoverTitle, PopoverTrigger, PopoverTriggerProps,
     },
     popups::PopupChangeOptions,
 };
@@ -54,7 +54,7 @@ fn finish(
             log(message);
             popup.close(
                 PopupChangeOptions {
-                    reason: Some(ChangeReason::ClosePress),
+                    reason: Some(PopoverOpenChangeReason::ClosePress),
                     event: Some(InputEvent::Click(event.clone())),
                 },
                 None,

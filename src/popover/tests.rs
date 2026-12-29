@@ -105,7 +105,7 @@ fn popover_preserves_link_activation_and_follows_the_mounted_title(cx: &mut Test
         crate::testing::settle(cx);
         view.read_with(cx, |view, _| {
             assert!(view.root.api().is_open());
-            assert_eq!(view.root.api().state().titled, Some(titled));
+            assert_eq!(view.root.api().popup.state().titled, Some(titled));
         });
         cx.update(|window, _| {
             let tree: serde_json::Value =
@@ -125,6 +125,109 @@ fn popover_preserves_link_activation_and_follows_the_mounted_title(cx: &mut Test
             );
         });
     }
+}
+
+#[gpui::test]
+fn initially_open_popover_discovers_its_title_on_mount(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let root = Popover::new(
+            PopoverOptions {
+                default_open: true,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(root.api().is_open());
+        assert_eq!(root.api().popup.state().titled, None);
+        LinkPopover {
+            root: Rc::new(root),
+            trigger: cx.focus_handle().tab_stop(true),
+            content: cx.focus_handle(),
+            titled: false,
+            visits: Rc::default(),
+        }
+    });
+    cx.simulate_accessibility_activation();
+    crate::testing::settle(cx);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.root.api().popup.state().titled),
+        Some(false)
+    );
+    cx.update(|window, _| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["role"] == "Dialog" && node["aria"]["label"] == "Profile")
+        );
+    });
+}
+
+#[gpui::test]
+async fn external_trigger_cannot_keep_a_removed_popover_alive(cx: &mut TestAppContext) {
+    let controller = create_popover_controller::<usize, String>();
+    struct External {
+        api: PopoverController<usize>,
+        trigger: FocusHandle,
+    }
+    impl Render for External {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            PopoverTrigger::bind(
+                None,
+                "external".into(),
+                self.trigger.clone(),
+                None,
+                PopoverTriggerProps {
+                    controller: Some(self.api.clone()),
+                    payload: Some(7),
+                    ..Default::default()
+                },
+                window,
+                cx,
+                |_| div().debug_selector(|| "external".into()).size(px(32.)),
+            )
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, cx| External {
+        api: controller.clone(),
+        trigger: cx.focus_handle(),
+    });
+    let trigger = cx.debug_bounds("external").unwrap().center();
+    let mount = |window: &mut Window, cx: &mut App| {
+        Popover::new(
+            PopoverOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    };
+    assert!(!cx.update(|w, cx| controller.toggle(Default::default(), w, cx)));
+    let root = cx.update(mount);
+    cx.simulate_click(trigger, Default::default());
+    assert_eq!(controller.get_payload(), Some(7));
+    let result = cx.update(|w, cx| controller.open(Default::default(), w, cx));
+    drop(root);
+    assert!(!controller.is_open());
+    assert_eq!(result.await.reason, PopupResultReason::Unmount);
+    assert_eq!(controller.get_payload(), None);
+    cx.simulate_click(trigger, Default::default());
+    assert!(!controller.is_open());
+    assert_eq!(
+        cx.update(|w, cx| controller.open(Default::default(), w, cx))
+            .await
+            .reason,
+        PopupResultReason::Unmount
+    );
+    let _next = cx.update(mount);
+    cx.simulate_click(trigger, Default::default());
+    assert!(controller.is_open());
+    assert_eq!(controller.get_payload(), Some(7));
 }
 
 #[gpui::test]
@@ -304,7 +407,7 @@ async fn mounted_popover_close_value_reaches_typed_callback_and_waiter(cx: &mut 
     crate::testing::settle(cx);
     cx.update(|window, cx| {
         let options = crate::popups::PopupChangeOptions {
-            reason: Some(ChangeReason::ClosePress),
+            reason: Some(PopoverOpenChangeReason::ClosePress),
             event: None,
         };
         assert!(!popup.close(options.clone(), Some("refuse".to_owned()), window, cx));
@@ -312,7 +415,10 @@ async fn mounted_popover_close_value_reaches_typed_callback_and_waiter(cx: &mut 
         assert!(popup.close(options, Some("accepted".to_owned()), window, cx));
     });
     let result = closed.await;
-    assert_eq!(result.reason, ChangeReason::ClosePress);
+    assert_eq!(
+        result.reason,
+        PopupResultReason::Closed(PopoverOpenChangeReason::ClosePress)
+    );
     assert_eq!(result.return_value.as_deref(), Some("accepted"));
     assert_eq!(
         *heard.borrow(),
@@ -449,7 +555,7 @@ fn popover_owner_close_unmounts_content_and_completes_once(cx: &mut TestAppConte
         crate::testing::settle(cx);
         view.read_with(cx, |view, _| {
             assert_eq!(view.root.api().is_open(), open);
-            assert_eq!(view.root.api().state().mounted, open);
+            assert_eq!(view.root.api().popup.state().mounted, open);
         });
         assert_eq!(cx.debug_bounds("popover-copy-link").is_some(), open);
     }
@@ -494,7 +600,7 @@ fn canceled_popover_stays_closed_and_accepted_close_finishes_after_exit(cx: &mut
     cx.update(|window, cx| focus.focus(window, cx));
     cx.simulate_keystrokes("ctrl-i");
     assert!(changes.borrow().is_empty());
-    assert!(!view.read_with(cx, |view, _| view.root.api().state().mounted));
+    assert!(!view.read_with(cx, |view, _| view.root.api().popup.state().mounted));
     veto.set(false);
     cx.simulate_keystrokes("ctrl-i");
     crate::testing::settle(cx);
@@ -502,12 +608,12 @@ fn canceled_popover_stays_closed_and_accepted_close_finishes_after_exit(cx: &mut
     cx.simulate_keystrokes("escape");
     view.read_with(cx, |view, _| {
         assert!(!view.root.api().is_open());
-        assert!(view.root.api().state().mounted);
+        assert!(view.root.api().popup.state().mounted);
     });
     assert_eq!(*changes.borrow(), [true]);
     cx.executor().advance_clock(Duration::from_millis(160));
     crate::testing::settle(cx);
-    assert!(!view.read_with(cx, |view, _| view.root.api().state().mounted));
+    assert!(!view.read_with(cx, |view, _| view.root.api().popup.state().mounted));
     assert_eq!(*changes.borrow(), [true, false]);
 }
 
@@ -527,7 +633,11 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
                 "view".into(),
                 self.first.clone(),
                 None,
-                Default::default(),
+                PopoverTriggerProps {
+                    shortcut: Some("ctrl+v".into()),
+                    payload: Some(1),
+                    ..Default::default()
+                },
                 window,
                 cx,
                 |_| div().w(px(100.)).h(px(24.)).child("View"),
@@ -554,7 +664,11 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
                 cx,
                 |_| div().w(px(85.)).h(px(60.)).child("Editor"),
             );
-            div().child(first).child(trigger).children(content)
+            bind_shortcuts(
+                div().child(first).child(trigger).children(content),
+                SHORTCUTS(window, cx),
+                |_, _| Default::default(),
+            )
         }
     }
 
@@ -585,8 +699,8 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
         );
     });
     crate::testing::settle(cx);
-    assert_eq!(controller.geometry().unwrap().anchor.width, px(0.));
-    assert_eq!(controller.state().trigger.as_deref(), Some("view"));
+    assert_eq!(controller.popup.geometry().unwrap().anchor.width, px(0.));
+    assert_eq!(controller.popup.state().trigger.as_deref(), Some("view"));
     let focus = example.read_with(cx, |example, _| example.trigger.clone());
     cx.update(|window, cx| focus.focus(window, cx));
     cx.simulate_keystrokes("enter");
@@ -595,8 +709,20 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
     });
     crate::testing::settle(cx);
     assert_eq!(controller.get_payload(), Some(2));
-    assert_eq!(controller.state().trigger, Some("edit".into()));
-    assert_eq!(controller.geometry().unwrap().anchor.width, px(80.));
+    assert_eq!(controller.popup.state().trigger, Some("edit".into()));
+    assert_eq!(controller.popup.geometry().unwrap().anchor.width, px(80.));
+
+    // The shortcut belongs to View, but Edit owns the open panel.
+    cx.simulate_keystrokes("ctrl-v");
+    crate::testing::settle(cx);
+    assert!(!controller.is_open());
+    assert_eq!(controller.get_payload(), Some(2));
+    assert_eq!(controller.popup.state().trigger.as_deref(), Some("edit"));
+    cx.simulate_keystrokes("ctrl-v");
+    crate::testing::settle(cx);
+    assert!(controller.is_open());
+    assert_eq!(controller.get_payload(), Some(1));
+    assert_eq!(controller.popup.state().trigger.as_deref(), Some("view"));
 }
 
 #[gpui::test]
@@ -747,8 +873,9 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
                     assert_eq!(graphic.left() - panel.left(), px(expected));
                 }
             }
-            let placement =
-                view.read_with(cx, |v, _| v.card.api().geometry().unwrap().arrow.unwrap());
+            let placement = view.read_with(cx, |v, _| {
+                v.card.api().popup.geometry().unwrap().arrow.unwrap()
+            });
             assert_eq!(placement.offset, px(expected));
             assert_eq!(placement.clamped, clamped);
             cx.update(|w, cx| {
@@ -763,7 +890,7 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
             let popup = view.read_with(cx, |v, _| v.card.api().clone());
             cx.update(|w, cx| assert!(popup.close(Default::default(), None, w, cx)));
             crate::testing::settle(cx);
-            assert!(popup.state().mounted);
+            assert!(popup.popup.state().mounted);
             assert_eq!(cx.debug_bounds("arrow-graphic"), Some(graphic));
             cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
             crate::testing::settle(cx);
@@ -774,7 +901,7 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
         });
         crate::testing::settle(cx);
         view.read_with(cx, |v, _| {
-            assert!(v.card.api().geometry().unwrap().arrow.is_none())
+            assert!(v.card.api().popup.geometry().unwrap().arrow.is_none())
         });
     }
 }
@@ -802,6 +929,7 @@ mod delayed_hover {
                 None,
                 PopoverTriggerProps {
                     disabled: self.disabled,
+                    shortcut: Some("ctrl+i".into()),
                     ..Default::default()
                 },
                 window,
@@ -831,7 +959,11 @@ mod delayed_hover {
                 cx,
                 |_| div().w(px(120.)).h(px(40.)).child("Copy link"),
             );
-            div().child(trigger).children(panel)
+            bind_shortcuts(
+                div().child(trigger).children(panel),
+                SHORTCUTS(window, cx),
+                |_, _| Default::default(),
+            )
         }
     }
 
@@ -841,6 +973,71 @@ mod delayed_hover {
             delay: Some(Duration::from_millis(200)),
             ..Default::default()
         }
+    }
+
+    #[gpui::test]
+    fn shortcut_closes_a_hover_preview_but_controller_open_keeps_it_open(cx: &mut TestAppContext) {
+        let clock = cx.background_executor.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| HoverFixture {
+            popup: Popover::new(options(true), window, cx),
+            disabled: false,
+            cancel_hover: false,
+            trigger: cx.focus_handle(),
+            content: cx.focus_handle(),
+        });
+        let controller = view.read_with(cx, |view, _| view.popup.api().clone());
+        let trigger = cx.debug_bounds("hover-share").unwrap().center();
+        let outside = point(px(400.), px(300.));
+        let focus = view.read_with(cx, |view, _| view.trigger.clone());
+        for shortcut in [false, true] {
+            cx.update(|window, cx| focus.focus(window, cx));
+            cx.simulate_mouse_move(trigger, None, Modifiers::default());
+            clock.advance_clock(Duration::from_millis(200));
+            crate::testing::settle(cx);
+            assert!(controller.is_open());
+            if shortcut {
+                cx.simulate_keystrokes("ctrl-i");
+                crate::testing::settle(cx);
+                assert!(!controller.is_open());
+            } else {
+                cx.update(|window, cx| drop(controller.open(Default::default(), window, cx)));
+                cx.simulate_mouse_move(outside, None, Modifiers::default());
+                crate::testing::settle(cx);
+                assert!(
+                    controller.is_open(),
+                    "a controller claimed the hover preview"
+                );
+                cx.update(|window, cx| {
+                    assert!(controller.close(Default::default(), None, window, cx))
+                });
+                crate::testing::settle(cx);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn controller_open_supersedes_the_pending_hover_even_after_close(cx: &mut TestAppContext) {
+        let clock = cx.background_executor.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| HoverFixture {
+            popup: Popover::new(options(true), window, cx),
+            disabled: false,
+            cancel_hover: false,
+            trigger: cx.focus_handle(),
+            content: cx.focus_handle(),
+        });
+        let controller = view.read_with(cx, |view, _| view.popup.api().clone());
+        let trigger = cx.debug_bounds("hover-share").unwrap().center();
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        clock.advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+        cx.update(|window, cx| {
+            drop(controller.open(Default::default(), window, cx));
+            assert!(controller.close(Default::default(), None, window, cx));
+        });
+        clock.advance_clock(Duration::from_millis(150));
+        crate::testing::settle(cx);
+        assert!(!controller.is_open());
     }
 
     #[gpui::test]
@@ -873,7 +1070,10 @@ mod delayed_hover {
                 )
             })
             .await;
-        assert_eq!(result.reason, ChangeReason::Imperative);
+        assert_eq!(
+            result.reason,
+            PopupResultReason::Closed(PopoverOpenChangeReason::Imperative)
+        );
         assert_eq!(result.source, ChangeSource::Programmatic);
         assert!(result.return_value.is_none());
         assert!(!controller.is_open());

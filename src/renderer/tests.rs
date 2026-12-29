@@ -6,8 +6,7 @@ use crate::{
         Attrs, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, SlotDefinition,
         SlotFactory, Subscription, define_primitive,
     },
-    popover::{Popover, PopoverArrow, PopoverOptions},
-    popups::Presentation,
+    popover::{Popover, PopoverArrow, PopoverOptions, PopoverPresentation},
     select::{Select, SelectApi, SelectArrow, SelectArrowState, SelectOptions, SelectPresentation},
     testing::mount,
     toast::{ToastDuration, ToastOptions, ToastRegion, ToastRegionOptions, create_toaster},
@@ -90,9 +89,9 @@ fn renderer_draws_arrows_only_in_anchor_positioned_presentations(cx: &mut TestAp
                     PopoverOptions {
                         default_open: true,
                         presentation: Some(if sheet {
-                            Presentation::Sheet
+                            PopoverPresentation::Sheet
                         } else {
-                            Presentation::Popover
+                            PopoverPresentation::Popover
                         }),
                         ..Default::default()
                     },

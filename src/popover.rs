@@ -9,7 +9,8 @@ use crate::{
     },
     platform::{Align, Anchor, Side},
     popups::{
-        Modal, POPOVER_PRESET, PopupContentProps, PopupController, PopupFocusTarget, PopupOptions,
+        DialogModal, Modal, POPOVER_PRESET, PopupChangeOptions, PopupContentProps, PopupController,
+        PopupFocusTarget, PopupOpenOptions, PopupOptions, PopupResult, PopupResultReason,
         PopupTriggerProps, Presentation, TriggerInteraction, create_popup, popup_arrow,
         popup_close, popup_content_with_options, popup_description, popup_title,
         popup_trigger_with_options, popup_viewport,
@@ -22,7 +23,71 @@ use gpui::{
 use std::{rc::Rc, time::Duration};
 
 /// Imperative access to a popover.
-pub type PopoverController<P = (), R = String> = PopupController<P, R>;
+#[derive(Clone, Debug)]
+pub struct PopoverController<P = (), R = String> {
+    pub(crate) popup: PopupController<P, R>,
+}
+
+impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopoverController<P, R> {
+    /// Whether the popover is open.
+    #[must_use]
+    #[doc(alias = "isOpen")]
+    pub fn is_open(&self) -> bool {
+        self.popup.is_open()
+    }
+    /// Payload of the opening trigger.
+    #[must_use]
+    #[doc(alias = "getPayload")]
+    pub fn get_payload(&self) -> Option<P> {
+        self.popup.get_payload()
+    }
+    /// Open and await the result of closing.
+    pub fn open(
+        &self,
+        options: PopupOpenOptions<P, PopoverPayloadChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl Future<Output = PopupResult<R, PopupResultReason<PopoverOpenChangeReason>>> + use<P, R>
+    {
+        self.popup.open_typed(options, window, cx)
+    }
+    /// Propose an open or closed state.
+    #[doc(alias = "setOpen")]
+    pub fn set_open(
+        &self,
+        open: bool,
+        options: PopupChangeOptions<PopoverOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.popup.set_open(open, options.into_shared(), window, cx)
+    }
+    /// Close with an optional return value.
+    pub fn close(
+        &self,
+        options: PopupChangeOptions<PopoverOpenChangeReason>,
+        value: Option<R>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.popup.close(options.into_shared(), value, window, cx)
+    }
+    /// Toggle the popover.
+    pub fn toggle(
+        &self,
+        options: PopupChangeOptions<PopoverOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.popup.toggle(options.into_shared(), window, cx)
+    }
+    /// Focus the trigger.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if !self.popup.detached() {
+            self.popup.focus(window, cx);
+        }
+    }
+}
 
 /// The operations shared by mounted parts and detached controllers.
 pub type PopoverApi<P = (), R = String> = PopoverController<P, R>;
@@ -31,7 +96,9 @@ pub type PopoverApi<P = (), R = String> = PopoverController<P, R>;
 #[must_use]
 #[doc(alias = "createPopoverController")]
 pub fn create_popover_controller<P, R>() -> PopoverController<P, R> {
-    create_popup(POPOVER_PRESET, None, None)
+    PopoverController {
+        popup: create_popup(POPOVER_PRESET, None, None).with_root_owner(),
+    }
 }
 
 /// Why the popover's open state changed.
@@ -75,40 +142,44 @@ pub enum PopoverOpenChangeReason {
     WindowBlur,
 }
 
-impl From<ChangeReason> for PopoverOpenChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::AnchorHidden => Self::AnchorHidden,
-            ChangeReason::Swipe => Self::Swipe,
-            ChangeReason::Back => Self::Back,
-            ChangeReason::ClosePress => Self::ClosePress,
-            ChangeReason::EscapeKey => Self::EscapeKey,
-            ChangeReason::FocusOut => Self::FocusOut,
-            ChangeReason::OutsidePress => Self::OutsidePress,
-            ChangeReason::Shortcut => Self::Shortcut,
-            ChangeReason::TriggerHover => Self::TriggerHover,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            ChangeReason::WindowBlur => Self::WindowBlur,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    PopoverOpenChangeReason,
+    AnchorHidden,
+    Swipe,
+    Back,
+    ClosePress,
+    EscapeKey,
+    FocusOut,
+    Imperative,
+    OutsidePress,
+    Shortcut,
+    TriggerHover,
+    TriggerPress,
+    WindowBlur
+);
 
 /// Dismissal gestures that can be refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PopoverDismissReason {
-    /// Window back navigation.
-    #[doc(alias = "back")]
-    Back,
-    /// Escape was pressed.
-    #[doc(alias = "escape-key")]
-    EscapeKey,
-    /// A pointer pressed outside the popover.
-    #[doc(alias = "outside-press")]
-    OutsidePress,
-    /// A sheet was swiped down.
-    #[doc(alias = "swipe")]
-    Swipe,
+pub type PopoverDismissReason = crate::kernel::DismissAttemptReason;
+
+/// How a popover presents when it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopoverPresentation {
+    /// Anchor the panel to its trigger.
+    Popover,
+    /// Show a sheet at the bottom of the window.
+    Sheet,
+    /// Use a sheet on narrow touch screens.
+    Auto,
+}
+
+impl From<PopoverPresentation> for Presentation {
+    fn from(mode: PopoverPresentation) -> Self {
+        match mode {
+            PopoverPresentation::Popover => Self::Popover,
+            PopoverPresentation::Sheet => Self::Sheet,
+            PopoverPresentation::Auto => Self::Auto,
+        }
+    }
 }
 
 /// Why the popover's payload state changed.
@@ -128,16 +199,13 @@ pub enum PopoverPayloadChangeReason {
     TriggerPress,
 }
 
-impl From<ChangeReason> for PopoverPayloadChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::Shortcut => Self::Shortcut,
-            ChangeReason::TriggerHover => Self::TriggerHover,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    PopoverPayloadChangeReason,
+    Imperative,
+    Shortcut,
+    TriggerHover,
+    TriggerPress
+);
 
 type OpenChanged<R> =
     Rc<dyn Fn(bool, &mut crate::popups::PopupOpenChangeDetails<'_, R, PopoverOpenChangeReason>)>;
@@ -152,7 +220,7 @@ pub struct PopoverOptions<P = (), R = String> {
     /// Whether an uncontrolled card starts open.
     #[doc(alias = "defaultOpen")]
     pub default_open: bool,
-    /// The delay before pointer hover or keyboard focus opens the popover.
+    /// The delay before pointer hover opens the popover.
     pub delay: Option<Duration>,
     /// The time before leaving the trigger and card closes it.
     #[doc(alias = "closeDelay")]
@@ -160,12 +228,12 @@ pub struct PopoverOptions<P = (), R = String> {
     /// Keeps the closing card mounted for the native exit animation.
     pub exit_duration: Duration,
     /// Modality of the popover.
-    pub modal: Option<Modal>,
+    pub modal: Option<DialogModal>,
     /// Whether pointer hover also opens the popover.
     #[doc(alias = "openOnHover")]
     pub open_on_hover: bool,
     /// How the popover presents.
-    pub presentation: Option<Presentation>,
+    pub presentation: Option<PopoverPresentation>,
     /// Whether dismissal gestures can close the popover.
     pub dismissible: Option<bool>,
     /// Receives a refused dismissal.
@@ -238,7 +306,7 @@ impl PopoverPrimitive {
             .with("closeDelay", PropKind::Number)
             .with("modal", PropKind::Value)
             .with("openOnHover", PropKind::Boolean)
-            .with("presentation", PropKind::Value)
+            .with("presentation", PropKind::String)
             .with("dismissible", PropKind::Boolean)
             .with("onDismissAttempt", PropKind::Callback)
             .with("onOpenChange", PropKind::Callback)
@@ -254,11 +322,11 @@ impl PopoverPrimitive {
         [
             "trigger",
             "content",
-            "arrow",
-            "close",
+            "viewport",
             "title",
             "description",
-            "viewport",
+            "close",
+            "arrow",
             "shortcut",
         ]
     }
@@ -268,17 +336,23 @@ impl PopoverPrimitive {
 #[derive(Debug)]
 pub struct Popover<P = (), R = String> {
     api: PopoverApi<P, R>,
+    _lease: crate::popups::PopupLease<P, R>,
 }
 
 impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
     /// Creates a root, attaching the initial options and optional controller.
     #[must_use]
     pub fn new(options: PopoverOptions<P, R>, window: &mut Window, cx: &mut App) -> Self {
-        let api = options.controller.clone().unwrap_or_else(|| {
-            create_popup(POPOVER_PRESET, options.open, Some(options.default_open))
-        });
+        let api = options
+            .controller
+            .clone()
+            .unwrap_or_else(|| PopoverController {
+                popup: create_popup(POPOVER_PRESET, options.open, Some(options.default_open))
+                    .with_root_owner(),
+            });
+        let lease = api.popup.mount_root();
         if options.open.is_none() && options.default_open && !api.is_open() {
-            api.configure(
+            api.popup.configure(
                 PopupOptions {
                     open: Some(true),
                     ..PopupOptions::default()
@@ -287,7 +361,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
                 cx,
             );
         }
-        let card = Self { api };
+        let card = Self { api, _lease: lease };
         card.configure(options, window, cx);
         card
     }
@@ -337,11 +411,13 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
                 },
             ) as Rc<crate::popups::OnPayloadChange<P>>
         });
-        self.api.configure(
+        #[cfg(debug_assertions)]
+        self.api.popup.set_owner_debug(options.debug);
+        self.api.popup.configure(
             PopupOptions {
                 open: options.open,
-                modal: options.modal,
-                presentation: options.presentation,
+                modal: options.modal.map(Into::into),
+                presentation: options.presentation.map(Into::into),
                 open_on_hover: options.open_on_hover,
                 dismissible: options.dismissible,
                 on_dismiss_attempt: options.on_dismiss_attempt,
@@ -435,7 +511,7 @@ impl PopoverTrigger {
             .into_any();
         };
         popup_trigger_with_options(
-            controller,
+            &controller.popup,
             id,
             focus,
             anchor,
@@ -523,7 +599,7 @@ impl PopoverContent {
         render: impl Fn(PopoverContentState<P>) -> Div + 'static,
     ) -> Option<AnyElement> {
         popup_content_with_options(
-            card.api(),
+            &card.api().popup,
             focus,
             PopupContentProps {
                 side: Some(props.side.unwrap_or(Side::Bottom)),
@@ -573,10 +649,10 @@ impl PopoverArrow {
         card: &Popover<P, R>,
         render: impl FnOnce(PopoverArrowState) -> AnyElement,
     ) -> AnyElement {
-        popup_arrow(card.api(), |state| {
+        popup_arrow(&card.api().popup, |state| {
             render(PopoverArrowState {
                 open: state.open,
-                geometry: card.api().geometry(),
+                geometry: card.api().popup.geometry(),
             })
         })
     }
@@ -597,7 +673,7 @@ impl PopoverClose {
         value: Option<R>,
         element: impl Element + InteractiveElement,
     ) -> AnyElement {
-        popup_close(root.api(), id, value, element)
+        popup_close(&root.api().popup, id, value, element)
     }
 }
 /// Renders a popover title and uses its text for accessible naming.
@@ -610,7 +686,7 @@ impl PopoverTitle {
         text: impl Into<SharedString>,
         element: Div,
     ) -> AnyElement {
-        popup_title(&root.api, text, element)
+        popup_title(&root.api.popup, text, element)
     }
 }
 /// Renders a popover description and uses its text for the accessible description.
@@ -623,7 +699,7 @@ impl PopoverDescription {
         text: impl Into<SharedString>,
         element: Div,
     ) -> AnyElement {
-        popup_description(&root.api, text, element)
+        popup_description(&root.api.popup, text, element)
     }
 }
 /// The optional sheet viewport.

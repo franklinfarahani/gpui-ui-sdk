@@ -94,7 +94,7 @@ Set `dismissible` to `false` to refuse Escape, outside presses, Back and swipe d
 
 Set `modal_above` to let the page remain interactive at and below the given resting point. Above it, your `modal` mode applies. The content state exposes `interactive` and `modal` so the backdrop and panel can reflect the change without moving focus.
 
-The default `Modal::Full` blocks the page and traps focus. `Modal::TrapFocus` keeps Tab inside while allowing outside clicks. `Modal::None` lets focus and pointer interaction leave the drawer. Use `close_on_outside_press` to choose whether an outside click closes a non-modal drawer.
+The default `DialogModal::Full` blocks the page and traps focus. `DialogModal::TrapFocus` keeps Tab inside while allowing outside clicks. `DialogModal::None` lets focus and pointer interaction leave the drawer. Use `close_on_outside_press` to choose whether an outside click closes a non-modal drawer.
 
 <Demo
   name="drawer/non-modal"
@@ -275,6 +275,8 @@ Open, payload, snap point and dismissal callbacks report the initiating action.
 Use `create_drawer_controller` to open and close the drawer from code, get its payload, or read and change its snap point.
 
 <Methods file="src/drawer.rs" of="DrawerController" />
+
+`close`, `toggle` and `set_open` take `DrawerOpenChangeReason` in their change options. The payload options for `open` take `DrawerPayloadChangeReason`. The result reports a `PopupResultReason<DrawerOpenChangeReason>` with the close reason or an unmount, plus any supplied return value.
 
 ### Events
 

@@ -555,6 +555,52 @@ fn drawer_content_shrinks_flush_grows_smoothly_and_reports_a_merged_destination(
 }
 
 #[gpui::test]
+fn drawer_releases_an_active_drag_to_the_resized_detent(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = changes.clone();
+    let mut v = show(
+        cx,
+        DrawerOptions {
+            default_open: true,
+            snap_points: vec![SMALL, LARGE, SnapPoint::Content],
+            driver: DrawerDriver::Pointer,
+            on_snap_point_change: Some(Rc::new(move |point, details| {
+                recorded.borrow_mut().push((point, details.reason));
+            })),
+            ..Default::default()
+        },
+    );
+    let api = v.read(|v, _, _| v.root.api().clone());
+    let start = v.part("resize").unwrap();
+    let end = start - gpui::point(px(0.), px(270.));
+    touch(&mut v, Started, start);
+    touch(&mut v, Moved, end);
+    let dragged = api.model.extent.get();
+    assert!(dragged > 350.);
+    assert!(api.model.dragging.get());
+
+    let entity = v.root().clone();
+    entity.update(v.context(), |view, cx| {
+        view.height = 200.;
+        cx.notify();
+    });
+    v.settle();
+    assert_eq!(api.model.extent.get(), dragged);
+    assert_eq!(api.get_snap_point(), Some(SMALL));
+    assert!(changes.borrow().is_empty());
+
+    touch(&mut v, Ended, end);
+    finish(&mut v);
+    assert_eq!(api.get_snap_point(), Some(SnapPoint::Content));
+    assert_eq!(api.model.extent.get(), 200.);
+    assert_eq!(
+        *changes.borrow(),
+        [(SnapPoint::Content, DrawerSnapPointChangeReason::Swipe)]
+    );
+}
+
+#[gpui::test]
 fn drawer_scroll_snap_distinguishes_wheel_axis_idle_and_veto(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
     for veto in [false, true] {
@@ -1044,7 +1090,7 @@ async fn drawer_detached_controller_cannot_open_or_retain_old_payload(cx: &mut T
         )
     });
     drop(root);
-    assert_eq!(pending.await.reason, ChangeReason::Unmount);
+    assert_eq!(pending.await.reason, PopupResultReason::Unmount);
     assert_eq!(controller.get_payload(), None);
     cx.update(|w, cx| {
         assert!(!controller.set_open(true, Default::default(), w, cx));
@@ -1052,7 +1098,7 @@ async fn drawer_detached_controller_cannot_open_or_retain_old_payload(cx: &mut T
     });
     let detached = cx.update(|w, cx| controller.open(Default::default(), w, cx));
     assert!(!controller.is_open());
-    assert_eq!(detached.await.reason, ChangeReason::Unmount);
+    assert_eq!(detached.await.reason, PopupResultReason::Unmount);
 }
 
 #[gpui::test]
@@ -1086,6 +1132,55 @@ fn drawer_touch_momentum_cannot_restart_the_sheet_after_a_pan_ends(cx: &mut Test
     finish(&mut v);
     assert!(api.is_open());
     assert_eq!(api.get_snap_point(), Some(SMALL));
+}
+
+#[gpui::test]
+fn drawer_new_touch_stops_the_inner_scroll_coast(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    for interrupt in [false, true] {
+        let handle = gpui::ScrollHandle::new();
+        let mut v = show(
+            cx,
+            DrawerOptions {
+                default_open: true,
+                driver: DrawerDriver::Pointer,
+                scroll_handle: Some(handle.clone()),
+                ..options()
+            },
+        );
+        let pan = |v: &mut Mounted<View>, position, touch_phase, delta| {
+            v.context().simulate_event(ScrollEvent {
+                position,
+                source: ScrollSource::Touch,
+                modifiers: Default::default(),
+                touch_phase,
+                delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+            });
+        };
+        let origin = v.part("list").unwrap() - point(px(0.), px(30.));
+        for (phase, delta) in [
+            (TouchPhase::Started, -100.),
+            (TouchPhase::Moved, -130.),
+            (TouchPhase::Ended, 0.),
+        ] {
+            pan(&mut v, origin, phase, delta);
+            v.context()
+                .executor()
+                .advance_clock(Duration::from_millis(16));
+        }
+        let released = handle.offset().y;
+        assert!(released < px(0.));
+        if interrupt {
+            let position = v.part("list").unwrap() - point(px(0.), px(30.));
+            pan(&mut v, position, TouchPhase::Started, 0.);
+        }
+        v.settle();
+        if interrupt {
+            assert_eq!(handle.offset().y, released);
+        } else {
+            assert!(handle.offset().y < released);
+        }
+    }
 }
 
 #[gpui::test]

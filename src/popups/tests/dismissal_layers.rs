@@ -69,7 +69,7 @@ fn popover_dismissal_preserves_explicit_close_and_default_escape(cx: &mut TestAp
                 expected,
                 &attempts,
                 &changes,
-                POPUP_REASONS,
+                POPUP_REASONS.map(crate::popover::PopoverOpenChangeReason::from),
                 |reason| {
                     let accepted = api.set_open(
                         false,

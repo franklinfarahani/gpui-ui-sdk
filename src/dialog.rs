@@ -141,22 +141,19 @@ pub enum DialogOpenChangeReason {
     #[doc(alias = "trigger-press")]
     TriggerPress,
 }
-impl From<ChangeReason> for DialogOpenChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::Action => Self::Action,
-            ChangeReason::Back => Self::Back,
-            ChangeReason::ClosePress => Self::ClosePress,
-            ChangeReason::EscapeKey => Self::EscapeKey,
-            ChangeReason::OutsidePress => Self::OutsidePress,
-            ChangeReason::ParentClose => Self::ParentClose,
-            ChangeReason::Shortcut => Self::Shortcut,
-            ChangeReason::Swipe => Self::Swipe,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    DialogOpenChangeReason,
+    Action,
+    Back,
+    ClosePress,
+    EscapeKey,
+    Imperative,
+    OutsidePress,
+    ParentClose,
+    Shortcut,
+    Swipe,
+    TriggerPress
+);
 /// Upstream `AlertDialogOpenChangeReason` change vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertDialogOpenChangeReason {
@@ -212,15 +209,12 @@ pub enum DialogPayloadChangeReason {
     #[doc(alias = "trigger-press")]
     TriggerPress,
 }
-impl From<ChangeReason> for DialogPayloadChangeReason {
-    fn from(reason: ChangeReason) -> Self {
-        match reason {
-            ChangeReason::Shortcut => Self::Shortcut,
-            ChangeReason::TriggerPress => Self::TriggerPress,
-            _ => Self::Imperative,
-        }
-    }
-}
+crate::popups::popup_reasons!(
+    DialogPayloadChangeReason,
+    Imperative,
+    Shortcut,
+    TriggerPress
+);
 /// Options of the `DialogShared` root.
 #[derive(Clone)]
 pub struct DialogSharedOptions {

@@ -3329,6 +3329,46 @@
       "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
     },
     {
+      "path": "popover::PopoverPresentation",
+      "kind": "enum",
+      "reason": "Rust needs a named type for PopoverOptions.presentation. The shared Presentation also permits Dialog, which the pinned popover does not accept."
+    },
+    {
+      "path": "popover::PopoverPresentation::Popover",
+      "kind": "variant",
+      "reason": "Rust represents the inline popover option of PopoverPresentation with this variant."
+    },
+    {
+      "path": "popover::PopoverPresentation::Sheet",
+      "kind": "variant",
+      "reason": "Rust represents the inline sheet option of PopoverPresentation with this variant."
+    },
+    {
+      "path": "popover::PopoverPresentation::Auto",
+      "kind": "variant",
+      "reason": "Rust represents the inline auto option of PopoverPresentation with this variant."
+    },
+    {
+      "path": "popups::DialogModal",
+      "kind": "enum",
+      "reason": "Rust needs a named type for the boolean or trap-focus union in PopoverOptions.modal and DrawerOptions.modal. The shared Modal also permits pointer-only capture."
+    },
+    {
+      "path": "popups::DialogModal::None",
+      "kind": "variant",
+      "reason": "Rust represents the inline false option of DialogModal with this variant."
+    },
+    {
+      "path": "popups::DialogModal::Full",
+      "kind": "variant",
+      "reason": "Rust represents the inline true option of DialogModal with this variant."
+    },
+    {
+      "path": "popups::DialogModal::TrapFocus",
+      "kind": "variant",
+      "reason": "Rust represents the inline trap-focus option of DialogModal with this variant."
+    },
+    {
       "path": "popups::Modal::Full",
       "kind": "variant",
       "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."

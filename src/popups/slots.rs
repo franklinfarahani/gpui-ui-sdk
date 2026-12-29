@@ -296,7 +296,7 @@ struct TriggerBinding<P, R> {
 
 impl<P, R> Drop for TriggerBinding<P, R> {
     fn drop(&mut self) {
-        let Some(owner) = self.mount.0.upgrade() else {
+        let Some(owner) = self.mount.owner.upgrade() else {
             return;
         };
         let mut popup = owner.borrow_mut();
@@ -737,6 +737,9 @@ where
                 return;
             };
             let controller = PopupController(inner);
+            if controller.detached() {
+                return;
+            }
             let mut popup = controller.0.borrow_mut();
             if (matches!(
                 reason,
@@ -768,15 +771,13 @@ where
                     return;
                 }
             }
-            let pin_hover = toggle
+            let shortcut_close = was_open && reason == ChangeReason::Shortcut;
+            let pin_hover = !shortcut_close
+                && toggle
                 && active
                 && (popup.preset.behavior != PopupBehavior::Tooltip || tooltip_toggle)
                 && popup.opening_reason == ChangeReason::TriggerHover;
-            let closing = close_tooltip
-                || (toggle && active && !pin_hover)
-                || (was_open
-                    && reason == ChangeReason::Shortcut
-                    && preset.behavior == PopupBehavior::Dialog);
+            let closing = close_tooltip || (toggle && active && !pin_hover) || shortcut_close;
             if pin_hover {
                 popup.opening_reason = ChangeReason::TriggerPress;
                 popup.next_hover.take();

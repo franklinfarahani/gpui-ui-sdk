@@ -14,8 +14,8 @@ use crate::{
     motion::SheetPhysics,
     platform::PhysicalSide,
     popups::{
-        self, Modal, PopupChangeOptions, PopupController, PopupOpenOptions, PopupResult,
-        Presentation,
+        self, DialogModal, Modal, PopupChangeOptions, PopupController, PopupOpenOptions,
+        PopupResult, PopupResultReason, Presentation,
     },
 };
 use gpui::{App, Bounds, Pixels, SharedString, Window};
@@ -117,7 +117,7 @@ pub struct DrawerOptions<P = (), R = String> {
     /// Native entrance animation length before reporting completion.
     pub enter_duration: Duration,
     /// Block the page, only trap focus, or leave it usable.
-    pub modal: Modal,
+    pub modal: DialogModal,
     /// Defaults to true unless non-modal.
     #[doc(alias = "closeOnOutsidePress")]
     pub close_on_outside_press: Option<bool>,
@@ -167,7 +167,7 @@ impl<P, R> Default for DrawerOptions<P, R> {
             on_payload_change: None,
             exit_duration: Duration::from_millis(500),
             enter_duration: Duration::from_millis(500),
-            modal: Modal::Full,
+            modal: DialogModal::Full,
             close_on_outside_press: None,
             side: DrawerSide::Bottom,
             rtl: false,
@@ -279,7 +279,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> 
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        !self.popup.detached_drawer()
+        !self.popup.detached()
             && self
                 .model
                 .change(point.into(), options.unwrap_or_default(), window, cx)
@@ -299,36 +299,42 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> 
     /// Open and await the result of closing.
     pub fn open(
         &self,
-        options: PopupOpenOptions<P>,
+        options: PopupOpenOptions<P, DrawerPayloadChangeReason>,
         window: &mut Window,
         cx: &mut App,
-    ) -> impl Future<Output = PopupResult<R>> + use<P, R> {
-        self.popup.open(options, window, cx)
+    ) -> impl Future<Output = PopupResult<R, PopupResultReason<DrawerOpenChangeReason>>> + use<P, R>
+    {
+        self.popup.open_typed(options, window, cx)
     }
     /// Propose an open or closed state.
     #[doc(alias = "setOpen")]
     pub fn set_open(
         &self,
         open: bool,
-        options: PopupChangeOptions,
+        options: PopupChangeOptions<DrawerOpenChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        self.popup.set_open(open, options, window, cx)
+        self.popup.set_open(open, options.into_shared(), window, cx)
     }
     /// Close with an optional return value.
     pub fn close(
         &self,
-        options: PopupChangeOptions,
+        options: PopupChangeOptions<DrawerOpenChangeReason>,
         value: Option<R>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        self.popup.close(options, value, window, cx)
+        self.popup.close(options.into_shared(), value, window, cx)
     }
     /// Toggle the drawer.
-    pub fn toggle(&self, options: PopupChangeOptions, window: &mut Window, cx: &mut App) -> bool {
-        self.popup.toggle(options, window, cx)
+    pub fn toggle(
+        &self,
+        options: PopupChangeOptions<DrawerOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.popup.toggle(options.into_shared(), window, cx)
     }
     /// Focus the trigger.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -390,7 +396,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> 
             controller: Some(self.popup.clone()),
             open: o.open,
             default_open: o.default_open,
-            modal: o.modal,
+            modal: o.modal.into(),
             close_on_outside_press: o.close_on_outside_press,
             presentation: Presentation::Sheet,
             dismissible: o.dismissible,

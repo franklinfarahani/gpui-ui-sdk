@@ -113,7 +113,7 @@ impl Render for Note {
                             .map_or_else(String::new, |value| format!(", {value}"));
                         log(format!(
                             "Closed by {} ({}){value}",
-                            result.reason.as_str(),
+                            gpui_ui_sdk::kernel::ChangeReason::from(result.reason).as_str(),
                             format!("{:?}", result.source).to_lowercase()
                         ));
                     })

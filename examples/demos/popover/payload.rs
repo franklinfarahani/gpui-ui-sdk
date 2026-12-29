@@ -6,11 +6,11 @@ use gpui::{
     App, Bounds, Context, FocusHandle, Pixels, Render, SharedString, Window, div, prelude::*, px,
 };
 use gpui_ui_sdk::{
-    kernel::{ChangeReason, InputEvent},
+    kernel::InputEvent,
     platform::{Align, Anchor, VirtualAnchor},
     popover::{
         Popover, PopoverClose, PopoverContent, PopoverContentProps, PopoverDescription,
-        PopoverOptions, PopoverTitle, PopoverTrigger, PopoverTriggerProps,
+        PopoverOpenChangeReason, PopoverOptions, PopoverTitle, PopoverTrigger, PopoverTriggerProps,
     },
     popups::{PopupChangeOptions, PopupOpenOptions},
     select::{
@@ -144,7 +144,7 @@ impl Render for Preview {
                                         }
                                         popup.close(
                                             PopupChangeOptions {
-                                                reason: Some(ChangeReason::ClosePress),
+                                                reason: Some(PopoverOpenChangeReason::ClosePress),
                                                 event: Some(InputEvent::Click(event.clone())),
                                             },
                                             Some("save".into()),
@@ -187,7 +187,7 @@ impl Render for Preview {
                         let result = finished.await;
                         log(format!(
                             "Closed ({}), returned {}",
-                            result.reason.as_str(),
+                            gpui_ui_sdk::kernel::ChangeReason::from(result.reason).as_str(),
                             result.return_value.as_deref().unwrap_or("nothing")
                         ));
                     })

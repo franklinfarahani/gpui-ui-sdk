@@ -250,6 +250,35 @@ impl SheetMachine {
         self.resting
     }
 
+    // Keep the current extent and drag anchor when the driver remeasures.
+    // The next input should use the newly resolved detents.
+    pub(crate) fn update_gesture_layout(
+        &mut self,
+        snap_extents: impl Iterator<Item = f64> + Clone,
+        resting: Option<usize>,
+        dimension: f64,
+        dismissible: bool,
+        physics: SheetPhysics,
+    ) {
+        if !self.candidates[1..]
+            .iter()
+            .copied()
+            .eq(snap_extents.clone())
+        {
+            self.candidates.truncate(1);
+            self.candidates.extend(snap_extents);
+        }
+        self.resting = resting;
+        self.dimension = dimension;
+        self.dismissible = dismissible;
+        self.physics = physics;
+        if let Phase::Dragging(drag) = &mut self.phase {
+            drag.resume = drag
+                .resume
+                .and_then(|(_, origin)| resting.map(|index| (index, origin)));
+        }
+    }
+
     /// Samples the extent and its velocity, positive toward larger extents.
     #[must_use]
     pub fn motion(&self, time: f64) -> (f64, f64) {

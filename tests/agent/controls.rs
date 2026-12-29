@@ -971,35 +971,19 @@ fn native_popover_agent_distinguishes_close_veto_from_already_closed(cx: &mut Te
     };
     use std::rc::Rc;
 
-    struct Cards([PopoverController; 2]);
+    struct Cards([Popover; 2]);
     impl Render for Cards {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            gpui::div().children(self.0.iter().cloned().enumerate().filter_map(
-                |(index, controller)| {
-                    let root = Popover::new(
-                        PopoverOptions {
-                            controller: Some(controller),
-                            default_open: index == 0,
-                            on_open_change: Some(Rc::new(|_, details| {
-                                if details.source == ChangeSource::Agent {
-                                    details.cancel();
-                                }
-                            })),
-                            ..Default::default()
-                        },
-                        window,
-                        cx,
-                    );
-                    PopoverContent::bind(
-                        &root,
-                        cx.focus_handle(),
-                        Default::default(),
-                        window,
-                        cx,
-                        |_| gpui::div().child("Popover content"),
-                    )
-                },
-            ))
+            gpui::div().children(self.0.iter().filter_map(|root| {
+                PopoverContent::bind(
+                    root,
+                    cx.focus_handle(),
+                    Default::default(),
+                    window,
+                    cx,
+                    |_| gpui::div().child("Popover content"),
+                )
+            }))
         }
     }
     struct Card {
@@ -1035,8 +1019,25 @@ fn native_popover_agent_distinguishes_close_veto_from_already_closed(cx: &mut Te
                 .ok_or_else(|| "Popover close was canceled".into())
         }
     }
-    let controllers = std::array::from_fn(|_| create_popover_controller());
-    let (_, cx) = cx.add_window_view(|_, _| Cards(controllers.clone()));
+    let controllers: [PopoverController; 2] = std::array::from_fn(|_| create_popover_controller());
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        Cards(std::array::from_fn(|index| {
+            Popover::new(
+                PopoverOptions {
+                    controller: Some(controllers[index].clone()),
+                    default_open: index == 0,
+                    on_open_change: Some(Rc::new(|_, details| {
+                        if details.source == ChangeSource::Agent {
+                            details.cancel();
+                        }
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        }))
+    });
     cx.run_until_parked();
     let cards = cx.update(|window, cx| {
         ["Share", "Invite"].map(|label| {

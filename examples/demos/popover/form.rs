@@ -5,8 +5,10 @@ use gpui_ui_sdk::popover::{
     PopoverTrigger, PopoverTriggerProps,
 };
 use gpui_ui_sdk::{
+    button::{Button, ButtonType},
     field::{Field, FieldLabel},
-    input::{Input, InputController, create_input_controller},
+    form::Form,
+    input::Input,
     popups::PopupChangeOptions,
 };
 use std::rc::Rc;
@@ -15,8 +17,6 @@ struct Preview {
     card: Rc<Popover>,
     trigger: FocusHandle,
     content: FocusHandle,
-    name: InputController,
-    save: FocusHandle,
 }
 
 fn button(label: &'static str) -> Div {
@@ -40,14 +40,15 @@ impl Render for Preview {
             "edit-profile".into(),
             self.trigger.clone(),
             None,
-            PopoverTriggerProps::default(),
+            PopoverTriggerProps {
+                label: Some("Edit Profile".into()),
+                ..Default::default()
+            },
             window,
             cx,
             |_| button("Edit Profile"),
         );
         let card = self.card.clone();
-        let name = self.name.clone();
-        let save_focus = self.save.clone();
         let content = PopoverContent::bind(
             &self.card,
             self.content.clone(),
@@ -55,7 +56,6 @@ impl Render for Preview {
             window,
             cx,
             move |_| {
-                let input = name.clone();
                 let save = card.api().clone();
                 div()
                     .w(px(260.))
@@ -82,52 +82,53 @@ impl Render for Preview {
                             .child("Your name shows on your posts."),
                     ))
                     .child(
-                        Field::new()
-                            .map(styles::field)
-                            .child(FieldLabel::new().map(styles::field_label).child("Name"))
-                            .child(
-                                Input::new()
-                                    .name("name")
-                                    .required(true)
-                                    .controller(&name)
-                                    .default_value("Hollis Grant")
-                                    .h(px(32.))
-                                    .px_2()
-                                    .border_1()
-                                    .border_color(colors.line)
-                                    .rounded_md(),
-                            ),
-                    )
-                    .child(
-                        div()
+                        Form::new()
+                            .id("edit-profile-form")
                             .flex()
-                            .justify_end()
+                            .flex_col()
                             .gap_2()
-                            .child(PopoverClose::bind(
-                                &card,
-                                "cancel-profile",
-                                None,
-                                button("Cancel"),
-                            ))
+                            .on_submit(move |data, window, cx| {
+                                if let Some(name) = data.get("name") {
+                                    crate::shared::log(format!("Saved {name}"));
+                                    save.close(PopupChangeOptions::default(), None, window, cx);
+                                }
+                            })
                             .child(
-                                button("Save")
-                                    .id("save-profile")
-                                    .role(gpui::Role::Button)
-                                    .track_focus(&save_focus)
-                                    .bg(colors.ink)
-                                    .text_color(colors.paper)
-                                    .on_click(move |_, window, cx| {
-                                        let name = input.get_value();
-                                        if !name.trim().is_empty() {
-                                            crate::shared::log(format!("Saved {name}"));
-                                            save.close(
-                                                PopupChangeOptions::default(),
-                                                None,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }),
+                                Field::new()
+                                    .map(styles::field)
+                                    .child(FieldLabel::new().map(styles::field_label).child("Name"))
+                                    .child(
+                                        Input::new()
+                                            .name("name")
+                                            .required(true)
+                                            .default_value("Hollis Grant")
+                                            .h(px(32.))
+                                            .px_2()
+                                            .border_1()
+                                            .border_color(colors.line)
+                                            .rounded_md(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(PopoverClose::bind(
+                                        &card,
+                                        "cancel-profile",
+                                        None,
+                                        button("Cancel"),
+                                    ))
+                                    .child(
+                                        styles::button(
+                                            Button::new()
+                                                .id("save-profile")
+                                                .r#type(ButtonType::Submit),
+                                            true,
+                                        )
+                                        .child("Save"),
+                                    ),
                             ),
                     )
             },
@@ -139,9 +140,28 @@ impl Render for Preview {
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, |window, cx| Preview {
         card: Rc::new(Popover::new(Default::default(), window, cx)),
-        name: create_input_controller(),
-        save: cx.focus_handle().tab_stop(true),
         trigger: cx.focus_handle().tab_stop(true),
         content: cx.focus_handle(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::{focused, mount, nodes, press};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn edit_profile_validates_and_submits_with_enter(cx: &mut TestAppContext) {
+        let view = mount("popover/form", cx);
+        press("tab enter", view);
+        assert_eq!(focused(view)["label"], "Name");
+        press("ctrl-a backspace enter", view);
+        assert!(
+            nodes("Dialog", view)
+                .iter()
+                .any(|node| node["label"] == "Edit profile")
+        );
+        press("a enter", view);
+        assert_eq!(focused(view)["label"], "Edit Profile");
+    }
 }

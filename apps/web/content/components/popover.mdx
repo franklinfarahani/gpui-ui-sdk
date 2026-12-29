@@ -36,7 +36,7 @@ Store a `Popover` with your view. Bind the trigger and content to the same root.
 
 ## Forms
 
-Place native field and input parts inside the content. Their focus handles participate in the popup’s focus navigation.
+Place a native `Form` in the content with a named input and a submit button. The form validates the input and passes its submitted values to `on_submit`. In this example the handler logs the name and closes the popover. The input and button participate in the popup’s focus navigation.
 
 <Demo
   name="popover/form"
@@ -45,7 +45,7 @@ Place native field and input parts inside the content. Their focus handles parti
 
 ## Keep It Open While Editing
 
-Use the open-change callback to refuse a dismissal while a draft is in progress. A refused gesture leaves the existing content mounted.
+Set `dismissible` to false while the draft contains text. Use `on_dismiss_attempt` to show the discard confirmation in the existing content. Keep Editing returns focus to the field. Discard closes the popover through its controller and clears the draft.
 
 <Demo
   name="popover/draft"
@@ -92,7 +92,7 @@ Give the content a native `Anchor` when its position should follow something oth
 
 ## Modal
 
-`Modal::None` allows focus and clicks outside the panel. Full modality captures pointer interaction and traps focus. `Modal::TrapFocus` traps focus while leaving outside pointer interaction available.
+`DialogModal::None` allows focus and clicks outside the panel. Full modality captures pointer interaction and traps focus. `DialogModal::TrapFocus` traps focus while leaving outside pointer interaction available.
 
 <Demo
   name="popover/modal"
@@ -137,7 +137,7 @@ Set the trigger’s `shortcut` to bind it to the window registry. The shortcut p
 
 ## Triggers Outside the Popover
 
-Share a `PopoverController` between triggers and content in the same window. A trigger can pass a typed payload, which the content receives in its render state.
+Share a `PopoverController` between triggers and content in the same window. A trigger can pass a typed payload, which the content receives in its render state. Application code can also pass a payload to `open` and await the close result.
 
 <Demo
   name="popover/payload"
@@ -258,13 +258,15 @@ Bind an action as a close part to dismiss the panel and restore focus according 
 
 <Variants file="src/popover.rs" name="PopoverOpenChangeReason" />
 
-<Variants file="src/popover.rs" name="PopoverDismissReason" />
+`PopoverDismissReason` covers `Back`, `EscapeKey`, `OutsidePress` and `Swipe`. With `dismissible` turned off, focus leaving the panel keeps it open without calling `on_dismiss_attempt`.
 
 <Variants file="src/popover.rs" name="PopoverPayloadChangeReason" />
 
 ### Controller
 
-<Methods file="src/popups.rs" of="PopupController" />
+<Methods file="src/popover.rs" of="PopoverController" />
+
+`close`, `toggle` and `set_open` take `PopoverOpenChangeReason` in their change options. The payload options for `open` take `PopoverPayloadChangeReason`. The result reports a `PopupResultReason<PopoverOpenChangeReason>` with the close reason or an unmount, plus any supplied return value.
 
 ### Events
 

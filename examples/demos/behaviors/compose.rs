@@ -3,7 +3,7 @@ use crate::shared::{log, styles};
 use gpui::{App, Context, FocusHandle, IntoElement, Render, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     button::Button,
-    kernel::{ChangeReason, with_source},
+    kernel::with_source,
     popover::{
         Popover, PopoverContent, PopoverController, PopoverOptions, PopoverTrigger,
         PopoverTriggerProps,
@@ -31,10 +31,7 @@ fn emoji_button(emoji: &'static str, popover: &PopoverController) -> Button {
                 log(format!("Reacted with {emoji}"));
                 with_source(details.source, || {
                     api.close(
-                        PopupChangeOptions {
-                            reason: Some(ChangeReason::ItemPress),
-                            event: None,
-                        },
+                        PopupChangeOptions::default(),
                         None,
                         window,
                         cx,

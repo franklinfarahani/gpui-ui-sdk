@@ -1456,7 +1456,10 @@ async fn popover_close_value_can_veto_a_close_before_any_waiter_resolves(cx: &mu
     });
     for result in [first.await, second.await] {
         assert_eq!(result.return_value, Some(2));
-        assert_eq!(result.reason, ChangeReason::Imperative);
+        assert_eq!(
+            result.reason,
+            PopupResultReason::Closed(crate::popover::PopoverOpenChangeReason::Imperative)
+        );
     }
     assert_eq!(
         *values.borrow(),

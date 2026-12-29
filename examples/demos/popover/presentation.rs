@@ -7,7 +7,7 @@ use gpui_ui_sdk::popover::{
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
     input::Input,
-    popups::Presentation,
+    popover::PopoverPresentation,
 };
 use std::rc::Rc;
 
@@ -121,7 +121,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, |window, cx| Preview {
         card: Rc::new(Popover::new(
             PopoverOptions {
-                presentation: Some(Presentation::Sheet),
+                presentation: Some(PopoverPresentation::Sheet),
                 ..Default::default()
             },
             window,

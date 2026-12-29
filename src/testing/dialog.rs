@@ -33,7 +33,7 @@ impl DialogKind {
         match self {
             Self::Dialog(root) => root.api(),
             Self::Alert(root) => root.api(),
-            Self::Popover(root) => root.api(),
+            Self::Popover(root) => &root.api().popup,
         }
     }
 }
@@ -116,7 +116,7 @@ impl Render for DialogPattern {
                 ),
             ),
             DialogKind::Popover(root) => {
-                let title_controller = root.api().clone();
+                let title_controller = root.api().popup.clone();
                 (
                     PopoverTrigger::bind(
                         Some(root),
@@ -178,7 +178,7 @@ fn checks_native_dialog_and_alert_dialog_focus_and_escape(cx: &mut TestAppContex
             } else if is_popover {
                 DialogKind::Popover(Popover::new(
                     PopoverOptions {
-                        modal: Some(modal),
+                        modal: Some(crate::popups::DialogModal::None),
                         ..Default::default()
                     },
                     window,

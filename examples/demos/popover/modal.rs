@@ -7,7 +7,7 @@ use gpui_ui_sdk::{
         Popover, PopoverClose, PopoverContent, PopoverDescription, PopoverOptions, PopoverTitle,
         PopoverTrigger,
     },
-    popups::Modal,
+    popups::DialogModal,
     select::{Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue},
 };
 use std::rc::Rc;
@@ -27,14 +27,14 @@ impl Render for Preview {
         let colors = styles::colors();
         let (modal, note) = match self.mode.as_ref() {
             "true" => (
-                Modal::Full,
+                DialogModal::Full,
                 "Tab stays inside. The page is inert and doesn't scroll.",
             ),
             "trap-focus" => (
-                Modal::TrapFocus,
+                DialogModal::TrapFocus,
                 "Tab stays inside. The page still scrolls and takes clicks.",
             ),
-            _ => (Modal::None, "Tab can leave, and focus leaving closes it."),
+            _ => (DialogModal::None, "Tab can leave, and focus leaving closes it."),
         };
         self.card.configure(
             PopoverOptions {

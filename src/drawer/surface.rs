@@ -10,6 +10,7 @@ use gpui::{
     Point, ScrollHandle, Stateful, TouchDragEvent, TouchPhase, anchored, canvas, deferred, div,
     prelude::*, px,
 };
+use std::rc::Weak;
 use web_time::Instant;
 
 pub(super) struct Gesture {
@@ -34,6 +35,14 @@ impl Model {
             PhysicalSide::Right => (y, x),
         }
     }
+
+    fn axis_size(&self, window: &Window) -> f64 {
+        let viewport = window.viewport_size();
+        self.coordinates(gpui::point(viewport.width, viewport.height))
+            .1
+            .abs()
+    }
+
     fn start(&self, origin: Point<Pixels>, mouse: bool, window: &Window, cx: &App) {
         self.suppress_click.set(false);
         self.cancel_wheel();
@@ -50,23 +59,19 @@ impl Model {
             return;
         }
         let extents: Vec<_> = self.points.borrow().iter().map(|p| p.extent).collect();
-        let dimension = self
-            .coordinates(gpui::point(
-                window.viewport_size().width,
-                window.viewport_size().height,
-            ))
-            .1
-            .abs();
         let Some(mut machine) = SheetMachine::new(
             &extents,
             Some(self.index().unwrap_or(0)),
-            dimension,
+            self.axis_size(window),
             sheet.dismissible,
             sheet.expand,
             sheet.physics,
         ) else {
             return;
         };
+        if !mouse {
+            self.cancel_scroll_coast();
+        }
         let (x, y) = self.coordinates(origin);
         if self.in_motion() {
             machine.catch_motion(self.extent.get(), x, y, mouse);
@@ -92,7 +97,7 @@ impl Model {
     }
 
     fn update<P: Clone + PartialEq + 'static, R: Clone + 'static>(
-        &self,
+        self: &Rc<Self>,
         popup: &PopupController<P, R>,
         event: InputEvent,
         window: &mut Window,
@@ -123,6 +128,22 @@ impl Model {
             * 1000.;
         let (x, y) = self.coordinates(at);
         gesture.velocity.add(time, y);
+        {
+            let points = self.points.borrow();
+            if points.first().is_none_or(|point| point.extent <= 0.) {
+                self.dragging.set(false);
+                window.refresh();
+                return;
+            }
+            let sheet = self.options.borrow();
+            gesture.machine.update_gesture_layout(
+                points.iter().map(|point| point.extent),
+                self.index(),
+                self.axis_size(window),
+                sheet.dismissible,
+                sheet.physics,
+            );
+        }
         let scroll = gesture.scroll.as_ref().map(|handle| SheetScroll {
             at_start: handle.offset().y >= px(0.),
             at_end: -handle.offset().y >= handle.max_offset().y,
@@ -167,7 +188,13 @@ impl Model {
                 }
                 SheetEffect::FlingScroll { velocity } => {
                     if let Some(handle) = &gesture.scroll {
-                        fling(handle.clone(), velocity as f32, window);
+                        fling(
+                            Rc::downgrade(self),
+                            self.scroll_coast.get(),
+                            handle.clone(),
+                            velocity as f32,
+                            window,
+                        );
                     }
                 }
                 SheetEffect::Settle { velocity: v, .. } => velocity = v,
@@ -217,6 +244,11 @@ impl Model {
 }
 
 impl Model {
+    pub(super) fn cancel_scroll_coast(&self) {
+        self.scroll_coast
+            .set(self.scroll_coast.get().wrapping_add(1));
+    }
+
     pub(super) fn cancel_wheel(&self) {
         self.wheel.set(self.wheel.get().wrapping_add(1));
         self.wheel_active.set(false);
@@ -314,20 +346,24 @@ impl Model {
     }
 }
 
-fn fling(handle: ScrollHandle, velocity: f32, window: &Window) {
+fn fling(model: Weak<Model>, coast: u64, handle: ScrollHandle, velocity: f32, window: &Window) {
     if velocity.abs() < 0.02 {
         return;
     }
     let previous = handle.offset();
     window.on_next_frame(move |window, _| {
-        if handle.offset() != previous {
+        if model
+            .upgrade()
+            .is_none_or(|model| model.scroll_coast.get() != coast)
+            || handle.offset() != previous
+        {
             return;
         }
         let y = (previous.y - px(velocity * 16.)).clamp(-handle.max_offset().y, px(0.));
         if previous.y != y {
             handle.set_offset(gpui::point(previous.x, y));
             window.refresh();
-            fling(handle, velocity * 0.92, window);
+            fling(model, coast, handle, velocity * 0.92, window);
         }
     });
 }
