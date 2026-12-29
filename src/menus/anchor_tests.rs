@@ -872,3 +872,129 @@ fn a_hidden_opener_closes_only_the_submenu_and_sheets_ignore_both_triggers(
         }
     }
 }
+
+#[gpui::test]
+fn a_held_popover_follows_its_trigger_until_parent_exit_finishes(cx: &mut TestAppContext) {
+    use MenuOpenChangeReason::{AnchorHidden, ParentClose};
+    for (keep, reverse, finish_hidden) in [
+        (false, false, false),
+        (true, false, false),
+        (true, false, true),
+        (false, true, false),
+    ] {
+        let root = create_menu_controller();
+        let hide = Rc::new(Cell::new(false));
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let item = MenuItem::submenu(
+            "more",
+            "More",
+            vec![MenuItem::action("save", "Save").into()],
+        )
+        .on_submenu_open_change({
+            let requests = requests.clone();
+            move |open, d| {
+                assert!(!open);
+                assert_eq!(d.source, crate::kernel::ChangeSource::Programmatic);
+                assert!(d.event.is_none());
+                requests.borrow_mut().push(d.reason);
+            }
+        });
+        let mut view = mount(cx, |window, cx| {
+            Menu::from_options(
+                "File",
+                MenuOptions {
+                    controller: Some(root.clone()),
+                    open: Some(true),
+                    items: vec![item.into()],
+                    presentation: Presentation::Popover,
+                    exit_duration: Duration::from_millis(500),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .parts(MenuParts {
+                item: Rc::new({
+                    let hide = hide.clone();
+                    move |state| {
+                        div()
+                            .h(px(26.))
+                            .when(hide.get() && state.item.value == "more", |row| row.hidden())
+                    }
+                }),
+                ..Default::default()
+            })
+            .content(MenuContent::new(
+                crate::menu::MenuContentProps {
+                    keep_mounted: keep,
+                    ..Default::default()
+                },
+                |_| div().w(px(120.)),
+            ))
+        });
+        let menu = view.root().clone();
+        let path = &["File", "more"];
+        menu.update(view.context(), |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(path, true, cx));
+        });
+        view.settle();
+        let child = view.read(|_, _, cx| root.submenu(path, cx).unwrap());
+        let bounds = view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds);
+        menu.update(view.context(), |menu, cx| {
+            menu.set_controlled_open(false, cx)
+        });
+        view.settle();
+        assert_eq!(requests.take(), [ParentClose]);
+        for _ in 0..2 {
+            hide.set(true);
+            refresh(&mut view);
+            assert_eq!(requests.take(), [AnchorHidden]);
+            assert!(child.anchor().is_none());
+            assert_eq!(
+                view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds),
+                bounds
+            );
+            refresh(&mut view);
+            assert!(requests.take().is_empty());
+            hide.set(false);
+            refresh(&mut view);
+            assert!(child.anchor().is_some());
+            assert!(requests.take().is_empty());
+        }
+        if finish_hidden {
+            hide.set(true);
+            refresh(&mut view);
+            assert_eq!(requests.take(), [AnchorHidden]);
+        }
+        if reverse {
+            menu.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(true, cx)
+            });
+        }
+        view.context()
+            .executor()
+            .advance_clock(Duration::from_millis(550));
+        view.settle();
+        if reverse || finish_hidden {
+            assert!(requests.take().is_empty());
+        } else {
+            assert_eq!(requests.take(), [AnchorHidden]);
+        }
+        assert_eq!(child.is_open(), keep || reverse);
+        assert_eq!(
+            view.read(|_, _, cx| child.popup_element(cx).is_some()),
+            reverse
+        );
+        hide.set(false);
+        menu.update(view.context(), |menu, cx| {
+            menu.set_controlled_open(true, cx)
+        });
+        view.settle();
+        assert!(child.is_open());
+        assert_eq!(
+            view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds),
+            bounds
+        );
+        assert!(requests.take().is_empty());
+    }
+}

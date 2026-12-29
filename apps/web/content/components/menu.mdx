@@ -66,6 +66,8 @@ If the second closes first, the first panel reappears. Focus can return to the i
 
 A child can cancel a parent’s close request in `on_submenu_open_change`. Calling `set_controlled_open(false, cx)` on the parent commits the close even if the child refuses.
 
+If a submenu popover stays open after `ParentClose`, expect one `AnchorHidden` request each time its visible trigger row disappears inside retained content. The request has no input event and doesn’t apply to virtual anchors.
+
 Apply `set_controlled_submenu_open` with `false` to close a controlled child too. A child left open in a hidden, retained sheet still receives outside presses. In a modal sheet, it can block a press on the parent trigger.
 
 If a child stays open until its parent unmounts it, a pending command can still request a root close when it succeeds. Close the child before unmounting it to cancel that request.

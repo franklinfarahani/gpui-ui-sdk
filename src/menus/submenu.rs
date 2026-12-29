@@ -400,6 +400,7 @@ impl Menu {
             }
         }
         self.child_layers.retain(|&row| row != id);
+        self.positions.remove(&Child(id));
         self.node(id).covered_input.take();
         self.sheet_covers.retain(|cover| cover.owner != id);
         if let Some(cover) = self
@@ -842,6 +843,7 @@ impl Menu {
                 continue;
             }
             self.child_layers.retain(|&row| row != id);
+            self.positions.remove(&Child(id));
             let node = self.node(id);
             node.open.set(false);
             node.highlight.take();

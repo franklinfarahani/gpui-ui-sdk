@@ -364,7 +364,7 @@ fn controlled_child_waits_for_owner_and_uses_the_last_accepted_close(cx: &mut Te
     let closed = result.now_or_never().unwrap();
     assert_eq!(
         closed.reason,
-        PopupResultReason::Closed(Reason::ParentClose)
+        PopupResultReason::Closed(Reason::AnchorHidden)
     );
     assert!(closed.return_value.is_none());
     view.context()
@@ -1242,6 +1242,10 @@ impl Siblings {
                         (Reason::SubmenuSwitch, None) => Switch(key, None),
                         (Reason::OutsidePress, Some(InputEvent::MouseDown(_))) => Outside(key),
                         (Reason::ParentClose, None) => Close(key, Reason::ParentClose),
+                        (Reason::AnchorHidden, None) if !open => {
+                            assert_eq!(details.source, crate::kernel::ChangeSource::Programmatic);
+                            Close(key, Reason::AnchorHidden)
+                        }
                         _ => panic!(
                             "unexpected proposal {:?} {:?}",
                             details.reason, details.event
@@ -1931,7 +1935,12 @@ fn popover_presses_stop_at_the_first_layer_containing_the_target(cx: &mut TestAp
                         close.push(Close("File", root_reason));
                     }
                     if !veto {
-                        close.extend([Close("a", ParentClose), Close("b", ParentClose)]);
+                        close.extend([
+                            Close("a", ParentClose),
+                            Close("b", ParentClose),
+                            Close(first, Reason::AnchorHidden),
+                            Close(last, Reason::AnchorHidden),
+                        ]);
                     }
                     if key == "outside" {
                         expected.extend(close.clone());
@@ -1939,6 +1948,7 @@ fn popover_presses_stop_at_the_first_layer_containing_the_target(cx: &mut TestAp
                     t.view
                         .context()
                         .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+                    t.view.settle();
                     assert_eq!(t.trace.take(), expected, "{first} {key} {modal:?} down");
                     t.view
                         .context()
@@ -2468,4 +2478,211 @@ fn remount_rebuilds_nested_sheet_covers_from_current_owners(cx: &mut TestAppCont
     let first = view.read(|_, _, cx| child.submenu(&["File", "more", "first"], cx).unwrap());
     assert!(first.is_open());
     assert!(view.read(|_, _, cx| first.popup_element(cx).is_some()));
+}
+
+fn write_root(view: &mut Mounted<Menu>, open: bool) {
+    view.root().clone().update(view.context(), |menu, cx| {
+        menu.set_controlled_open(open, cx);
+    });
+    view.settle();
+}
+
+#[gpui::test]
+fn a_held_popover_reports_each_loss_of_its_rendered_opener(cx: &mut TestAppContext) {
+    use crate::kernel::ChangeSource::Programmatic;
+    use Reason::{AnchorHidden, ParentClose};
+
+    for (keep, virtual_anchor, veto) in [
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let item = more().on_submenu_open_change({
+            let requests = requests.clone();
+            move |open, d| {
+                assert_eq!(d.source, Programmatic);
+                assert!(d.event.is_none());
+                if !open {
+                    requests.borrow_mut().push(d.reason);
+                    if veto && d.reason == AnchorHidden {
+                        d.cancel();
+                    }
+                }
+            }
+        });
+        let (mut view, root, child) = fixture_with_retention(
+            cx,
+            MenuOptions {
+                open: Some(true),
+                presentation: Presentation::Popover,
+                items: vec![item.into()],
+                ..Default::default()
+            },
+            keep,
+        );
+        control(&mut view, false);
+        let anchor = point(px(370.), px(100.));
+        let mut result = Box::pin(view.context().update(|window, cx| {
+            child.open(
+                MenuOpenOptions {
+                    anchor: virtual_anchor.then(|| anchor.into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        }));
+        control(&mut view, true);
+        let first = view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds);
+        for _ in 0..2 {
+            write_root(&mut view, false);
+            assert!(!root.is_open());
+            assert_eq!(child.is_open(), keep);
+            assert_eq!(child.is_mounted(), keep);
+            assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
+            assert_eq!(
+                requests.take(),
+                if keep && !virtual_anchor {
+                    vec![ParentClose, AnchorHidden]
+                } else {
+                    vec![ParentClose]
+                }
+            );
+            write_root(&mut view, false);
+            assert!(requests.take().is_empty());
+            if !keep {
+                break;
+            }
+            assert!(result.as_mut().now_or_never().is_none());
+            write_root(&mut view, true);
+            assert_eq!(
+                view.read(|_, _, cx| child.popup_element(cx).unwrap().bounds),
+                first
+            );
+            assert!(requests.take().is_empty());
+        }
+        control(&mut view, false);
+        let closed = result.now_or_never().unwrap();
+        assert_eq!(closed.source, Programmatic);
+        assert_eq!(
+            closed.reason,
+            if !keep {
+                PopupResultReason::Unmount
+            } else if veto {
+                PopupResultReason::Closed(Reason::Imperative)
+            } else if virtual_anchor {
+                PopupResultReason::Closed(ParentClose)
+            } else {
+                PopupResultReason::Closed(AnchorHidden)
+            }
+        );
+        control(&mut view, true);
+        write_root(&mut view, true);
+        assert!(child.is_open());
+        assert!(requests.take().is_empty());
+    }
+}
+
+#[gpui::test]
+fn retained_ancestors_hide_open_descendants_in_placement_order(cx: &mut TestAppContext) {
+    use Reason::{AnchorHidden, ParentClose};
+    for close_root in [true, false] {
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let watch = |item: MenuItem, name| {
+            let requests = requests.clone();
+            item.on_submenu_open_change(move |open, d| {
+                assert!(!open);
+                assert_eq!(d.source, crate::kernel::ChangeSource::Programmatic);
+                assert!(d.event.is_none());
+                requests.borrow_mut().push((name, d.reason));
+            })
+        };
+        let parent = MenuItem::submenu("more", "More", vec![watch(more(), "grand").into()])
+            .submenu_keep_mounted(true);
+        let (mut view, root, child) = fixture_with_retention(
+            cx,
+            MenuOptions {
+                open: Some(true),
+                presentation: Presentation::Popover,
+                items: vec![watch(parent, "child").into()],
+                ..Default::default()
+            },
+            true,
+        );
+        let path = &["File", "more", "more"];
+        let grand = view.read(|_, _, cx| root.submenu(path, cx).unwrap());
+        view.root().clone().update(view.context(), |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(path, true, cx));
+        });
+        view.settle();
+        assert!(requests.take().is_empty());
+        for _ in 0..2 {
+            write_root(&mut view, true);
+            control(&mut view, true);
+            assert!(view.read(|_, _, cx| grand.popup_element(cx).is_some()));
+            if close_root {
+                write_root(&mut view, false);
+                assert_eq!(
+                    requests.take(),
+                    [
+                        ("grand", ParentClose),
+                        ("child", ParentClose),
+                        ("grand", ParentClose),
+                        ("child", AnchorHidden),
+                        ("grand", AnchorHidden)
+                    ]
+                );
+            } else {
+                control(&mut view, false);
+                assert_eq!(
+                    requests.take(),
+                    [("grand", ParentClose), ("grand", AnchorHidden)]
+                );
+            }
+            assert_eq!(child.is_open(), close_root);
+            assert!(grand.is_open());
+            assert!(view.read(|_, _, cx| grand.popup_element(cx).is_none()));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_child_that_vetoes_parent_close_can_accept_anchor_loss(cx: &mut TestAppContext) {
+    let item = more().on_submenu_open_change(|_, d| {
+        if d.reason == Reason::ParentClose {
+            d.cancel();
+        }
+    });
+    let (mut view, _, child) = fixture_with_retention(
+        cx,
+        MenuOptions {
+            open: Some(true),
+            presentation: Presentation::Popover,
+            items: vec![item.into()],
+            ..Default::default()
+        },
+        true,
+    );
+    let result = view
+        .context()
+        .update(|w, cx| child.open(Default::default(), w, cx));
+    view.settle();
+    assert!(child.is_open());
+    let menu = view.root().clone();
+    let closed = Rc::new(Cell::new(false));
+    let _watch = view.context().update(|_, cx| {
+        let closed = closed.clone();
+        let child = child.clone();
+        cx.observe(&menu, move |_, _| closed.set(!child.is_open()))
+    });
+    write_root(&mut view, false);
+    assert_eq!(
+        result.now_or_never().unwrap().reason,
+        PopupResultReason::Closed(Reason::AnchorHidden)
+    );
+    assert!(closed.get());
+    write_root(&mut view, true);
+    assert!(!child.is_open());
 }

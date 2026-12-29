@@ -502,21 +502,28 @@ impl Position {
                 return None;
             }
         }
+        let (bounds, hidden) = self.observe(anchor);
+        if hidden && let Some(hidden) = on_hidden.cloned() {
+            window.defer(cx, move |window, cx| hidden(window, cx));
+        }
+        // Before the first placement an unrendered element still supplies
+        // its empty bounding rectangle. Subsequent losses retain placement.
+        bounds.or_else(|| self.placement.is_none().then(Bounds::default))
+    }
+
+    // A still-open popup can lose its anchor even while an ancestor
+    // suppresses its layout. Consume the transition before asking to close.
+    pub(crate) fn observe(&mut self, anchor: &PositionAnchor) -> (Option<Bounds<Pixels>>, bool) {
         let bounds = anchor.rendered_rect();
         if bounds.is_some() {
             self.rendered = anchor.connected_identity();
         } else if let (Some(last), Some(current)) = (&self.rendered, anchor.connected_identity())
             && last.ptr_eq(&current)
         {
-            // Consume the transition even when the owner vetoes the close.
             self.rendered = None;
-            if let Some(hidden) = on_hidden.cloned() {
-                window.defer(cx, move |window, cx| hidden(window, cx));
-            }
+            return (None, true);
         }
-        // Before the first placement an unrendered element still supplies
-        // its empty bounding rectangle. Subsequent losses retain placement.
-        bounds.or_else(|| self.placement.is_none().then(Bounds::default))
+        (bounds, false)
     }
 
     pub(crate) fn last_anchor(&self) -> Option<Bounds<Pixels>> {

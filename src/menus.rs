@@ -491,7 +491,6 @@ enum PanelRow {
 struct MeasuredPanel {
     owner: usize,
     bounds: Option<Bounds<Pixels>>,
-    position: Rc<crate::menu::MenuPosition>,
     rows: SheetRows,
 }
 
@@ -1047,6 +1046,8 @@ pub struct Menu {
     trail: Vec<usize>,
     // Open primitives in layer order, including covered and retained branches.
     child_layers: Vec<usize>,
+    // A held popover follows its anchor even when it has no painted panel.
+    positions: HashMap<PanelId, Rc<crate::menu::MenuPosition>>,
     sheet_covers: Vec<SheetCover>,
     panel_input: HashMap<PanelId, PanelInput>,
     pointer: pointer::Pointer,
@@ -2119,6 +2120,7 @@ impl Menu {
 
             trail: Vec::new(),
             child_layers: Vec::new(),
+            positions: HashMap::new(),
             sheet_covers: Vec::new(),
             pointer: pointer::Pointer::default(),
             panel_input: HashMap::from([(Root, PanelInput::default())]),
@@ -2628,6 +2630,7 @@ impl Menu {
                 self.restore_focus(mode, cx);
             }
             self.begin_exit(cx);
+            self.positions.remove(&Root);
             if self.exit.is_none() {
                 self.state.measured.borrow_mut().clear();
             }
@@ -2795,6 +2798,9 @@ impl Menu {
             timer.await;
             _ = menu.update(cx, |menu, cx| {
                 menu.end_exit();
+                // At the end of motion the openers lose their boxes before
+                // the exiting host unbinds its content, even without retention.
+                menu.follow_held_popovers(cx);
                 if !menu.content_props.keep_mounted {
                     menu.release_children();
                 }
@@ -3019,6 +3025,7 @@ impl Menu {
             self.state.arrows.borrow_mut().clear();
         }
         if changed {
+            self.positions.remove(&Root);
             self.state.measured.borrow_mut().clear();
             self.root_highlight = None;
         }
@@ -4210,15 +4217,20 @@ impl Menu {
             },
         );
         let hidden = element.style().display == Some(gpui::Display::None);
+        let exiting = inert && !self.resolved_sheet && self.exiting_panel(self.parent_panel(id));
         let opener = self.rows[id]
             .submenu
             .as_ref()
             .map(|node| node.trigger.clone());
         div()
             .on_children_prepainted(move |children, window, cx| {
-                if !inert && let Some(&bounds) = children.first() {
-                    state.measure_release(ReleaseTarget::Item(id), bounds, window);
-                    let changed = state.geometry.borrow_mut().insert(id, bounds) != Some(bounds);
+                if (!inert || exiting)
+                    && let Some(&bounds) = children.first()
+                {
+                    let changed = !inert && {
+                        state.measure_release(ReleaseTarget::Item(id), bounds, window);
+                        state.geometry.borrow_mut().insert(id, bounds) != Some(bounds)
+                    };
                     let rendered = (!hidden).then_some(bounds);
                     let box_changed = opener
                         .as_ref()
@@ -4749,13 +4761,10 @@ impl Menu {
     ) {
         // A deferred close belongs to this panel lifetime, even when the
         // same trigger has opened a new session.
-        if !self.is_open()
-            || !self
-                .state
-                .measured
-                .borrow()
-                .get(&key)
-                .is_some_and(|panel| Rc::ptr_eq(&panel.position, position))
+        if !self
+            .positions
+            .get(&key)
+            .is_some_and(|current| Rc::ptr_eq(current, position))
         {
             return;
         }
@@ -4779,6 +4788,60 @@ impl Menu {
         }
     }
 
+    fn position_anchor(&self, key: PanelId) -> Option<crate::platform::PositionAnchor> {
+        use crate::platform::PositionAnchor;
+        match key {
+            Root => self
+                .state
+                .anchor(Some(&self.content_props))
+                .map(PositionAnchor::Explicit)
+                .or_else(|| self.state.trigger_box().map(PositionAnchor::Trigger)),
+            Child(id) => {
+                let node = self.node(id);
+                Some(
+                    node.anchor
+                        .borrow()
+                        .clone()
+                        .or_else(|| self.content_props.anchor.clone())
+                        .map_or_else(
+                            || PositionAnchor::Trigger(node.trigger.clone()),
+                            PositionAnchor::Explicit,
+                        ),
+                )
+            }
+        }
+    }
+
+    fn follow_held_popovers(&mut self, cx: &mut Context<Self>) {
+        if self.resolved_sheet {
+            return;
+        }
+        let layers = self.child_layers.clone();
+        for &id in &layers {
+            let key = Child(id);
+            if !self.child_open(id) || (self.is_open() && self.panel_input.contains_key(&key)) {
+                continue;
+            }
+            // A retained row has no layout. An exiting row is inert but
+            // continues to supply a box until the exit completes.
+            if !self.exiting_panel(self.parent_panel(id)) {
+                self.node(id).trigger.bounds.take();
+            }
+            let Some(anchor) = self.position_anchor(key) else {
+                continue;
+            };
+            let position = self.positions.entry(key).or_default().clone();
+            let (_, hidden) = position.placement.borrow_mut().observe(&anchor);
+            if hidden {
+                self.anchor_hidden(key, &position, cx);
+            }
+        }
+        // These closes have no visible branch to prune and notify observers.
+        if self.child_layers.len() != layers.len() {
+            cx.notify();
+        }
+    }
+
     fn render_panel(
         &self,
         key: PanelId,
@@ -4786,25 +4849,10 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let bounds_id = self.panel_anchor(key);
-        let anchor = if key == Root {
-            self.state.anchor(Some(&self.content_props))
-        } else {
-            self.node(bounds_id)
-                .anchor
-                .borrow()
-                .clone()
-                .or_else(|| self.content_props.anchor.clone())
-        };
-        let position = self.state.measured.borrow()[&key].position.clone();
         use crate::platform::PositionAnchor;
-        let anchor = match anchor {
-            Some(anchor) => Some(PositionAnchor::Explicit(anchor)),
-            None if key == Root => self.state.trigger_box().map(PositionAnchor::Trigger),
-            None => Some(PositionAnchor::Trigger(
-                self.node(bounds_id).trigger.clone(),
-            )),
-        };
+        let bounds_id = self.panel_anchor(key);
+        let position = self.positions[&key].clone();
+        let anchor = self.position_anchor(key);
         let bounds = anchor
             .as_ref()
             .and_then(PositionAnchor::rendered_rect)
@@ -5091,6 +5139,9 @@ impl Render for Menu {
                             window.viewport_size().width,
                             window.last_input_was_touch(),
                         )));
+            if sheet {
+                self.positions.clear();
+            }
             if self.resolved_sheet != sheet {
                 self.resolved_sheet = sheet;
                 if self.is_open() && !self.trail.is_empty() {
@@ -5113,14 +5164,19 @@ impl Render for Menu {
                 let rows = self.panel_rows(key);
                 measured
                     .entry(key)
-                    .or_insert_with(|| MeasuredPanel {
+                    .or_insert(MeasuredPanel {
                         owner,
                         bounds: None,
-                        position: Rc::default(),
                         rows,
                     })
                     .rows = rows;
             }
+        }
+        if !self.resolved_sheet && self.child_layers.len() > self.trail.len() {
+            let menu = cx.weak_entity();
+            window.defer(cx, move |_, cx| {
+                _ = menu.update(cx, |menu, cx| menu.follow_held_popovers(cx));
+            });
         }
         let exiting = self.exit.as_ref().map(|exit| {
             exit.panels
@@ -5137,6 +5193,7 @@ impl Render for Menu {
             self.state.arrows.borrow_mut().clear();
             let surfaces = self.surfaces().collect::<Vec<_>>();
             for &key in &surfaces {
+                self.positions.entry(key).or_default();
                 let anchor = self.panel_anchor(key);
                 self.scroll.entry(anchor).or_default();
             }
