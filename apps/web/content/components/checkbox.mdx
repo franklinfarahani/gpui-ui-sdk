@@ -104,7 +104,7 @@ Set a submission name to include the value in a native Form. Reset returns the c
 
 ## Group
 
-Give each checkbox a value and use the group to read or control their selected values together.
+Give each checkbox a unique value. After the checkboxes mount, the group orders known selected values by where the checkboxes appear in the view tree. Give the group an accessible name with `aria_label` or a [Field](#group-in-a-form).
 
 <Demo
   file="examples/demos/check_controls/checkbox.rs"
@@ -114,7 +114,7 @@ Give each checkbox a value and use the group to read or control their selected v
 
 ## Parent Checkbox
 
-Set `parent(true)` for a select-all control. Set `all_values` when the parent needs to select values that are not currently mounted.
+Set `parent(true)` for a select-all control. Pass `all_values` to supply the order explicitly and give the parent the full list before the checkboxes mount. The parent submits no value of its own.
 
 <Demo
   file="examples/demos/check_controls/checkbox.rs"
@@ -144,7 +144,7 @@ Pass the held value list and accept proposed changes in `on_value_change`. The g
 
 ## Group in a Form
 
-Set a group name to submit all checked enabled member values under that name. Use `required` to require at least one.
+Set a group name to submit its checked, enabled members in view tree order. Use `required` to require at least one checked, enabled member. Reset restores the group's `default_value` when provided. A controlled group without a default keeps its held selection.
 
 <Demo
   file="examples/demos/check_controls/checkbox.rs"
@@ -218,6 +218,10 @@ Render the native indicator inside a checkbox to reflect its support for checked
 
 <Methods file="src/checkbox.rs" of="CheckboxGroup" />
 
+On a group primitive instance, call `group.api().subscribe(|live_only, delivered, changed| { /* … */ })` to observe committed changes. Keep the returned subscription guard for as long as you want updates. `live_only` marks writes that affect only live keys such as `ids`. `delivered` marks values the renderer has already received. `changed` lists Core keys such as `value` and `allValues`. Use `on_value_change` to accept or cancel a proposed selection.
+
+Mounted children register automatically. If you call `group.api().register(&child)` yourself, keep its guard until the child leaves. `child_ids()` returns the registered IDs separated by spaces.
+
 ### State
 
 <Fields file="src/forms/toggle.rs" name="CheckboxState" />
@@ -248,7 +252,7 @@ Give the checkbox an accessible name using its FieldLabel or native aria label. 
 
 ### Keyboard
 
-Tab moves between eligible checkboxes. Activate the focused checkbox with Space or Enter.
+Tab moves between eligible checkboxes. Space toggles the focused checkbox or checks a mixed one. Enter submits its form.
 
 ### Tested Behavior
 

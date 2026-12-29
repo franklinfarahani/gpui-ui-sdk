@@ -51,37 +51,46 @@ example_list!(
     ("group-controlled", schedule),
     ("group-disabled", groups_disabled),
     ("group-field", group_form),
-    ("group-parent", |_, _| group(
-        "Toppings",
-        CheckboxGroup::new()
-            .default_value(["cheese", "olives"])
-            .all_values(TOPPINGS.map(|(key, _)| key)),
-        &TOPPINGS,
-        true,
-        false
-    )
-    .into_any_element()),
-    ("group-rtl", |_, _| group(
-        "الإضافات",
-        CheckboxGroup::new().default_value(["cheese"]),
-        &[
-            ("cheese", "جبن"),
-            ("mushrooms", "فطر"),
-            ("olives", "زيتون"),
-            ("peppers", "فلفل")
-        ],
-        false,
-        true
-    )
-    .into_any_element()),
-    ("group", |_, _| group(
-        "Toppings",
-        CheckboxGroup::new().default_value(["cheese"]),
-        &TOPPINGS,
-        false,
-        false
-    )
-    .into_any_element()),
+    ("group-parent", |_, _| styles::stack()
+        .child("Toppings")
+        .child(group(
+            CheckboxGroup::new()
+                .aria_label("Toppings")
+                .default_value(["cheese", "olives"])
+                .all_values(TOPPINGS.map(|(key, _)| key)),
+            &TOPPINGS,
+            true,
+            false
+        ))
+        .into_any_element()),
+    ("group-rtl", |_, _| styles::stack()
+        .items_end()
+        .child("الإضافات")
+        .child(group(
+            CheckboxGroup::new()
+                .aria_label("الإضافات")
+                .default_value(["cheese"]),
+            &[
+                ("cheese", "جبن"),
+                ("mushrooms", "فطر"),
+                ("olives", "زيتون"),
+                ("peppers", "فلفل")
+            ],
+            false,
+            true
+        ))
+        .into_any_element()),
+    ("group", |_, _| styles::stack()
+        .child("Toppings")
+        .child(group(
+            CheckboxGroup::new()
+                .aria_label("Toppings")
+                .default_value(["cheese"]),
+            &TOPPINGS,
+            false,
+            false
+        ))
+        .into_any_element()),
     ("indicator", |_, _| styles::stack()
         .children(
             [
@@ -172,14 +181,12 @@ fn choice(check: Checkbox, label: &'static str, help: Option<&'static str>, rtl:
 }
 
 fn group(
-    label: &'static str,
     root: CheckboxGroup,
     choices: &[(&'static str, &'static str)],
     parent: bool,
     rtl: bool,
 ) -> CheckboxGroup {
-    root.aria_label(label)
-        .flex()
+    root.flex()
         .flex_col()
         .gap(px(6.))
         .children(parent.then(|| choice(Checkbox::new().parent(true), "Select all", None, rtl)))
@@ -262,6 +269,7 @@ fn schedule(window: &mut Window, cx: &mut App) -> AnyElement {
     let select = controller.clone();
     let clear = controller.clone();
     let root = CheckboxGroup::new()
+        .aria_label("Working days")
         .controller(&controller)
         .value(held)
         .on_value_change(move |next, details, _, cx| {
@@ -303,49 +311,59 @@ fn schedule(window: &mut Window, cx: &mut App) -> AnyElement {
                 })),
         )
         .child("Working days")
-        .child(group("Working days", root, &DAYS, false, false))
+        .child(group(root, &DAYS, false, false))
         .into_any_element()
 }
 
 fn groups_disabled(_: &mut Window, _: &mut App) -> AnyElement {
+    let folders = [
+        ("desktop", "Desktop", true),
+        ("projects", "Projects", false),
+        ("downloads", "Downloads", false),
+    ];
     styles::stack()
-        .child("Back up")
-        .child(group(
-            "Back up",
-            CheckboxGroup::new()
-                .disabled(true)
-                .default_value(["photos", "documents"]),
-            &[
-                ("photos", "Photos"),
-                ("documents", "Documents"),
-                ("messages", "Messages"),
-            ],
-            false,
-            false,
-        ))
-        .child("Folders")
         .child(
-            CheckboxGroup::new()
-                .aria_label("Folders")
-                .default_value(["desktop"])
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(
-                    [
-                        ("desktop", "Desktop", true),
-                        ("projects", "Projects", false),
-                        ("downloads", "Downloads", false),
-                    ]
-                    .map(|(value, label, disabled)| {
+            styles::stack()
+                .child("Backups")
+                .child("Managed by your organization.")
+                .child(group(
+                    CheckboxGroup::new()
+                        .aria_label("Backups")
+                        .disabled(true)
+                        .default_value(["photos", "documents"]),
+                    &[
+                        ("photos", "Photos"),
+                        ("documents", "Documents"),
+                        ("messages", "Messages"),
+                    ],
+                    false,
+                    false,
+                )),
+        )
+        .child(
+            styles::stack().child("Sync folders").child(
+                CheckboxGroup::new()
+                    .aria_label("Sync folders")
+                    .default_value(["desktop"])
+                    .all_values(folders.map(|(value, _, _)| value))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(choice(
+                        Checkbox::new().parent(true),
+                        "Select all",
+                        None,
+                        false,
+                    ))
+                    .children(folders.map(|(value, label, disabled)| {
                         choice(
                             Checkbox::new().value(value).disabled(disabled),
                             label,
                             None,
                             false,
                         )
-                    }),
-                ),
+                    })),
+            ),
         )
         .into_any_element()
 }
@@ -355,18 +373,25 @@ fn group_form(_: &mut Window, _: &mut App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(8.))
-        .on_submit(|data, _, _| submission(data))
+        .on_submit(|data, _, _| {
+            let entries = data
+                .iter()
+                .filter_map(|(name, value)| {
+                    crate::shared::form_text(value).map(|value| format!("{name}={value}"))
+                })
+                .collect::<Vec<_>>();
+            log(format!("Saved {}", entries.join("&")));
+        })
         .child(
             Field::new()
                 .map(styles::field)
                 .child(FieldLabel::new().child("Notifications"))
-                .child(
-                    FieldDescription::new()
-                        .child("Choose at least one way to receive notifications."),
-                )
+                .child(FieldDescription::new().child("Choose how we tell you about your orders."))
                 .child(group(
-                    "Notifications",
-                    CheckboxGroup::new().name("notifications").required(true),
+                    CheckboxGroup::new()
+                        .aria_label("Notifications")
+                        .name("notifications")
+                        .required(true),
                     &[
                         ("email", "Email"),
                         ("sms", "SMS"),

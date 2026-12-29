@@ -286,6 +286,12 @@ impl<T: ?Sized> Members<T> {
 
 impl Members<dyn Control> {
     pub(crate) fn finish_draw(&self, draw: u64) {
+        self.finish_draw_by(draw, |control| Some(control.part()?.traversal()));
+    }
+}
+
+impl<T: ?Sized> Members<T> {
+    pub(crate) fn finish_draw_by(&self, draw: u64, traversal: impl Fn(&T) -> Option<(u64, usize)>) {
         let mut members = self.0.borrow_mut();
         if members.len() < 2 {
             return;
@@ -302,7 +308,7 @@ impl Members<dyn Control> {
                 .placement
                 .as_ref()
                 .map(|p| p.get())
-                .or_else(|| Some(entry.member.upgrade()?.part()?.traversal()));
+                .or_else(|| traversal(entry.member.upgrade()?.as_ref()));
             if let Some((frame, order)) = position
                 && frame == draw
             {

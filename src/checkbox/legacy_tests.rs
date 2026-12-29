@@ -28,7 +28,7 @@ fn child(
     options.value = Some(value.into());
     let child = define_primitive::<CheckboxApi>().create(value, options);
     if !child.context.options().parent {
-        group.register(&child);
+        group.children.bind(&child);
     }
     child
 }

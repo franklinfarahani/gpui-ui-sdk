@@ -679,3 +679,40 @@ fn suggestion_schemas_distinguish_attributes_from_application_values() {
         Some(SearchFilter::List(ListFilter::Contains))
     ));
 }
+
+#[test]
+fn checkbox_group_registration_and_listener_guards_have_independent_lifetimes() {
+    use gpui_ui_sdk::checkbox::{CheckboxApi, CheckboxGroupApi};
+    use std::cell::RefCell;
+
+    let group = define_primitive::<CheckboxGroupApi>().create("group", Default::default());
+    let first = define_primitive::<CheckboxApi>().create("first", Default::default());
+    let second = define_primitive::<CheckboxApi>().create("second", Default::default());
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let watch: Subscription = group.api().subscribe({
+        let calls = calls.clone();
+        move |live, delivered, keys: &[&'static str]| {
+            calls.borrow_mut().push((live, delivered, keys.to_vec()));
+        }
+    });
+    let _old: Subscription = group.api().register(&first);
+    let current = group.api().register(&second);
+    let ids: gpui::SharedString = group.api().child_ids();
+    assert_eq!(ids.as_ref(), "second");
+    drop(current);
+    assert!(group.api().child_ids().is_empty());
+    let membership = vec!["children", "enabled", "ids"];
+    assert_eq!(
+        calls.take(),
+        [
+            (false, false, membership.clone()),
+            (true, false, vec!["ids"]),
+            (false, false, membership),
+        ]
+    );
+    drop(watch);
+    let _new = group.api().register(&first);
+    first.destroy();
+    assert!(group.api().child_ids().is_empty());
+    assert!(calls.borrow().is_empty());
+}

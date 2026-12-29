@@ -1157,6 +1157,26 @@ impl Around {
         self.join_at(control, None);
     }
 
+    // A public primitive handle can outlive its GPUI root. Remove the
+    // control from its last owners as soon as that root leaves the tree.
+    pub(crate) fn join_instance<P: Primitive>(&self, instance: &Rc<PrimitiveInstance<P>>)
+    where
+        PrimitiveInstance<P>: Control,
+    {
+        let control: Rc<dyn Control> = instance.clone();
+        let key = Rc::as_ptr(&control).cast::<()>();
+        if !FIELD_MEMBERSHIPS.with_borrow(|members| members.contains_key(&key)) {
+            let weak = Rc::downgrade(&control);
+            instance.context().on_destroy(move || {
+                if let Some(control) = weak.upgrade() {
+                    join(None, &control, None, None, None);
+                }
+                FIELD_MEMBERSHIPS.with_borrow_mut(|members| members.remove(&key));
+            });
+        }
+        self.join(control);
+    }
+
     pub(crate) fn join_native(
         &self,
         control: Rc<dyn Control>,

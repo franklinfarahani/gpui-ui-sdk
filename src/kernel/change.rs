@@ -581,6 +581,23 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         controlled: Option<T>,
         write: fn(&mut S, T),
     ) -> Option<ChangeSource> {
+        self.accept_controlled(controlled, |value| {
+            self.store
+                .update(vec![self.key.clone()], true, |state| write(state, value));
+        })
+    }
+
+    /// Accept the control mode and source before a primitive lands its own
+    /// projected patch. Writing the raw option again would undo derivations.
+    pub(crate) fn sync_projected(&self, controlled: Option<T>) -> Option<ChangeSource> {
+        self.accept_controlled(controlled, |_| {})
+    }
+
+    fn accept_controlled(
+        &self,
+        controlled: Option<T>,
+        apply: impl FnOnce(T),
+    ) -> Option<ChangeSource> {
         let previous = self.store.held();
         let previous = (self.read)(&previous);
         let mut channel = self.channel.borrow_mut();
@@ -601,8 +618,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         let source = pending
             .filter(|(asked, _)| asked == &value)
             .map(|(_, source)| source);
-        self.store
-            .update(vec![self.key.clone()], true, |state| write(state, value));
+        apply(value);
         source
     }
 

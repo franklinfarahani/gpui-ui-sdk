@@ -19,7 +19,7 @@ use crate::{
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
         Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
-        SlotDefinition, create_change, create_controller,
+        SlotDefinition, StatePatch, create_change, create_controller,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
 };
@@ -28,9 +28,12 @@ use gpui::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     rc::{Rc, Weak},
 };
+
+mod registration;
+use registration::{Children, Registration};
 
 pub use crate::forms::{
     CheckboxChangeOptions, CheckboxCheckedChangeReason, CheckboxState, CheckedState,
@@ -161,6 +164,7 @@ pub struct CheckboxApi {
     checked: Change<CheckboxStore, (), CheckedState>,
     form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
     changed: Cell<bool>,
+    registration: Rc<RefCell<Option<Rc<Registration>>>>,
 }
 
 impl Primitive for CheckboxApi {
@@ -200,7 +204,13 @@ impl Primitive for CheckboxApi {
     }
 
     fn setup(context: &PrimitiveContext<Self>) -> Self {
+        let registration = Rc::new(RefCell::new(None));
+        context.on_destroy({
+            let registration = registration.clone();
+            move || drop(registration.take())
+        });
         let api = Self {
+            registration,
             context: context.clone(),
             checked: create_change(
                 context.store().clone(),
@@ -215,8 +225,12 @@ impl Primitive for CheckboxApi {
         api
     }
 
-    fn sync(&self, _: &CheckboxOptions, _: &PrimitiveContext<Self>) {
+    fn sync(&self, previous: &CheckboxOptions, context: &PrimitiveContext<Self>) {
         self.sync_options();
+        let registration = self.registration.borrow().clone();
+        if let Some(registration) = registration {
+            registration.sync(previous, &context.options());
+        }
     }
 }
 
@@ -277,7 +291,7 @@ impl CheckboxApi {
             || options
                 .group
                 .as_ref()
-                .is_some_and(|group| group.context.options().read_only)
+                .is_some_and(|group| group.read_only())
     }
 
     fn name(&self) -> Option<SharedString> {
@@ -286,10 +300,7 @@ impl CheckboxApi {
         if options.parent {
             return None;
         }
-        let group = options
-            .group
-            .as_ref()
-            .and_then(|group| group.context.options().name.clone());
+        let group = options.group.as_ref().and_then(|group| group.name());
         options
             .name
             .clone()
@@ -445,7 +456,10 @@ impl CheckboxApi {
     /// The form that owns this checkbox.
     #[must_use]
     pub fn form(&self) -> Option<Rc<PrimitiveInstance<FormApi>>> {
-        self.form.borrow().upgrade()
+        self.form
+            .borrow()
+            .upgrade()
+            .filter(|form| !self.context.is_destroyed() && !form.is_destroyed())
     }
 
     /// Whether the rendered checked state has changed since construction.
@@ -459,13 +473,6 @@ impl CheckboxApi {
         self.context
             .parts()
             .ensure("root", &SharedString::default(), cx)
-    }
-
-    fn submit_implicitly(&self, window: &mut Window, cx: &mut App) {
-        let form = self.form.borrow().upgrade();
-        if let Some(form) = form {
-            form.submit_implicitly(window, cx);
-        }
     }
 }
 
@@ -595,8 +602,14 @@ impl PartSpec for CheckboxPart {
                 // Enter submits the form, like on a native checkbox, and never toggles.
                 if stroke.key == "enter" && !stroke.modifiers.modified() {
                     window.prevent_default();
-                    if !event.is_held {
-                        part.instance.submit_implicitly(window, cx);
+                    if let Some(form) = part.instance.api().form() {
+                        // GPUI Web otherwise dispatches another Enter from
+                        // beforeinput, including on held-key repeats.
+                        #[cfg(target_family = "wasm")]
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            form.submit_implicitly(window, cx);
+                        }
                     }
                 }
             })
@@ -627,10 +640,7 @@ impl RootPart for CheckboxPart {
             } else {
                 group.checked(&options.value()).into()
             });
-            options.form = options
-                .form
-                .clone()
-                .or_else(|| group.context.options().form.clone());
+            options.form = options.form.clone().or_else(|| group.form());
         }
         options.group = group;
     }
@@ -639,7 +649,7 @@ impl RootPart for CheckboxPart {
         checkbox: &Rc<PrimitiveInstance<CheckboxApi>>,
         scope: &Scope,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
         let options = checkbox.context.options();
         let around = Around::find(scope, options.form.as_ref(), None);
@@ -652,13 +662,15 @@ impl RootPart for CheckboxPart {
         if let Some(group) = &options.group
             && !options.parent
         {
-            group.register(checkbox);
+            group.children.render(checkbox, cx);
+        } else {
+            drop(checkbox.registration.take());
         }
         let form = around.form();
         checkbox
             .form
             .replace(form.as_ref().map_or_else(Weak::new, Rc::downgrade));
-        around.join(checkbox.clone());
+        around.join_instance(checkbox);
     }
 }
 
@@ -910,6 +922,24 @@ impl std::fmt::Debug for CheckboxGroupOptions {
 pub struct CheckboxGroupStore {
     value: Vec<SharedString>,
     initial: Vec<SharedString>,
+    all_values: Option<Vec<SharedString>>,
+    disabled: bool,
+    read_only: bool,
+    required: bool,
+    name: Option<SharedString>,
+    form: Option<SharedString>,
+    form_disabled: bool,
+    children: Vec<SharedString>,
+    enabled: Vec<SharedString>,
+    ids: SharedString,
+}
+
+type GroupPatch = StatePatch<CheckboxGroupStore, &'static str>;
+
+impl CheckboxGroupStore {
+    fn all(&self) -> &[SharedString] {
+        self.all_values.as_deref().unwrap_or(&self.children)
+    }
 }
 
 /// What a group shows.
@@ -930,10 +960,8 @@ pub struct CheckboxGroupState {
 #[derive(Debug)]
 pub struct CheckboxGroupApi {
     context: PrimitiveContext<Self>,
-    value: Change<CheckboxGroupStore, (), Vec<SharedString>>,
-    children: Members<PrimitiveInstance<CheckboxApi>>,
-    #[cfg(debug_assertions)]
-    duplicate_values: RefCell<HashSet<SharedString>>,
+    value: Rc<Change<CheckboxGroupStore, &'static str, Vec<SharedString>>>,
+    children: Rc<Children>,
     form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
 }
 
@@ -945,7 +973,8 @@ impl Primitive for CheckboxGroupApi {
     const NAME: &'static str = "checkbox-group";
     type Options = CheckboxGroupOptions;
     type State = CheckboxGroupStore;
-    type Key = ();
+    type Key = &'static str;
+    const LIVE: &'static [Self::Key] = &["ids"];
 
     fn controller(options: &Self::Options) -> Option<Controller<Self>> {
         options
@@ -970,41 +999,90 @@ impl Primitive for CheckboxGroupApi {
             .unwrap_or_default();
         CheckboxGroupStore {
             initial: value.clone(),
+            form_disabled: options.set_disabled,
             value,
+            ..Default::default()
         }
     }
 
-    fn setup(context: &PrimitiveContext<Self>) -> Self {
-        let api = Self {
-            context: context.clone(),
-            value: create_change(
-                context.store().clone(),
-                (),
-                |state| &state.value,
-                |state, value| state.value = value,
-            ),
-            children: Members::default(),
-            #[cfg(debug_assertions)]
-            duplicate_values: RefCell::default(),
-            form: RefCell::default(),
-        };
-        api.sync_options();
-        api
+    fn project(options: &CheckboxGroupOptions, _: &CheckboxGroupStore) -> GroupPatch {
+        let mut patch = GroupPatch::default();
+        patch.set(
+            "allValues",
+            |s| &mut s.all_values,
+            options.all_values.clone(),
+        );
+        patch.set("disabled", |s| &mut s.disabled, options.disabled);
+        patch.set("readOnly", |s| &mut s.read_only, options.read_only);
+        patch.set("required", |s| &mut s.required, options.required);
+        patch.set("name", |s| &mut s.name, options.name.clone());
+        patch.set("form", |s| &mut s.form, options.form.clone());
+        if let Some(initial) = &options.default_value {
+            patch.set("initial", |s| &mut s.initial, initial.clone());
+        }
+        if let Some(value) = &options.value {
+            patch.set("value", |s| &mut s.value, value.clone());
+        }
+        patch
     }
 
-    fn sync(&self, _: &CheckboxGroupOptions, _: &PrimitiveContext<Self>) {
-        self.sync_options();
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        let value = Rc::new(create_change(
+            context.store().clone(),
+            "value",
+            |state| &state.value,
+            |state, value| state.value = value,
+        ));
+        value.sync_projected(context.options().value.clone());
+        context.on_options({
+            let value = value.clone();
+            move |options, next| {
+                value.sync_projected(
+                    options
+                        .value
+                        .as_ref()
+                        .map(|v| next.map_or(v, |s| &s.value).clone()),
+                )
+            }
+        });
+        context.derive_state(true, |state| {
+            let mut patch = GroupPatch::default();
+            let ordered = in_order(&state.value, state.all());
+            if ordered != state.value {
+                patch.set("value", |s| &mut s.value, ordered);
+            }
+            patch
+        });
+        Self {
+            context: context.clone(),
+            value,
+            children: Children::new(context),
+            form: RefCell::default(),
+        }
+    }
+
+    fn sync(&self, previous: &CheckboxGroupOptions, context: &PrimitiveContext<Self>) {
+        let options = context.options();
+        // The native fieldset supplies this independently of the group props.
+        if previous.set_disabled != options.set_disabled {
+            context.store().update(vec!["formDisabled"], false, |s| {
+                s.form_disabled = options.set_disabled
+            });
+        }
+        if (previous.disabled || previous.set_disabled)
+            != (options.disabled || options.set_disabled)
+        {
+            self.children.refresh();
+        }
     }
 }
 
-// Values in the order of `all`, so forms submit them the same way every time.
+// collection.ts uses the last rank of a repeated key. Sorting the selection
+// preserves repeated selections and the relative order of unknown values.
 fn in_order(value: &[SharedString], all: &[SharedString]) -> Vec<SharedString> {
-    let mut ordered: Vec<_> = all
-        .iter()
-        .filter(|item| value.contains(item))
-        .cloned()
-        .collect();
-    ordered.extend(value.iter().filter(|item| !all.contains(item)).cloned());
+    let rank: HashMap<_, _> = all.iter().enumerate().map(|(i, key)| (key, i)).collect();
+    let mut ordered = value.to_vec();
+    ordered.sort_by_key(|key| rank.get(key).copied().unwrap_or(usize::MAX));
     ordered
 }
 
@@ -1032,19 +1110,9 @@ impl CheckboxGroupApi {
         crate::kernel::SlotFactory::default().slot(GroupPart::slot())
     }
 
-    fn sync_options(&self) {
-        let options = self.context.options();
-        self.value.sync(options.value.clone());
-        if let Some(initial) = &options.default_value {
-            self.context
-                .store()
-                .update(vec![()], false, |state| state.initial = initial.clone());
-        }
-    }
-
     fn is_disabled(&self) -> bool {
-        let options = self.context.options();
-        options.disabled || options.set_disabled
+        let state = self.context.store().get();
+        state.disabled || state.form_disabled
     }
 
     /// The instance identifier used by the adapter.
@@ -1056,20 +1124,23 @@ impl CheckboxGroupApi {
     /// Submission name inherited by group members.
     #[must_use]
     pub fn name(&self) -> Option<SharedString> {
-        self.context.options().name.clone()
+        self.context.store().get().name
     }
 
     /// Explicit form identifier.
     #[must_use]
     pub fn form(&self) -> Option<SharedString> {
-        self.context.options().form.clone()
+        self.context.store().get().form
     }
 
     /// The owning native form.
     #[must_use]
     #[doc(alias = "formOwner")]
     pub fn form_owner(&self) -> Option<Rc<PrimitiveInstance<FormApi>>> {
-        self.form.borrow().upgrade()
+        self.form
+            .borrow()
+            .upgrade()
+            .filter(|form| !self.context.is_destroyed() && !form.is_destroyed())
     }
 
     /// Whether the group or its surrounding fieldset is disabled.
@@ -1082,49 +1153,25 @@ impl CheckboxGroupApi {
     #[must_use]
     #[doc(alias = "readOnly")]
     pub fn read_only(&self) -> bool {
-        self.context.options().read_only
+        self.context.store().get().read_only
     }
 
-    /// Registers a child for as long as its native instance is alive.
-    pub fn register(&self, child: &Rc<PrimitiveInstance<CheckboxApi>>) {
-        self.children.join(child);
-        #[cfg(debug_assertions)]
-        if crate::kernel::dev::enabled() {
-            let value = child.context.options().value();
-            let duplicate =
-                self.children.live().iter().any(|other| {
-                    !Rc::ptr_eq(other, child) && other.context.options().value() == value
-                });
-            let first_warning = if duplicate {
-                self.duplicate_values.borrow_mut().insert(value.clone())
-            } else {
-                self.duplicate_values.borrow_mut().remove(&value);
-                false
-            };
-            if first_warning {
-                crate::kernel::dev::warn(
-                    format_args!(
-                        "two checkboxes in a group share the value \"{value}\". Give each its own `value`."
-                    ),
-                    Some(("checkbox-group", Some(self.id().as_ref()))),
-                );
-            }
-        }
-    }
-
-    /// Addresses registered child checkboxes in render order.
+    /// Space-separated ids of the registered checkboxes in traversal order.
     #[must_use]
     #[doc(alias = "childIds")]
-    pub fn child_ids(&self) -> Vec<SharedString> {
-        self.child_list()
-            .iter()
-            .map(|child| child.id().clone())
-            .collect()
+    pub fn child_ids(&self) -> SharedString {
+        self.context.store().get().ids
     }
 
-    /// Watches changes to the group.
-    pub fn subscribe(&self, listener: impl Fn() + 'static) -> crate::kernel::Subscription {
-        self.context.store().subscribe(move |_| listener())
+    /// Watches committed writes. The listener receives whether only live keys
+    /// changed, whether the renderer delivered the write, and the changed keys.
+    pub fn subscribe(
+        &self,
+        listener: impl Fn(bool, bool, &[&'static str]) + 'static,
+    ) -> crate::kernel::Subscription {
+        self.context
+            .store()
+            .subscribe(move |update| listener(update.live_only, update.delivered, &update.changed))
     }
 
     /// Moves native focus to the first enabled child.
@@ -1134,31 +1181,18 @@ impl CheckboxGroupApi {
         }
     }
 
-    fn child_list(&self) -> Vec<Rc<PrimitiveInstance<CheckboxApi>>> {
-        let mut children = self.children.live();
-        let mut values = HashSet::with_capacity(children.len());
-        // Membership is keyed by value. The last rendered member owns a duplicate key.
-        children.reverse();
-        children.retain(|child| values.insert(child.context.options().value()));
-        children.reverse();
-        children
-    }
-
     fn all(&self) -> Vec<SharedString> {
-        let options = self.context.options();
-        options.all_values.clone().unwrap_or_else(|| {
-            self.child_list()
-                .iter()
-                .map(|child| child.context.options().value())
-                .collect()
-        })
+        let state = self.context.store().get();
+        state.all_values.unwrap_or(state.children)
     }
 
-    fn locked(&self, value: &SharedString) -> bool {
-        self.child_list()
-            .iter()
-            .find(|child| child.context.options().value() == *value)
-            .is_some_and(|child| child.is_disabled())
+    fn locked(&self) -> HashSet<SharedString> {
+        self.children
+            .live()
+            .into_iter()
+            .filter(|child| child.is_disabled())
+            .map(|child| child.context.options().value())
+            .collect()
     }
 
     /// The values of the checked checkboxes.
@@ -1194,9 +1228,10 @@ impl CheckboxGroupApi {
     #[doc(alias = "allEnabledChecked")]
     pub fn all_enabled_checked(&self) -> bool {
         let value = self.value.get();
+        let locked = self.locked();
         self.all()
             .iter()
-            .all(|item| self.locked(item) || value.contains(item))
+            .all(|item| locked.contains(item) || value.contains(item))
     }
 
     fn change(
@@ -1210,12 +1245,32 @@ impl CheckboxGroupApi {
             return true;
         }
         let value = in_order(&value, &self.all());
-        let callback = self.context.options().on_value_change.clone();
+        let options = self.context.options();
+        #[cfg(debug_assertions)]
+        let mut diagnostic = None;
         let changed = self.value.request(value, how, |value, details| {
-            if let Some(callback) = callback {
+            #[cfg(debug_assertions)]
+            if crate::kernel::dev::enabled() {
+                let write = crate::kernel::dev::events::Write {
+                    component: Self::NAME,
+                    id: self.id(),
+                    key: "value",
+                    reason: details.reason.into(),
+                    source: details.source,
+                };
+                let payload =
+                    serde_json::Value::Array(value.iter().map(|v| v.as_ref().into()).collect());
+                write.trace(options.debug, &payload);
+                diagnostic = Some((write, payload));
+            }
+            if let Some(callback) = &options.on_value_change {
                 callback(value, details, window, cx)
             }
         });
+        #[cfg(debug_assertions)]
+        if let Some((write, payload)) = diagnostic {
+            write.change(payload, !changed, options.value.is_some());
+        }
         if changed {
             self.context.notify(cx);
         }
@@ -1281,14 +1336,15 @@ impl CheckboxGroupApi {
         if self.is_disabled() {
             return false;
         }
+        let locked = self.locked();
         let mut next: Vec<_> = self
             .value
             .get()
             .into_iter()
-            .filter(|item| self.locked(item))
+            .filter(|item| locked.contains(item))
             .collect();
         if checked {
-            next.extend(self.all().into_iter().filter(|item| !self.locked(item)));
+            next.extend(self.all().into_iter().filter(|item| !locked.contains(item)));
         }
         self.change(next, how, window, cx)
     }
@@ -1307,17 +1363,17 @@ impl CheckboxGroupApi {
 
     // What the form gets: the checked ones that aren't disabled.
     fn submitted(&self) -> Vec<SharedString> {
-        let value = self.value.get();
-        self.child_list()
-            .iter()
-            .filter(|child| !child.is_disabled())
-            .map(|child| child.context.options().value())
-            .filter(|item| value.contains(item))
+        let state = self.context.store().get();
+        state
+            .enabled
+            .into_iter()
+            .filter(|item| state.value.contains(item))
             .collect()
     }
 
     fn first_enabled(&self) -> Option<Rc<PrimitiveInstance<CheckboxApi>>> {
-        self.child_list()
+        self.children
+            .live()
             .into_iter()
             .find(|child| !child.is_disabled())
     }
@@ -1333,11 +1389,11 @@ impl Control for PrimitiveInstance<CheckboxGroupApi> {
     }
 
     fn required(&self) -> bool {
-        self.context.options().required
+        self.get().required
     }
 
     fn validity(&self) -> Validity {
-        if self.context.options().required && self.submitted().is_empty() {
+        if self.get().required && self.submitted().is_empty() {
             Validity::missing(Missing::Checkbox)
         } else {
             Validity::default()
@@ -1351,7 +1407,8 @@ impl Control for PrimitiveInstance<CheckboxGroupApi> {
     }
 
     fn is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.child_list()
+        self.children
+            .live()
             .iter()
             .any(|child| child.is_focused(window, cx))
     }
@@ -1384,12 +1441,11 @@ impl PartSpec for GroupPart {
         SlotDefinition::new(
             "group",
             |state: &CheckboxGroupStore, part: &PartContext<CheckboxGroupApi, ()>| {
-                let options = part.instance.context.options();
                 CheckboxGroupState {
                     value: state.value.clone(),
                     disabled: part.instance.is_disabled(),
-                    read_only: options.read_only,
-                    required: options.required,
+                    read_only: state.read_only,
+                    required: state.required,
                 }
             },
         )
@@ -1413,15 +1469,16 @@ impl RootPart for GroupPart {
         group: &Rc<PrimitiveInstance<CheckboxGroupApi>>,
         scope: &Scope,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
+        group.children.queue(cx);
         let options = group.context.options();
         // Its checkboxes join the field; the group joins the form for `required`.
         let around = Around::find(scope, options.form.as_ref(), None);
         group
             .form
             .replace(around.form().as_ref().map_or_else(Weak::new, Rc::downgrade));
-        around.join(group.clone());
+        around.join_instance(group);
     }
 }
 
@@ -1565,12 +1622,15 @@ impl CheckboxGroupController {
 mod legacy_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "checkbox")))]
+mod group_lifecycle_tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "checkbox")))]
 mod tests {
     use super::*;
     use crate::kernel::{ChangeSource, define_primitive};
     use gpui::TestAppContext;
 
-    struct View;
+    pub(super) struct View;
     impl gpui::Render for View {
         fn render(
             &mut self,
@@ -1860,7 +1920,10 @@ mod tests {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let listen = |name| {
             let calls = calls.clone();
-            group.api().subscribe(move || calls.borrow_mut().push(name))
+            group.api().subscribe(move |live, delivered, keys| {
+                assert_eq!((live, delivered, keys), (false, false, &["value"][..]));
+                calls.borrow_mut().push(name);
+            })
         };
         let first = listen("first");
         let second = listen("second");
@@ -1938,7 +2001,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        group_instance.register(&item);
+        let _binding = group_instance.register(&item);
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.update(|window, cx| {
             let event = Some(InputEvent::Key(gpui::KeyDownEvent {
@@ -2019,7 +2082,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        group.register(&item);
+        let _binding = group.register(&item);
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.update(|window, cx| {
             assert!(item.toggle_with(
@@ -2054,7 +2117,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        group.register(&disabled);
+        let _binding = group.register(&disabled);
         assert!(group.submitted().is_empty());
         let live = define_primitive::<CheckboxApi>().create(
             "live",
@@ -2064,7 +2127,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        group.register(&live);
+        let _binding = group.register(&live);
         assert_eq!(group.submitted(), vec![SharedString::from("missing")]);
         cx.update(|_| drop(live));
         assert!(group.submitted().is_empty());
@@ -2089,7 +2152,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        group.register(&disabled);
+        let _binding = group.register(&disabled);
         let parent = define_primitive::<CheckboxApi>().create(
             "parent",
             CheckboxOptions {
@@ -2151,7 +2214,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        group.register(&child);
+        let _binding = group.register(&child);
         assert_eq!(group.submitted(), [SharedString::from("old")]);
         let mut options = (*child.context.options()).clone();
         options.value = Some("new".into());
@@ -2159,8 +2222,32 @@ mod tests {
         assert_eq!(group.submitted(), [SharedString::from("new")]);
     }
 
-    #[test]
-    fn checkbox_group_has_its_own_diagnostic_name() {
+    #[gpui::test]
+    fn checkbox_group_has_its_own_diagnostic_name(cx: &mut TestAppContext) {
+        let group = define_primitive::<CheckboxGroupApi>().create(
+            "g",
+            CheckboxGroupOptions {
+                debug: true,
+                ..Default::default()
+            },
+        );
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        cx.update(|window, cx| {
+            assert!(group.set_value(vec!["a".into()], Default::default(), window, cx));
+            assert!(group.set_value(vec!["a".into()], Default::default(), window, cx));
+        });
         assert_eq!(CheckboxGroupApi::NAME, "checkbox-group");
+        #[cfg(debug_assertions)]
+        {
+            let changes: Vec<_> = crate::kernel::dev::events::take("checkbox-group")
+                .into_iter()
+                .filter(|event| event["type"] == "change")
+                .collect();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0]["id"], "g");
+            assert_eq!(changes[0]["key"], "value");
+            assert_eq!(changes[0]["value"], serde_json::json!(["a"]));
+            assert_eq!(changes[0]["reason"], "imperative");
+        }
     }
 }
