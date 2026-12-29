@@ -74,6 +74,23 @@ impl Menu {
         if dismissed.is_empty() {
             return;
         }
+        self.dismiss_children(dismissed, event, window, cx);
+        // A modal popup consumes even a vetoed press. Outside the entire
+        // tree the root handles consumption and focus return.
+        if panel.is_some() && self.effective_modal() != Some(MenubarModal::None) {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
+    // Plan the whole press before a close can change the remaining layers.
+    fn dismiss_children(
+        &mut self,
+        dismissed: Vec<usize>,
+        event: &gpui::MouseDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let input = Self::outside_input(event, window);
         for id in dismissed {
             self.close_child(
@@ -85,42 +102,67 @@ impl Menu {
                 cx,
             );
         }
-        // A modal popup consumes even a vetoed press. Outside the entire
-        // tree the root handles consumption and focus return.
-        if panel.is_some() && self.effective_modal() != Some(MenubarModal::None) {
-            window.prevent_default();
-            cx.stop_propagation();
-        }
     }
 
-    // Neither the fading sheet nor a hidden, kept sheet has an inside
-    // target. Even a press on the root trigger is outside its children.
-    pub(super) fn press_closed_sheet(
+    // Only painted sheet rows and panels can stop a press. Hidden layers
+    // still receive it, including when the entire root is inert or hidden.
+    fn sheet_target(&self, position: Point<Pixels>) -> Option<(PanelId, Option<usize>)> {
+        if !self.is_open() || !self.contains_panel(&[], position) {
+            return None;
+        }
+        let measured = self.state.measured.borrow();
+        let panel = self
+            .trail
+            .iter()
+            .rev()
+            .copied()
+            .map(Child)
+            .find(|key| {
+                measured
+                    .get(key)
+                    .and_then(|panel| panel.bounds)
+                    .is_some_and(|bounds| bounds.contains(&position))
+            })
+            .unwrap_or(Root);
+        let geometry = self.state.geometry.borrow();
+        let row = self.visible_items(panel).find(|id| {
+            geometry
+                .get(id)
+                .is_some_and(|bounds| bounds.contains(&position))
+        });
+        Some((panel, row))
+    }
+
+    pub(super) fn press_sheet(
         &mut self,
         event: &gpui::MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_open() || !self.sheet_attached() {
-            return;
-        }
-        let mut children = items(self.panel(Root))
-            .filter(|&id| self.child_open(id))
+        let target = self.sheet_target(event.position);
+        let dismissed = self
+            .child_layers
+            .iter()
+            .rev()
+            .copied()
+            .take_while(|&id| {
+                !target
+                    .is_some_and(|(panel, row)| row == Some(id) || self.in_branch(panel, Child(id)))
+            })
             .collect::<Vec<_>>();
-        if children.is_empty() {
+        if dismissed.is_empty() {
             return;
         }
-        children.sort_by_key(|&id| self.sheet_layer_order(id));
-        let input = Self::outside_input(event, window);
-        for id in children.into_iter().rev() {
-            self.close_child(
-                id,
-                ChangeReason::OutsidePress,
-                Some(input.clone()),
-                None,
-                FocusReturn::Skip,
-                cx,
-            );
+        self.dismiss_children(dismissed, event, window, cx);
+        // A press still focuses the hit row when the modal layer prevents
+        // the subsequent click. In GPUI all rows share one focus handle.
+        if let Some((panel, Some(id))) = target
+            && self.panel_input.contains_key(&panel)
+            && self.panel_rows(panel).shows(id)
+        {
+            self.focus_opener(id);
+            self.focus.focus(window, cx);
+            cx.notify();
         }
         if self.effective_modal() != Some(MenubarModal::None) {
             window.prevent_default();

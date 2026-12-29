@@ -1045,6 +1045,8 @@ pub struct Menu {
     state: Rc<MenuState>,
     // Mounted submenu triggers in opening order. Only sheets are a single path.
     trail: Vec<usize>,
+    // Open primitives in layer order, including covered and retained branches.
+    child_layers: Vec<usize>,
     sheet_covers: Vec<SheetCover>,
     panel_input: HashMap<PanelId, PanelInput>,
     pointer: pointer::Pointer,
@@ -2116,6 +2118,7 @@ impl Menu {
             root,
 
             trail: Vec::new(),
+            child_layers: Vec::new(),
             sheet_covers: Vec::new(),
             pointer: pointer::Pointer::default(),
             panel_input: HashMap::from([(Root, PanelInput::default())]),
@@ -4271,16 +4274,6 @@ impl Menu {
                     .when(!inert && !disabled && !pending, |d| {
                         let view = cx.weak_entity();
                         d.cursor_pointer()
-                            .when(
-                                self.resolved_sheet && expanded && self.trail.last() != Some(&id),
-                                |d| {
-                                    d.capture_any_mouse_down(cx.listener(
-                                        move |this, event, window, cx| {
-                                            this.press_sheet_ancestor(id, event, window, cx);
-                                        },
-                                    ))
-                                },
-                            )
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if !window.default_prevented() {
                                     this.press_row(id, Some(event), window, cx);
@@ -4326,31 +4319,6 @@ impl Menu {
             self.activate(id, MenuSource::Pointer, Some(event), cx);
         } else {
             self.activate(id, MenuSource::Accessibility, None, cx);
-        }
-    }
-
-    // An older opener lies outside the innermost sheet submenu.
-    // A modal layer consumes the down before the opener gets a click.
-    fn press_sheet_ancestor(
-        &mut self,
-        id: usize,
-        event: &gpui::MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.trail.contains(&id) || self.trail.last() == Some(&id) {
-            return;
-        }
-        self.close_submenu(
-            ChangeReason::OutsidePress,
-            Some(Self::outside_input(event, window)),
-            cx,
-        );
-        self.focus_opener(id);
-        self.focus.focus(window, cx);
-        if self.effective_modal() != Some(MenubarModal::None) {
-            window.prevent_default();
-            cx.stop_propagation();
         }
     }
 
@@ -5203,6 +5171,12 @@ impl Render for Menu {
         // The panel group owns virtual row focus, even when a dialog
         // renders it elsewhere. Only the actual button is a tab stop.
         let mut trigger = div().id("menus").children(self.hidden_panels(cx));
+        let sheet_input = (self.resolved_sheet && !self.child_layers.is_empty()).then(|| {
+            let menu = cx.weak_entity();
+            crate::platform::bind_outside_press(move |event, window, cx| {
+                _ = menu.update(cx, |menu, cx| menu.press_sheet(event, window, cx));
+            })
+        });
         if self.is_open() {
             let group = div()
                 .id(("menu-panels", entity))
@@ -5215,7 +5189,9 @@ impl Render for Menu {
                     this.key_down(event, false, window, cx);
                 }))
                 .child(self.watch_pointer(cx))
-                .children(panels);
+                .children(panels)
+                // Register above the root layer, including on remount.
+                .children(sheet_input);
             if let Some(dialog) = dialog {
                 dialog.push(group);
             } else {
@@ -5223,13 +5199,8 @@ impl Render for Menu {
                 // accessibility ancestry in the same paint pass.
                 trigger = trigger.child(deferred(group));
             }
-        } else if self.sheet_attached() && self.open_panel_child(Root).is_some() {
-            let menu = cx.weak_entity();
-            trigger = trigger.child(crate::platform::bind_outside_press(
-                move |event, window, cx| {
-                    _ = menu.update(cx, |menu, cx| menu.press_closed_sheet(event, window, cx));
-                },
-            ));
+        } else {
+            trigger = trigger.children(sheet_input);
         }
         if !self.external_triggers && self.context_area.is_none() {
             self.state

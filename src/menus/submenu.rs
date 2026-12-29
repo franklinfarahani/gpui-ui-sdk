@@ -252,10 +252,6 @@ impl Menu {
         self.sheet_covers.extend(mounted);
     }
 
-    pub(super) fn sheet_layer_order(&self, id: usize) -> Option<usize> {
-        self.sheet_covers.iter().position(|cover| cover.owner == id)
-    }
-
     pub(super) fn cover_sheet_sibling(&mut self, parent: PanelId, id: usize) -> Option<usize> {
         if !self.resolved_sheet {
             return None;
@@ -403,6 +399,7 @@ impl Menu {
                 }
             }
         }
+        self.child_layers.retain(|&row| row != id);
         self.node(id).covered_input.take();
         self.sheet_covers.retain(|cover| cover.owner != id);
         if let Some(cover) = self
@@ -787,28 +784,46 @@ impl Menu {
         }
     }
 
+    fn submenu_ids(&self, parent: Option<usize>) -> Vec<usize> {
+        items(self.children_of(parent))
+            .filter(|&id| self.rows[id].submenu.is_some())
+            .collect()
+    }
+
     // A data row survives unmount. Its primitive exists exactly while the
     // parent content exists, independently of the child's own popup.
-    pub(super) fn attach_children(&self, parent: Option<usize>) {
-        for id in items(self.children_of(parent)) {
-            let Some(node) = &self.rows[id].submenu else {
-                continue;
-            };
-            if node.attached.replace(true) {
+    pub(super) fn attach_children(&mut self, parent: Option<usize>) {
+        for id in self.submenu_ids(parent) {
+            if self.node(id).attached.replace(true) {
                 continue;
             }
-            node.open
-                .set(self.rows[id].controlled_open.unwrap_or(false));
-            if node.open.get() || self.keeps_child(id) {
+            if self.rows[id].controlled_open == Some(true) {
+                self.commit_child_open(id);
+            }
+            if self.keeps_child(id) {
                 self.attach_children(Some(id));
             }
         }
     }
 
-    pub(super) fn commit_child_open(&self, id: usize) {
-        if !self.node(id).open.replace(true) && !self.keeps_child(id) {
-            self.attach_children(Some(id));
+    pub(super) fn commit_child_open(&mut self, id: usize) {
+        if self.node(id).open.replace(true) {
+            return;
         }
+        if !self.keeps_child(id) {
+            self.child_layers.push(id);
+            self.attach_children(Some(id));
+            return;
+        }
+        // Showing an ancestor shows its already-open descendants again,
+        // in their existing order, above the newly registered layer.
+        let mut layers = std::mem::take(&mut self.child_layers);
+        let nested = layers
+            .extract_if(.., |&mut row| self.in_branch(Child(row), Child(id)))
+            .collect::<Vec<_>>();
+        layers.push(id);
+        layers.extend(nested);
+        self.child_layers = layers;
     }
 
     pub(super) fn release_child_content(&mut self, id: usize) {
@@ -822,14 +837,12 @@ impl Menu {
         // owners may have closed one or both while the declarations were gone.
         self.sheet_covers
             .retain(|cover| self.rows[cover.owner].parent != parent);
-        let children: Vec<_> = items(self.children_of(parent))
-            .filter(|&id| self.rows[id].submenu.is_some())
-            .collect();
-        for id in children {
-            let node = self.node(id);
-            if !node.attached.replace(false) {
+        for id in self.submenu_ids(parent) {
+            if !self.node(id).attached.replace(false) {
                 continue;
             }
+            self.child_layers.retain(|&row| row != id);
+            let node = self.node(id);
             node.open.set(false);
             node.highlight.take();
             node.covered_input.take();

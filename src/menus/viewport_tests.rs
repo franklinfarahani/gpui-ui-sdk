@@ -482,7 +482,13 @@ fn sheet_isolates_groups_and_keeps_focus_distinct_from_highlights(cx: &mut TestA
     }
     cx.simulate_keystrokes("right");
     settle(cx);
-    cx.simulate_click(point(px(20.), px(20.)), Modifiers::none());
+    // The open modal child consumes the press on the root trigger.
+    let trigger = cx.update(|_, cx| controller.trigger_element(cx).unwrap().bounds.center());
+    cx.simulate_click(trigger, Modifiers::none());
+    settle(cx);
+    assert!(!child.is_open());
+    assert!(controller.is_open());
+    cx.simulate_click(trigger, Modifiers::none());
     settle(cx);
     assert!(!controller.is_open());
 }
