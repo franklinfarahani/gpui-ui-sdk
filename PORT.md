@@ -29,6 +29,24 @@ Replace `AgentButton::set_pending` with `with_async_action`. Return the
 future for the work that blocks another press. `is_pending()` follows
 that future until it completes.
 
+For a single-line input, replace `InputController::new()` with
+`input::create_input_controller()`. Use `Field::with_state` to read the
+field’s presentation state. Set a name on the field or its control and
+provide the accessible label through `FieldLabel`. The helpers that collect
+field names, labels and state are internal.
+
+Import `FileCapture`, `SelectedFile` and `InMemoryFile` from `file_input`.
+Shared validation rules and submitted `FormValue` entries remain in `forms`.
+
+Import `TextareaShortcut` and `TextareaSubmitDetails` from `input`. Both the
+composed textarea and the standalone editor pass the text first and the
+key event in `details.event`. Replace `details.value` with the first argument.
+The standalone editor now emits `text::TextChanged(text)`. Use the composed
+textarea’s render state for styling and Field for validation. To veto recall,
+cancel `TextChangeReason::HistoryKey` in `on_value_change` in place of
+`filter_history`. Arrow-key recall is available on `TextInput` and the
+multiline editor. Password editors no longer accept history entries.
+
 A Menu or Trigger Menu controller resolves with
 `popups::PopupResultReason::Closed(reason)` or
 `popups::PopupResultReason::Unmount`. The enum keeps the unmount outcome
@@ -264,7 +282,7 @@ state when the field exposes an error.
 ### Known differences
 
 - **Platform integration.** The host supplies the GPUI window, Tab traversal, safe-area and keyboard insets, and custom drag previews. The port uses AccessKit and GPUI styling. It has no DOM, CSS, server renderer, browser autofill or JavaScript framework bindings. Virtual lists can search unmounted rows with Ctrl/Cmd+F. They count one result per matching row.
-- **Forms and files.** Files can come from the native picker, drops, a host camera callback or the clipboard. The native form retains local selections in `forms::FormValue::File` and in-memory contents in `forms::FormValue::FileBytes`. A submitted clipboard image remains readable after the field resets. MIME inference uses common file extensions. Text and textarea submission require binding a form. The clipboard API does not supply HTML for mixed image and rich text decisions.
+- **Forms and files.** Files can come from the native picker, drops, a host camera callback or the clipboard. The native form retains local selections in `forms::FormValue::File` and in-memory contents in `forms::FormValue::FileBytes`. A submitted clipboard image remains readable after the field resets. MIME inference uses common file extensions. Implicit form submission needs a form owner. A textarea with its own submit handler can also handle a shortcut outside a form. The clipboard API does not supply HTML for mixed image and rich text decisions.
 - **Automation.** Hosts explicitly register views, section relationships and approval rules. There is no automatic browser discovery. Immediate actions and window tasks have different timing. Pending work can outlive the caller. An unacknowledged controlled update can time out. `seek_in` waits up to one second for each owner acknowledgment. Native history requires a visible original registration. Synchronous seek and selective undo require an idle queue and immediate acceptance. Observers report applied changes by default. Checkboxes, switches and sliders supply request timing and input details. Registered password and OTP kinds are redacted automatically. Other sensitive controls need an explicit access policy. A replacement view can reuse a retired ref. It cannot inherit a pending approval or an undo request from the original view.
 - **Language and input.** Date parsing and display share 949 locale profiles. Hawaiian input also accepts Roman month names from Node’s short dates. Labels use midnight UTC and the five calendars whose months match the Gregorian grid. Named time zones use Jiff and its available time zone database. Number parsing learns symbols from the formatter, including regional currency and unit names. The generated profiles sample plural forms and range layouts. Unusual compound units, sparse date and time fields in ranges, and options beyond the Rust formatter types can differ from the host’s Intl. Caret behavior in mixed-direction text and platform IME composition need testing outside GPUI's simulated environment.
 - **Interaction.** The host supplies relative deltas and lock-loss notifications for pointer lock. GPUI sets a minimum touch hold delay. The immediate touch handle consumes short taps. Use `DragBinding::touch_hold_handle` to allow clicks and scrolling before pickup. Drawer handles and sheet surfaces track native pointer gestures. Pass the scroll handle for a scrolling panel. Browser scroll snapping uses native GPUI gesture handling here. The OS owns edge navigation and GPUI has no Safari toolbar. Canvas edits use one touch at a time. Zoom uses GPUI pinch events. The desktop portal eyedropper requires a Linux portal or a host callback. Screen reader announcements, hardware gestures and camera capture still need device testing.

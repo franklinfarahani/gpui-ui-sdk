@@ -2529,11 +2529,6 @@
       "reason": "design.md forced adaptations: Native controls take typed properties in place of attributes on a caller-provided HTML input."
     },
     {
-      "path": "input::TextareaSubmitDetails::value",
-      "kind": "field",
-      "reason": "design.md forced adaptations: A GPUI keyboard event has no input target from which to read the submitted text."
-    },
-    {
       "path": "otp_input::RootPartSpec",
       "kind": "struct",
       "reason": "design.md forced adaptations: The adapter uses a public part spec to select and render the OTP root slot."

@@ -2,7 +2,10 @@ use futures_channel::oneshot;
 use gpui::{AppContext, Context, IntoElement, ParentElement, Render, TestAppContext, Window, div};
 use gpui_ui_sdk::{
     agent::{Access, Observation},
-    input::{Input, InputController, TextAgentBinding, Textarea, TextareaController},
+    input::{
+        Input, InputController, TextAgentBinding, Textarea, TextareaController,
+        create_input_controller,
+    },
     kernel::{ChangeSource, with_source},
     page::{AgentActOptions, AgentStep, create_agent, create_history, observe},
 };
@@ -26,7 +29,7 @@ impl Render for Editors {
 async fn page_text_records_controller_and_agent_sources_and_undo_keeps_local_edits(
     cx: &mut TestAppContext,
 ) {
-    let title = InputController::new();
+    let title = create_input_controller();
     let body = TextareaController::default();
     let (_, cx) = cx.add_window_view(|_, _| Editors {
         title: title.clone(),
@@ -154,7 +157,7 @@ fn input_binding_follows_remount_and_records_only_accepted_requests(app: &mut Te
             }))
         }
     }
-    let controller = InputController::new();
+    let controller = create_input_controller();
     let (form, cx) = app.add_window_view(|_, _| Form(controller.clone(), Some("start")));
     gpui_ui_sdk::testing::settle(cx);
     let (history, _binding) = cx.update(|window, cx| {

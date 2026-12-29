@@ -4,7 +4,7 @@ use crate::shared::styles;
 use gpui::{App, Context, Entity, Render, SharedString, Window, div, prelude::*};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
-    input::{Input, InputController},
+    input::{Input, InputController, create_input_controller},
     lists::{TreeItemData, tree_data_nodes},
     tree::{Tree, TreeController, TreeOptions, create_tree_controller},
 };
@@ -152,7 +152,7 @@ impl Render for SearchTree {
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> Entity<impl Render> {
     window.use_state(cx, |_, _| SearchTree {
         tree: create_tree_controller(),
-        input: InputController::new(),
+        input: create_input_controller(),
         items: system(),
         active: false,
         query: SharedString::default(),

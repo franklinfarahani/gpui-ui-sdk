@@ -107,7 +107,14 @@ test("closing a file moves focus to its neighbor and New File opens a fresh tab"
   const budget = await canvas.screenshot();
   await page.keyboard.press("Delete");
   await expect.poll(async () => (await canvas.screenshot()).equals(budget)).toBe(false);
+  // FocusRecovery restores the neighbor two frames after the tab disappears.
+  await canvas.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
+  const neighbor = await canvas.screenshot();
   await page.keyboard.press("End");
+  await expect.poll(async () => (await canvas.screenshot()).equals(neighbor)).toBe(false);
   const last = await canvas.screenshot();
   await page.keyboard.press("Tab");
   const add = await canvas.screenshot();

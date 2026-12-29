@@ -42,7 +42,7 @@ Set `min_size` and `max_size` in bytes and `max_files` for the number of accepte
 
 ## One File
 
-Leave multiple selection disabled for a single attachment.
+File Input accepts one file by default. Enable multiple selection or directory selection to accept a batch. When using `forms::FileRules` directly, set `multiple` to `Some(false)` to enforce a single file. An omitted limit allows multiple files.
 
 ## Validation
 
@@ -50,7 +50,7 @@ Combine the built-in rules with a custom validator. Inspect the rejected candida
 
 ## File List
 
-Render the files in list state. Each FileInputItem takes the original SelectedFile. Use `format_file_size` for display.
+Render the files in list state. Each `FileInputItem` takes the original `file_input::SelectedFile`. Use `format_file_size` for display.
 
 ## Attachments
 

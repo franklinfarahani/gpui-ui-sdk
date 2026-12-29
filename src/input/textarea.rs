@@ -2,8 +2,23 @@
 //! grows with wrapped text. GPUI needs a persistent entity for composition,
 //! undo, caret position and the native input handler.
 use super::*;
-pub use editor::{TextareaShortcut, TextareaSubmitDetails};
 use gpui::Focusable;
+
+/// Which key submits a textarea with a configured submit callback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextareaShortcut {
+    /// Plain Enter submits. Shift+Enter inserts a newline.
+    Enter,
+    /// Command+Enter on macOS, Control+Enter on other platforms.
+    ModEnter,
+}
+
+/// The key press that submitted the textarea. The callback receives the value separately.
+#[derive(Clone, Debug)]
+pub struct TextareaSubmitDetails {
+    /// The triggering keystroke.
+    pub event: gpui::KeyDownEvent,
+}
 
 /// Properties passed to the textarea's native control.
 pub type TextareaProps = InputProps;
@@ -332,12 +347,19 @@ impl RootPart for TextareaPart {
             api.editor.replace(Some((editor, changes)));
         }
         let submit: Option<editor::Submit> = if let Some(handler) = o.on_submit.clone() {
-            Some(Box::new(move |d, w, c| handler(&d.value, d, w, c)))
+            // A controller can update the store before the next editor render.
+            let weak = Rc::downgrade(api);
+            Some(Box::new(move |_, details, window, cx| {
+                if let Some(api) = weak.upgrade() {
+                    handler(&api.get_value(), details, window, cx);
+                }
+            }))
         } else {
             around.form().map(|form| {
                 let weak = Rc::downgrade(&form);
                 Box::new(
-                    move |_: &TextareaSubmitDetails,
+                    move |_: &str,
+                          _: &TextareaSubmitDetails,
                           w: &mut Window,
                           c: &mut gpui::Context<editor::Textarea>| {
                         if let Some(form) = weak.upgrade() {

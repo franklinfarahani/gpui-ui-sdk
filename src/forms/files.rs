@@ -32,17 +32,6 @@ impl fmt::Debug for InMemoryFile {
     }
 }
 
-/// Preferred camera for a capture request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileCapture {
-    /// Use the platform's default camera.
-    Default,
-    /// Prefer the camera facing the user.
-    User,
-    /// Prefer the camera facing away from the user.
-    Environment,
-}
-
 static NEXT_MEMORY_FILE: AtomicU64 = AtomicU64::new(0);
 
 /// Metadata for a file selected on the local machine.
@@ -97,7 +86,7 @@ pub enum FileRejectionReason {
     #[doc(alias = "file-too-small")]
     FileTooSmall,
     /// `"too-many-files"`: more files came than `max_files` allows, or more
-    /// than one without `multiple`.
+    /// than one when `multiple` is false.
     #[doc(alias = "too-many-files")]
     TooManyFiles,
     /// Any other string, such as one from `validate`, which is its own reason.

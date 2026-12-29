@@ -411,6 +411,26 @@ mod tests {
     }
 
     #[test]
+    fn absent_multiple_allows_the_same_batch_as_explicit_true() {
+        for (multiple, expected) in [(None, 2), (Some(true), 2), (Some(false), 1)] {
+            let rules = FileRules {
+                multiple,
+                ..FileRules::default()
+            };
+            let (accepted, rejected) = rules.validate_files([file("a", "", 10), file("b", "", 10)]);
+            assert_eq!(accepted.len(), expected);
+            assert_eq!(accepted[0].name, "a");
+            if multiple == Some(false) {
+                assert_eq!(rejected[0].file.name, "b");
+                assert_eq!(rejected[0].reasons, [FileRejectionReason::TooManyFiles]);
+            } else {
+                assert_eq!(accepted[1].name, "b");
+                assert!(rejected.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn single_file_and_zero_capacity_limits() {
         let single = FileRules {
             multiple: Some(false),

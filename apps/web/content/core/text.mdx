@@ -173,13 +173,13 @@ Use `text_field_adapter` to subscribe to editor changes. Watch for `EditorChange
 
 ### Enter to Send
 
-Use `TextareaShortcut::Enter` in `TextareaOptions::submit_shortcut` and register `Textarea::on_submit` as in the message example below. GPUI's textarea gives Enter to the input method while composing. Once composition is complete, Enter submits and Shift+Enter inserts a line break.
+For a standalone `input::editor::Textarea`, set `TextareaOptions::submit_shortcut` to `Some(input::TextareaShortcut::Enter)`. Register `on_submit` to receive the text and the shortcut details as separate arguments, as in the message example below. GPUI's textarea gives Enter to the input method while composing. Once composition is complete, Enter submits and Shift+Enter inserts a line break.
 
 In a custom handler, check the editor before acting on Enter. Use `kernel::is_composing` for `TextInput`, `Textarea::is_composing` for a textarea, or `TextEditorAdapter::composing` for an adapter. GPUI reports composition through its native input handler. Its key events carry neither a DOM composition flag nor the legacy browser key code.
 
 ## Bring Back Earlier Messages
 
-ArrowUp recalls the previous entry. ArrowDown recalls the next entry and brings back the typing draft when it reaches the end. For a `Textarea`, call `set_history` with the entries in oldest-first order. On send, append the new message, then update history and clear the textarea after its submit callback has released the editor borrow.
+ArrowUp recalls the previous entry. ArrowDown recalls the next entry and brings back the typing draft when it reaches the end. For a standalone `Textarea` or `TextInput`, call `set_history` with the entries in oldest-first order. Password editors do not support recall. On send, append the new message, then update history and clear the textarea after its submit callback has released the editor borrow.
 
 <Snippet file="examples/demos/core/message_history.rs" item="fn example" />
 

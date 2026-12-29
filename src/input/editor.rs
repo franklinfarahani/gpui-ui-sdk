@@ -4,9 +4,8 @@ use std::ops::Range;
 use gpui::{
     AnyWindowHandle, App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle,
     Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, InspectorElementId, IntoElement, Keystroke, LayoutId, MouseButton,
-    Pixels, Point, Render, SharedString, Style, TextAlign, TextRun, UTF16Selection, Window,
-    WrappedLine,
+    Focusable, GlobalElementId, InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels,
+    Point, Render, SharedString, Style, TextAlign, TextRun, UTF16Selection, Window, WrappedLine,
     accesskit::{Action, ActionData, Invalid, Node, Role},
     div, fill, point,
     prelude::*,
@@ -17,17 +16,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::kernel::{ChangeDetails, InputEvent};
 use crate::text::{
     FieldRecall, FormSubmission, HistoryDirection, TextChangeHandler, TextChangeReason,
-    allows_text_change,
+    TextChanged, allows_text_change,
 };
 
-/// Which key submits a textarea with a configured submit callback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextareaShortcut {
-    /// Plain Enter submits. Shift+Enter inserts a newline.
-    Enter,
-    /// Command+Enter on macOS, Control+Enter on other platforms.
-    ModEnter,
-}
+use super::{TextareaShortcut, TextareaSubmitDetails};
 
 /// Initial content and presentation for a multiline text field.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,39 +75,16 @@ impl Default for TextareaOptions {
     }
 }
 
-/// Current state of the multiline field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextareaState {
-    /// Whether the value is nonempty.
-    pub filled: bool,
-    /// Whether interaction is disabled.
-    pub disabled: bool,
-    /// Whether the field blocks editing.
-    #[doc(alias = "readOnly")]
-    pub read_only: bool,
-    /// Whether the field is required.
-    pub required: bool,
-    /// Whether the current value failed validation.
-    pub invalid: bool,
+#[derive(Clone, Copy)]
+struct AccessibleState {
+    disabled: bool,
+    read_only: bool,
+    required: bool,
+    invalid: bool,
 }
 
-/// A committed change to the multiline value.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TextareaChange {
-    /// The new value.
-    pub value: String,
-}
-
-/// The current value and shortcut that submitted the textarea.
-#[derive(Clone, Debug)]
-pub struct TextareaSubmitDetails {
-    /// Text present at the time of submission.
-    pub value: String,
-    /// The triggering keystroke.
-    pub event: gpui::KeyDownEvent,
-}
-
-pub(super) type Submit = Box<dyn Fn(&TextareaSubmitDetails, &mut Window, &mut Context<Textarea>)>;
+pub(super) type Submit =
+    Box<dyn Fn(&str, &TextareaSubmitDetails, &mut Window, &mut Context<Textarea>)>;
 
 #[derive(Debug, Clone, Default)]
 struct Document {
@@ -275,7 +244,7 @@ impl Textarea {
     #[doc(alias = "onSubmit")]
     pub fn on_submit(
         &mut self,
-        callback: impl Fn(&TextareaSubmitDetails, &mut Window, &mut Context<Self>) + 'static,
+        callback: impl Fn(&str, &TextareaSubmitDetails, &mut Window, &mut Context<Self>) + 'static,
     ) {
         self.submit = Some(Box::new(callback));
     }
@@ -299,11 +268,8 @@ impl Textarea {
         self.composition.is_some()
     }
 
-    /// Returns presentation state for the current field.
-    #[must_use]
-    pub fn state(&self) -> TextareaState {
-        TextareaState {
-            filled: !self.value().is_empty(),
+    fn accessible_state(&self) -> AccessibleState {
+        AccessibleState {
             disabled: self.disabled(),
             read_only: self.options.read_only,
             required: self.options.required,
@@ -442,9 +408,7 @@ impl Textarea {
     }
 
     fn emit_change(&self, cx: &mut Context<Self>) {
-        cx.emit(TextareaChange {
-            value: self.value().to_owned(),
-        });
+        cx.emit(TextChanged(self.value().to_owned()));
     }
 
     fn record(&mut self, previous: Document, user: bool, window: &Window, cx: &mut Context<Self>) {
@@ -585,11 +549,6 @@ impl Textarea {
         self.recall.reset();
     }
 
-    /// A filter can reject a recalled value and leave the arrow key to normal navigation.
-    pub fn filter_history(&mut self, filter: impl Fn(&str, &Keystroke) -> bool + 'static) {
-        self.recall.set_filter(filter);
-    }
-
     /// Leaves value recall inactive while a suggestion menu is open.
     pub fn suspend_history(&mut self, suspended: bool) {
         self.recall.suspend(suspended);
@@ -718,8 +677,8 @@ impl Textarea {
                 };
                 if submits && let Some(submit) = self.submit.as_ref() {
                     submit(
+                        self.value(),
                         &TextareaSubmitDetails {
-                            value: self.value().to_owned(),
                             event: event.clone(),
                         },
                         window,
@@ -825,7 +784,7 @@ impl Textarea {
     }
 }
 
-impl EventEmitter<TextareaChange> for Textarea {}
+impl EventEmitter<TextChanged> for Textarea {}
 
 impl Focusable for Textarea {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1392,7 +1351,7 @@ impl Element for TextSurface {
     }
 }
 
-fn set_accessible_state(node: &mut Node, state: TextareaState) {
+fn set_accessible_state(node: &mut Node, state: AccessibleState) {
     if state.disabled {
         node.set_disabled();
     }
@@ -1425,7 +1384,7 @@ impl Render for Textarea {
                 }),
             ]);
         }
-        let state = self.state();
+        let state = self.accessible_state();
         let mut root = div()
             .id("textarea")
             .w_full()
@@ -2074,6 +2033,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn vetoed_recall_keeps_the_entry_and_emits_only_on_commit(cx: &mut TestAppContext) {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+        };
+
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let mut area = Textarea::new(TextareaOptions::default(), cx);
+            area.set_history(["first", "last"]);
+            let veto = Cell::new(true);
+            area.on_value_change(move |value, details| {
+                assert_eq!(value, "last");
+                assert_eq!(details.reason, TextChangeReason::HistoryKey);
+                assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                assert!(
+                    matches!(&details.event, Some(InputEvent::Key(e)) if e.keystroke.key == "up")
+                );
+                if veto.replace(false) {
+                    details.cancel();
+                }
+            });
+            area.focus.focus(window, cx);
+            area
+        });
+        let commits = Rc::new(RefCell::new(Vec::new()));
+        let observed = commits.clone();
+        let _guard = cx.update(|_, cx| {
+            cx.subscribe(&area, move |_, event: &TextChanged, _| {
+                observed.borrow_mut().push(event.0.clone());
+            })
+        });
+        cx.simulate_keystrokes("up");
+        assert!(commits.borrow().is_empty());
+        area.read_with(cx, |area, _| assert!(area.value().is_empty()));
+        cx.simulate_keystrokes("up");
+        assert_eq!(*commits.borrow(), ["last"]);
+    }
+
+    #[gpui::test]
     fn textarea_history_leaves_arrows_to_the_open_menu(cx: &mut TestAppContext) {
         let (menu, cx) = cx.add_window_view(|window, cx| HistoryMenu {
             area: cx.new(|cx| {
@@ -2582,7 +2580,11 @@ mod tests {
                 },
                 cx,
             );
-            area.on_submit(move |details, _, _| observed.borrow_mut().push(details.clone()));
+            area.on_submit(move |value, details, _, _| {
+                observed
+                    .borrow_mut()
+                    .push((value.to_owned(), details.clone()))
+            });
             area.focus.focus(window, cx);
             area
         });
@@ -2601,9 +2603,9 @@ mod tests {
         cx.simulate_keystrokes("enter");
         let submissions = submissions.borrow();
         assert_eq!(submissions.len(), 1);
-        assert_eq!(submissions[0].value, "draft\n日本");
-        assert_eq!(submissions[0].event.keystroke.key, "enter");
-        assert!(!submissions[0].event.keystroke.modifiers.shift);
+        assert_eq!(submissions[0].0, "draft\n日本");
+        assert_eq!(submissions[0].1.event.keystroke.key, "enter");
+        assert!(!submissions[0].1.event.keystroke.modifiers.shift);
         area.read_with(cx, |area, _| assert_eq!(area.value(), "draft\n日本"));
     }
 
@@ -2685,7 +2687,7 @@ mod tests {
             assert!(tree.contains("MultilineTextInput"), "{tree}");
             assert!(tree.contains("Message"), "{tree}");
             let mut node = Node::new(Role::MultilineTextInput);
-            set_accessible_state(&mut node, area.read(cx).state());
+            set_accessible_state(&mut node, area.read(cx).accessible_state());
             assert!(node.is_read_only());
             assert!(node.is_required());
         });

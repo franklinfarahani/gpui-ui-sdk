@@ -90,7 +90,7 @@ fn repaint_preserves_an_unobserved_edit_and_rolls_back_a_canceled_one(cx: &mut T
         }
     }
 
-    let controller = InputController::new();
+    let controller = create_input_controller();
     let (_, cx) = cx.add_window_view(|_, _| Host(controller.clone()));
     crate::testing::settle(cx);
     cx.update(|window, cx| {
@@ -119,6 +119,58 @@ fn repaint_preserves_an_unobserved_edit_and_rolls_back_a_canceled_one(cx: &mut T
             assert_eq!(controller.editor().unwrap().read(cx).value(), expected);
         });
     }
+}
+
+#[gpui::test]
+fn textarea_reports_live_root_props_and_clears_while_disabled(cx: &mut TestAppContext) {
+    struct Message {
+        controller: TextareaController,
+        constrained: bool,
+        state: Rc<RefCell<TextareaState>>,
+    }
+    impl Render for Message {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let state = self.state.clone();
+            let area = Textarea::new()
+                .controller(&self.controller)
+                .default_value("Hello")
+                .with_state(move |part, current| {
+                    *state.borrow_mut() = current.clone();
+                    part
+                });
+            if self.constrained {
+                area.disabled(true).read_only(true).required(true)
+            } else {
+                area
+            }
+        }
+    }
+
+    let controller = TextareaController::default();
+    let state = Rc::new(RefCell::new(TextareaState::default()));
+    let mut page = crate::testing::mount(cx, |_, _| Message {
+        controller: controller.clone(),
+        constrained: true,
+        state: state.clone(),
+    });
+    assert_eq!(
+        *state.borrow(),
+        TextareaState {
+            filled: true,
+            disabled: true,
+            read_only: true,
+            required: true,
+        }
+    );
+    page.context().update(|window, cx| {
+        assert!(controller.clear(Default::default(), window, cx));
+    });
+    page.root().clone().update(page.context(), |view, cx| {
+        view.constrained = false;
+        cx.notify();
+    });
+    page.settle();
+    assert_eq!(*state.borrow(), TextareaState::default());
 }
 
 #[gpui::test]
@@ -471,7 +523,7 @@ fn group_clear_takes_a_tab_stop_and_returns_focus_to_the_input(cx: &mut TestAppC
                 )
         }
     }
-    let controller = InputController::new();
+    let controller = create_input_controller();
     let (_, cx) = cx.add_window_view(|_, _| Host(controller.clone()));
     crate::testing::settle(cx);
     cx.simulate_accessibility_activation();
@@ -696,7 +748,7 @@ fn standalone_input_reports_one_page_edit_after_composition(app: &mut TestAppCon
             Input::new().controller(&self.0)
         }
     }
-    let controller = InputController::new();
+    let controller = create_input_controller();
     let (_root, cx) = app.add_window_view(|_, _| Host(controller.clone()));
     crate::testing::settle(cx);
     let editor = controller.0.instance().unwrap().text().unwrap();

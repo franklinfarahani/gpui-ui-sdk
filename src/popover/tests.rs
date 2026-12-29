@@ -1321,7 +1321,7 @@ mod delayed_hover {
 
 #[gpui::test]
 fn popover_restores_editor_focus_with_reversed_or_app_replaced_selection(cx: &mut TestAppContext) {
-    use crate::input::{Input, InputController};
+    use crate::input::{Input, InputController, create_input_controller};
     use gpui::EntityInputHandler;
     struct Editor {
         root: Popover,
@@ -1358,8 +1358,8 @@ fn popover_restores_editor_focus_with_reversed_or_app_replaced_selection(cx: &mu
         let mut page = crate::testing::mount(cx, |window, cx| Editor {
             root: Popover::new(Default::default(), window, cx),
             content: cx.focus_handle(),
-            opener: InputController::new(),
-            url: InputController::new(),
+            opener: create_input_controller(),
+            url: create_input_controller(),
         });
         let (popup, opener, url) = page.read(|view, _, _| {
             (

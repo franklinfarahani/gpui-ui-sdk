@@ -7,7 +7,7 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     focus::{Orientation, RovingFocus, create_roving_focus},
-    input::{Input, InputChangeOptions, InputController},
+    input::{Input, InputChangeOptions, InputController, create_input_controller},
     kernel::{InputEvent, Parts, commit},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -118,7 +118,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             log(format!("{count} tags"));
         }));
         TagList {
-            input: InputController::new(),
+            input: create_input_controller(),
             tags,
             group: create_roving_focus(options),
             parts: Parts::default(),

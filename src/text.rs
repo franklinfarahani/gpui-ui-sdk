@@ -62,19 +62,33 @@ pub(crate) fn normalize(text: &str) -> String {
 pub type TextInput = TextField<false>;
 
 /// The masked editor used by [`crate::password_input::PasswordInputControl`].
+///
+/// Password fields do not support arrow-key input history.
+///
+/// ```compile_fail
+/// use gpui_ui_sdk::text::PasswordEditor;
+///
+/// fn configure(editor: &mut PasswordEditor) {
+///     editor.set_history(["earlier value"]);
+/// }
+/// ```
 pub type PasswordEditor = TextField<true>;
 
-/// Emitted when the field's value changes, including during composition.
+/// A single-line editor reports visible changes, including composition.
+/// A multiline editor reports committed changes after composition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextChanged(pub String);
 
 /// Captured before the initiating cause leaves scope. Passwords carry no values.
 pub(crate) struct TextRequest(pub crate::agent::RequestedChange);
 
-/// What initiated a text value change.
+/// What initiated a change on a native editor.
+///
+/// The composed [`crate::forms::InputValueChangeReason`] describes a separate
+/// value channel. Native editor callbacks can also report arrow-key recall.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextChangeReason {
-    /// A native edit or a history operation.
+    /// A native edit.
     InputChange,
     /// An arrow key recalled a previous value or restored the draft.
     HistoryKey,
@@ -771,16 +785,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         }
     }
 
-    /// Sets earlier values, oldest first. A changed list starts a new browsing session.
-    pub fn set_history(&mut self, entries: impl IntoIterator<Item = impl AsRef<str>>) {
-        self.recall.set_entries(
-            entries
-                .into_iter()
-                .map(|entry| single_line(entry.as_ref()))
-                .collect(),
-        );
-    }
-
     pub(crate) fn set_history_enabled(&mut self, enabled: bool) {
         self.recall.suspend(!enabled);
     }
@@ -990,6 +994,18 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             .map(|range| self.byte_range(range))
             .or_else(|| self.composition.as_ref().map(|state| state.range.clone()))
             .unwrap_or_else(|| self.edit.selection())
+    }
+}
+
+impl TextInput {
+    /// Sets earlier values, oldest first. A changed list starts a new browsing session.
+    pub fn set_history(&mut self, entries: impl IntoIterator<Item = impl AsRef<str>>) {
+        self.recall.set_entries(
+            entries
+                .into_iter()
+                .map(|entry| single_line(entry.as_ref()))
+                .collect(),
+        );
     }
 }
 

@@ -221,6 +221,35 @@ fn cached_and_ordinary_controls_submit_in_tree_order(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn only_explicit_no_validate_skips_the_form_constraint_check(cx: &mut TestAppContext) {
+    let cases = [None, Some(false), Some(true)];
+    let controllers = cases.map(|_| FormController::new());
+    let mounted = controllers.clone();
+    let (cx, log) = mount(cx, move |log| {
+        div().children(cases.into_iter().enumerate().map(|(index, no_validate)| {
+            let form = Form::new()
+                .id(format!("form-{index}"))
+                .controller(&mounted[index])
+                .on_submit(submitted(log))
+                .child(Input::new().name(format!("name-{index}")).required(true));
+            match no_validate {
+                Some(no_validate) => form.no_validate(no_validate),
+                None => form,
+            }
+        }))
+    });
+
+    for (no_validate, controller) in cases.into_iter().zip(controllers) {
+        cx.update(|window, cx| controller.submit(window, cx));
+        if no_validate == Some(true) {
+            assert_eq!(log.take(), ["submitted name-2="]);
+        } else {
+            assert!(log.borrow().is_empty());
+        }
+    }
+}
+
+#[gpui::test]
 fn a_form_validates_submits_and_resets_its_controls(cx: &mut TestAppContext) {
     let country = SelectController::new();
     let frequency = SelectController::new();
@@ -1838,8 +1867,10 @@ fn press_space(cx: &mut VisualTestContext) {
 #[gpui::test]
 fn form_submission_retains_native_file_paths_and_in_memory_bytes(cx: &mut TestAppContext) {
     use crate::{
-        file_input::{FileInput, FileInputDropzone, FileInputPasteTarget, FileInputTrigger},
-        forms::{FormValue, SelectedFile},
+        file_input::{
+            FileInput, FileInputDropzone, FileInputPasteTarget, FileInputTrigger, SelectedFile,
+        },
+        forms::FormValue,
     };
     use std::path::PathBuf;
 

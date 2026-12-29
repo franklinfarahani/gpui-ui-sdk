@@ -5,7 +5,7 @@ use gpui::{
 use gpui_ui_sdk::{
     button::Button,
     field::{Field, FieldLabel},
-    input::{Input, InputController, Textarea},
+    input::{Input, InputController, Textarea, create_input_controller},
     kernel::{
         ActionDetails, ReasonVocabulary, UndoStack, UndoStackOptions, create_undo_stack, dispatch,
     },
@@ -594,8 +594,8 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             selected: None,
             hovered: None,
             timer: None,
-            primary: InputController::new(),
-            secondary: InputController::new(),
+            primary: create_input_controller(),
+            secondary: create_input_controller(),
             fields: Default::default(),
             countdown: 10,
             pixels: vec![false; 25],

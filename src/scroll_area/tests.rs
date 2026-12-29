@@ -639,7 +639,7 @@ fn focused_viewport_keys_release_following_while_a_nested_input_does_not(cx: &mu
     }
 
     let control = create_scroll_area_controller();
-    let input = crate::input::InputController::new();
+    let input = crate::input::create_input_controller();
     let visible = Rc::new(Cell::new(true));
     let (view, cx) = cx.add_window_view(|_, _| Following {
         control: control.clone(),

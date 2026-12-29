@@ -337,6 +337,7 @@ fn grouped_input_agent_tracks_placeholder_and_clears_one_field_by_label(cx: &mut
     use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::input::{
         Input, InputController, InputGroup, InputGroupClear, TextAgentBinding,
+        create_input_controller,
     };
     struct Website(InputController, &'static str);
     impl Render for Website {
@@ -355,7 +356,7 @@ fn grouped_input_agent_tracks_placeholder_and_clears_one_field_by_label(cx: &mut
                 )
         }
     }
-    let input = InputController::new();
+    let input = create_input_controller();
     let (view, cx) = cx.add_window_view(|_, _| Website(input.clone(), "Name or email"));
     cx.run_until_parked();
     let binding = cx
@@ -405,7 +406,10 @@ fn native_text_agent_reports_fieldset_disabling_and_read_only_required(cx: &mut 
     use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::{
         field::FieldSet,
-        input::{Input, InputController, TextAgentBinding, Textarea, TextareaController},
+        input::{
+            Input, InputController, TextAgentBinding, Textarea, TextareaController,
+            create_input_controller,
+        },
     };
     struct Editors {
         input: InputController,
@@ -433,7 +437,7 @@ fn native_text_agent_reports_fieldset_disabling_and_read_only_required(cx: &mut 
                 )
         }
     }
-    let input = InputController::new();
+    let input = create_input_controller();
     let textarea = TextareaController::default();
     let (view, cx) = cx.add_window_view(|_, _| Editors {
         input: input.clone(),

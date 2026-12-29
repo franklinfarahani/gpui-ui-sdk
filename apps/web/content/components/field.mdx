@@ -90,7 +90,7 @@ Use native part state and the accessibility tree to read the semantic and visual
 
 ### Field [#data-attributes-field]
 
-The field state exposes its validity, touched and dirty flags.
+Use `Field::with_state` to read `disabled`, `required`, `focused`, `invalid` and `valid`. Omit `invalid` to show the control’s validation result after submission. Setting `invalid(false)` suppresses the error and leaves `valid` false while the override is in effect.
 
 ### FieldLabel [#data-attributes-fieldlabel]
 

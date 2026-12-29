@@ -31,15 +31,21 @@ pub fn validity_changed(
     field.context().notify(cx);
 }
 
-mod files;
+pub(crate) mod files;
 mod hints;
 mod toggle;
 
-pub use files::*;
+pub use files::{
+    FileAccept, FileLike, FileRejection, FileRejectionReason, FileRules, format_file_size,
+    relative_path,
+};
+pub(crate) use files::{collect_paths, drag_paths_match, in_memory_image};
 pub use hints::*;
 pub use toggle::*;
 
 use gpui::{Context, Focusable, SharedString, Window};
+
+use files::{InMemoryFile, SelectedFile};
 
 #[cfg(test)]
 mod legacy;

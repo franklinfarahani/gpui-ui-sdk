@@ -19,7 +19,7 @@ struct SubmitForm {
     shortcut: Option<TextareaShortcut>,
     override_submit: bool,
     submitted: Rc<RefCell<Vec<FormData>>>,
-    callbacks: Rc<RefCell<Vec<TextareaSubmitDetails>>>,
+    callbacks: Rc<RefCell<Vec<(String, TextareaSubmitDetails)>>>,
 }
 
 impl Render for SubmitForm {
@@ -30,8 +30,10 @@ impl Render for SubmitForm {
         }
         if self.override_submit {
             let callbacks = self.callbacks.clone();
-            body = body.on_submit(move |_, details, _, _| {
-                callbacks.borrow_mut().push(details.clone());
+            body = body.on_submit(move |value, details, _, _| {
+                callbacks
+                    .borrow_mut()
+                    .push((value.to_owned(), details.clone()));
             });
         }
 
@@ -64,7 +66,23 @@ fn fieldsubmit_routes_enter_and_mod_enter_through_form_validation(cx: &mut TestA
             view.callbacks.clone(),
         )
     });
-    page.context().update(|window, cx| body.focus(window, cx));
+    page.context().update(|window, cx| {
+        crate::platform::set_platform(cx, crate::platform::ShortcutPlatform::Other);
+        body.focus(window, cx);
+    });
+    // Without a shortcut or with plain Enter configured, Ctrl+Enter
+    // must not start validation and move focus to the empty title.
+    let check_modified_enter = |page: &mut crate::testing::Mounted<SubmitForm>| {
+        let before = body.get_value();
+        page.keys("ctrl-enter");
+        assert!(submitted.borrow().is_empty());
+        page.context().update(|window, cx| {
+            assert!(!title.is_focused(window, cx));
+            body.set_value(before, Default::default(), window, cx);
+        });
+        page.settle();
+    };
+    check_modified_enter(&mut page);
     page.context().simulate_input("draft");
     page.keys("enter");
     assert_eq!(body.get_value().as_ref(), "draft\n");
@@ -76,6 +94,7 @@ fn fieldsubmit_routes_enter_and_mod_enter_through_form_validation(cx: &mut TestA
         cx.notify();
     });
     page.settle();
+    check_modified_enter(&mut page);
     page.keys("shift-enter");
     assert_eq!(body.get_value().as_ref(), "draft\n\n");
     assert!(submitted.borrow().is_empty());
@@ -148,8 +167,30 @@ fn fieldsubmit_routes_enter_and_mod_enter_through_form_validation(cx: &mut TestA
     assert_eq!(submitted.borrow().len(), 2);
     let callbacks = callbacks.borrow();
     assert_eq!(callbacks.len(), 1);
-    assert_eq!(callbacks[0].value, "draft\n\n\n");
-    assert_eq!(callbacks[0].event.keystroke.key, "enter");
+    assert_eq!(callbacks[0].0, "draft\n\n\n");
+    assert_eq!(callbacks[0].1.event.keystroke.key, "enter");
+}
+
+#[gpui::test]
+fn textarea_submits_the_current_value_before_the_next_frame(cx: &mut TestAppContext) {
+    let body = TextareaController::default();
+    let controller = body.clone();
+    let (cx, log) = super::mount(cx, move |log| {
+        let log = log.clone();
+        Textarea::new()
+            .default_value("previous")
+            .controller(&controller)
+            .submit_shortcut(TextareaShortcut::ModEnter)
+            .on_submit(move |value, _, _, _| log.borrow_mut().push(value.to_owned()))
+    });
+    cx.update(|window, cx| body.focus(window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        crate::platform::set_platform(cx, crate::platform::ShortcutPlatform::Other);
+        assert!(body.set_value("current", Default::default(), window, cx));
+        assert!(window.dispatch_keystroke(gpui::Keystroke::parse("ctrl-enter").unwrap(), cx));
+    });
+    assert_eq!(*log.borrow(), ["current"]);
 }
 
 #[derive(Default)]
@@ -239,7 +280,7 @@ fn textarea_mod_enter_tracks_the_live_platform_override(cx: &mut TestAppContext)
         let mut calls = callbacks.borrow_mut();
         assert_eq!(calls.len(), 1);
         assert_eq!(
-            calls.pop().unwrap().event.keystroke.modifiers.platform,
+            calls.pop().unwrap().1.event.keystroke.modifiers.platform,
             platform == ShortcutPlatform::Apple
         );
     }

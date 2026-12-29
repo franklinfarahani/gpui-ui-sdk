@@ -3,7 +3,7 @@ use gpui::{App, Context, Entity, FocusHandle, Render, SharedString, Window, div,
 use gpui_ui_sdk::{
     button::Button,
     field::{Field, FieldLabel},
-    input::{Input, InputController, Textarea},
+    input::{Input, InputController, Textarea, create_input_controller},
     shortcuts::{AllowInInput, ShortcutContext, ShortcutOptions, Shortcuts},
 };
 
@@ -424,7 +424,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             kind,
             shortcuts,
             focus,
-            editor: InputController::new(),
+            editor: create_input_controller(),
             status: if kind == Example::Scope {
                 "Focus the note to turn on its shortcuts.".into()
             } else {

@@ -23,7 +23,7 @@ use crate::{
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
         InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
-        SlotDefinition, create_change, create_controller,
+        SlotDefinition, create_change,
     },
     parts::{FieldSurroundings, PartElement, PartSpec, Root, RootPart},
     text::TextInput,
@@ -798,12 +798,6 @@ impl Input {
 pub struct InputController(Controller<InputApi>, TextRequests);
 
 impl InputController {
-    /// Makes a controller to pass to [`Input::controller`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self(create_controller(), Default::default())
-    }
-
     /// The current value.
     #[doc(alias = "getValue")]
     #[must_use]
@@ -1069,7 +1063,7 @@ impl InputGroupClear {
 #[must_use]
 #[doc(alias = "createInputController")]
 pub fn create_input_controller() -> InputController {
-    InputController::new()
+    InputController::default()
 }
 /// Native properties of the input root.
 #[derive(Clone, Debug, Default, PartialEq)]

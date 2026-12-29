@@ -99,7 +99,7 @@ Mark the enclosing Field invalid and display a FieldError message for the correc
 
 ## Submit Shortcut
 
-Set `submit_shortcut` to choose when `on_submit` fires from the editor. The callback receives the held text and the initiating keystroke. An active composition can commit before reaching the submit handler.
+Set `submit_shortcut` to `TextareaShortcut::Enter` or `TextareaShortcut::ModEnter`. The `on_submit` callback receives the current value first and the key press in `details.event`. Without a callback, the shortcut requests submission from the surrounding form. If neither is present, Enter still inserts a line break. During composition, the input method handles Enter.
 
 ## Styling
 
@@ -111,7 +111,7 @@ The native equivalent of the HTML data attributes is the state supplied to the p
 
 ### Textarea [#data-attributes-textarea]
 
-State for this part reflects the visible, filled, disabled and read-only conditions that apply to it.
+The part reports whether the textarea is filled, disabled, read-only or required.
 
 ## API Reference
 
@@ -123,7 +123,9 @@ The native options and states below describe what each control receives and expo
 
 ### State
 
-<Fields file="src/input/editor.rs" name="TextareaState" />
+`TextareaState` uses the same fields as `InputState`.
+
+<Fields file="src/input.rs" name="InputState" />
 
 ### Reasons
 

@@ -180,13 +180,10 @@ impl<T: Clone + PartialEq> InputHistory<T> {
     }
 }
 
-type RecallFilter = Box<dyn Fn(&str, &gpui::Keystroke) -> bool>;
-
 #[derive(Default)]
 pub(crate) struct FieldRecall {
     history: InputHistory<String>,
     suspended: bool,
-    filter: Option<RecallFilter>,
 }
 
 impl std::fmt::Debug for FieldRecall {
@@ -216,10 +213,6 @@ impl FieldRecall {
         self.suspended
     }
 
-    pub(crate) fn set_filter(&mut self, filter: impl Fn(&str, &gpui::Keystroke) -> bool + 'static) {
-        self.filter = Some(Box::new(filter));
-    }
-
     pub(crate) fn direction(key: &gpui::Keystroke) -> Option<HistoryDirection> {
         let modifiers = key.modifiers;
         if modifiers.alt || modifiers.control || modifiers.platform || modifiers.shift {
@@ -244,17 +237,12 @@ impl FieldRecall {
         }
         let mut result = Ok(None);
         self.history.step(direction, current.to_owned(), |value| {
-            if self
-                .filter
-                .as_ref()
-                .is_some_and(|filter| !filter(value, &event.keystroke))
-                || !allows_text_change(
-                    change,
-                    value,
-                    TextChangeReason::HistoryKey,
-                    Some(InputEvent::Key(event.clone())),
-                )
-            {
+            if !allows_text_change(
+                change,
+                value,
+                TextChangeReason::HistoryKey,
+                Some(InputEvent::Key(event.clone())),
+            ) {
                 result = Err(());
                 false
             } else {

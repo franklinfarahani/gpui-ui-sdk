@@ -7,7 +7,7 @@ use gpui::{
     div, prelude::*, px,
 };
 use gpui_ui_sdk::{
-    input::{Input, InputController},
+    input::{Input, InputController, create_input_controller},
     kernel::InputEvent,
     lists::{
         ListData, ListEntry, ListFilter, ListFocus, ListItem, ListMove, ListboxBehavior,
@@ -485,7 +485,7 @@ pub(super) fn picker(mode: Mode, window: &mut Window, cx: &mut App) -> impl Into
         );
         cx.observe(&behavior, |_, _, cx| cx.notify()).detach();
         Picker {
-            input: InputController::new(),
+            input: create_input_controller(),
             scroll: gpui::ScrollHandle::new(),
             reveal: false,
             behavior,

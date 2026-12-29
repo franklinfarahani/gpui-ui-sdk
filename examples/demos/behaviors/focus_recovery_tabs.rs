@@ -64,7 +64,8 @@ impl Workbench {
         let bound = self.group.bind(part, window, cx);
         let open = name.clone();
         let focused = cx.on_focus(&tab, window, move |this, _, cx| {
-            this.open(&open, cx);
+            this.open(&open);
+            cx.notify();
         });
         let row = cx.focus_handle();
         self.recovery
@@ -79,7 +80,7 @@ impl Workbench {
         });
     }
 
-    fn open(&mut self, name: &str, cx: &mut Context<Self>) {
+    fn open(&self, name: &str) {
         if let Some(index) = self
             .files
             .iter()
@@ -89,7 +90,6 @@ impl Workbench {
             self.active.replace(Some(file.name.clone()));
             self.recovery_target.replace(file.tab.clone());
             self.bar.scroll_to_item(index);
-            cx.notify();
         }
     }
 
@@ -105,7 +105,7 @@ impl Workbench {
         if self.active.borrow().as_deref() == Some(name) {
             if let Some(beside) = self.files.get(index).or_else(|| self.files.last()) {
                 let beside = beside.name.clone();
-                self.open(&beside, cx);
+                self.open(&beside);
             } else {
                 self.active.replace(None);
                 self.recovery_target.replace(self.add_focus.clone());
@@ -127,8 +127,9 @@ impl Workbench {
         self.untitled += 1;
         let name: SharedString = format!("untitled-{}.txt", self.untitled).into();
         self.insert(name.clone(), "", window, cx);
-        self.open(&name, cx);
+        self.open(&name);
         self.group.focus(Some(name), window, cx);
+        cx.notify();
     }
 }
 
@@ -172,8 +173,13 @@ impl Render for Workbench {
                             &self.group,
                             &item,
                             cx,
-                            |_, _| {},
-                            move |this, _, cx| this.open(&press, cx),
+                            // Roving focus changes before GPUI delivers the focus
+                            // listener. Paint the new panel with the focused tab.
+                            Self::open,
+                            move |this, _, cx| {
+                                this.open(&press);
+                                cx.notify();
+                            },
                         )
                         .role(Role::Tab)
                         .aria_label(name.clone())

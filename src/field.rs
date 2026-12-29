@@ -137,7 +137,7 @@ pub struct FieldApi {
     context: PrimitiveContext<Self>,
     controls: Members<dyn Control>,
     outer: RefCell<Weak<PrimitiveInstance<FieldApi>>>,
-    registered: Rc<RefCell<Vec<(FieldSetList, SharedString)>>>,
+    registered: Rc<RefCell<Vec<Rc<FieldSetRegistration>>>>,
     texts: RefCell<HashMap<(&'static str, SharedString), SharedString>>,
     quiet: Cell<bool>,
 }
@@ -278,12 +278,12 @@ impl FieldApi {
     }
 
     /// The name the control submits under, when it has none of its own.
-    pub fn name(&self) -> Option<SharedString> {
+    fn name(&self) -> Option<SharedString> {
         self.context.options().name.clone()
     }
 
     /// What the field's label says.
-    pub fn label(&self) -> Option<SharedString> {
+    fn label(&self) -> Option<SharedString> {
         if self.context.options().set {
             let names = self.part_text("legend", Some(FieldSetList::Legends));
             return (!names.is_empty()).then(|| names.join(" ").into());
@@ -303,7 +303,7 @@ impl FieldApi {
     }
 
     /// The field's state, as its parts show it.
-    pub fn field_state(&self) -> FieldState {
+    fn field_state(&self) -> FieldState {
         let store = self.context.store().get();
         let (shown, bad) = (self.shown(), self.bad());
         FieldState {
@@ -340,7 +340,7 @@ impl FieldApi {
             parts.sort_by_key(|part| {
                 entries
                     .iter()
-                    .position(|(kind, id)| *kind == list && id == part.key())
+                    .position(|entry| entry.list == list && &entry.id == part.key())
                     .unwrap_or(usize::MAX)
             });
         }
@@ -390,20 +390,27 @@ impl FieldApi {
         }
     }
 
-    /// Registers one legend or description until its subscription drops.
+    /// Registers a legend or description by part key. Registering the same key
+    /// again moves it to the end. Only the latest subscription can release it.
     pub fn register(
         &self,
         list: FieldSetList,
         id: impl Into<SharedString>,
     ) -> crate::kernel::Subscription {
         let entries = self.registered.clone();
-        let item = (list, id.into());
-        entries.borrow_mut().push(item.clone());
-        crate::kernel::Subscription::new(move || {
+        let item = Rc::new(FieldSetRegistration {
+            list,
+            id: id.into(),
+        });
+        {
             let mut entries = entries.borrow_mut();
-            if let Some(i) = entries.iter().position(|entry| entry == &item) {
-                entries.remove(i);
-            }
+            entries.retain(|entry| entry != &item);
+            entries.push(item.clone());
+        }
+        crate::kernel::Subscription::new(move || {
+            entries
+                .borrow_mut()
+                .retain(|entry| !Rc::ptr_eq(entry, &item));
         })
     }
 
@@ -1231,6 +1238,12 @@ pub enum FieldSetList {
     Descriptions,
 }
 
+#[derive(PartialEq)]
+struct FieldSetRegistration {
+    list: FieldSetList,
+    id: SharedString,
+}
+
 /// Explicit accessible naming for a control.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct FieldControlProps {
@@ -1457,6 +1470,102 @@ impl Primitive for FieldGroupPrimitive {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "field")))]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn field_set_registrations_keep_order_and_release_only_the_current_entry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let set = crate::kernel::define_primitive::<FieldSetApi>().create(
+            "account",
+            FieldOptions {
+                set: true,
+                ..Default::default()
+            },
+        );
+        let _legends = cx.update(|cx| {
+            ["identity", "contact", "address"].map(|id| {
+                let part = set
+                    .part::<_, FieldSetState>(
+                        "legend",
+                        crate::kernel::BaseSlotProps {
+                            id: Some(id.into()),
+                        },
+                        Rc::new(()),
+                        cx,
+                    )
+                    .unwrap();
+                set.remember("legend", part.key(), id.into(), cx);
+                crate::kernel::bind(&part)
+            })
+        });
+        let old = set.register(FieldSetList::Legends, "identity");
+        let _contact = set.register(FieldSetList::Legends, "contact");
+        let _description = set.register(FieldSetList::Descriptions, "identity");
+        assert_eq!(set.label().as_deref(), Some("identity contact address"));
+        let current = set.register(FieldSetList::Legends, "identity");
+        let _address = set.register(FieldSetList::Legends, "address");
+        assert_eq!(set.label().as_deref(), Some("contact identity address"));
+        drop(old);
+        assert_eq!(set.label().as_deref(), Some("contact identity address"));
+        drop(current);
+        // The mounted legend remains, after the two explicitly ordered keys.
+        assert_eq!(set.label().as_deref(), Some("contact address identity"));
+    }
+
+    #[gpui::test]
+    fn explicit_false_suppresses_validation_until_absent_and_submitted_again(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            form::{Form, FormController},
+            input::Input,
+        };
+        use gpui::{Context, Render};
+
+        struct Page {
+            form: FormController,
+            field: FieldController,
+            invalid: Option<bool>,
+        }
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut field = Field::new().controller(self.field.clone()).name("email");
+                if let Some(invalid) = self.invalid {
+                    field = field.invalid(invalid);
+                }
+                Form::new()
+                    .controller(&self.form)
+                    .child(field.child(Input::new().required(true)))
+            }
+        }
+
+        let form = FormController::new();
+        let controller = create_field_controller();
+        let mut view = crate::testing::mount(cx, |_, _| Page {
+            form: form.clone(),
+            field: controller.clone(),
+            invalid: Some(false),
+        });
+        let field = controller.0.instance().unwrap();
+        let submit = |window: &mut Window, cx: &mut App| {
+            form.submit(window, cx);
+        };
+        view.context().update(submit);
+        assert!(!field.field_state().invalid && !field.field_state().valid);
+        assert!(!field.error_shown(FieldErrorMatch::Any));
+        assert!(field.error_shown(true.into()));
+        assert!(!field.error_shown(false.into()));
+
+        view.root().clone().update(view.context(), |page, cx| {
+            page.invalid = None;
+            cx.notify();
+        });
+        view.settle();
+        assert!(!field.field_state().invalid && !field.field_state().valid);
+        view.context().update(submit);
+        assert!(field.field_state().invalid && !field.field_state().valid);
+        assert!(field.error_shown(ValidityKey::ValueMissing.into()));
+    }
 
     #[gpui::test]
     fn an_invalid_field_projects_control_and_error_state_before_mount(

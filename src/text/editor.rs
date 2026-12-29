@@ -671,6 +671,76 @@ mod tests {
     }
 
     #[gpui::test]
+    fn adapter_cleanup_releases_one_listener_and_allows_the_editor_to_expire(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+
+        let (_root, cx) = cx.add_window_view(|window, cx| TextInput::new("Root", window, cx));
+        let field = cx.update(|window, cx| cx.new(|cx| TextInput::new("Draft", window, cx)));
+        let adapter = text_field_adapter(&field);
+        let first = Rc::new(RefCell::new(Vec::new()));
+        let second = Rc::new(RefCell::new(Vec::new()));
+        let [first_guard, second_guard] = cx.update(|_, cx| {
+            [&first, &second].map(|seen| {
+                let seen = Rc::clone(seen);
+                adapter
+                    .subscribe(
+                        Box::new(move |change, _| {
+                            if matches!(change, EditorChange::Input { .. }) {
+                                seen.borrow_mut().push(change);
+                            }
+                        }),
+                        cx,
+                    )
+                    .unwrap()
+            })
+        });
+
+        field.update(cx, |field, cx| field.set_value("one", cx));
+        let inserted = EditorChange::Input {
+            range: TextRange { start: 0, end: 0 },
+            inserted: "one".into(),
+            user: false,
+        };
+        assert_eq!(first.take(), std::slice::from_ref(&inserted));
+        assert_eq!(second.take(), [inserted]);
+
+        drop(first_guard);
+        field.update(cx, |field, cx| field.set_value("one two", cx));
+        assert!(first.borrow().is_empty());
+        assert_eq!(
+            second.take(),
+            [EditorChange::Input {
+                range: TextRange { start: 3, end: 3 },
+                inserted: " two".into(),
+                user: false,
+            }]
+        );
+
+        drop(field);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(adapter.element(cx).is_none());
+            assert!(adapter.selection(window, cx).is_none());
+            assert!(adapter.text_before(5, window, cx).is_none());
+            assert!(adapter.rect_at(0, cx).is_none());
+            assert!(!adapter.composing(cx));
+            assert!(adapter.subscribe(Box::new(|_, _| {}), cx).is_none());
+            adapter.replace(
+                TextRange { start: 0, end: 0 },
+                "expired".into(),
+                EditorReplaceOptions::default(),
+                window,
+                cx,
+            );
+            adapter.submit(window, cx);
+        });
+        assert!(second.borrow().is_empty());
+        drop(second_guard);
+    }
+
+    #[gpui::test]
     fn adapter_reports_user_and_programmatic_edits_distinctly(cx: &mut TestAppContext) {
         let (field, cx) = cx.add_window_view(|window, cx| TextInput::new("Name", window, cx));
         let adapter = text_field_adapter(&field);

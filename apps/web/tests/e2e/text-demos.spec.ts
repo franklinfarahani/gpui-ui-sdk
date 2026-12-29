@@ -53,6 +53,21 @@ test("Command search shows the ranking implementation in its Code tab", async ({
   await expect(source).toContainText('format!("{score:.2}")');
 });
 
+test("Message history restores a draft and recalls the latest submission", async ({ page }) => {
+  const target = await launch(page, "/core/text/", "core/message-history");
+  const sent = target.root.locator("[data-console] > div");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("Ready");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(sent).toHaveText(["Sent “Ready”"]);
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.type("!");
+  await page.keyboard.press("Enter");
+  await expect(sent).toHaveText(["Sent “Ready”", "Sent “Ready!”"]);
+});
+
 test("Enter in a single-line input submits exactly once per press", async ({ page }) => {
   const target = await launch(page, "/components/button/", "button/form");
   const submissions = target.root.locator("[data-console] > div");

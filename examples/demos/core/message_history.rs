@@ -1,7 +1,7 @@
 // Adapted from UI SDK's message history example (Apache-2.0).
 use crate::shared::log;
 use gpui::{App, IntoElement, Window};
-use gpui_ui_sdk::input::editor::{Textarea, TextareaOptions, TextareaShortcut};
+use gpui_ui_sdk::input::{TextareaShortcut, editor::{Textarea, TextareaOptions}};
 use std::cell::RefCell;
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -27,8 +27,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Textarea's submit callback receives its context while the editor is borrowed.
         // Defer the clear and history write until that callback returns.
         let entity = cx.weak_entity();
-        editor.on_submit(move |details, window, cx| {
-            let message = details.value.trim();
+        editor.on_submit(move |value, _, window, cx| {
+            let message = value.trim();
             if !message.is_empty() {
                 log(format!("Sent “{message}”"));
                 sent.borrow_mut().push(message.to_owned());

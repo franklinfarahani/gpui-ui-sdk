@@ -11,7 +11,7 @@ use gpui_ui_sdk::{
     direct_manipulation::{
         SwipeActions, SwipeActionsOptions, SwipeRow, SwipeSide, SwipeStrip, create_swipe_actions,
     },
-    input::{Input, InputController},
+    input::{Input, InputController, create_input_controller},
     platform::{AnnounceOptions, announce},
 };
 
@@ -823,7 +823,7 @@ pub(super) fn rows(window: &mut Window, cx: &mut App, demo: Demo) -> impl IntoEl
             swipe,
             focus: HashMap::new(),
             roving: None,
-            input: InputController::new(),
+            input: create_input_controller(),
         }
     })
 }

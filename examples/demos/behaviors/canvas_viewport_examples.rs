@@ -13,7 +13,7 @@ use gpui_ui_sdk::{
         AnnouncementPriority, Move, MoveOptions, Point, Pointer, ResizeBox, create_move,
     },
     field::{Field, FieldLabel},
-    input::{Input, InputController},
+    input::{Input, InputController, create_input_controller},
     platform::{AnnounceOptions, AnnouncePriority, announce, prepare_announcements},
 };
 use std::{
@@ -1171,7 +1171,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             viewport,
             measure,
             focus,
-            search: InputController::new(),
+            search: create_input_controller(),
             searching: false,
             query: SharedString::default(),
             match_at: None,

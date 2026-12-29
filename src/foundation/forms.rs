@@ -101,8 +101,8 @@ impl FormData {
     pub(crate) fn append_file(
         &mut self,
         name: SharedString,
-        file: crate::forms::SelectedFile,
-        memory: Option<crate::forms::InMemoryFile>,
+        file: crate::file_input::SelectedFile,
+        memory: Option<crate::file_input::InMemoryFile>,
     ) {
         self.0.push((
             name,

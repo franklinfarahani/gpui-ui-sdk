@@ -15,7 +15,7 @@ use std::{
 
 use gpui::{App, ClickEvent, PathPromptOptions, Role, SharedString, Task, Window};
 
-pub use crate::forms::{FileCapture, InMemoryFile, SelectedFile, format_file_size, relative_path};
+pub use crate::forms::files::{InMemoryFile, SelectedFile, format_file_size, relative_path};
 use crate::{
     field::{Around, FieldProps},
     form::FormData,
@@ -29,6 +29,17 @@ use crate::{
     },
     parts::{PartElement, PartSpec, Root, RootPart},
 };
+
+/// Preferred camera for a capture request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileCapture {
+    /// Use the platform's default camera.
+    Default,
+    /// Prefer the camera facing the user.
+    User,
+    /// Prefer the camera facing away from the user.
+    Environment,
+}
 
 /// Why a selection changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
