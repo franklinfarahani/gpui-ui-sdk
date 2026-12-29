@@ -17,7 +17,7 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-
 
 ## What It Does
 
-The native behavior keeps a committed value and updates the surface during input. The examples below bind GPUI pointer and keyboard events to the behavior.
+Move tracks a position for each item. The committed positions stay in place while a drag publishes a temporary offset. Releasing commits the moved positions and Escape discards the offset.
 
 ## Use It
 
@@ -25,15 +25,25 @@ Retain the behavior in the view and rebuild its elements from the current model 
 
 ### Keep Positions in State
 
-Store a `Positions` map keyed by stable item IDs. `positions` returns committed positions. Add the displacement from `style` while an item is moving.
+Store a `Positions` map keyed by stable item IDs. `positions` returns committed positions. Add the displacement from `style` while an item is moving. With a `key` reader, the owner supplies every committed snapshot. Accepting a proposal through `set` leaves the displayed positions under the owner’s control.
 
 ### Add the Behavior
 
 Create the model with `create_move` and retain it for the life of the view.
 
+```rust
+use gpui_ui_sdk::direct_manipulation::{MoveOptions, Point, Positions, create_move};
+
+let positions = Positions::from([("note".into(), Point { x: 24., y: 28. })]);
+let movement = create_move(positions, MoveOptions {
+    step: Some(Box::new(|| 4.)),
+    ..Default::default()
+});
+```
+
 ### Connect the Item
 
-Forward each item’s keyed pointer press. Deliver movement and release at the surface level so the gesture continues between items.
+Call `pointer_down` with the GPUI event converted to a `Pointer` and the item's key. Forward `pointer_move` and `pointer_up` at the surface level so the gesture continues between items. Route a canceled contact to `pointer_cancel`. Call `cancel` when the host loses capture.
 
 <Demo
   name="behaviors/move"
@@ -118,7 +128,13 @@ Give focusable parts an accessible label and use the behavior’s change informa
 
 ## Keyboard
 
-Focus the part before using arrow keys. Escape cancels the active gesture where the behavior supports cancellation.
+| Input               | Action                                           |
+| ------------------- | ------------------------------------------------ |
+| Alt + arrow         | Move the item or its selected group by one step. |
+| Alt + Shift + arrow | Move by the large step.                          |
+| Escape              | Cancel an active drag.                           |
+
+Plain arrows can be handled by the host to move focus between items. The group and desktop examples use Space to toggle selection.
 
 ## API Reference
 

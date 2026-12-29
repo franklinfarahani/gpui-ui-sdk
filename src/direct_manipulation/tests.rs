@@ -256,10 +256,12 @@ fn resize_keeps_the_primary_pointer_across_secondary_presses_and_releases() {
         primary: id == 1,
         ..pointer(x, y)
     };
-    assert!(resize.pointerdown("a", ResizeHandle::Se, Point { x: 200., y: 150. }));
+    assert!(resize.pointerdown("a", ResizeHandle::Se, touch(1, 200., 150.)));
+    assert!(!resize.drag(pointer(230., 180.)));
+    assert!(resize.finish_drag(pointer(230., 180.)).is_none());
     assert!(!resize.drag(touch(2, 230., 180.)));
     assert!(resize.drag(touch(1, 240., 160.)));
-    assert!(!resize.pointerdown("b", ResizeHandle::r#move, Point { x: 260., y: 210. }));
+    assert!(!resize.pointerdown("b", ResizeHandle::r#move, touch(2, 260., 210.)));
     assert!(resize.finish_drag(touch(2, 260., 210.)).is_none());
     assert_eq!(resize.r#box("b"), Some(b));
     assert!(resize.drag(touch(1, 260., 170.)));
@@ -869,6 +871,7 @@ fn bound_move_rebases_on_the_owner_and_clears_the_draft_before_commit() {
         Point { x: 4., y: 6. },
     )])));
     let reader = field.clone();
+    let writer = field.clone();
     let log = Rc::new(RefCell::new(Vec::new()));
     let changes = log.clone();
     let before_commit = log.clone();
@@ -879,7 +882,8 @@ fn bound_move_rebases_on_the_owner_and_clears_the_draft_before_commit() {
             draft: Some(Rc::new(move |draft| {
                 changes.borrow_mut().push(draft.map(|d| d.dx))
             })),
-            set: Some(Box::new(move |_, _| {
+            set: Some(Box::new(move |positions, _| {
+                *writer.borrow_mut() = positions;
                 assert_eq!(before_commit.borrow().last(), Some(&None));
                 true
             })),
@@ -918,4 +922,252 @@ fn preview_uses_the_named_slot_and_clears_its_native_field(cx: &mut gpui::TestAp
     assert!(preview.pointer_up(pointer(15., 5.)));
     assert!(field.borrow().is_none());
     assert_eq!(preview.value(), Some("blue"));
+}
+
+fn resize_start() -> ResizeBox {
+    ResizeBox {
+        x: 10.,
+        y: 20.,
+        width: 100.,
+        height: 50.,
+    }
+}
+
+#[test]
+fn resize_shift_on_edge_scales_about_the_other_axis_center() {
+    let mut resize = create_resize([("a".into(), resize_start())]);
+    assert!(resize.pointerdown("a", ResizeHandle::E, pointer(0., 0.)));
+    let mut event = pointer(40., 0.);
+    event.modifiers.shift = true;
+    assert!(resize.drag(event));
+    assert_eq!(
+        resize.r#box("a"),
+        Some(ResizeBox {
+            y: 10.,
+            width: 140.,
+            height: 70.,
+            ..resize_start()
+        })
+    );
+}
+
+#[test]
+fn resize_publishes_start_before_snap_and_clear_before_grid_and_set() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let record = || {
+        let log = log.clone();
+        move |s: &'static str| log.borrow_mut().push(s)
+    };
+    let (write, notify, snap, grid, set) = (record(), record(), record(), record(), record());
+    let mut resize = create_resize(ResizeOptions {
+        boxes: [("a".into(), resize_start())].into(),
+        draft: Some(Rc::new(move |draft| {
+            write(if draft.is_some() { "write" } else { "clear" })
+        })),
+        on_draft_change: Some(Rc::new(move |draft, _| {
+            notify(if draft.is_some() { "notify" } else { "end" })
+        })),
+        snap: Some(Rc::new(move |_, _| snap("snap"))),
+        step: Some(Rc::new(move || {
+            grid("grid");
+            1.
+        })),
+        set: Some(Rc::new(move |_, _| {
+            set("set");
+            false
+        })),
+        ..Default::default()
+    });
+    assert!(resize.pointerdown("a", ResizeHandle::E, pointer(0., 0.)));
+    assert!(resize.drag(pointer(5., 0.)));
+    resize.drag(pointer(5., 2.));
+    assert!(resize.finish_drag(pointer(5., 2.)).is_none());
+    assert_eq!(resize.r#box("a"), Some(resize_start()));
+    assert_eq!(
+        *log.borrow(),
+        [
+            "write", "notify", "snap", "write", "notify", "snap", "write", "notify", "clear",
+            "end", "grid", "set"
+        ]
+    );
+}
+
+#[test]
+fn dropping_move_clears_the_owner_draft_with_the_press_sample() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let observed = events.clone();
+    let mut movement = create_move(
+        Default::default(),
+        MoveOptions {
+            on_draft_change: Some(Box::new(move |draft, event| {
+                observed
+                    .borrow_mut()
+                    .push((draft.is_some(), event.position.x))
+            })),
+            ..Default::default()
+        },
+    );
+    movement.pointer_down(pointer(2., 0.), "a");
+    movement.pointer_move(pointer(6., 0.));
+    drop(movement);
+    assert_eq!(*events.borrow(), [(true, 6.), (true, 6.), (false, 2.)]);
+}
+
+#[test]
+fn resize_commands_keep_owner_state_and_announce_only_accepted_proposals() {
+    let boxes = Rc::new(RefCell::new(std::collections::BTreeMap::from([(
+        "a".into(),
+        resize_start(),
+    )])));
+    let reader = boxes.clone();
+    let proposals = Rc::new(RefCell::new(Vec::new()));
+    let seen = proposals.clone();
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    let spoken = messages.clone();
+    let mut resize = create_resize(ResizeOptions {
+        read_boxes: Some(Rc::new(move || reader.borrow().clone())),
+        step: Some(Rc::new(|| 4.)),
+        disabled: Some(Rc::new(|key| key == "locked")),
+        label: Some(Rc::new(|_| "Frame".into())),
+        announce: Some(Rc::new(move |message, priority| {
+            spoken.borrow_mut().push((message, priority))
+        })),
+        set: Some(Rc::new(move |next, details| {
+            let Some(Input::Key(event)) = details.event else {
+                panic!("expected keyboard input")
+            };
+            seen.borrow_mut()
+                .push((details.reason, event.key.clone(), next.clone()));
+            event.modifiers.shift
+        })),
+        ..Default::default()
+    });
+    for name in ["alt-right", "cmd-right", "ctrl-right", "down", "end"] {
+        assert!(!resize.keydown(&key(name), "a", ResizeHandle::E).0);
+    }
+    boxes.borrow_mut().insert("locked".into(), resize_start());
+    for id in ["locked", "missing"] {
+        assert!(resize.keydown(&key("right"), id, ResizeHandle::E).0);
+        assert!(!resize.keydown(&key("home"), id, ResizeHandle::E).0);
+        assert!(
+            resize
+                .resize_by(id, ResizeHandle::E, Point { x: 12., y: 0. })
+                .is_none()
+        );
+    }
+    assert!(proposals.borrow().is_empty());
+    assert!(resize.pointerdown("a", ResizeHandle::E, pointer(0., 0.)));
+    assert!(resize.drag(pointer(10., 0.)));
+    assert!(
+        resize
+            .keydown(&key("right"), "a", ResizeHandle::E)
+            .1
+            .is_none()
+    );
+    assert!(messages.borrow().is_empty());
+    assert!(
+        resize
+            .keydown(&key("shift-right"), "a", ResizeHandle::E)
+            .1
+            .is_some()
+    );
+    assert_eq!(resize.r#box("a").unwrap().width, 110.);
+    assert_eq!(resize.box_style("a"), Some(resize_start()));
+    assert_eq!(
+        *messages.borrow(),
+        [(
+            "Frame resized to 140 by 50.".into(),
+            AnnouncementPriority::Assertive
+        )]
+    );
+    let proposals = proposals.borrow();
+    assert_eq!(proposals.len(), 2);
+    assert_eq!(proposals[0].0, ResizeReason::ResizeKey);
+    assert_eq!(proposals[0].1, "right");
+    assert_eq!(proposals[0].2["a"].width, 104.);
+    assert_eq!(proposals[1].2["locked"], resize_start());
+    *boxes.borrow_mut() = proposals[1].2.clone();
+    assert!(resize.keydown(&key("escape"), "a", ResizeHandle::E).0);
+    let fresh = create_resize(boxes.borrow().clone());
+    assert_eq!(resize.r#box("a"), fresh.r#box("a"));
+    assert_eq!(resize.r#box("a").unwrap().width, 140.);
+}
+
+#[test]
+fn resize_filters_presses_recovers_lost_release_and_clears_on_drop() {
+    let cleared = Rc::new(RefCell::new(Vec::new()));
+    let events = cleared.clone();
+    let mut resize = create_resize(ResizeOptions {
+        boxes: [("a".into(), resize_start())].into(),
+        on_draft_change: Some(Rc::new(move |draft, event| {
+            if draft.is_none() {
+                events.borrow_mut().push(event.position.x);
+            }
+        })),
+        ..Default::default()
+    });
+    let down = pointer(2., 0.);
+    let foreign = Pointer {
+        id: 2,
+        kind: PointerKind::Touch,
+        ..down
+    };
+    for invalid in [
+        Pointer {
+            prevented: true,
+            ..down
+        },
+        Pointer {
+            main_button: false,
+            ..down
+        },
+        Pointer {
+            primary: false,
+            ..foreign
+        },
+    ] {
+        assert!(!resize.surface_pointerdown("a", Point::default(), invalid));
+    }
+    assert!(resize.pointerdown("a", ResizeHandle::N, down));
+    assert!(!resize.keydown(&key("escape"), "a", ResizeHandle::N).0);
+    assert!(resize.drag(pointer(12., 4.)));
+    assert!(!resize.pointer_cancel(foreign));
+    assert!(!resize.pointerdown("a", ResizeHandle::N, foreign));
+    assert!(resize.pointerdown("a", ResizeHandle::E, pointer(8., 0.)));
+    assert!(resize.draft().is_none());
+    assert!(resize.drag(pointer(15., 0.)));
+    assert!(resize.pointer_cancel(pointer(16., 0.)));
+    assert!(resize.pointerdown("a", ResizeHandle::E, pointer(20., 0.)));
+    assert!(resize.drag(pointer(24., 0.)));
+    drop(resize);
+    assert_eq!(*cleared.borrow(), [2., 16., 20.]);
+}
+
+#[test]
+fn movement_reads_live_controlled_positions_and_cancels_only_the_owner() {
+    let owner = Rc::new(RefCell::new(Positions::default()));
+    let reader = owner.clone();
+    let mut movement = create_move(
+        Default::default(),
+        MoveOptions {
+            key: Some(Box::new(move || reader.borrow().clone())),
+            set: Some(Box::new(|_, _| true)),
+            ..Default::default()
+        },
+    );
+    owner
+        .borrow_mut()
+        .insert("a".into(), Point { x: 40., y: 0. });
+    assert!(movement.move_to("a", Point { x: 65., y: 0. }));
+    assert_eq!(movement.positions()["a"].x, 40.);
+    assert!(movement.pointer_down(pointer(1., 1.), "a"));
+    movement.pointer_move(pointer(6., 1.));
+    assert!(!movement.pointer_cancel(Pointer {
+        id: 2,
+        ..pointer(6., 1.)
+    }));
+    assert!(movement.dragging("a"));
+    assert!(movement.pointer_cancel(pointer(6., 1.)));
+    assert!(!movement.pointer_up(pointer(8., 1.)));
+    assert_eq!(movement.positions()["a"].x, 40.);
 }

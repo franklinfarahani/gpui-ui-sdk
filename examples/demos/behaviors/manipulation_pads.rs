@@ -3,14 +3,16 @@ use crate::shared::{log, styles};
 use gpui::accesskit::Role;
 use gpui::{App, Context, FocusHandle, MouseButton, Render, Window, canvas, div, prelude::*, px};
 use gpui_ui_sdk::direct_manipulation::{
-    Area, AreaAxis, AreaOptions, Move, MoveBounds, MoveOptions, MoveSnap, Pointer, Positions, Rect,
-    Resize, ResizeBox, ResizeHandle, ResizeLimits, ResizeOptions, SnapGuide, create_area,
-    create_move, create_resize,
+    Area, AreaAxis, AreaOptions, Move, MoveBounds, MoveOptions, MoveReason, MoveSnap, Pointer,
+    Positions, Rect, Resize, ResizeBox, ResizeHandle, ResizeOptions, ResizeReason, SnapGuide,
+    create_area, create_move, create_resize,
 };
 use gpui_ui_sdk::{
     button::{Button, ButtonActionDetails},
-    direct_manipulation::Point,
+    direct_manipulation::{PartBounds, Point, move_message, resize_message},
     focus::{SpatialRect, nearest_in_direction},
+    platform::{AnnounceOptions, AnnouncePriority, announce},
+    selection::{Lasso, LassoOptions, create_lasso},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -23,15 +25,15 @@ const ITEM: &str = "item";
 fn items(title: &str) -> &'static [Item] {
     match title {
         "move" | "move-live" => &[
-            ("Cactus", 24., 28., 46., 42.),
-            ("Lemon", 108., 96., 46., 42.),
-            ("Rocket", 192., 20., 46., 42.),
+            ("Cactus", 24., 28., 56., 56.),
+            ("Lemon", 108., 96., 56., 56.),
+            ("Rocket", 192., 20., 56., 56.),
         ],
         "move-board" => &[
-            ("Book the venue", 16., 32., 106., 76.),
-            ("Send invites", 144., 48., 106., 76.),
-            ("Order the cake", 32., 148., 106., 76.),
-            ("Make a playlist", 152., 164., 106., 76.),
+            ("Book the venue", -120., 32., 112., 88.),
+            ("Send invites", 8., 48., 112., 88.),
+            ("Order the cake", -104., 168., 112., 88.),
+            ("Make a playlist", 16., 184., 112., 88.),
         ],
         "move-snap" => &[
             ("Revenue", 16., 16., 104., 56.),
@@ -44,42 +46,63 @@ fn items(title: &str) -> &'static [Item] {
             ("Ship", 180., 120., 74., 52.),
         ],
         "move-zoom" => &[
-            ("Circle", 40., 40., 44., 44.),
-            ("Square", 168., 88., 44., 44.),
+            ("Circle", 40., 40., 48., 48.),
+            ("Square", 168., 88., 48., 48.),
         ],
         "move-seating" => &[
-            ("Stage", 72., 8., 128., 42.),
-            ("Table 1", 24., 80., 52., 52.),
-            ("Table 2", 104., 80., 52., 52.),
-            ("Table 3", 184., 80., 52., 52.),
-            ("Table 4", 56., 176., 52., 52.),
-            ("Table 5", 152., 176., 52., 52.),
+            ("Stage", -64., 0., 128., 32.),
+            ("Table 1", -112., 80., 64., 64.),
+            ("Table 2", -32., 80., 64., 64.),
+            ("Table 3", 48., 80., 64., 64.),
+            ("Table 4", -80., 176., 64., 64.),
+            ("Table 5", 16., 176., 64., 64.),
         ],
         "move-desktop" => &[
-            ("Projects", 16., 16., 74., 48.),
-            ("Invoices", 16., 96., 74., 48.),
-            ("Notes.txt", 96., 16., 74., 48.),
-            ("Cover.png", 96., 96., 74., 48.),
-            ("Demo.mp3", 16., 176., 74., 48.),
+            ("Projects", 16., 16., 72., 72.),
+            ("Invoices", 16., 96., 72., 72.),
+            ("Notes.txt", 96., 16., 72., 72.),
+            ("Cover.png", 96., 96., 72., 72.),
+            ("Demo.mp3", 16., 176., 72., 72.),
         ],
         "resize-dashboard" => &[
-            ("Revenue", 8., 12., 144., 96.),
-            ("Visitors", 168., 12., 96., 96.),
-            ("Open orders", 8., 124., 256., 96.),
+            ("Revenue", -128., 48., 144., 96.),
+            ("Visitors", 32., 48., 96., 96.),
+            ("Open orders", -128., 160., 256., 96.),
         ],
         "resize-windows" => &[
             ("Mail", 20., 20., 160., 100.),
             ("Notes", 200., 100., 140., 100.),
         ],
         "resize-slide" => &[
-            ("Title", 16., 16., 142., 40.),
-            ("Photo", 120., 62., 132., 99.),
+            ("Title", 32., 32., 240., 64.),
+            ("Photo", 272., 112., 176., 132.),
         ],
-        "resize-region" => &[("Capture area", 56., 48., 160., 96.)],
+        "resize-region" => &[("Capture area", 56., 72., 160., 96.)],
         "resize-ratio" => &[("Video", 56., 43., 160., 90.)],
         "resize-draw" => &[("Mark 1", 24., 24., 72., 56.)],
         _ => &[("Frame", 68., 40., 136., 96.)],
     }
+}
+
+fn stage_size(title: &str) -> (f64, f64) {
+    match title {
+        "area-color" | "area-picker" => (272., 272.),
+        "move-board" | "move-seating" | "move-desktop" | "resize-dashboard" => (272., 320.),
+        "resize-region" => (272., 240.),
+        "resize-windows" => (360., 220.),
+        "resize-slide" => (480., 270.),
+        _ => (272., 176.),
+    }
+}
+
+fn display_scale(title: &str, zoom: f64, bounds: Rect) -> f64 {
+    let width = stage_size(title).0;
+    let max_zoom = match title {
+        "move-zoom" => 1.5,
+        "resize-windows" => 0.75,
+        _ => 1.,
+    };
+    zoom * (bounds.width() / (width * max_zoom)).clamp(0.01, 1.)
 }
 
 fn move_position(movement: &Move, key: &str) -> Option<Point> {
@@ -109,7 +132,7 @@ fn alignment(positions: &Positions, offset: Point, keys: &[String], event: Point
     let Some(&(_, _, _, width, height)) = widgets.iter().find(|item| item.0 == key) else {
         return result;
     };
-    let mut nearest = [None::<(f64, f64)>; 2];
+    let mut nearest = [None::<(f64, f64, f64, f64)>; 2];
     for &(other, _, _, other_width, other_height) in widgets {
         if other == key {
             continue;
@@ -126,29 +149,42 @@ fn alignment(positions: &Positions, offset: Point, keys: &[String], event: Point
                     let guide = to + b;
                     let shift = guide - (from + a);
                     if shift.abs() <= 6.
-                        && nearest[axis].is_none_or(|(nearest, _)| shift.abs() < nearest.abs())
+                        && nearest[axis].is_none_or(|(nearest, ..)| shift.abs() < nearest.abs())
                     {
-                        nearest[axis] = Some((shift, guide));
+                        let (start, end) = if axis == 0 {
+                            let top = origin.y + offset.y;
+                            (
+                                top.min(position.y),
+                                (top + height).max(position.y + other_height),
+                            )
+                        } else {
+                            let left = origin.x + offset.x;
+                            (
+                                left.min(position.x),
+                                (left + width).max(position.x + other_width),
+                            )
+                        };
+                        nearest[axis] = Some((shift, guide, start, end));
                     }
                 }
             }
         }
     }
     let mut guides = Vec::new();
-    if let Some((shift, x)) = nearest[0] {
+    if let Some((shift, x, y1, y2)) = nearest[0] {
         result.offset.x += shift;
         guides.push(SnapGuide {
             x1: x,
             x2: x,
-            y1: 0.,
-            y2: 176.,
+            y1,
+            y2,
         });
     }
-    if let Some((shift, y)) = nearest[1] {
+    if let Some((shift, y, x1, x2)) = nearest[1] {
         result.offset.y += shift;
         guides.push(SnapGuide {
-            x1: 0.,
-            x2: 272.,
+            x1,
+            x2,
             y1: y,
             y2: y,
         });
@@ -159,6 +195,60 @@ fn alignment(positions: &Positions, offset: Point, keys: &[String], event: Point
 
 fn locked(key: &str) -> bool {
     matches!(key, "Ship" | "Stage" | "Notes")
+}
+
+// The preview fonts do not contain color emoji. Use the same scalable shapes
+// for the full-size stickers and their live mirror.
+fn artwork(key: &str, size: f32) -> Option<styles::Icon> {
+    let path = match key {
+        "Cactus" => {
+            "M10 21V5a2 2 0 1 1 4 0v16M10 15H7a4 4 0 0 1-4-4V8h3v3a1 1 0 0 0 1 1h3M14 13h3a4 4 0 0 0 4-4V6h-3v3a1 1 0 0 1-1 1h-3M7 21h10"
+        }
+        "Lemon" => {
+            "M5 7Q9 2 16 4Q21 2 20 8Q22 15 15 19Q12 21 7 20Q2 22 4 16Q2 11 5 7ZM7 12Q8 8 12 7"
+        }
+        "Rocket" => {
+            "M6 13Q10 3 21 3Q21 14 11 18ZM7 11H3L7 7H10M13 17V21L17 17V14M7 17L3 21M14 8a1.5 1.5 0 1 0 2 2a1.5 1.5 0 1 0-2-2"
+        }
+        "Projects" | "Invoices" => {
+            "M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
+        }
+        "Notes.txt" => "M5 2H14L19 7V22H5ZM14 2V7H19M9 12h6M9 16h5",
+        "Demo.mp3" => {
+            "M9 18V5L20 3V16M9 18a3 3 0 1 1-6 0a3 3 0 1 1 6 0M20 16a3 3 0 1 1-6 0a3 3 0 1 1 6 0"
+        }
+        "Cover.png" | "Photo" => "M3 3h18v18H3ZM3 17l5-5 3 3 5-6 5 6M8 7h1",
+        "Ship" => "M10 3h9l-2 4v4l3 3H7l3-3V7ZM13 14v7",
+        _ => return None,
+    };
+    Some(styles::Icon(path, size))
+}
+
+fn report_move(title: &str, previous: &Positions, next: &Positions, reason: MoveReason) {
+    if title == "move-zoom" {
+        let circle = next["Circle"];
+        let square = next["Square"];
+        log(format!(
+            "Circle at {}, {} · Square at {}, {}",
+            circle.x, circle.y, square.x, square.y
+        ));
+    } else if matches!(title, "move" | "move-group" | "move-snap") {
+        let reason = match reason {
+            MoveReason::Imperative => "imperative",
+            MoveReason::MoveKey => "move-key",
+            MoveReason::Drag => "drag",
+        };
+        for &(key, ..) in items(title) {
+            let at = next[key];
+            if previous[key] != at {
+                let mut message = format!("{key} moved to {}, {}", at.x, at.y);
+                if title != "move-group" {
+                    message.push_str(&format!(" ({reason})"));
+                }
+                log(message);
+            }
+        }
+    }
 }
 
 enum Behavior {
@@ -178,14 +268,18 @@ struct Pad {
     title: &'static str,
     behavior: Behavior,
     focus: FocusHandle,
-    item_focus: RefCell<std::collections::HashMap<(&'static str, usize), FocusHandle>>,
+    item_focus: RefCell<std::collections::HashMap<(String, usize), FocusHandle>>,
     bounds: Rc<Cell<Rect>>,
+    slide_focus: RefCell<Vec<gpui::Subscription>>,
+    activation: Option<gpui::Subscription>,
     active: &'static str,
+    raised_notes: Vec<&'static str>,
     handle: ResizeHandle,
     selection: Rc<RefCell<Vec<String>>>,
     scale: Rc<Cell<f64>>,
     toggle: Rc<Cell<bool>>,
-    lasso: Option<(Point, Point)>,
+    lasso: Option<Lasso>,
+    announcement: Rc<RefCell<Option<String>>>,
     drawing: u32,
     draw_key: String,
     hue: f64,
@@ -202,22 +296,55 @@ impl Pad {
                 self.effect_pressed = started && self.title == "area-effect";
                 started
             }
-            Behavior::Move(_) if self.title == "move-desktop" => {
-                self.lasso = Some((event.position, event.position));
+            Behavior::Move(movement) if self.title == "move-desktop" => {
+                let surface = self.bounds.get();
+                let scale = display_scale(self.title, self.scale.get(), surface);
+                let parts = items(self.title)
+                    .iter()
+                    .filter_map(|&(key, _, _, w, h)| {
+                        let at = move_position(movement, key)?;
+                        let left = surface.left + at.x * scale;
+                        let top = surface.top + at.y * scale;
+                        Some(PartBounds {
+                            key: key.into(),
+                            rect: Rect {
+                                left,
+                                top,
+                                right: left + w * scale,
+                                bottom: top + h * scale,
+                            },
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !event.modifiers.shift {
+                    self.selection.borrow_mut().clear();
+                }
+                self.lasso.as_mut().is_some_and(|lasso| {
+                    lasso.sync_selection(self.selection.borrow().clone());
+                    lasso.pointer_down(event, surface, &parts)
+                })
+            }
+            Behavior::Move(_) if self.title == "move-group" => {
+                self.selection.borrow_mut().clear();
                 true
             }
             Behavior::Resize(resize) if self.title == "resize-draw" => {
                 self.drawing += 1;
                 self.draw_key = format!("Mark {}", self.drawing);
                 let bounds = self.bounds.get();
+                let scale = display_scale(self.title, self.scale.get(), bounds);
                 resize.surface_pointerdown(
                     &self.draw_key,
                     Point {
-                        x: event.position.x - bounds.left,
-                        y: event.position.y - bounds.top,
+                        x: (event.position.x - bounds.left) / scale,
+                        y: (event.position.y - bounds.top) / scale,
                     },
-                    event.position,
+                    event,
                 )
+            }
+            Behavior::Resize(_) if self.title == "resize-slide" => {
+                self.selection.borrow_mut().clear();
+                true
             }
             _ => false,
         }
@@ -226,30 +353,36 @@ impl Pad {
     fn item_start(&mut self, key: &'static str, handle: ResizeHandle, event: Pointer) -> bool {
         self.active = key;
         self.handle = handle;
+        if self.title == "resize-slide" {
+            *self.selection.borrow_mut() = vec![key.into()];
+        }
         match &mut self.behavior {
             Behavior::Move(movement) => {
+                if self.title == "move-board" {
+                    self.raised_notes.retain(|note| *note != key);
+                    self.raised_notes.push(key);
+                }
                 let mut selected = self.selection.borrow_mut();
-                if event.modifiers.shift && !locked(key) {
+                if event.modifiers.shift {
                     if let Some(index) = selected.iter().position(|item| item == key) {
                         selected.remove(index);
                     } else {
                         selected.push(key.into());
                     }
-                } else if !selected.iter().any(|item| item == key) && !locked(key) {
+                } else if !selected.iter().any(|item| item == key) {
                     *selected = vec![key.into()];
                 }
                 drop(selected);
                 movement.pointer_down(event, key)
             }
-            Behavior::Resize(resize) => resize.pointerdown(key, handle, event.position),
+            Behavior::Resize(resize) => resize.pointerdown(key, handle, event),
             Behavior::Area(_) => false,
         }
     }
 
     fn movement(&mut self, event: Pointer) {
-        if let Some((_, end)) = &mut self.lasso {
-            *end = event.position;
-            return;
+        if let Some(lasso) = &mut self.lasso {
+            lasso.pointer_move(event);
         }
         match &mut self.behavior {
             Behavior::Area(area) => area.pointer_move(event, self.bounds.get(), false),
@@ -260,25 +393,24 @@ impl Pad {
         }
     }
 
-    fn end(&mut self, event: Pointer) {
-        if let Some((start, end)) = self.lasso.take() {
-            let bounds = self.bounds.get();
-            if let Behavior::Move(movement) = &self.behavior {
-                *self.selection.borrow_mut() = items(self.title)
-                    .iter()
-                    .filter_map(|&(key, _, _, w, h)| {
-                        let point = move_position(movement, key)?;
-                        let x = bounds.left + point.x;
-                        let y = bounds.top + point.y;
-                        (x <= start.x.max(end.x)
-                            && x + w >= start.x.min(end.x)
-                            && y <= start.y.max(end.y)
-                            && y + h >= start.y.min(end.y))
-                        .then(|| key.to_owned())
-                    })
-                    .collect();
+    fn cancel_manipulation(&mut self) {
+        if let Some(lasso) = &mut self.lasso {
+            lasso.cancel();
+        }
+        match &mut self.behavior {
+            Behavior::Move(movement) => movement.cancel(),
+            Behavior::Resize(resize) => {
+                resize.cancel();
             }
-            return;
+            Behavior::Area(_) => {}
+        }
+    }
+
+    fn end(&mut self, event: Pointer) {
+        if let Some(lasso) = &mut self.lasso
+            && lasso.pointer_up(event)
+        {
+            self.selection.replace(lasso.selection().to_vec());
         }
         match &mut self.behavior {
             Behavior::Area(area) => {
@@ -288,47 +420,44 @@ impl Pad {
                 }
             }
             Behavior::Move(movement) => {
-                if movement.pointer_up(event) {
-                    log(format!(
-                        "Placed {} {:?}",
-                        self.active,
-                        move_position(movement, self.active)
-                    ));
-                }
+                movement.pointer_up(event);
             }
             Behavior::Resize(resize) => {
-                if let Some(change) = resize.finish_drag(event) {
-                    log(format!(
-                        "Resized to {} by {}",
-                        change.rect.width, change.rect.height
-                    ));
-                }
+                resize.finish_drag(event);
             }
         }
     }
 
     fn key(&mut self, event: &gpui::KeyDownEvent, prevented: bool) -> bool {
+        if prevented {
+            return false;
+        }
+        if self
+            .lasso
+            .as_mut()
+            .is_some_and(|lasso| lasso.key_down(&event.keystroke))
+        {
+            return true;
+        }
         match &mut self.behavior {
             Behavior::Area(area) => area.keydown(&event.keystroke, false, prevented),
             Behavior::Move(movement) => {
-                if self.title == "move-desktop" && event.keystroke.key == "space" {
-                    *self.selection.borrow_mut() = vec![self.active.into()];
+                if matches!(self.title, "move-desktop" | "move-group")
+                    && event.keystroke.key == "space"
+                {
+                    let mut selected = self.selection.borrow_mut();
+                    if let Some(index) = selected.iter().position(|key| key == self.active) {
+                        selected.remove(index);
+                    } else {
+                        selected.push(self.active.into());
+                    }
                     true
                 } else {
                     movement.key_down(&event.keystroke, self.active)
                 }
             }
             Behavior::Resize(resize) => {
-                resize
-                    .keydown(
-                        self.active,
-                        self.handle,
-                        &event.keystroke.key,
-                        event.keystroke.modifiers.shift,
-                        (1., 10.),
-                        ResizeLimits::default(),
-                    )
-                    .0
+                resize.keydown(&event.keystroke, self.active, self.handle).0
             }
         }
     }
@@ -391,15 +520,6 @@ impl Pad {
         }
     }
 
-    fn height(&self) -> f32 {
-        match self.title {
-            "area-picker" | "area-color" => 272.,
-            "move-board" | "move-seating" | "move-desktop" | "resize-windows"
-            | "resize-dashboard" => 248.,
-            _ => 176.,
-        }
-    }
-
     fn color(&self, value: Point) -> gpui::Rgba {
         let hue = self.hue / 60.;
         let c = value.x * value.y;
@@ -430,7 +550,74 @@ impl Pad {
             .h(px((rect.height * scale) as f32))
     }
 
-    fn parts(&self, cx: &mut Context<Self>, thumb: ResizeBox) -> Vec<gpui::AnyElement> {
+    fn decoration(&self) -> Option<gpui::AnyElement> {
+        let title = self.title;
+        let colors = styles::colors();
+        let grid = matches!(
+            title,
+            "move"
+                | "move-live"
+                | "move-snap"
+                | "move-group"
+                | "move-seating"
+                | "move-zoom"
+                | "resize"
+                | "resize-ratio"
+                | "resize-dashboard"
+        );
+        if !grid && title != "resize-region" && title != "resize-draw" {
+            return None;
+        }
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let mut fill = |x: f32, y: f32, w: f32, h: f32, color: gpui::Rgba| {
+                        window.paint_quad(gpui::fill(
+                            gpui::Bounds::new(
+                                bounds.origin + gpui::point(px(x), px(y)),
+                                gpui::size(px(w.max(0.)), px(h.max(0.))),
+                            ),
+                            color,
+                        ));
+                    };
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    if grid {
+                        for x in (8..w as u32).step_by(16) {
+                            for y in (8..h as u32).step_by(16) {
+                                fill(x as f32, y as f32, 1., 1., colors.line);
+                            }
+                        }
+                    } else if title == "resize-region" {
+                        fill(16., 16., w * 0.35, 12., colors.line);
+                        fill(16., 40., w - 32., 80., colors.line);
+                        fill(16., 136., w / 2. - 24., 88., colors.line);
+                        fill(w / 2. + 8., 136., w / 2. - 24., 88., colors.line);
+                    } else {
+                        window.paint_quad(gpui::fill(
+                            bounds,
+                            gpui::linear_gradient(
+                                160.,
+                                gpui::linear_color_stop(colors.line, 0.),
+                                gpui::linear_color_stop(colors.surface_2, 1.),
+                            ),
+                        ));
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .into_any_element(),
+        )
+    }
+
+    fn parts(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        thumb: ResizeBox,
+    ) -> Vec<gpui::AnyElement> {
         let colors = styles::colors();
         let mut parts = Vec::new();
         if let Behavior::Area(area) = &self.behavior {
@@ -525,9 +712,17 @@ impl Pad {
             );
             return parts;
         }
-        let scale = self.scale.get();
-        for (index, &(key, _, _, width, height)) in items(self.title).iter().enumerate() {
-            let (rect, resize) = match &self.behavior {
+        let scale = display_scale(self.title, self.scale.get(), self.bounds.get());
+        let mut items: Vec<_> = if self.title == "resize-draw" {
+            Vec::new()
+        } else {
+            items(self.title).iter().enumerate().collect()
+        };
+        if self.title == "move-board" {
+            items.sort_by_key(|(_, item)| self.raised_notes.iter().position(|key| *key == item.0));
+        }
+        for (index, &(key, _, _, width, height)) in items {
+            let (mut rect, resize) = match &self.behavior {
                 Behavior::Move(movement) => {
                     let point = move_position(movement, key).unwrap_or_default();
                     (
@@ -543,38 +738,86 @@ impl Pad {
                 Behavior::Resize(resize) => (resize.r#box(key).unwrap_or_default(), true),
                 Behavior::Area(_) => unreachable!(),
             };
-            let selected = self.selection.borrow().iter().any(|item| item == key);
+            if matches!(
+                self.title,
+                "move-board" | "move-seating" | "resize-dashboard"
+            ) {
+                rect.x += stage_size(self.title).0 / 2.;
+            }
+            let selected = self.selection.borrow().iter().any(|item| item == key)
+                || self.lasso.as_ref().is_some_and(|lasso| lasso.touches(key));
             let fill = gpui::rgb([0xf5c542, 0x7cc4f8, 0xf59bb5, 0x8fd694][index % 4]);
             let handle = if resize {
                 ResizeHandle::r#move
             } else {
                 ResizeHandle::Se
             };
+            let tab_stop = resize || self.title == "move-zoom" || self.active == key;
             let focus = self
                 .item_focus
                 .borrow_mut()
-                .entry((key, ResizeHandle::r#move as usize))
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
+                .entry((key.into(), ResizeHandle::r#move as usize))
+                .or_insert_with(|| {
+                    let focus = cx.focus_handle();
+                    if self.title == "resize-slide" {
+                        self.slide_focus.borrow_mut().push(cx.on_focus(
+                            &focus,
+                            window,
+                            move |pad, _, cx| {
+                                pad.active = key;
+                                *pad.selection.borrow_mut() = vec![key.into()];
+                                cx.notify();
+                            },
+                        ));
+                    }
+                    focus
+                })
+                .clone()
+                .tab_stop(tab_stop);
             let press_focus = focus.clone();
             let part = Self::position(rect, scale)
                 .id(key)
+                .debug_selector(move || format!("pad-item-{key}"))
                 .track_focus(&focus)
+                .tab_stop(tab_stop)
                 .aria_label(key)
+                .when(locked(key), |e| {
+                    e.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                })
+                .when(matches!(self.title, "move-group" | "move-desktop"), |e| {
+                    e.role(Role::ListBoxOption).aria_selected(selected)
+                })
                 .rounded_md()
-                .bg(fill)
+                .when(key == "Circle" || key.starts_with("Table "), |element| {
+                    element.rounded_full()
+                })
+                .bg(if key == "Circle" { colors.ink } else { fill })
                 .border_1()
                 .border_color(if selected { colors.ink } else { colors.line })
                 .focus_visible(move |style| style.border_color(gpui::black()))
                 .text_color(gpui::black())
                 .text_xs()
                 .px_1()
-                .child(match key {
-                    "Cactus" => "🌵",
-                    "Lemon" => "🍋",
-                    "Rocket" => "🚀",
-                    _ => key,
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .overflow_hidden()
+                .children(artwork(key, if key == "Ship" { 14. } else { 24. }))
+                .children(match key {
+                    "Title" => Some("Quarterly review"),
+                    "Cactus" | "Lemon" | "Rocket" | "Circle" | "Square" | "Photo" => None,
+                    _ => Some(key.strip_prefix("Table ").unwrap_or(key)),
                 })
+                .when_some(
+                    match key {
+                        "Table 1" | "Table 2" => Some("6 seats"),
+                        "Table 3" => Some("8 seats"),
+                        "Table 4" | "Table 5" => Some("4 seats"),
+                        _ => None,
+                    },
+                    |element, seats| element.child(div().child(seats)),
+                )
                 .children(if self.title == "resize-dashboard" {
                     match key {
                         "Revenue" => Some(div().text_sm().child("$48,200")),
@@ -598,6 +841,9 @@ impl Pad {
                     cx.listener(move |pad, event: &gpui::KeyDownEvent, window, cx| {
                         pad.active = key;
                         pad.handle = handle;
+                        if pad.title == "resize-slide" {
+                            *pad.selection.borrow_mut() = vec![key.into()];
+                        }
                         if pad.key(event, window.default_prevented())
                             || pad.move_focus(event, window, cx)
                         {
@@ -608,9 +854,29 @@ impl Pad {
                     }),
                 );
             parts.push(part.into_any_element());
-            if resize && !locked(key) {
+            if resize && !locked(key) && (self.title != "resize-slide" || selected) {
                 let handles: &[(ResizeHandle, f64, f64)] =
-                    if matches!(self.title, "resize" | "resize-slide" | "resize-region") {
+                    if self.title == "resize" || self.title == "resize-slide" && key == "Title" {
+                        &[
+                            (ResizeHandle::Nw, 0., 0.),
+                            (ResizeHandle::Ne, 1., 0.),
+                            (ResizeHandle::Sw, 0., 1.),
+                            (ResizeHandle::Se, 1., 1.),
+                            (ResizeHandle::N, 0.5, 0.),
+                            (ResizeHandle::E, 1., 0.5),
+                            (ResizeHandle::S, 0.5, 1.),
+                            (ResizeHandle::W, 0., 0.5),
+                        ]
+                    } else if self.title == "resize-ratio" {
+                        &[
+                            (ResizeHandle::Nw, 0., 0.),
+                            (ResizeHandle::Ne, 1., 0.),
+                            (ResizeHandle::E, 1., 0.5),
+                            (ResizeHandle::Se, 1., 1.),
+                            (ResizeHandle::Sw, 0., 1.),
+                            (ResizeHandle::W, 0., 0.5),
+                        ]
+                    } else if matches!(self.title, "resize-slide" | "resize-region") {
                         &[
                             (ResizeHandle::Nw, 0., 0.),
                             (ResizeHandle::Ne, 1., 0.),
@@ -630,17 +896,25 @@ impl Pad {
                     let focus = self
                         .item_focus
                         .borrow_mut()
-                        .entry((key, handle as usize))
+                        .entry((key.into(), handle as usize))
                         .or_insert_with(|| cx.focus_handle().tab_stop(true))
                         .clone();
                     let press_focus = focus.clone();
                     parts.push(
                         Self::position(rect, scale)
                             .id((key, handle as usize))
+                            .debug_selector(move || format!("pad-handle-{key}-{handle:?}"))
                             .when(key == "Frame" && handle == ResizeHandle::Nw, |element| {
                                 element.debug_selector(|| "frame-northwest-handle".into())
                             })
                             .role(Role::Button)
+                            .when_some(
+                                match &self.behavior {
+                                    Behavior::Resize(resize) => Some(resize.handle_attrs(handle)),
+                                    _ => None,
+                                },
+                                |element, cursor| element.cursor(cursor),
+                            )
                             .rounded_sm()
                             .bg(colors.ink)
                             .border_1()
@@ -697,27 +971,77 @@ impl Pad {
         if let Behavior::Resize(resize) = &self.behavior
             && self.title == "resize-draw"
         {
-            parts.extend(
-                resize
-                    .boxes()
-                    .keys()
-                    .filter(|key| key.as_str() != "Mark 1")
-                    .filter_map(|key| resize.r#box(key).map(|rect| (key, rect)))
-                    .chain(
-                        resize
-                            .draft()
-                            .and_then(|_| resize.r#box(&self.draw_key))
-                            .map(|rect| (&self.draw_key, rect)),
-                    )
-                    .map(|(key, rect)| {
-                        Self::position(rect, scale)
-                            .border_2()
-                            .border_color(gpui::rgb(0xf5c542))
-                            .text_xs()
-                            .child(key.clone())
-                            .into_any_element()
-                    }),
-            );
+            let boxes = resize.boxes();
+            for key in boxes.keys() {
+                let Some(rect) = resize.r#box(key) else {
+                    continue;
+                };
+                let focus = self
+                    .item_focus
+                    .borrow_mut()
+                    .entry((key.clone(), ResizeHandle::r#move as usize))
+                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                    .clone();
+                let press_focus = focus.clone();
+                let pointer_key = key.clone();
+                let keyboard_key = key.clone();
+                let id: gpui::SharedString = key.clone().into();
+                parts.push(
+                    Self::position(rect, scale)
+                        .id(id.clone())
+                        .aria_label(id)
+                        .track_focus(&focus)
+                        .border_2()
+                        .border_color(gpui::rgb(0xf5c542))
+                        .focus_visible(move |style| style.border_color(colors.ink))
+                        .text_xs()
+                        .child(key.trim_start_matches("Mark ").to_owned())
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |pad, event: &gpui::MouseDownEvent, window, cx| {
+                                if let Behavior::Resize(resize) = &mut pad.behavior {
+                                    resize.pointerdown(
+                                        &pointer_key,
+                                        ResizeHandle::r#move,
+                                        event.into(),
+                                    );
+                                }
+                                press_focus.focus(window, cx);
+                                window.prevent_default();
+                                cx.notify();
+                            }),
+                        )
+                        .on_key_down(cx.listener(
+                            move |pad, event: &gpui::KeyDownEvent, window, cx| {
+                                if let Behavior::Resize(resize) = &mut pad.behavior
+                                    && !window.default_prevented()
+                                    && resize
+                                        .keydown(
+                                            &event.keystroke,
+                                            &keyboard_key,
+                                            ResizeHandle::r#move,
+                                        )
+                                        .0
+                                {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                        .into_any_element(),
+                );
+            }
+            if !boxes.contains_key(&self.draw_key)
+                && let Some(rect) = resize.r#box(&self.draw_key)
+            {
+                parts.push(
+                    Self::position(rect, scale)
+                        .border_2()
+                        .border_color(gpui::rgb(0xf5c542))
+                        .into_any_element(),
+                );
+            }
         }
         parts
     }
@@ -731,7 +1055,7 @@ impl Pad {
         let Behavior::Move(movement) = &self.behavior else {
             return false;
         };
-        if event.keystroke.modifiers.alt {
+        if self.title == "move-zoom" || event.keystroke.modifiers.alt {
             return false;
         }
         let direction = match event.keystroke.key.as_str() {
@@ -767,7 +1091,7 @@ impl Pad {
             if let Some(focus) = self
                 .item_focus
                 .borrow()
-                .get(&(next, ResizeHandle::r#move as usize))
+                .get(&(next.into(), ResizeHandle::r#move as usize))
             {
                 focus.focus(window, cx);
             }
@@ -781,8 +1105,9 @@ impl Pad {
             "area-picker" => &["Coral", "Marigold", "Fern", "Lagoon", "Iris"],
             "area-color" => &["Lock", "Reset"],
             "area-effect" => &["Hold", "Bypass"],
-            "move-zoom" => &["Zoom Out", "Zoom In", "Move Circle", "Nudge Circle"],
-            "resize-ratio" => &["16:9"],
+            "move-zoom" => &["50%", "100%", "150%", "Center", "Nudge"],
+            "move-seating" => &["Reset Layout"],
+            "resize-ratio" => &["Keep 16:9"],
             "resize-windows" => &["Maximize", "Grow"],
             "resize-draw" => &["Add Mark"],
             _ => &[],
@@ -795,8 +1120,10 @@ impl Pad {
                 .children(actions.iter().map(|&action| {
                     let checked = if action == "Bypass" {
                         self.bypass
+                    } else if let Some(percent) = action.strip_suffix('%') {
+                        percent.parse::<f64>().ok() == Some(self.scale.get() * 100.)
                     } else {
-                        matches!(action, "Hold" | "Lock" | "16:9") && self.toggle.get()
+                        matches!(action, "Hold" | "Lock" | "Keep 16:9") && self.toggle.get()
                     };
                     styles::button(Button::new(), false)
                         .child(if checked {
@@ -938,10 +1265,14 @@ impl Pad {
                                         },
                                         0.5,
                                     )
+                                    .debug_selector(move || format!("pad-live-{key}"))
                                     .rounded_md()
                                     .bg(colors.surface_2)
-                                    .text_xs()
-                                    .child(key),
+                                    .text_color(colors.ink)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .children(artwork(key, 16.)),
                                 )
                             }),
                     )
@@ -984,18 +1315,28 @@ impl Pad {
                 }
             },
             Behavior::Move(movement) => match action {
-                "Zoom In" => self.scale.set((self.scale.get() + 0.25).min(1.5)),
-                "Zoom Out" => self.scale.set((self.scale.get() - 0.25).max(0.5)),
-                "Move Circle" => {
+                "50%" => self.scale.set(0.5),
+                "100%" => self.scale.set(1.),
+                "150%" => self.scale.set(1.5),
+                "Center" => {
                     movement.move_to("Circle", Point { x: 112., y: 64. });
                 }
-                "Nudge Circle" => {
-                    movement.move_by(&["Circle".into()], Point { x: 8., y: 0. });
+                "Nudge" => {
+                    movement.move_by(&["Circle".into()], Point { x: 10., y: 0. });
+                }
+                "Reset Layout" => {
+                    movement.cancel();
+                    movement.sync_positions(
+                        items(self.title)
+                            .iter()
+                            .map(|&(key, x, y, _, _)| (key.into(), Point { x, y }))
+                            .collect(),
+                    );
                 }
                 _ => {}
             },
             Behavior::Resize(resize) => match action {
-                "16:9" => self.toggle.set(!self.toggle.get()),
+                "Keep 16:9" => self.toggle.set(!self.toggle.get()),
                 "Maximize" => {
                     resize.resize_to(
                         "Mail",
@@ -1008,12 +1349,7 @@ impl Pad {
                     );
                 }
                 "Grow" => {
-                    resize.resize_by(
-                        "Mail",
-                        ResizeHandle::Se,
-                        Point { x: 20., y: 12. },
-                        ResizeLimits::default(),
-                    );
+                    resize.resize_by("Mail", ResizeHandle::Se, Point { x: 40., y: 40. });
                 }
                 "Add Mark" => {
                     self.drawing += 1;
@@ -1034,25 +1370,72 @@ impl Pad {
 }
 
 impl Render for Pad {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
+        if self.activation.is_none() && !matches!(self.behavior, Behavior::Area(_)) {
+            self.activation = Some(cx.observe_window_activation(window, |pad, window, cx| {
+                if !window.is_window_active() {
+                    pad.cancel_manipulation();
+                    cx.notify();
+                }
+            }));
+        }
+        if let Some(message) = self.announcement.take() {
+            announce(
+                message,
+                AnnounceOptions {
+                    priority: AnnouncePriority::Assertive,
+                    window: Some(window.window_handle()),
+                },
+                cx,
+            );
+        }
         let (rect, value) = self.geometry();
         let bounds = self.bounds.clone();
+        let (width, height) = stage_size(self.title);
+        let max_zoom = match self.title {
+            "move-zoom" => 1.5,
+            "resize-windows" => 0.75,
+            _ => 1.,
+        };
+        let fit = if matches!(self.behavior, Behavior::Area(_)) {
+            1.
+        } else {
+            display_scale(self.title, max_zoom, bounds.get()) / max_zoom
+        };
+        let entity = cx.entity().downgrade();
         let measure = canvas(
-            move |measured, _, _| bounds.set(measured.into()),
+            move |measured, _, cx| {
+                let measured: Rect = measured.into();
+                if bounds.replace(measured).width() != measured.width() {
+                    entity.update(cx, |_, cx| cx.notify()).ok();
+                }
+            },
             |_, (), _, _| {},
+        );
+        let controls_first = matches!(
+            self.title,
+            "move-zoom" | "move-seating" | "resize-windows" | "resize-ratio" | "resize-draw"
         );
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(self.label())
+            .when(controls_first, |element| {
+                element.children(self.controls(cx))
+            })
             .child(
                 div()
                     .id("manipulation-pad")
                     .debug_selector(|| "manipulation-pad".into())
                     .track_focus(&self.focus)
                     .aria_label(self.label())
+                    .when(matches!(self.title, "move-group" | "move-desktop"), |e| {
+                        e.role(Role::ListBox).a11y_synthetic_children(|tree| {
+                            tree.parent_node().set_multiselectable()
+                        })
+                    })
                     .when_some(
                         match &self.behavior {
                             Behavior::Area(area) => Some(area.thumb_attrs()),
@@ -1063,29 +1446,25 @@ impl Render for Pad {
                     .relative()
                     .overflow_hidden()
                     .w_full()
-                    .max_w(px(if self.title == "resize-windows" {
-                        360.
-                    } else {
-                        272.
-                    }))
-                    .h(px(self.height()))
+                    .max_w(px((width * max_zoom) as f32 + 2.))
+                    .h(px((height * max_zoom * fit) as f32 + 2.))
                     .rounded_md()
                     .border_1()
                     .border_color(colors.line)
                     .bg(colors.surface_2)
                     .focus_visible(move |style| style.border_color(colors.ink))
                     .child(measure.absolute().inset_0())
-                    .children(self.parts(cx, rect))
-                    .children(self.lasso.map(|(a, b)| {
-                        let bounds = self.bounds.get();
+                    .children(self.decoration())
+                    .children(self.parts(window, cx, rect))
+                    .children(self.lasso.as_ref().and_then(Lasso::style).map(|rect| {
                         div()
                             .absolute()
                             .border_1()
                             .border_color(colors.ink)
-                            .left(px((a.x.min(b.x) - bounds.left) as f32))
-                            .top(px((a.y.min(b.y) - bounds.top) as f32))
-                            .w(px((a.x - b.x).abs() as f32))
-                            .h(px((a.y - b.y).abs() as f32))
+                            .left(px(rect.left as f32))
+                            .top(px(rect.top as f32))
+                            .w(px(rect.width() as f32))
+                            .h(px(rect.height() as f32))
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1099,6 +1478,11 @@ impl Render for Pad {
                     .on_mouse_move(cx.listener(|pad, event: &gpui::MouseMoveEvent, _, cx| {
                         if event.pressed_button == Some(MouseButton::Left) {
                             pad.movement(event.into());
+                        } else if event.pressed_button.is_none()
+                            && !matches!(pad.behavior, Behavior::Area(_))
+                        {
+                            // The host missed mouse-up. Commit the last held sample.
+                            pad.end(event.into());
                         }
                         cx.notify();
                     }))
@@ -1130,7 +1514,9 @@ impl Render for Pad {
                 "area-focal" => format!("Focal point: {value}"),
                 _ => format!("{}: {value}", self.active),
             }))
-            .children(self.controls(cx))
+            .when(!controls_first, |element| {
+                element.children(self.controls(cx))
+            })
     }
 }
 
@@ -1141,13 +1527,30 @@ pub(super) fn pad(
     mode: Mode,
 ) -> impl IntoElement {
     window.use_keyed_state("behavior-pad", cx, |_, cx| {
-        let selection = Rc::new(RefCell::new(Vec::new()));
+        let selection = Rc::new(RefCell::new(if title == "resize-slide" {
+            vec!["Photo".into()]
+        } else {
+            Vec::new()
+        }));
+        let bounds = Rc::new(Cell::new(Rect {
+            left: 0.,
+            top: 0.,
+            right: stage_size(title).0,
+            bottom: stage_size(title).1,
+        }));
         let zoom = Rc::new(Cell::new(match mode {
             Mode::Move { scale, .. } => scale,
             _ if title == "resize-windows" => 0.75,
             _ => 1.,
         }));
         let toggle = Rc::new(Cell::new(title == "resize-ratio"));
+        let announcement = Rc::new(RefCell::new(None));
+        let speak = {
+            let announcement = announcement.clone();
+            move |message, _| {
+                announcement.replace(Some(message));
+            }
+        };
         let behavior = match mode {
             Mode::Area { step } => Behavior::Area(create_area(AreaOptions {
                 value: match title {
@@ -1182,11 +1585,13 @@ pub(super) fn pad(
                         step: Some(Box::new(move || step)),
                         scale: Some(Box::new({
                             let scale = zoom.clone();
-                            move || scale.get()
+                            let bounds = bounds.clone();
+                            move || display_scale(title, scale.get(), bounds.get())
                         })),
                         set: Some(Box::new({
                             let stored = stored.clone();
-                            move |positions, _| {
+                            move |positions, details| {
+                                report_move(title, &stored.borrow(), &positions, details.reason);
                                 *stored.borrow_mut() = positions;
                                 true
                             }
@@ -1194,20 +1599,37 @@ pub(super) fn pad(
                         bounds: Some(Box::new(move |key| {
                             let &(_, _, _, width, height) =
                                 items(title).iter().find(|item| item.0 == key)?;
-                            let stage_height = if matches!(
-                                title,
-                                "move-board" | "move-seating" | "move-desktop"
-                            ) {
-                                248.
-                            } else {
-                                176.
-                            };
-                            Some(MoveBounds {
-                                min: Point { x: 0., y: 0. },
-                                max: Point {
-                                    x: 272. - width,
+                            let (stage_width, stage_height) = stage_size(title);
+                            if matches!(title, "move-board" | "move-seating") {
+                                let seating = title == "move-seating";
+                                let half = if seating {
+                                    (stage_width / 32.).floor() * 16.
+                                } else {
+                                    stage_width / 2.
+                                };
+                                return Some(MoveBounds {
+                                    min: Point {
+                                        x: -half,
+                                        y: if seating { 48. } else { 0. },
+                                    },
+                                    max: Point {
+                                        x: half - width,
+                                        y: stage_height - height,
+                                    },
+                                });
+                            }
+                            let max = match title {
+                                "move" | "move-live" => Point { x: 216., y: 120. },
+                                "move-group" => Point { x: 180., y: 140. },
+                                "move-zoom" => Point { x: 224., y: 128. },
+                                _ => Point {
+                                    x: stage_width - width,
                                     y: stage_height - height,
                                 },
+                            };
+                            Some(MoveBounds {
+                                min: Point::default(),
+                                max,
                             })
                         })),
                         snap: (title == "move-snap").then(|| {
@@ -1228,6 +1650,42 @@ pub(super) fn pad(
                                 }
                             }) as _
                         }),
+                        on_draft_change: (title == "move-live").then(|| {
+                            let mut count = 0;
+                            Box::new(
+                                move |draft: Option<
+                                    &gpui_ui_sdk::direct_manipulation::MoveDraft,
+                                >,
+                                      _: Pointer| {
+                                    if draft.is_some() {
+                                        count += 1;
+                                    } else {
+                                        log(format!("Sent {count} updates before the drop"));
+                                        count = 0;
+                                    }
+                                },
+                            ) as _
+                        }),
+                        announce: Some(Box::new(speak)),
+                        message: Some(Box::new(move |msg| {
+                            let label = msg.label;
+                            let count = msg.keys.len();
+                            let at = msg.at;
+                            match title {
+                                "move-board" => format!("{label} moved."),
+                                "move-desktop" if count > 1 => format!("Moved {count} files."),
+                                "move-desktop" => format!("Moved {label}."),
+                                "move-group" if count > 1 => format!("Moved {count} notes."),
+                                "move-group" => format!("{label} is at {}, {}.", at.x, at.y),
+                                "move-seating" => format!(
+                                    "{label} is {} squares {} of center and {} back.",
+                                    at.x.abs() / 16.,
+                                    if at.x < 0. { "left" } else { "right" },
+                                    at.y / 16.
+                                ),
+                                _ => move_message(msg),
+                            }
+                        })),
                         disabled: Some(Box::new(locked)),
                         ..Default::default()
                     },
@@ -1248,12 +1706,108 @@ pub(super) fn pad(
                         )
                     })
                     .collect(),
+                set: Some(Rc::new({
+                    let count = Cell::new(1);
+                    move |boxes, details| {
+                        match title {
+                            "resize" => {
+                                let frame = boxes["Frame"];
+                                let reason = match details.reason {
+                                    ResizeReason::Drag => "drag",
+                                    ResizeReason::ResizeKey => "resize-key",
+                                    ResizeReason::Imperative => "imperative",
+                                };
+                                log(format!(
+                                    "{} × {} at {}, {} ({reason})",
+                                    frame.width, frame.height, frame.x, frame.y
+                                ));
+                            }
+                            "resize-ratio" => {
+                                let video = boxes["Video"];
+                                log(format!(
+                                    "{} × {}",
+                                    video.width.round(),
+                                    video.height.round()
+                                ));
+                            }
+                            "resize-draw" if boxes.len() > count.get() => {
+                                count.set(boxes.len());
+                                if let Some((key, rect)) = boxes.iter().max_by_key(|(key, _)| {
+                                    key.strip_prefix("Mark ")
+                                        .and_then(|id| id.parse::<u32>().ok())
+                                }) {
+                                    log(format!("{key} drawn, {} × {}", rect.width, rect.height));
+                                }
+                            }
+                            _ => {}
+                        }
+                        true
+                    }
+                })),
                 step: Some(Rc::new(move || step)),
-                min: Some(Rc::new(|_| Some(Point { x: 16., y: 16. }))),
+                large_step: (title == "resize-ratio").then(|| Rc::new(|| 16.) as _),
+                min: Some(Rc::new(move |key| {
+                    let (x, y) = match title {
+                        "resize" => (60., 40.),
+                        "resize-dashboard" => (96., 64.),
+                        "resize-ratio" => (96., 54.),
+                        "resize-windows" => (100., 60.),
+                        "resize-region" => (48., 32.),
+                        "resize-slide" if key == "Photo" => (64., 48.),
+                        "resize-slide" => (96., 32.),
+                        _ => (16., 16.),
+                    };
+                    Some(Point { x, y })
+                })),
+                max: (title == "resize-ratio")
+                    .then(|| Rc::new(|_: &str| Some(Point { x: 256., y: 144. })) as _),
+                bounds: Some(Rc::new(move |_| {
+                    let (width, height) = stage_size(title);
+                    if title == "resize-dashboard" {
+                        let half = (width / 32.).floor() * 16.;
+                        return Some(ResizeBox {
+                            x: -half,
+                            y: 0.,
+                            width: half * 2.,
+                            height,
+                        });
+                    }
+                    Some(ResizeBox {
+                        x: 0.,
+                        y: 0.,
+                        width,
+                        height,
+                    })
+                })),
+                announce: Some(Rc::new(speak)),
+                message: Some(Rc::new(move |msg| {
+                    let label = msg.label;
+                    let rect = msg.r#box;
+                    match title {
+                        "resize-windows" | "resize-dashboard"
+                            if msg.handle == ResizeHandle::r#move =>
+                        {
+                            format!("{label} moved.")
+                        }
+                        "resize-windows" => {
+                            format!("{label} is {} by {}.", rect.width, rect.height)
+                        }
+                        "resize-dashboard" => format!(
+                            "{label} is {} by {} squares.",
+                            rect.width / 16.,
+                            rect.height / 16.
+                        ),
+                        "resize-region" => {
+                            format!("Capture area is {} by {} pixels.", rect.width, rect.height)
+                        }
+                        _ => resize_message(msg),
+                    }
+                })),
                 disabled: Some(Rc::new(locked)),
                 scale: Some(Rc::new({
                     let zoom = zoom.clone();
-                    move || zoom.get()
+                    let bounds = bounds.clone();
+                    move || display_scale(title, zoom.get(), bounds.get())
                 })),
                 aspect: Some(Rc::new({
                     let toggle = toggle.clone();
@@ -1275,28 +1829,32 @@ pub(super) fn pad(
             title,
             active: if matches!(mode, Mode::Area { .. }) {
                 ITEM
+            } else if title == "resize-slide" {
+                "Photo"
             } else {
                 items(title)[0].0
             },
             handle: ResizeHandle::Se,
+            raised_notes: Vec::new(),
             selection,
             scale: zoom,
             toggle,
-            lasso: None,
+            lasso: (title == "move-desktop")
+                .then(|| create_lasso(Vec::new(), LassoOptions::default())),
+            announcement,
             drawing: 1,
             draw_key: String::new(),
             hue: if title == "area-picker" { 8. } else { 210. },
             hue_active: false,
             effect_pressed: false,
             bypass: false,
-            focus: cx.focus_handle().tab_stop(true),
+            focus: cx
+                .focus_handle()
+                .tab_stop(matches!(mode, Mode::Area { .. })),
+            slide_focus: RefCell::new(Vec::new()),
+            activation: None,
             item_focus: RefCell::new(Default::default()),
-            bounds: Rc::new(Cell::new(Rect {
-                left: 0.,
-                top: 0.,
-                right: 280.,
-                bottom: 146.,
-            })),
+            bounds,
         }
     })
 }
@@ -1306,11 +1864,111 @@ mod tests {
     use gpui::{MouseButton, TestAppContext, point, px};
 
     #[gpui::test]
+    fn live_move_cancels_on_escape_and_commits_the_last_held_sample_on_a_missed_release(
+        cx: &mut TestAppContext,
+    ) {
+        let view = crate::tests::mount("behaviors/move-live", cx);
+        let main = "pad-item-Cactus";
+        let preview = "pad-live-Cactus";
+        let before = view.debug_bounds(main).unwrap();
+        let small_before = view.debug_bounds(preview).unwrap();
+        let from = before.center();
+        let to = from + point(px(32.), px(20.));
+        for escape in [true, false] {
+            view.simulate_mouse_down(from, MouseButton::Left, Default::default());
+            view.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            view.run_until_parked();
+            assert_ne!(view.debug_bounds(main).unwrap(), before);
+            assert_ne!(view.debug_bounds(preview).unwrap(), small_before);
+            if escape {
+                crate::tests::press("escape", view);
+            } else {
+                view.simulate_mouse_move(to + point(px(10.), px(12.)), None, Default::default());
+                view.run_until_parked();
+            }
+            let shift = if escape {
+                point(px(0.), px(0.))
+            } else {
+                to - from
+            };
+            assert_eq!(
+                view.debug_bounds(main).unwrap().origin,
+                before.origin + shift
+            );
+            assert_eq!(
+                view.debug_bounds(preview).unwrap().origin,
+                small_before.origin + shift * 0.5
+            );
+            view.simulate_mouse_up(to, MouseButton::Left, Default::default());
+            assert_eq!(
+                crate::shared::LOGGED.take(),
+                ["Sent 2 updates before the drop"]
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn desktop_lasso_moves_both_selected_files_by_one_step(cx: &mut TestAppContext) {
+        let view = crate::tests::mount("behaviors/move-desktop", cx);
+        gpui_ui_sdk::testing::settle(view);
+        let board = view.debug_bounds("manipulation-pad").unwrap();
+        let projects = view.debug_bounds("pad-item-Projects").unwrap();
+        let notes = view.debug_bounds("pad-item-Notes.txt").unwrap();
+        let invoices = view.debug_bounds("pad-item-Invoices").unwrap();
+        let start = board.origin + point(px(6.), px(6.));
+        let end = notes.center();
+        view.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        view.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        view.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        view.simulate_mouse_down(projects.center(), MouseButton::Left, Default::default());
+        view.simulate_mouse_up(projects.center(), MouseButton::Left, Default::default());
+        crate::tests::press("alt-right", view);
+        gpui_ui_sdk::testing::settle(view);
+        assert_eq!(
+            view.debug_bounds("pad-item-Projects").unwrap().left(),
+            projects.left() + px(4.)
+        );
+        assert_eq!(
+            view.debug_bounds("pad-item-Notes.txt").unwrap().left(),
+            notes.left() + px(4.)
+        );
+        assert_eq!(view.debug_bounds("pad-item-Invoices"), Some(invoices));
+    }
+
+    #[gpui::test]
+    fn frame_corner_stops_at_the_pinned_minimum(cx: &mut TestAppContext) {
+        let view = crate::tests::mount("behaviors/resize", cx);
+        let before = view.debug_bounds("pad-item-Frame").unwrap();
+        let from = view.debug_bounds("pad-handle-Frame-Se").unwrap().center();
+        let to = from - point(px(120.), px(84.));
+        view.simulate_mouse_down(from, MouseButton::Left, Default::default());
+        view.simulate_mouse_move(to, MouseButton::Left, Default::default());
+        view.simulate_mouse_up(to, MouseButton::Left, Default::default());
+        view.run_until_parked();
+        let after = view.debug_bounds("pad-item-Frame").unwrap();
+        assert_eq!(after.origin, before.origin);
+        assert_eq!((after.size.width, after.size.height), (px(60.), px(40.)));
+    }
+
+    #[gpui::test]
+    fn slide_shows_handles_for_the_selected_layer(cx: &mut TestAppContext) {
+        let view = crate::tests::mount("behaviors/resize-slide", cx);
+        assert!(view.debug_bounds("pad-handle-Photo-Se").is_some());
+        assert!(view.debug_bounds("pad-handle-Title-E").is_none());
+        let title = view.debug_bounds("pad-item-Title").unwrap().center();
+        view.simulate_mouse_down(title, MouseButton::Left, Default::default());
+        view.simulate_mouse_up(title, MouseButton::Left, Default::default());
+        view.run_until_parked();
+        assert!(view.debug_bounds("pad-handle-Photo-Se").is_none());
+        assert!(view.debug_bounds("pad-handle-Title-E").is_some());
+    }
+
+    #[gpui::test]
     fn pads_publish_native_pointer_changes_at_release(cx: &mut TestAppContext) {
         for (id, prefix) in [
             ("area", "Committed"),
-            ("move", "Placed"),
-            ("resize", "Resized"),
+            ("move", "Cactus moved to"),
+            ("resize", "108 × 76 at 96, 60 (drag)"),
         ] {
             let demo = format!("behaviors/{id}");
             let view = crate::tests::mount(&demo, cx);

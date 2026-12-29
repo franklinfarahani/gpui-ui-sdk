@@ -80,7 +80,7 @@ Use `spans_on` for each track’s display, `value_at` to convert a window point 
 
 ## Respond to a Change
 
-The `set` callback can accept, reject or defer a proposed change. `SpanChange` reports its action and reason. A controlled owner acknowledges an accepted drop by updating its held spans.
+The `set` callback can accept, reject or defer a proposed change. `SpanChange` reports its action and reason. Return `SpanCommit::Pending` when the owner will answer later. The dropped range stays visible without an active drag until the owner calls `set_value` or the one-second wait expires. When routing input directly, schedule `expire_pending` for `pending_deadline`. The mounted pointer binding handles the timer for you.
 
 ## What's Read Out
 
@@ -110,7 +110,17 @@ Clips snap to one second and stay at least two seconds long. The logo stays lock
 
 ## Keyboard
 
-Focus a span to move it with the arrow keys, resize using Shift with an arrow, or remove it using Delete. Escape cancels a drag.
+Focus a span to edit it. Each key press commits right away.
+
+| Key                   | Horizontal tracks                       | Vertical tracks                         |
+| --------------------- | --------------------------------------- | --------------------------------------- |
+| Left or Right         | Move a span along the track by one step | Move a span to another track            |
+| Up or Down            | Move a span to another track            | Move a span along the track by one step |
+| Shift + axis arrow    | Move the end by one step                | Move the end by one step                |
+| Delete or Backspace   | Remove the span                         | Remove the span                         |
+| Escape while dragging | Restore the previous range              | Restore the previous range              |
+
+Set `rtl` to reverse how Left and Right work.
 
 ## API Reference
 

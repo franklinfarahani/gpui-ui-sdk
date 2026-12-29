@@ -1440,6 +1440,7 @@ editor-blocks.test.ts	615	native_resize_drag_preserves_bounds_and_shift_ratio
 editor-blocks.test.ts	634	resize_preserves_anchors_and_centers_the_coupled_axis
 editor-blocks.test.ts	661	native_resize_uses_snapped_handle_preview_and_drop
 editor-blocks.test.ts	684	resize_preview_snaps_cancels_and_commits_once
+editor-blocks.test.ts	735	resize_keeps_the_primary_pointer_across_secondary_presses_and_releases
 editor-blocks.test.ts	780	native_resize_drag_preserves_bounds_and_shift_ratio
 editor-blocks.test.ts	847	keyboard_extension_keeps_the_active_cell_and_can_flip_or_jump
 editor-blocks.test.ts	867	plain_arrow_and_escape_clear_the_range

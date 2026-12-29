@@ -7,7 +7,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         cx,
         "resize-slide",
         Mode::Resize {
-            step: 4.0,
+            step: 1.0,
             aspect: true,
         },
     )

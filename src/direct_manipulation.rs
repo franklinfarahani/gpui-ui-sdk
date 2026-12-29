@@ -223,6 +223,16 @@ pub(crate) fn say(
 
 use crate::drag_and_drop::{Gesture, can_start_or_recover_lost_release};
 
+fn round_to_grid(value: f64, grid: f64) -> f64 {
+    let steps = value / grid;
+    let floor = steps.floor();
+    (if steps - floor >= 0.5 {
+        floor + 1.0
+    } else {
+        floor
+    }) * grid
+}
+
 fn direction(key: &str) -> Option<Point> {
     let (x, y) = match key {
         "up" => (0.0, -1.0),

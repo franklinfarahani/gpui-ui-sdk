@@ -162,7 +162,7 @@ impl CanvasView {
             .collect()
     }
 
-    fn touch_box_at(&self, screen: Point) -> Option<(&str, ResizeHandle)> {
+    fn touch_box_at(&self, screen: Point) -> Option<(String, ResizeHandle)> {
         self.resize.boxes().iter().rev().find_map(|(key, rect)| {
             let bounds = self.window_bounds(*rect);
             if (self.options.enabled)(key) {
@@ -176,13 +176,13 @@ impl CanvasView {
                     if (left..left + BOX_HANDLE_SIZE).contains(&screen.x)
                         && (top..top + BOX_HANDLE_SIZE).contains(&screen.y)
                     {
-                        return Some((key.as_str(), handle));
+                        return Some((key.clone(), handle));
                     }
                 }
             }
             ((bounds.left..bounds.right).contains(&screen.x)
                 && (bounds.top..bounds.bottom).contains(&screen.y))
-            .then_some((key.as_str(), ResizeHandle::r#move))
+            .then_some((key.clone(), ResizeHandle::r#move))
         })
     }
 
@@ -228,10 +228,7 @@ impl CanvasView {
                     focus.focus(window, cx)
                 }
             } else if let Some((key, handle)) = self.touch_box_at(press.position) {
-                let key = key.to_owned();
-                if !(self.options.enabled)(&key)
-                    || !self.resize.pointerdown(&key, handle, press.position)
-                {
+                if !(self.options.enabled)(&key) || !self.resize.pointerdown(&key, handle, press) {
                     return;
                 }
                 if let Some(focus) = self.handles.get(&(key, handle)) {
@@ -247,7 +244,7 @@ impl CanvasView {
                     || !self.resize.surface_pointerdown(
                         key,
                         self.viewport.to_canvas(press.position),
-                        press.position,
+                        press,
                     )
                 {
                     return;
@@ -317,7 +314,7 @@ impl CanvasView {
             let Some(view) = view.upgrade() else { return };
             let canvas = view.read(cx);
             if canvas.touch_box_at(Self::screen(position))
-                != Some((key.as_str(), ResizeHandle::r#move))
+                != Some((key.clone(), ResizeHandle::r#move))
                 || canvas.resize.press.is_some()
                 || canvas.manipulation.touch_start.is_some()
             {

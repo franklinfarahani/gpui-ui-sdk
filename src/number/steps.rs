@@ -211,7 +211,7 @@ impl GridArithmetic {
 
 // JavaScript toPrecision and Rust scientific formatting round real decimal
 // ties differently. At these 15-digit ties the scaling factor is exact.
-fn step_count(value: f64) -> f64 {
+pub(crate) fn step_count(value: f64) -> f64 {
     let formatted = format!("{value:.14e}");
     let rounded = formatted.parse().unwrap_or(value);
     let Some(exponent) = formatted

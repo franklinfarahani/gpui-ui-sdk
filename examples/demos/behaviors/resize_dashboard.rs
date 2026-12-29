@@ -7,7 +7,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         cx,
         "resize-dashboard",
         Mode::Resize {
-            step: 8.0,
+            step: 16.0,
             aspect: false,
         },
     )

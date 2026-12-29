@@ -1,7 +1,11 @@
-use super::{Change, Input, Pointer, PointerKind};
+use super::{
+    AnnouncementPriority, Change, Gesture, Input, Keystroke, Pointer,
+    can_start_or_recover_lost_release,
+};
 use crate::layout::Point;
-use std::{collections::BTreeMap, rc::Rc};
+use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
 
+type Boxes = BTreeMap<String, ResizeBox>;
 type ResizeSetter = Rc<dyn Fn(&BTreeMap<String, ResizeBox>, Change<'_, ResizeReason>) -> bool>;
 type ResizeSizeLimit = Rc<dyn Fn(&str) -> Option<Point>>;
 type ResizeBounds = Rc<dyn Fn(&str) -> Option<ResizeBox>>;
@@ -20,6 +24,8 @@ pub struct ResizeOptions {
     pub draft: Option<super::DraftWriter<ResizeDraft>>,
     /// Initial geometry keyed by stable box identifier.
     pub boxes: BTreeMap<String, ResizeBox>,
+    /// Reads live owner geometry instead of the initial boxes when controlled.
+    pub read_boxes: Option<Rc<dyn Fn() -> Boxes>>,
     /// Receives proposed geometry and can reject it.
     pub set: Option<ResizeSetter>,
     /// Minimum dimensions for a box.
@@ -48,6 +54,8 @@ pub struct ResizeOptions {
     pub label: Option<ResizeLabel>,
     /// Formats a completed resize for announcement.
     pub message: Option<ResizeFormatter>,
+    /// Delivers the formatted message after an accepted change.
+    pub announce: Option<Rc<dyn Fn(String, AnnouncementPriority)>>,
 }
 
 impl std::fmt::Debug for ResizeOptions {
@@ -240,8 +248,10 @@ pub fn resize_box(
             anchor - low
         } else if side > 0. {
             high - anchor
-        } else {
+        } else if limits.aspect.is_some() {
             2. * (anchor - low).min(high - anchor)
+        } else {
+            high - origin
         };
         (anchor, room.min(max))
     };
@@ -364,74 +374,57 @@ pub fn resize_message(message: ResizeMessage<'_>) -> String {
     }
 }
 
-impl ResizeChange {
-    /// Default English announcement using the accessible name of the box.
-    #[must_use]
-    pub fn message(&self, label: &str) -> String {
-        resize_message(ResizeMessage {
-            key: &self.key,
-            label,
-            handle: self.handle,
-            r#box: self.rect,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct ResizePress {
     pub(crate) key: String,
     pub(crate) handle: Option<ResizeHandle>,
     from: ResizeBox,
-    screen: Point,
-    pointer: Option<(u64, PointerKind)>,
-}
-
-impl ResizePress {
-    fn accepts(&self, event: Pointer) -> bool {
-        self.pointer.map_or_else(
-            || event.accepts(),
-            |pointer| pointer == (event.id, event.kind),
-        )
-    }
+    pub(crate) gesture: Gesture,
 }
 
 /// Pointer and keyboard resizing of named rectangles, with a separate preview.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Resize {
-    boxes: std::collections::BTreeMap<String, ResizeBox>,
     pub(crate) press: Option<ResizePress>,
     draft: Option<ResizeDraft>,
     options: ResizeOptions,
-    event: Option<Pointer>,
 }
 
 /// Creates arbitrary-box resize state. Invalid starting boxes are omitted.
 #[doc(alias = "createResize")]
 pub fn create_resize(options: impl Into<ResizeOptions>) -> Resize {
     let mut options = options.into();
-    let mut boxes = std::mem::take(&mut options.boxes);
-    boxes.retain(|_, rect| rect.valid());
+    options.boxes.retain(|_, rect| rect.valid());
     Resize {
-        boxes,
         options,
-        ..Resize::default()
+        press: None,
+        draft: None,
+    }
+}
+
+impl Drop for Resize {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 
 impl Resize {
-    /// The committed boxes.
+    /// The current committed boxes, including changes made by a controlled owner.
     #[must_use]
-    pub fn boxes(&self) -> &std::collections::BTreeMap<String, ResizeBox> {
-        &self.boxes
+    pub fn boxes(&self) -> Cow<'_, BTreeMap<String, ResizeBox>> {
+        self.options
+            .read_boxes
+            .as_ref()
+            .map_or(
+                Cow::Borrowed(&self.options.boxes),
+                |read| Cow::Owned(read()),
+            )
     }
 
     /// A box as shown, including any gesture preview.
     #[must_use]
     pub fn r#box(&self, key: &str) -> Option<ResizeBox> {
-        match &self.draft {
-            Some(draft) if draft.key == key => Some(draft.r#box),
-            _ => self.boxes.get(key).copied(),
-        }
+        self.style(key).or_else(|| self.box_style(key))
     }
 
     /// The handle actively dragging this box.
@@ -447,7 +440,7 @@ impl Resize {
     #[must_use]
     #[doc(alias = "boxStyle")]
     pub fn box_style(&self, key: &str) -> Option<ResizeBox> {
-        self.boxes.get(key).copied()
+        self.boxes().get(key).copied()
     }
 
     /// Preview geometry to apply while a box is being dragged.
@@ -479,74 +472,11 @@ impl Resize {
         self.draft.as_ref()
     }
 
-    /// Updates a pressed box from native pointer input and its configured policies.
-    pub fn drag(&mut self, event: Pointer) -> bool {
-        let Some(press) = self.press.as_mut().filter(|press| press.accepts(event)) else {
-            return false;
-        };
-        if !event.position.finite() {
-            return false;
-        }
-        press.pointer = Some((event.id, event.kind));
-        let key = press.key.clone();
-        let limits = self.resolve_limits(&key, ResizeLimits::default());
-        let step = self.options.snap.clone();
-        let changed = self.options.on_draft_change.clone();
-        self.event = Some(event);
-        let moved = self.pointer_move_with(
-            event.position,
-            self.options.scale.as_ref().map_or(1., |scale| scale()),
-            event.modifiers.shift,
-            limits,
-            |initial| {
-                if let Some(changed) = &changed {
-                    changed(Some(&initial), event);
-                }
-            },
-            |draft| {
-                if let Some(snap) = &step {
-                    snap(draft, event);
-                }
-            },
-        );
-        if moved && let Some(changed) = changed {
-            changed(self.draft.as_ref(), event);
-        }
-        moved
-    }
-
-    /// Clears and commits a native pointer preview on the configured grid.
-    pub fn finish_drag(&mut self, event: Pointer) -> Option<ResizeChange> {
-        self.press.as_ref().filter(|press| press.accepts(event))?;
-        self.event = Some(event);
-        if self.draft.is_some()
-            && let Some(changed) = &self.options.on_draft_change
-        {
-            changed(None, event);
-        }
-        let change = self.commit_on_grid(self.options.step.as_ref().map_or(1., |step| step()));
-        self.event = None;
-        change
-    }
-
-    /// Formats a completed change using the configured label and message.
-    #[must_use]
-    pub fn announcement(&self, change: &ResizeChange) -> String {
-        let label = self
-            .options
-            .label
-            .as_ref()
-            .map_or_else(|| change.key.clone(), |label| label(&change.key));
-        let message = ResizeMessage {
-            key: &change.key,
-            label: &label,
-            handle: change.handle,
-            r#box: change.rect,
-        };
+    fn disabled(&self, key: &str) -> bool {
         self.options
-            .message
+            .disabled
             .as_ref()
-            .map_or_else(|| resize_message(message), |format| format(message))
+            .is_some_and(|disabled| disabled(key))
     }
 
     fn resolve_limits(&self, key: &str, fallback: ResizeLimits) -> ResizeLimits {
@@ -578,18 +508,18 @@ impl Resize {
         }
     }
 
-    /// Presses an existing box's body or handle, in screen pixels.
-    pub fn pointerdown(&mut self, key: &str, handle: ResizeHandle, screen: Point) -> bool {
-        let Some(&from) = self.boxes.get(key) else {
+    /// Presses an existing box's body or handle. Route each press to its innermost part once.
+    pub fn pointerdown(&mut self, key: &str, handle: ResizeHandle, event: Pointer) -> bool {
+        let Some(from) = self.box_style(key) else {
             return false;
         };
-        self.press(key, Some(handle), from, screen)
+        self.press(key, Some(handle), from, event)
     }
 
-    /// Starts drawing a box from a canvas point after the pointer crosses the drag threshold.
+    /// Draws from a model-space corner after crossing the screen-space threshold.
     #[doc(alias = "surfacePointerdown")]
-    pub fn surface_pointerdown(&mut self, key: &str, origin: Point, screen: Point) -> bool {
-        self.press(key, None, ResizeBox::between(origin, origin), screen)
+    pub fn surface_pointerdown(&mut self, key: &str, origin: Point, event: Pointer) -> bool {
+        self.press(key, None, ResizeBox::between(origin, origin), event)
     }
 
     fn press(
@@ -597,123 +527,128 @@ impl Resize {
         key: &str,
         handle: Option<ResizeHandle>,
         from: ResizeBox,
-        screen: Point,
+        event: Pointer,
     ) -> bool {
-        if self.press.is_some()
-            || !screen.finite()
+        if !event.position.finite()
             || !from.valid()
-            || self
-                .options
-                .disabled
-                .as_ref()
-                .is_some_and(|disabled| disabled(key))
+            || !can_start_or_recover_lost_release(
+                self.press.as_ref().map(|press| &press.gesture),
+                event,
+            )
         {
+            return false;
+        }
+        self.cancel();
+        if self.disabled(key) {
             return false;
         }
         self.press = Some(ResizePress {
             key: key.into(),
             handle,
             from,
-            screen,
-            pointer: None,
+            gesture: Gesture::new(event, false),
         });
         true
     }
 
-    /// Moves the pressed handle. The snap callback receives the constrained preview.
-    pub fn pointer_move(
-        &mut self,
-        screen: Point,
-        scale: f64,
-        shift: bool,
-        limits: ResizeLimits,
-        snap: impl FnOnce(&mut ResizeDraft),
-    ) -> bool {
-        self.pointer_move_with(screen, scale, shift, limits, |_| {}, snap)
+    fn publish(&mut self, draft: Option<ResizeDraft>, event: Pointer) {
+        self.draft = draft;
+        if let Some(write) = &self.options.draft {
+            write(self.draft.as_ref());
+        }
+        if let Some(changed) = &self.options.on_draft_change {
+            changed(self.draft.as_ref(), event);
+        }
     }
 
-    pub(crate) fn pointer_move_with(
+    /// Updates the preview for a move from the owning pointer.
+    pub fn drag(&mut self, event: Pointer) -> bool {
+        self.drag_with(event, 1., ResizeLimits::default(), |_| {}, |_| {})
+    }
+
+    pub(crate) fn drag_with(
         &mut self,
-        screen: Point,
+        event: Pointer,
         scale: f64,
-        shift: bool,
-        mut limits: ResizeLimits,
+        limits: ResizeLimits,
         started: impl FnOnce(ResizeDraft),
         snap: impl FnOnce(&mut ResizeDraft),
     ) -> bool {
-        let Some(press) = &self.press else {
+        let Some(press) = self.press.as_mut() else {
             return false;
         };
-        let dx = screen.x - press.screen.x;
-        let dy = screen.y - press.screen.y;
-        if !screen.finite()
-            || !scale.is_finite()
-            || scale <= 0.
-            || (self.draft.is_none() && dx.abs().max(dy.abs()) < 3.)
-        {
+        if !event.position.finite() || !press.gesture.update(event) {
             return false;
         }
-        let handle = press.handle.unwrap_or(match (dx < 0., dy < 0.) {
+        let offset = press.gesture.offset(event);
+        let key = press.key.clone();
+        let from = press.from;
+        let pressed = press.handle;
+        if self.draft.is_none() {
+            let initial = ResizeDraft {
+                key: key.clone(),
+                handle: pressed.unwrap_or(ResizeHandle::Se),
+                r#box: from,
+                guides: Vec::new(),
+            };
+            self.publish(Some(initial.clone()), event);
+            started(initial);
+        }
+        let scale = self.options.scale.as_ref().map_or(scale, |scale| scale());
+        if !scale.is_finite() || scale <= 0. {
+            return false;
+        }
+        let delta = Point {
+            x: offset.x / scale,
+            y: offset.y / scale,
+        };
+        let handle = pressed.unwrap_or(match (delta.x < 0., delta.y < 0.) {
             (true, true) => ResizeHandle::Nw,
             (true, false) => ResizeHandle::Sw,
             (false, true) => ResizeHandle::Ne,
             (false, false) => ResizeHandle::Se,
         });
-        let (x, y) = handle.axes();
-        if limits.aspect.is_none() && shift && x != 0. && y != 0. {
-            limits.aspect = if press.handle.is_none() {
+        let mut limits = self.resolve_limits(&key, limits);
+        if limits.aspect.is_none() && event.modifiers.shift {
+            limits.aspect = if pressed.is_none() {
                 Some(1.)
-            } else if press.from.width > 0. && press.from.height > 0. {
-                Some(press.from.width / press.from.height)
+            } else if from.width > 0. && from.height > 0. {
+                Some(from.width / from.height)
             } else {
                 None
             };
         }
-        let Some(rect) = resize_box(
-            press.from,
-            handle,
-            Point {
-                x: dx / scale,
-                y: dy / scale,
-            },
-            limits,
-        ) else {
+        let Some(rect) = resize_box(from, handle, delta, limits) else {
             return false;
         };
         let mut draft = ResizeDraft {
-            key: press.key.clone(),
+            key: key.clone(),
             handle,
             r#box: rect,
             guides: Vec::new(),
         };
+        if let Some(policy) = &self.options.snap {
+            policy(&mut draft, event);
+        }
         snap(&mut draft);
-        draft.key.clone_from(&press.key);
+        draft.key = key;
         draft.handle = handle;
-        if !draft.r#box.valid() || self.draft.as_ref() == Some(&draft) {
+        if !draft.r#box.valid() {
             return false;
         }
-        if self.draft.is_none() {
-            let initial = ResizeDraft {
-                key: press.key.clone(),
-                handle: press.handle.unwrap_or(ResizeHandle::Se),
-                r#box: press.from,
-                guides: Vec::new(),
-            };
-            if let Some(write) = &self.options.draft {
-                write(Some(&initial));
-            }
-            started(initial);
-        }
-        self.draft = Some(draft);
-        if let Some(write) = &self.options.draft {
-            write(self.draft.as_ref());
-        }
+        self.publish(Some(draft), event);
         true
     }
 
-    /// Rounds all four fields of the final preview, as the SDK does on drop.
-    /// This can move a fixed edge or round a dimension below its minimum.
-    pub(crate) fn commit_on_grid(&mut self, grid: f64) -> Option<ResizeChange> {
+    /// Clears a preview and commits its rounded geometry on release.
+    pub fn finish_drag(&mut self, event: Pointer) -> Option<ResizeChange> {
+        self.finish_with(event, 1.)
+    }
+
+    pub(crate) fn finish_with(&mut self, event: Pointer, grid: f64) -> Option<ResizeChange> {
+        self.press
+            .as_ref()
+            .filter(|press| press.gesture.matches(event))?;
         self.press = None;
         let ResizeDraft {
             key,
@@ -721,160 +656,244 @@ impl Resize {
             r#box: rect,
             ..
         } = self.draft.take()?;
-        if let Some(write) = &self.options.draft {
-            write(None);
-        }
+        self.publish(None, event);
+        let grid = self.options.step.as_ref().map_or(grid, |step| step());
         if !grid.is_finite() || grid <= 0. {
             return None;
         }
-        let round = |value: f64| ((value / grid) + 0.5).floor() * grid;
+        let round = |value: f64| super::round_to_grid(value, grid);
         let rect = ResizeBox {
             x: round(rect.x),
             y: round(rect.y),
             width: round(rect.width),
             height: round(rect.height),
         };
-        self.set(&key, rect, handle, ResizeReason::Drag)
+        self.resize_to_with(
+            &key,
+            rect,
+            Change::new(ResizeReason::Drag, Some(Input::Pointer(event))),
+            handle,
+        )
     }
 
-    /// Discards any press and preview.
+    /// Discards the preview only when the canceled pointer owns the press.
+    pub fn pointer_cancel(&mut self, event: Pointer) -> bool {
+        if !self
+            .press
+            .as_ref()
+            .is_some_and(|press| press.gesture.matches(event))
+        {
+            return false;
+        }
+        self.press = None;
+        if self.draft.is_some() {
+            self.publish(None, event);
+        }
+        true
+    }
+
+    /// Discards the active gesture when its owner goes away.
     pub fn cancel(&mut self) -> bool {
-        let draft = self.draft.take();
-        if draft.is_some()
-            && let Some(write) = &self.options.draft
-        {
-            write(None);
-        }
-        if draft.is_some()
-            && let (Some(changed), Some(event)) = (&self.options.on_draft_change, self.event)
-        {
-            changed(None, event);
-        }
-        self.event = None;
-        self.press.take().is_some()
+        let Some(press) = &self.press else {
+            return false;
+        };
+        self.pointer_cancel(press.gesture.down)
     }
 
     /// Sets a rectangle directly, including creating a new box.
     #[doc(alias = "resizeTo")]
     pub fn resize_to(&mut self, key: &str, rect: ResizeBox) -> Option<ResizeChange> {
-        self.set(key, rect, ResizeHandle::Se, ResizeReason::Imperative)
+        self.resize_to_with(
+            key,
+            rect,
+            Change::new(ResizeReason::Imperative, None),
+            ResizeHandle::Se,
+        )
     }
 
-    /// Moves a handle by the supplied canvas displacement, respecting limits.
+    /// Sets a rectangle with explicit change details and announcement handle.
+    pub fn resize_to_with(
+        &mut self,
+        key: &str,
+        rect: ResizeBox,
+        details: Change<'_, ResizeReason>,
+        handle: ResizeHandle,
+    ) -> Option<ResizeChange> {
+        let current = self.boxes();
+        if !rect.valid() || current.get(key) == Some(&rect) {
+            return None;
+        }
+        if self.options.set.is_some() || self.options.read_boxes.is_some() {
+            let mut next = current.into_owned();
+            next.insert(key.into(), rect);
+            if self
+                .options
+                .set
+                .as_ref()
+                .is_some_and(|set| !set(&next, details))
+            {
+                return None;
+            }
+            if self.options.read_boxes.is_none() {
+                self.options.boxes = next;
+            }
+        } else {
+            self.options.boxes.insert(key.into(), rect);
+        }
+        let label = self.options.label.as_ref().map(|label| label(key));
+        let message = ResizeMessage {
+            key,
+            label: label.as_deref().unwrap_or(key),
+            handle,
+            r#box: rect,
+        };
+        let message = self
+            .options
+            .message
+            .as_ref()
+            .map_or_else(|| resize_message(message), |format| format(message));
+        if let Some(announce) = &self.options.announce {
+            announce(message, AnnouncementPriority::Assertive);
+        }
+        Some(ResizeChange {
+            key: key.into(),
+            handle,
+            rect,
+            reason: details.reason,
+        })
+    }
+
+    /// Moves a handle by a displacement, respecting the configured limits.
     #[doc(alias = "resizeBy")]
     pub fn resize_by(
         &mut self,
         key: &str,
         handle: ResizeHandle,
         delta: Point,
-        limits: ResizeLimits,
     ) -> Option<ResizeChange> {
-        let rect = resize_box(
-            *self.boxes.get(key)?,
+        self.resize_by_with(
+            key,
             handle,
             delta,
-            self.resolve_limits(key, limits),
-        )?;
-        self.set(key, rect, handle, ResizeReason::Imperative)
+            Change::new(ResizeReason::Imperative, None),
+        )
     }
 
-    /// Applies a GPUI key name. The result distinguishes consumed keys from committed changes.
-    pub fn keydown(
+    /// Moves a handle with explicit change details.
+    pub fn resize_by_with(
         &mut self,
         key: &str,
         handle: ResizeHandle,
-        name: &str,
-        shift: bool,
-        steps: (f64, f64),
+        delta: Point,
+        details: Change<'_, ResizeReason>,
+    ) -> Option<ResizeChange> {
+        let from = self.box_style(key)?;
+        if self.disabled(key) {
+            return None;
+        }
+        let rect = resize_box(
+            from,
+            handle,
+            delta,
+            self.resolve_limits(key, ResizeLimits::default()),
+        )?;
+        self.resize_to_with(key, rect, details, handle)
+    }
+
+    /// Returns whether the key was consumed and any accepted change.
+    pub fn keydown(
+        &mut self,
+        event: &Keystroke,
+        key: &str,
+        handle: ResizeHandle,
+    ) -> (bool, Option<ResizeChange>) {
+        self.keydown_with(event, key, handle, None, ResizeLimits::default())
+    }
+
+    pub(crate) fn keydown_with(
+        &mut self,
+        event: &Keystroke,
+        key: &str,
+        handle: ResizeHandle,
+        steps: Option<(f64, f64)>,
         limits: ResizeLimits,
     ) -> (bool, Option<ResizeChange>) {
-        if name == "escape" {
-            return (self.cancel(), None);
+        let name = event.key.as_str();
+        if name == "escape" && self.draft.is_some() {
+            if let Some(press) = &self.press {
+                self.pointer_cancel(press.gesture.last);
+            }
+            return (true, None);
+        }
+        let modifiers = event.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return (false, None);
         }
         let (sx, sy) = handle.axes();
-        if self
-            .options
-            .disabled
-            .as_ref()
-            .is_some_and(|disabled| disabled(key))
+        let size_key =
+            sx.abs() + sy.abs() == 1. && matches!(name, "home" | "end" | "pageup" | "pagedown");
+        let direction = super::direction(name);
+        if !size_key
+            && direction.is_none_or(|d| {
+                (sx != 0. && sy == 0. && d.y != 0.) || (sy != 0. && sx == 0. && d.x != 0.)
+            })
         {
             return (false, None);
         }
-        let limits = self.resolve_limits(key, limits);
-        let steps = (
-            self.options.step.as_ref().map_or(steps.0, |step| step()),
+        let Some(from) = self.box_style(key).filter(|_| !self.disabled(key)) else {
+            return (!size_key, None);
+        };
+        let step = self
+            .options
+            .step
+            .as_ref()
+            .map_or_else(|| steps.map_or(1., |pair| pair.0), |step| step());
+        let large = || {
             self.options
                 .large_step
                 .as_ref()
-                .map_or(steps.1, |step| step()),
-        );
-        let step = if shift { steps.1 } else { steps.0 };
-        let delta = match name {
-            "left" if sy == 0. || sx != 0. => Point { x: -step, y: 0. },
-            "right" if sy == 0. || sx != 0. => Point { x: step, y: 0. },
-            "up" if sx == 0. || sy != 0. => Point { x: 0., y: -step },
-            "down" if sx == 0. || sy != 0. => Point { x: 0., y: step },
-            _ if sx.abs() + sy.abs() == 1. => {
-                let amount = match name {
-                    "home" => f64::NEG_INFINITY,
-                    "end" => f64::INFINITY,
-                    "pageup" => steps.1,
-                    "pagedown" => -steps.1,
-                    _ => return (false, None),
-                };
-                if sx != 0. {
-                    Point {
-                        x: sx * amount,
-                        y: 0.,
-                    }
-                } else {
-                    Point {
-                        x: 0.,
-                        y: if amount.is_finite() {
-                            -amount
-                        } else {
-                            sy * amount
-                        },
-                    }
+                .map_or_else(|| steps.map_or(step * 10., |pair| pair.1), |step| step())
+        };
+        let delta = if let Some(direction) = direction {
+            let amount = if modifiers.shift { large() } else { step };
+            Point {
+                x: direction.x * amount,
+                y: direction.y * amount,
+            }
+        } else {
+            let amount = match name {
+                "home" => f64::NEG_INFINITY,
+                "end" => f64::INFINITY,
+                "pageup" => large(),
+                _ => -large(),
+            };
+            if sx != 0. {
+                Point {
+                    x: sx * amount,
+                    y: 0.,
+                }
+            } else {
+                Point {
+                    x: 0.,
+                    y: if amount.is_finite() {
+                        -amount
+                    } else {
+                        sy * amount
+                    },
                 }
             }
-            _ => return (false, None),
         };
-        let Some(rect) = self
-            .boxes
-            .get(key)
-            .and_then(|&from| resize_box(from, handle, delta, limits))
-        else {
+        let Some(rect) = resize_box(from, handle, delta, self.resolve_limits(key, limits)) else {
             return (false, None);
         };
-        (true, self.set(key, rect, handle, ResizeReason::ResizeKey))
-    }
-
-    fn set(
-        &mut self,
-        key: &str,
-        rect: ResizeBox,
-        handle: ResizeHandle,
-        reason: ResizeReason,
-    ) -> Option<ResizeChange> {
-        if !rect.valid() || self.boxes.get(key) == Some(&rect) {
-            return None;
-        }
-        if let Some(set) = &self.options.set {
-            let mut next = self.boxes.clone();
-            next.insert(key.into(), rect);
-            if !set(&next, Change::new(reason, self.event.map(Input::Pointer))) {
-                return None;
-            }
-            self.boxes = next;
-        } else {
-            self.boxes.insert(key.into(), rect);
-        }
-        Some(ResizeChange {
-            key: key.into(),
-            handle,
-            rect,
-            reason,
-        })
+        (
+            true,
+            self.resize_to_with(
+                key,
+                rect,
+                Change::new(ResizeReason::ResizeKey, Some(Input::Key(event))),
+                handle,
+            ),
+        )
     }
 }

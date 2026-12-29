@@ -7,7 +7,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         cx,
         "move-zoom",
         Mode::Move {
-            step: 2.0,
+            step: 1.0,
             scale: 1.0,
         },
     )

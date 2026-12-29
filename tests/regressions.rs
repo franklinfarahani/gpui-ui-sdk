@@ -6,9 +6,7 @@ use gpui::{
 use gpui_ui_sdk::{
     agent::{Observation, RequestedChange},
     direct_manipulation::Point,
-    direct_manipulation::{
-        Pointer, ResizeBox, ResizeHandle, ResizeLimits, ResizeOptions, create_resize,
-    },
+    direct_manipulation::{Pointer, ResizeBox, ResizeHandle, ResizeOptions, create_resize},
     direct_manipulation::{Span, SpanTrack, SpansOptions, create_spans},
     forms::FormValue,
     image::{CropImageOptions, ImageCrop, ImageSource, crop_image},
@@ -51,19 +49,15 @@ fn west_resize_preserves_anchor_in_preview_then_rounds_the_whole_box() {
     let mut resize = create_resize(ResizeOptions {
         boxes: [("item".into(), bounds)].into(),
         step: Some(Rc::new(|| 10.)),
+        min: Some(Rc::new(|_| Some(Point { x: 12., y: 10. }))),
         ..Default::default()
     });
-    assert!(resize.pointerdown("item", ResizeHandle::W, Point { x: 0., y: 0. }));
-    assert!(resize.pointer_move(
-        Point { x: 49., y: 0. },
-        1.,
-        false,
-        ResizeLimits {
-            min: Point { x: 12., y: 10. },
-            ..Default::default()
-        },
-        |_| {}
+    assert!(resize.pointerdown(
+        "item",
+        ResizeHandle::W,
+        Pointer::mouse(Point::default(), Default::default())
     ));
+    assert!(resize.drag(Pointer::mouse(Point { x: 49., y: 0. }, Default::default())));
     let preview = resize.r#box("item").unwrap();
     assert_eq!(
         (preview.width, preview.x + preview.width, preview.height),

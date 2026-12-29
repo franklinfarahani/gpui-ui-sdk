@@ -16,6 +16,30 @@ function behaviors(names: string[], ...files: string[]) {
   );
 }
 
+behaviors(
+  [
+    "move",
+    "move-board",
+    "move-snap",
+    "move-group",
+    "move-zoom",
+    "move-live",
+    "move-seating",
+    "move-desktop",
+    "resize",
+    "resize-dashboard",
+    "resize-ratio",
+    "resize-windows",
+    "resize-draw",
+    "resize-slide",
+    "resize-region",
+  ],
+  "manipulation_pads",
+);
+behaviors(
+  ["spans", "spans-calendar", "spans-week", "spans-edit", "spans-roadmap", "spans-video"],
+  "span_examples",
+);
 behaviors(["listbox-commands", "listbox-emoji"], "listbox");
 behaviors(
   ["virtualizer-measure", "virtualizer-jump", "virtualizer-horizontal", "virtualizer-find"],

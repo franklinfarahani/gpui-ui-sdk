@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 impl MoveDraft {
     /// The displacement as a model point.
@@ -145,7 +145,6 @@ pub struct Move {
 #[must_use]
 #[doc(alias = "createMove")]
 pub fn create_move(positions: Positions, options: MoveOptions) -> Move {
-    let positions = options.key.as_ref().map_or(positions, |read| read());
     Move {
         positions,
         options,
@@ -157,8 +156,11 @@ pub fn create_move(positions: Positions, options: MoveOptions) -> Move {
 impl Move {
     /// Current committed positions.
     #[must_use]
-    pub fn positions(&self) -> &Positions {
-        &self.positions
+    pub fn positions(&self) -> Cow<'_, Positions> {
+        self.options
+            .key
+            .as_ref()
+            .map_or(Cow::Borrowed(&self.positions), |read| Cow::Owned(read()))
     }
 
     /// Syncs positions changed outside this model.
@@ -220,26 +222,16 @@ impl Move {
         offset: Point,
         details: Change<'_, MoveReason>,
     ) -> bool {
-        if let Some(read) = &self.options.key {
-            self.positions = read();
-        }
         let grid = if details.reason == MoveReason::Imperative {
             1.0
         } else {
             self.step()
         };
-        let round = |value: f64| {
-            let steps = value / grid;
-            let floor = steps.floor();
-            (if steps - floor >= 0.5 {
-                floor + 1.0
-            } else {
-                floor
-            }) * grid
-        };
-        let mut next = self.positions.clone();
+        let round = |value: f64| super::round_to_grid(value, grid);
+        let positions = self.positions();
+        let mut next = (*positions).clone();
         for key in keys {
-            let current = self.positions.get(key).copied().unwrap_or_default();
+            let current = positions.get(key).copied().unwrap_or_default();
             let mut point = Point {
                 x: round(current.x + offset.x),
                 y: round(current.y + offset.y),
@@ -250,9 +242,7 @@ impl Move {
             }
             next.insert(key.clone(), point);
         }
-        if keys
-            .iter()
-            .all(|key| next.get(key) == self.positions.get(key))
+        if keys.iter().all(|key| next.get(key) == positions.get(key))
             || self
                 .options
                 .set
@@ -297,10 +287,7 @@ impl Move {
         point: Point,
         details: Change<'_, MoveReason>,
     ) -> bool {
-        if let Some(read) = &self.options.key {
-            self.positions = read();
-        }
-        let current = self.positions.get(key).copied().unwrap_or_default();
+        let current = self.positions().get(key).copied().unwrap_or_default();
         self.move_by_with(
             &[key.to_string()],
             Point {
@@ -416,6 +403,19 @@ impl Move {
         self.end(event, false)
     }
 
+    /// Cancels only the pointer that owns the current gesture.
+    pub fn pointer_cancel(&mut self, event: Pointer) -> bool {
+        if !self
+            .gesture
+            .as_ref()
+            .is_some_and(|(gesture, _)| gesture.matches(event))
+        {
+            return false;
+        }
+        self.end(event, true);
+        true
+    }
+
     /// Clears the draft without committing movement.
     pub fn cancel(&mut self) {
         if let Some((gesture, _)) = &self.gesture {
@@ -453,5 +453,11 @@ impl Move {
         if let Some(callback) = &mut self.options.on_draft_change {
             callback(self.draft.as_ref(), event);
         }
+    }
+}
+
+impl Drop for Move {
+    fn drop(&mut self) {
+        self.cancel();
     }
 }

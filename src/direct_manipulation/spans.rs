@@ -4,6 +4,7 @@ use crate::{
         binding::{self, Targets},
     },
     kernel::{PartHandle, Subscription},
+    number::{decimals_of, round_to, step_count},
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 use web_time::Instant;
@@ -452,6 +453,16 @@ pub fn create_spans<T: Clone>(spans: Vec<Span<T>>, options: SpansOptions<T>) -> 
     }
 }
 
+impl<T> Drop for Spans<T> {
+    fn drop(&mut self) {
+        if self.active.is_some()
+            && let Some(write) = &self.options.draft
+        {
+            write(self.resting.as_ref().map(|resting| &resting.draft));
+        }
+    }
+}
+
 impl<T: Clone> Spans<T> {
     /// Registers a measured track for the lifetime of the returned subscription.
     #[doc(alias = "bindTrack")]
@@ -562,7 +573,13 @@ impl<T: Clone> Spans<T> {
             let next = read();
             // A read of the unchanged owner is not an acknowledgement of a pending drop.
             if same_ranges(&next, &self.value) {
-                self.value = next;
+                // Generic payloads can change without moving the edges. Keep
+                // them in the next preview and proposal, without an extra write.
+                if self.press.is_some() && self.resting.is_none() {
+                    self.apply_value(next);
+                } else {
+                    self.value = next;
+                }
             } else {
                 self.set_value(next);
             }
@@ -639,12 +656,16 @@ impl<T: Clone> Spans<T> {
     }
 
     /// Sets the owner's value and reconciles any active or pending pointer preview.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken internal invariant: the press was checked just before.
     pub fn set_value(&mut self, value: Vec<Span<T>>) {
+        if self.apply_value(value) {
+            self.publish();
+        }
+    }
+
+    /// Reconciles new owner state and reports whether the visible draft changed.
+    fn apply_value(&mut self, value: Vec<Span<T>>) -> bool {
         self.value = value;
+        let mut changed = false;
         if let Some(resting) = &mut self.resting {
             if let Some(index) = resting
                 .earlier
@@ -655,12 +676,13 @@ impl<T: Clone> Spans<T> {
                 resting.deadline = Instant::now() + Duration::from_secs(1);
             } else {
                 self.resting = None;
-                self.publish();
+                changed = self.active.is_none();
             }
         }
         let Some(press) = self.press.as_ref() else {
-            return;
+            return changed;
         };
+        let had_active = self.active.is_some();
         let latest = self.latest();
         let preview = self
             .active
@@ -696,7 +718,7 @@ impl<T: Clone> Spans<T> {
                 active.spans = next;
             }
         }
-        self.publish();
+        changed || had_active
     }
 
     /// Returns when a pending drop should fall back to the owner's value.
@@ -711,7 +733,9 @@ impl<T: Clone> Spans<T> {
             .is_some_and(|deadline| now >= deadline)
         {
             self.resting = None;
-            self.publish();
+            if self.active.is_none() {
+                self.publish();
+            }
             true
         } else {
             false
@@ -847,27 +871,31 @@ impl<T: Clone> Spans<T> {
                 span = self.fit(span, Keep::Start);
             }
         }
-        let allowed = self.allowed(self.spans(), &span);
         let was_active = press.active;
         let id = press.span.id.clone();
+        if !was_active {
+            self.active = Some(SpansDraft {
+                id: Some(id.clone()),
+                action,
+                spans: self.latest().to_vec(),
+            });
+            self.publish();
+        }
+        let allowed = self.allowed(self.spans(), &span);
         if allowed {
             self.active = Some(SpansDraft {
                 id: Some(id),
                 action,
                 spans: replaced(self.spans(), span),
             });
-        } else if !was_active {
-            self.active = Some(SpansDraft {
-                id: Some(id),
-                action,
-                spans: self.latest().to_vec(),
-            });
         }
         let press = self.press.as_mut().unwrap();
         press.position = point;
         press.active = true;
         press.moved |= allowed;
-        self.publish();
+        if allowed {
+            self.publish();
+        }
         allowed || !was_active
     }
 
@@ -884,10 +912,11 @@ impl<T: Clone> Spans<T> {
             action: press.gesture.action(),
         };
         if press.active {
-            let draft = self.active.take();
-            self.publish();
-            if let Some(draft) = draft.filter(|_| press.moved) {
-                return self.commit(draft.spans, change, true);
+            if let Some(draft) = self.active.take() {
+                if press.moved {
+                    return self.commit(draft.spans, change, true);
+                }
+                self.publish();
             }
         } else if let (Gesture::Draw { at, .. }, Some(size)) = (press.gesture, self.options.size) {
             let span = self.fit(
@@ -910,8 +939,9 @@ impl<T: Clone> Spans<T> {
         let Some(press) = self.press.take() else {
             return false;
         };
-        self.active = None;
-        self.publish();
+        if self.active.take().is_some() {
+            self.publish();
+        }
         if press.active && !matches!(press.gesture, Gesture::Draw { .. }) {
             self.announce(SpansMessageKind::Cancel, &press.span);
         }
@@ -1097,6 +1127,9 @@ impl<T: Clone> Spans<T> {
             .as_mut()
             .map_or(SpanCommit::Apply, |set| set(&spans, &change));
         if decision == SpanCommit::Reject {
+            if put_down {
+                self.publish();
+            }
             return false;
         }
         let span = spans
@@ -1107,26 +1140,41 @@ impl<T: Clone> Spans<T> {
         if let Some(span) = span {
             self.announce(SpansMessageKind::Change(change.action), &span);
         }
-        match decision {
-            SpanCommit::Apply => self.set_value(spans),
-            SpanCommit::Pending if put_down => {
-                let mut earlier = Vec::new();
-                if let Some(previous) = self.resting.take() {
-                    earlier = previous.earlier;
-                    earlier.push(previous.draft.spans);
+        let changed = match decision {
+            SpanCommit::Apply => self.apply_value(spans),
+            SpanCommit::Pending => {
+                if let Some(next) = self.options.key.as_ref().map(|read| read())
+                    && !same_ranges(&next, &self.value)
+                {
+                    // The controlled owner can update in the proposal callback.
+                    // It has already answered, so no settled draft is needed.
+                    if put_down {
+                        self.resting = None;
+                    }
+                    self.apply_value(next)
+                } else if put_down {
+                    let earlier = self.resting.take().map_or_else(Vec::new, |mut previous| {
+                        previous.earlier.push(previous.draft.spans);
+                        previous.earlier
+                    });
+                    self.resting = Some(Resting {
+                        draft: SpansDraft {
+                            id: None,
+                            action: change.action,
+                            spans,
+                        },
+                        earlier,
+                        deadline: Instant::now() + Duration::from_secs(1),
+                    });
+                    true
+                } else {
+                    false
                 }
-                self.resting = Some(Resting {
-                    draft: SpansDraft {
-                        id: None,
-                        action: change.action,
-                        spans,
-                    },
-                    earlier,
-                    deadline: Instant::now() + Duration::from_secs(1),
-                });
-                self.publish();
             }
-            _ => {}
+            SpanCommit::Reject => unreachable!("rejected proposals return before announcing"),
+        };
+        if changed || put_down {
+            self.publish();
         }
         true
     }
@@ -1181,17 +1229,9 @@ impl<T: Clone> Spans<T> {
             return value;
         }
         let base = if min.is_finite() { min } else { 0. };
-        let count = (value - base) / step;
-        let count = format!("{count:.14e}").parse().unwrap_or(count);
-        let decimals = |value: f64| {
-            value
-                .to_string()
-                .split_once('.')
-                .map_or(0, |(_, fraction)| fraction.len())
-        };
-        let precision = decimals(step).max(decimals(base)).min(100);
+        let count = step_count((value - base) / step);
         let snapped = base + round(count) * step;
-        format!("{snapped:.precision$}").parse().unwrap_or(snapped)
+        round_to(snapped, decimals_of(step).max(decimals_of(base)))
     }
 
     fn raw_value(&self, tracks: &[SpanTrack], track: &str, point: Point<Pixels>) -> f64 {
@@ -1253,4 +1293,191 @@ fn same_ranges<T>(a: &[Span<T>], b: &[Span<T>]) -> bool {
         && a.iter().zip(b).all(|(a, b)| {
             a.id == b.id && a.track == b.track && a.start == b.start && a.end == b.end
         })
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    fn tracks() -> [SpanTrack; 1] {
+        [SpanTrack {
+            id: "day".into(),
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.))),
+        }]
+    }
+
+    fn span(id: &str, start: f64, end: f64) -> Span {
+        Span {
+            id: id.to_owned().into(),
+            track: "day".into(),
+            start,
+            end,
+            data: (),
+        }
+    }
+
+    #[test]
+    fn same_range_owner_edits_survive_drop_and_teardown_clears_a_held_draft() {
+        let owner = Rc::new(RefCell::new(vec![
+            Span {
+                id: "a".into(),
+                track: "day".into(),
+                start: 20.,
+                end: 40.,
+                data: "old",
+            },
+            Span {
+                id: "b".into(),
+                track: "day".into(),
+                start: 60.,
+                end: 70.,
+                data: "old",
+            },
+        ]));
+        let read = owner.clone();
+        let held = Rc::new(std::cell::Cell::new(false));
+        let write = held.clone();
+        let mut editor = create_spans(
+            Vec::new(),
+            SpansOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                draft: Some(Rc::new(move |draft| write.set(draft.is_some()))),
+                ..Default::default()
+            },
+        );
+        assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+        owner.borrow_mut()[0].data = "updated";
+        owner.borrow_mut()[1].data = "neighbor";
+        assert!(editor.pointer_up());
+        assert_eq!(editor.value()[0].start, 30.);
+        assert_eq!(editor.value()[0].data, "updated");
+        assert_eq!(editor.value()[1].data, "neighbor");
+        assert!(!held.get());
+        assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+        assert!(held.get());
+        drop(editor);
+        assert!(!held.get());
+    }
+
+    #[test]
+    fn span_projection_uses_the_number_grid_at_decimal_ties() {
+        let editor = create_spans::<()>(
+            vec![],
+            SpansOptions {
+                max: 1_234_567_890_123_445.,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            editor.value_at(&tracks(), "day", point(px(50.), px(100.))),
+            1_234_567_890_123_450.
+        );
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Notice {
+        Held(f64),
+        Resting(f64),
+        Clear,
+        Proposal(f64),
+    }
+
+    #[test]
+    fn drop_proposes_while_held_and_publishes_only_its_final_draft() {
+        for (decision, synchronous) in [
+            (SpanCommit::Pending, false),
+            (SpanCommit::Pending, true),
+            (SpanCommit::Apply, false),
+            (SpanCommit::Reject, false),
+        ] {
+            let before = span("a", 20., 40.);
+            let after = span("a", 30., 50.);
+            let owner = Rc::new(RefCell::new(vec![before.clone()]));
+            let read = owner.clone();
+            let notices = Rc::new(RefCell::new(Vec::new()));
+            let drafts = notices.clone();
+            let proposals = notices.clone();
+            let mut editor = create_spans(
+                Vec::new(),
+                SpansOptions {
+                    key: Some(Box::new(move || read.borrow().clone())),
+                    draft: Some(Rc::new(move |draft| {
+                        let notice = match draft {
+                            Some(draft) if draft.id.is_some() => Notice::Held(draft.spans[0].start),
+                            Some(draft) => Notice::Resting(draft.spans[0].start),
+                            None => Notice::Clear,
+                        };
+                        drafts.borrow_mut().push(notice);
+                    })),
+                    set: Some(Box::new(move |spans, _| {
+                        proposals
+                            .borrow_mut()
+                            .push(Notice::Proposal(spans[0].start));
+                        if synchronous {
+                            owner.replace(spans.to_vec());
+                        }
+                        decision
+                    })),
+                    ..Default::default()
+                },
+            );
+            assert!(editor.span_pointerdown(&tracks(), "a", None, point(px(50.), px(25.))));
+            assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+            assert_eq!(editor.pointer_up(), decision != SpanCommit::Reject);
+            let pending = decision == SpanCommit::Pending && !synchronous;
+            assert_eq!(
+                *notices.borrow(),
+                [
+                    Notice::Held(20.),
+                    Notice::Held(30.),
+                    Notice::Proposal(30.),
+                    if pending {
+                        Notice::Resting(30.)
+                    } else {
+                        Notice::Clear
+                    },
+                ]
+            );
+            assert_eq!(editor.pending_deadline().is_some(), pending);
+            assert_eq!(
+                editor.spans(),
+                &[if decision == SpanCommit::Reject {
+                    before
+                } else {
+                    after
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_projection_and_canceled_press_leave_the_draft_writer_quiet() {
+        let notices = Rc::new(RefCell::new(Vec::new()));
+        let observed = notices.clone();
+        let mut editor = create_spans(
+            vec![span("a", 20., 40.), span("b", 40., 100.)],
+            SpansOptions {
+                overlap: false,
+                draft: Some(Rc::new(move |draft| {
+                    observed
+                        .borrow_mut()
+                        .push(draft.map(|draft| draft.spans[0].start));
+                })),
+                set: Some(Box::new(|_, _| panic!("blocked span submitted"))),
+                ..Default::default()
+            },
+        );
+        let origin = point(px(50.), px(25.));
+        assert!(editor.span_pointerdown(&tracks(), "a", None, origin));
+        assert!(editor.cancel());
+        assert!(notices.borrow().is_empty());
+        assert!(editor.span_pointerdown(&tracks(), "a", None, origin));
+        assert!(editor.pointer_move(&tracks(), point(px(50.), px(35.))));
+        assert!(!editor.pointer_move(&tracks(), point(px(50.), px(50.))));
+        assert!(!editor.pointer_up());
+        assert_eq!(*notices.borrow(), [Some(20.), None]);
+    }
 }

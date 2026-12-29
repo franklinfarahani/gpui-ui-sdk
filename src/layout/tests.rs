@@ -13,6 +13,38 @@ use crate::direct_manipulation::{
 use crate::direct_manipulation::{ResizeReason, SnapGuide, create_resize, resize_box};
 use canvas_manipulation::CanvasManipulation;
 
+fn mouse(screen: Point) -> Pointer {
+    Pointer::mouse(screen, Default::default())
+}
+
+impl BoxResize {
+    fn pointer_move(
+        &mut self,
+        position: Point,
+        scale: f64,
+        shift: bool,
+        limits: ResizeLimits,
+        snap: impl FnOnce(&mut ResizeDraft),
+    ) -> bool {
+        let mut event = mouse(position);
+        event.modifiers.shift = shift;
+        self.drag_with(event, scale, limits, |_| {}, snap)
+    }
+
+    fn commit_on_grid(&mut self, step: f64) -> Option<ResizeChange> {
+        self.finish_with(self.press.as_ref()?.gesture.last, step)
+    }
+}
+
+fn message(change: &ResizeChange, label: &str) -> String {
+    crate::direct_manipulation::resize_message(crate::direct_manipulation::ResizeMessage {
+        key: &change.key,
+        label,
+        handle: change.handle,
+        r#box: change.rect,
+    })
+}
+
 const BOX_EDGE_HANDLES: [ResizeHandle; 8] = [
     ResizeHandle::N,
     ResizeHandle::E,
@@ -186,7 +218,7 @@ impl CanvasView {
 
     fn resize_changed(&mut self, change: Option<ResizeChange>, cx: &mut gpui::Context<Self>) {
         if let Some(change) = change {
-            self.message = Some(change.message(&(self.options.label)(&change.key)));
+            self.message = Some(message(&change, &(self.options.label)(&change.key)));
             cx.emit(change);
             cx.notify();
         }
@@ -234,10 +266,14 @@ impl CanvasView {
         };
         let limits = (self.options.limits)(&press.key);
         let snap = &self.options.snap;
-        if self.resize.pointer_move_with(
-            screen,
+        let event = Pointer {
+            position: screen,
+            modifiers,
+            ..press.gesture.down
+        };
+        if self.resize.drag_with(
+            event,
             self.viewport.get().zoom,
-            modifiers.shift,
             limits,
             |draft| cx.emit(ResizePreviewChanged(Some(draft))),
             |draft| {
@@ -301,11 +337,9 @@ impl CanvasView {
                     if this.pan_button.is_none()
                         && !this.manipulation.pointer_active()
                         && (this.options.enabled)(&pointer_key)
-                        && this.resize.pointerdown(
-                            &pointer_key,
-                            handle,
-                            Self::screen(event.position),
-                        )
+                        && this
+                            .resize
+                            .pointerdown(&pointer_key, handle, Pointer::from(event))
                     {
                         focus.focus(window, cx);
                         cx.stop_propagation();
@@ -320,12 +354,11 @@ impl CanvasView {
                     && (this.options.enabled)(&keyboard_key)
                     && stroke.key != "escape"
                 {
-                    let (handled, change) = this.resize.keydown(
+                    let (handled, change) = this.resize.keydown_with(
+                        stroke,
                         &keyboard_key,
                         handle,
-                        &stroke.key,
-                        modifiers.shift,
-                        (this.options.step, this.options.large_step),
+                        Some((this.options.step, this.options.large_step)),
                         (this.options.limits)(&keyboard_key),
                     );
                     if handled {
@@ -517,7 +550,7 @@ impl gpui::Render for CanvasView {
                             && this.resize.surface_pointerdown(
                                 key,
                                 this.viewport.to_canvas(screen),
-                                screen,
+                                Pointer::from(event),
                             )
                         {
                             cx.stop_propagation();
@@ -684,7 +717,7 @@ fn resize_preview_snaps_cancels_and_commits_once() {
     let start = rectangle(20., 20., 40., 20.);
     let mut resize = create_resize([("crop".into(), start)]);
     let press = Point { x: 10., y: 10. };
-    assert!(resize.pointerdown("crop", ResizeHandle::r#move, press));
+    assert!(resize.pointerdown("crop", ResizeHandle::r#move, mouse(press)));
     assert!(!resize.pointer_move(
         Point { x: 12., y: 10. },
         2.,
@@ -713,7 +746,7 @@ fn resize_preview_snaps_cancels_and_commits_once() {
     assert_eq!(resize.draft().unwrap().guides.len(), 1);
     assert!(resize.cancel());
     assert_eq!(resize.r#box("crop"), Some(start));
-    assert!(resize.surface_pointerdown("new", press, press));
+    assert!(resize.surface_pointerdown("new", press, mouse(press)));
     assert!(resize.pointer_move(
         Point { x: 2., y: 5. },
         1.,
@@ -737,15 +770,42 @@ fn resize_edge_keys_follow_the_edge_and_obey_limits() {
     };
     assert!(
         !resize
-            .keydown("crop", ResizeHandle::N, "right", false, (1., 10.), limits)
+            .keydown_with(
+                &gpui::Keystroke::parse("right").unwrap(),
+                "crop",
+                ResizeHandle::N,
+                None,
+                limits
+            )
             .0
     );
-    let (_, change) = resize.keydown("crop", ResizeHandle::N, "pageup", false, (1., 10.), limits);
+    let (_, change) = resize.keydown_with(
+        &gpui::Keystroke::parse("pageup").unwrap(),
+        "crop",
+        ResizeHandle::N,
+        None,
+        limits,
+    );
     assert_eq!(change.unwrap().rect, rectangle(20., 10., 40., 30.));
-    let (_, change) = resize.keydown("crop", ResizeHandle::N, "home", false, (1., 10.), limits);
+    let (_, change) = resize.keydown_with(
+        &gpui::Keystroke::parse("home").unwrap(),
+        "crop",
+        ResizeHandle::N,
+        None,
+        limits,
+    );
     assert_eq!(change.unwrap().rect, rectangle(20., 39., 40., 1.));
-    let (_, change) = resize.keydown("crop", ResizeHandle::W, "end", false, (1., 10.), limits);
-    assert_eq!(change.unwrap().message("Crop"), "Crop resized to 50 by 1.");
+    let (_, change) = resize.keydown_with(
+        &gpui::Keystroke::parse("end").unwrap(),
+        "crop",
+        ResizeHandle::W,
+        None,
+        limits,
+    );
+    assert_eq!(
+        message(&change.unwrap(), "Crop"),
+        "Crop resized to 50 by 1."
+    );
 }
 
 #[test]
@@ -1603,7 +1663,7 @@ fn resize_draw_caps_shift_square_at_canvas_bounds() {
         bounds: Some(rectangle(0., 0., 150., 400.)),
         ..Default::default()
     };
-    assert!(resize.surface_pointerdown("drawn", start, start));
+    assert!(resize.surface_pointerdown("drawn", start, mouse(start)));
     assert!(resize.pointer_move(Point { x: 180., y: 120. }, 1., true, limits, |_| {}));
     assert!(resize.boxes().is_empty());
     let expected = rectangle(100., 100., 50., 50.);
@@ -1617,7 +1677,7 @@ fn resize_draw_caps_shift_square_at_canvas_bounds() {
 fn resize_commit_uses_the_snapped_box_and_rounds_all_fields() {
     let initial = rectangle(0., 0., 40., 40.);
     let mut resize = create_resize([("crop".into(), initial)]);
-    assert!(resize.pointerdown("crop", ResizeHandle::Se, Point { x: 40., y: 40. }));
+    assert!(resize.pointerdown("crop", ResizeHandle::Se, mouse(Point { x: 40., y: 40. })));
     assert!(resize.pointer_move(
         Point { x: 96., y: 50. },
         1.,
@@ -1642,7 +1702,7 @@ fn resize_draw_click_never_creates_a_box() {
     let initial = rectangle(0., 0., 40., 40.);
     let mut resize = create_resize([("first".into(), initial)]);
     let start = Point { x: 100., y: 100. };
-    assert!(resize.surface_pointerdown("drawn", start, start));
+    assert!(resize.surface_pointerdown("drawn", start, mouse(start)));
     assert!(resize.draft().is_none());
     assert!(resize.commit_on_grid(1.).is_none());
     assert_eq!(resize.boxes().len(), 1);

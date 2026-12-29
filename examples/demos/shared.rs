@@ -80,6 +80,35 @@ impl Render for Stage {
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
+            "behaviors/move"
+            | "behaviors/resize"
+            | "behaviors/spans"
+            | "behaviors/move-board"
+            | "behaviors/move-snap"
+            | "behaviors/move-group"
+            | "behaviors/move-zoom"
+            | "behaviors/move-live"
+            | "behaviors/move-seating"
+            | "behaviors/move-desktop"
+            | "behaviors/resize-dashboard"
+            | "behaviors/resize-ratio"
+            | "behaviors/resize-windows"
+            | "behaviors/resize-draw"
+            | "behaviors/resize-slide"
+            | "behaviors/resize-region"
+            | "behaviors/spans-calendar"
+            | "behaviors/spans-week"
+            | "behaviors/spans-edit"
+            | "behaviors/spans-roadmap"
+            | "behaviors/spans-video" => {
+                let max = match self.id.as_str() {
+                    "behaviors/move-zoom" => 410.,
+                    "behaviors/resize-slide" => 482.,
+                    id if id.starts_with("behaviors/spans") => 560.,
+                    _ => 274.,
+                };
+                (f32::from(window.viewport_size().width) - 16.).clamp(0., max)
+            }
             "behaviors/connect" | "behaviors/connect-patch" => 288.,
             "behaviors/connect-schema"
             | "behaviors/connect-automation"

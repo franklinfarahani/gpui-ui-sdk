@@ -281,7 +281,7 @@ impl World {
     ) {
         let index = self.items.len();
         if let Some(movement) = &mut self.movement {
-            let mut positions = movement.model.positions().clone();
+            let mut positions = movement.model.positions().into_owned();
             positions.insert(index.to_string(), at);
             movement.model.sync_positions(positions);
         }
@@ -356,7 +356,7 @@ impl World {
             .as_ref()
             .and_then(|movement| {
                 let key = index.to_string();
-                let at = movement.model.positions().get(&key)?;
+                let at = *movement.model.positions().get(&key)?;
                 let offset = movement.model.style(&key).unwrap_or_default();
                 Some(Point {
                     x: at.x + offset.x,

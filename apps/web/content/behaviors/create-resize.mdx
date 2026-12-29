@@ -17,7 +17,7 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-
 
 ## What It Does
 
-The native behavior keeps a committed value and updates the surface during input. The examples below bind GPUI pointer and keyboard events to the behavior.
+Resize changes a keyed box's position, width and height. A drag previews the new geometry before release. The same model handles moving the whole box, drawing a new box and resizing from the keyboard.
 
 ## Use It
 
@@ -25,19 +25,33 @@ Retain the behavior in the view and rebuild its elements from the current model 
 
 ### Keep Boxes in State
 
-Store each item as a keyed `ResizeBox` with a position, width and height.
+Supply initial geometry in `boxes`. For controlled state, provide `read_boxes` and `set`. Each read then uses the owner’s current map, even if an accepted proposal is still waiting for the owner to apply it.
 
 ### Add the Behavior
 
 Create the model with `create_resize` and retain it for the life of the view.
 
+```rust
+use gpui_ui_sdk::direct_manipulation::{Point, ResizeBox, ResizeOptions, create_resize};
+use std::rc::Rc;
+
+let resize = create_resize(ResizeOptions {
+    boxes: [("frame".into(), ResizeBox {
+        x: 68., y: 40., width: 136., height: 96.,
+    })].into(),
+    min: Some(Rc::new(|_| Some(Point { x: 60., y: 40. }))),
+    step: Some(Rc::new(|| 4.)),
+    ..Default::default()
+});
+```
+
 ### Connect the Box
 
-Read `box_style` for committed geometry and `style` for the live preview. Use the move handle when the press begins on the box itself.
+Read `box_style` for committed geometry and `style` for the live preview. Use `ResizeHandle::r#move` when the press begins on the box itself.
 
 ### Add Handles
 
-Give each handle a focus target and forward pointer and key events with the appropriate `ResizeHandle`.
+Give each handle a focus target and pass its `ResizeHandle` and the full pointer event to `pointerdown`. Forward surface movement to `drag` and release to `finish_drag`. Use `pointer_cancel` for a canceled contact and `cancel` when the view loses capture. Route a press once, to the innermost handle. Pass the keystroke, box key and handle to `keydown`. Prevent the default when its first return value is true, even when the owner rejects the change.
 
 <Demo
   name="behaviors/resize"
@@ -63,7 +77,7 @@ Set `step` to round the committed values and configure normal keyboard increment
 
 ## Snap to What's Near
 
-Supply a `snap` callback to adjust the draft and return alignment guides. Draw the guides while the draft is active.
+Supply a `snap` callback to adjust the draft geometry and populate its guides. Draw the guides while the draft is active.
 
 ## Stay Inside an Area
 
@@ -84,7 +98,7 @@ Use `resize_to` to replace a box and `resize_by` to grow it from a handle.
 
 ## Draw a New Box
 
-Start drawing on the empty surface with `surface_pointerdown`. Pass the screen origin for coordinates relative to that surface.
+Start drawing on the empty surface with `surface_pointerdown`. Pass the starting corner in model coordinates along with the screen-space pointer event.
 
 <Demo
   name="behaviors/resize-draw"
@@ -101,11 +115,11 @@ The setter receives the next box map and change reason. It can reject changes.
 
 ## Follow a Drag
 
-Read the current draft and render its geometry in every view that previews the gesture.
+The draft writer runs before `on_draft_change` at pickup, on each move and on clear. A drop clears the draft before rounding all four coordinates and proposing the new map.
 
 ## What's Read Out
 
-Give focusable parts an accessible label and use the behavior’s change information to announce updates.
+Set `label` and `message` to customize the text. Route `announce` to the host’s accessibility service. Accepted changes use assertive priority.
 
 ## Examples
 
@@ -125,7 +139,13 @@ Give focusable parts an accessible label and use the behavior’s change informa
 
 ## Keyboard
 
-Focus the part before using arrow keys. Escape cancels the active gesture where the behavior supports cancellation.
+| Input               | Action                                                                                    |
+| ------------------- | ----------------------------------------------------------------------------------------- |
+| Arrow               | Resize in the handle's direction, or move the whole box when it is focused.               |
+| Shift + arrow       | Use the large step.                                                                       |
+| Home / End          | On an edge handle, seek the minimum or maximum.                                           |
+| Page Up / Page Down | Move the top or bottom edge up or down. On a side edge, grow or shrink by the large step. |
+| Escape              | Cancel an active drag.                                                                    |
 
 ## API Reference
 
