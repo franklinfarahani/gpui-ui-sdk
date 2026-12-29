@@ -2707,3 +2707,102 @@ fn a_child_that_vetoes_parent_close_can_accept_anchor_loss(cx: &mut TestAppConte
     write_root(&mut view, true);
     assert!(!child.is_open());
 }
+
+#[gpui::test]
+fn retained_child_uses_the_new_auto_presentation_only_on_reopen(cx: &mut TestAppContext) {
+    let (mut view, root, child) = fixture_with_retention(
+        cx,
+        MenuOptions {
+            open: Some(false),
+            presentation: Presentation::Auto,
+            items: vec![more().into()],
+            ..Default::default()
+        },
+        true,
+    );
+    let check = |view: &mut Mounted<Menu>, setting| {
+        view.settle();
+        view.read(|_, _, cx| {
+            assert!(!child.is_open());
+            assert_eq!(root.modal_setting(cx), Some(setting));
+            assert_eq!(child.modal_setting(cx), Some(setting));
+        });
+    };
+    view.context()
+        .simulate_resize(gpui::size(px(500.), px(500.)));
+    crate::testing::tap(view.context(), point(px(450.), px(400.)));
+    check(&mut view, MenubarModal::Pointer);
+    write_root(&mut view, true);
+    check(&mut view, MenubarModal::Full);
+    view.context()
+        .simulate_resize(gpui::size(px(900.), px(500.)));
+    check(&mut view, MenubarModal::Full);
+    write_root(&mut view, false);
+    check(&mut view, MenubarModal::Full);
+    write_root(&mut view, true);
+    check(&mut view, MenubarModal::Pointer);
+}
+
+#[gpui::test]
+fn submenu_modal_setting_follows_its_parent_presentation_and_binding(cx: &mut TestAppContext) {
+    for (presentation, root_modal, submenu_modal) in [
+        (
+            Presentation::Popover,
+            MenubarModal::Full,
+            MenubarModal::Pointer,
+        ),
+        (Presentation::Sheet, MenubarModal::None, MenubarModal::Full),
+    ] {
+        let nested = MenuItem::submenu(
+            "nested",
+            "Nested",
+            vec![MenuItem::action("leaf", "Leaf").into()],
+        );
+        let (mut view, root, child) = fixture(
+            cx,
+            MenuOptions {
+                presentation,
+                modal: Some(root_modal),
+                items: vec![MenuItem::submenu("more", "More", vec![nested.into()]).into()],
+                ..Default::default()
+            },
+        );
+        let grandchild =
+            view.read(|_, _, cx| root.submenu(&["File", "more", "nested"], cx).unwrap());
+        let assert_settings = |view: &mut Mounted<Menu>, child_modal, grandchild_modal| {
+            view.read(|_, _, cx| {
+                assert_eq!(root.modal_setting(cx), Some(root_modal));
+                assert_eq!(child.modal_setting(cx), child_modal);
+                assert_eq!(child.root().modal_setting(cx), Some(root_modal));
+                assert_eq!(grandchild.modal_setting(cx), grandchild_modal);
+            });
+        };
+
+        assert_settings(&mut view, None, None);
+        request(&mut view, &root, MenuInitialFocus::Popup);
+        assert!(!child.is_open());
+        assert!(view.read(|_, _, cx| child.popup_element(cx).is_none()));
+        assert_settings(&mut view, Some(submenu_modal), None);
+
+        request(&mut view, &child, MenuInitialFocus::Popup);
+        assert!(child.is_open());
+        assert!(!grandchild.is_open());
+        assert_settings(&mut view, Some(submenu_modal), Some(submenu_modal));
+        request(&mut view, &grandchild, MenuInitialFocus::Popup);
+        assert!(grandchild.is_open());
+        assert_settings(&mut view, Some(submenu_modal), Some(submenu_modal));
+
+        assert!(view.context().update(|_, cx| child.hide(cx)));
+        view.settle();
+        assert!(!child.is_open());
+        assert_settings(&mut view, Some(submenu_modal), None);
+        assert!(view.context().update(|_, cx| root.hide(cx)));
+        view.settle();
+        assert_settings(&mut view, None, None);
+
+        request(&mut view, &root, MenuInitialFocus::Popup);
+        assert_settings(&mut view, Some(submenu_modal), None);
+        request(&mut view, &child, MenuInitialFocus::Popup);
+        assert_settings(&mut view, Some(submenu_modal), Some(submenu_modal));
+    }
+}

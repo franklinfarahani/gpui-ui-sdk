@@ -219,7 +219,7 @@ impl Menu {
                             return;
                         }
                         menu.dismiss_child(id, &event, window, cx);
-                        if menu.effective_modal() != Some(MenubarModal::None) {
+                        if menu.effective_modal() != MenubarModal::None {
                             menu.consume_outside(&event, window, cx);
                         }
                     });
@@ -318,7 +318,7 @@ impl Menu {
             self.focus.focus(window, cx);
             cx.notify();
         }
-        if self.effective_modal() != Some(MenubarModal::None) {
+        if self.effective_modal() != MenubarModal::None {
             self.consume_outside(event, window, cx);
         }
     }

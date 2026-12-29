@@ -1543,8 +1543,19 @@ impl Menu {
         self.content_state(Root).presentation
     }
 
-    pub(crate) fn modal_setting(&self) -> Option<MenubarModal> {
+    pub(crate) fn default_modal(&self) -> MenubarModal {
+        if self.resolved_sheet {
+            MenubarModal::Full
+        } else {
+            MenubarModal::Pointer
+        }
+    }
+
+    // Every popup in the tree uses the root's setting for dismissal and focus.
+    pub(crate) fn effective_modal(&self) -> MenubarModal {
         self.menubar_modal
+            .or_else(|| self.menubar_scope().map(|bar| bar.state().modal))
+            .unwrap_or_else(|| self.default_modal())
     }
 
     pub(crate) fn checkbox_value(&self, path: &[&str]) -> Option<bool> {
@@ -3321,12 +3332,6 @@ impl Menu {
         }
     }
 
-    fn effective_modal(&self) -> Option<MenubarModal> {
-        self.menubar_modal
-            .or_else(|| self.resolved_sheet.then_some(MenubarModal::Full))
-            .or_else(|| self.menubar_scope().map(|bar| bar.state().modal))
-    }
-
     fn write_payload(
         &mut self,
         payload: Option<crate::lists::Value>,
@@ -4057,7 +4062,7 @@ impl Menu {
                 );
                 // If a full modal remains open, the page around its
                 // trigger is still inert. A normal close lifts that lock.
-                if self.is_open() && self.effective_modal() == Some(MenubarModal::Full) {
+                if self.is_open() && self.effective_modal() == MenubarModal::Full {
                     window.prevent_default();
                     cx.stop_propagation();
                 } else {
@@ -4499,11 +4504,11 @@ impl Menu {
             }
         };
         self.propose_close(ChangeReason::OutsidePress, Some(input), None, mode, cx);
-        if modal != Some(MenubarModal::None) {
+        if modal != MenubarModal::None {
             self.consume_outside(event, window, cx);
             // Child layers dismiss first. Only the root knows whether the
             // owner has accepted in time to thaw the context area.
-            if modal == Some(MenubarModal::Full) && self.is_open() {
+            if modal == MenubarModal::Full && self.is_open() {
                 cx.stop_propagation();
             }
         }
@@ -4823,7 +4828,7 @@ impl Menu {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let full = key == Root && self.effective_modal() == Some(MenubarModal::Full);
+        let full = key == Root && self.effective_modal() == MenubarModal::Full;
         let menu = cx.weak_entity();
         let release = self.state.clone();
         let content = self
@@ -5072,7 +5077,7 @@ impl Menu {
         // hitboxes. The dismissal callback consumes outside presses for a
         // modal menu without blocking movement among those triggers.
         let root = menu.clone();
-        let full = self.is_open() && self.effective_modal() == Some(MenubarModal::Full);
+        let full = self.is_open() && self.effective_modal() == MenubarModal::Full;
         crate::platform::bind_popup_input(
             panel,
             full.then(|| self.focus.clone()),
@@ -5414,7 +5419,7 @@ impl Render for Menu {
         if self.is_open() || self.exit.is_some() {
             self.track_keys(window, cx);
         }
-        if self.is_open() && self.effective_modal() == Some(MenubarModal::Full) {
+        if self.is_open() && self.effective_modal() == MenubarModal::Full {
             let menu = cx.weak_entity();
             let session = self.open_session;
             window.defer(cx, move |window, cx| {
@@ -5431,7 +5436,7 @@ impl Render for Menu {
         let exiting = self.render_exit(window, cx);
         let shield = !self.resolved_sheet
             && self.exit.is_some()
-            && self.effective_modal() != Some(MenubarModal::None);
+            && self.effective_modal() != MenubarModal::None;
         let group_input = self.is_open() || shield || !self.child_layers.is_empty();
         let dialog = group_input
             .then(|| DialogPanels::current(window, cx))
@@ -8366,6 +8371,64 @@ mod tests {
                 (false, MenuOpenChangeReason::TriggerPress)
             ]
         );
+    }
+
+    #[gpui::test]
+    fn menu_modal_setting_inherits_live_menubar_setting_unless_overridden(cx: &mut TestAppContext) {
+        use crate::menu::{MenuOptions, create_menu_controller};
+        use crate::popups::Presentation;
+
+        let inherited = create_menu_controller();
+        let overridden = create_menu_controller();
+        let (view, cx) = cx.add_window_view(|window, cx| BarView {
+            options: Default::default(),
+            menus: [
+                ("File", inherited.clone(), None),
+                ("Edit", overridden.clone(), Some(MenubarModal::Pointer)),
+            ]
+            .into_iter()
+            .map(|(label, controller, modal)| {
+                cx.new(|cx| {
+                    Menu::from_options(
+                        label,
+                        MenuOptions {
+                            controller: Some(controller),
+                            presentation: Presentation::Sheet,
+                            modal,
+                            items: vec![MenuItem::action("save", "Save").into()],
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .collect(),
+            after: cx.focus_handle(),
+            downs: 0,
+            wheels: 0,
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert!(inherited.menubar(cx).is_some());
+            assert!(overridden.menubar(cx).is_some());
+            assert_eq!(inherited.modal_setting(cx), Some(MenubarModal::Pointer));
+            drop(inherited.open(Default::default(), window, cx));
+        });
+        crate::testing::settle(cx);
+        for modal in [MenubarModal::Full, MenubarModal::None] {
+            view.update(cx, |bar, cx| {
+                bar.options.modal = modal;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            cx.update(|_, cx| {
+                assert!(inherited.is_open());
+                assert_eq!(inherited.presentation(cx), Some(Presentation::Popover));
+                assert_eq!(inherited.modal_setting(cx), Some(modal));
+                assert_eq!(overridden.modal_setting(cx), Some(MenubarModal::Pointer));
+            });
+        }
     }
 
     #[gpui::test]

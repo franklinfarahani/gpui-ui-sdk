@@ -249,10 +249,13 @@ fn sheet_ancestor_press_closes_the_child_and_restores_opener_focus(cx: &mut Test
         assert!(cx.debug_bounds("menu-item-4").is_none());
 
         cx.update(|window, cx| {
-            controller
-                .submenu(&["File", "more"], cx)
-                .unwrap()
-                .focus_trigger_item(window, cx);
+            let child = controller.submenu(&["File", "more"], cx).unwrap();
+            assert_eq!(child.modal_setting(cx), Some(MenubarModal::Full));
+            assert_eq!(
+                controller.modal_setting(cx),
+                modal.or(Some(MenubarModal::Full))
+            );
+            child.focus_trigger_item(window, cx);
         });
         settle(cx);
         check_focus(cx);
@@ -597,6 +600,12 @@ fn menu_arrow_and_viewport_follow_the_resolved_presentation(cx: &mut TestAppCont
         cx.simulate_resize(size(px(560.), px(500.)));
         let check = |cx: &mut gpui::VisualTestContext, sheet: bool| {
             settle(cx);
+            let setting = if sheet {
+                MenubarModal::Full
+            } else {
+                MenubarModal::Pointer
+            };
+            cx.update(|_, cx| assert_eq!(controller.modal_setting(cx), Some(setting)));
             assert!(cx.debug_bounds("menu-item-0").is_some());
             assert_eq!(cx.debug_bounds("viewport").is_some(), sheet);
             assert_eq!(cx.debug_bounds("arrow").is_some(), !sheet);
@@ -749,6 +758,7 @@ fn held_sheet_child_stays_inert_until_exit_and_survives_an_interrupted_close(
         settle(cx);
         let child = cx.update(|w, cx| {
             w.activate_window();
+            assert_eq!(root.modal_setting(cx), Some(MenubarModal::Full));
             root.focus(w, cx);
             root.submenu(&["File", "more"], cx).unwrap()
         });
@@ -766,6 +776,13 @@ fn held_sheet_child_stays_inert_until_exit_and_survives_an_interrupted_close(
             painted.take();
             panels.take();
             cx.update(|w, cx| w.draw(cx).clear(cx));
+            cx.update(|_, cx| {
+                assert_eq!(root.modal_setting(cx), Some(MenubarModal::Full));
+                assert_eq!(
+                    child.modal_setting(cx),
+                    (keep || root.is_mounted()).then_some(MenubarModal::Full)
+                );
+            });
             let actual = painted.take();
             assert_eq!(
                 actual

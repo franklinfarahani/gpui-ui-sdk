@@ -159,6 +159,10 @@ Popovers default to `MenubarModal::Pointer`, which consumes outside presses. Use
 
 Sheets default to `MenubarModal::Full`. This setting also blocks wheel scrolling on the page and marks the menu as modal for accessibility. The menu, its active trigger and other triggers in the same Menubar can still take focus. A second full menu can take focus above the first.
 
+Use `controller.modal_setting(cx)` to read the resolved setting. The root uses `MenuOptions::modal` when supplied, then the current Menubar setting, then the default for its presentation.
+
+A submenu reports the default for its presentation, even when its root has an override. Use `controller.root().modal_setting(cx)` to find out how the whole tree handles outside presses and focus. An unbound controller returns `None`.
+
 A full menu keeps its active trigger and the surrounding Menubar available for pointer presses. If you bind two buttons to a standalone menu, pressing the other button dismisses the full menu. Press it again to open from that button.
 
 GPUI reports focus changes after drawing the frame. If focus moves to the blocked page, the menu restores the last eligible focus. Opening with `MenuInitialFocus::None` can leave the window without a focused control. Page controls become eligible again as soon as the menu closes, including during its exit animation.

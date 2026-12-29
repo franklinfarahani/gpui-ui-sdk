@@ -495,7 +495,8 @@ pub struct MenuOptions {
     /// Whether Escape, outside presses, Tab and window deactivation can dismiss the menu.
     /// Refusing Tab or window deactivation does not call `on_dismiss_attempt`.
     pub dismissible: bool,
-    /// Modality of the menu. Defaults to the parent menubar or pointer modality.
+    /// Overrides the menubar's modality. Standalone sheets default to full
+    /// modality and popovers to pointer modality.
     pub modal: Option<crate::menubar::MenubarModal>,
     /// Called before the menu opens or closes.
     #[doc(alias = "onOpenChange")]
@@ -1459,12 +1460,19 @@ impl MenuController {
         Some(menu.read(cx).presentation())
     }
 
-    /// Explicit modality, if the menu overrides its menubar.
+    /// The bound menu's resolved modality. A submenu reports the default for
+    /// its presentation. Use `root().modal_setting(cx)` for the setting that
+    /// governs outside interaction across the tree.
     #[must_use]
     #[doc(alias = "modalSetting")]
     pub fn modal_setting(&self, cx: &gpui::App) -> Option<crate::menubar::MenubarModal> {
-        let menu = self.entity()?;
-        menu.read(cx).modal_setting()
+        let entity = self.entity()?;
+        let menu = entity.read(cx);
+        Some(if self.1.is_empty() {
+            menu.effective_modal()
+        } else {
+            menu.default_modal()
+        })
     }
 
     /// Reads the current state of a checkbox by path.

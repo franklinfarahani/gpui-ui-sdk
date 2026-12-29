@@ -489,8 +489,12 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
         let mut view = mixed_triggers(cx, &controller, sheet(), context_first);
         let area = view.part("mixed-context").unwrap();
         let button = view.part("mixed-button").unwrap();
+        let setting =
+            |view: &mut Mounted<Fixture>| view.read(|_, _, cx| controller.modal_setting(cx));
+        assert_eq!(setting(&mut view), Some(MenubarModal::Full));
         press(&mut view, button, MouseButton::Left);
         assert!(view.part("mixed-viewport").is_some());
+        assert_eq!(setting(&mut view), Some(MenubarModal::Full));
         let result = watch(&mut view);
         press(&mut view, area, MouseButton::Right);
         let closed = result.now_or_never().unwrap();
@@ -501,6 +505,7 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
         assert_eq!(closed.source, crate::kernel::ChangeSource::Mouse);
         assert_eq!(view.part("mixed-context-open"), Some(area));
         assert!(view.part("mixed-viewport").is_none());
+        assert_eq!(setting(&mut view), Some(MenubarModal::Pointer));
         let mut current = watch(&mut view);
         assert!(view.read(|_, window, cx| {
             controller
@@ -524,9 +529,11 @@ fn secondary_press_reopens_at_area_but_primary_button_press_takes_over(cx: &mut 
                     .is_focused(window)
             );
             assert_eq!(controller.presentation(cx), Some(Presentation::Popover));
+            assert_eq!(controller.modal_setting(cx), Some(MenubarModal::Pointer));
         });
         view.keys("escape");
         view.settle();
+        assert_eq!(setting(&mut view), Some(MenubarModal::Pointer));
         assert_eq!(
             current.now_or_never().unwrap().reason,
             PopupResultReason::Closed(MenuOpenChangeReason::EscapeKey)

@@ -435,6 +435,10 @@ fn a_scheduled_row_reveal_does_not_keep_an_unmounted_menu_alive(cx: &mut TestApp
     view.context()
         .update(|window, cx| window.draw(cx).clear(cx));
     assert!(view.read(|_, _, cx| controller.popup_element(cx).is_some()));
+    assert_eq!(
+        view.read(|_, _, cx| controller.modal_setting(cx)),
+        Some(MenubarModal::Pointer)
+    );
     view.root().clone().update(view.context(), |host, cx| {
         host.0 = None;
         cx.notify();
@@ -445,6 +449,7 @@ fn a_scheduled_row_reveal_does_not_keep_an_unmounted_menu_alive(cx: &mut TestApp
         result.now_or_never().unwrap().reason,
         PopupResultReason::Unmount
     );
+    assert_eq!(view.read(|_, _, cx| controller.modal_setting(cx)), None);
 }
 
 #[gpui::test]
