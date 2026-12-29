@@ -1447,6 +1447,7 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
             .replace(Some(crate::platform::NativeLayer::push(
                 window,
                 cx,
+                part.handle.focus(),
                 move |at, _| {
                     weak.upgrade().is_some_and(|select| {
                         select.sheet.get()

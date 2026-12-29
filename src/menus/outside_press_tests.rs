@@ -1895,7 +1895,23 @@ fn only_a_new_full_menu_can_take_focus_from_a_shielded_tree(cx: &mut TestAppCont
 #[gpui::test]
 fn controller_return_follows_the_opening_input_even_after_owner_delay(cx: &mut TestAppContext) {
     for controlled in [false, true] {
-        for pointer in [false, true] {
+        for (event, reason) in [
+            (None, Some(MenuPayloadChangeReason::TriggerPress)),
+            (
+                Some(InputEvent::MouseDown(Default::default())),
+                Some(MenuPayloadChangeReason::TriggerPress),
+            ),
+            (Some(enter_click(Bounds::default())), None),
+            (Some(forwarded_key()), None),
+            (
+                Some(forwarded_key()),
+                Some(MenuPayloadChangeReason::Shortcut),
+            ),
+            (
+                Some(forwarded_key()),
+                Some(MenuPayloadChangeReason::TriggerPress),
+            ),
+        ] {
             for press in [false, true] {
                 let (mut view, root) = fixture(
                     cx,
@@ -1918,8 +1934,8 @@ fn controller_return_follows_the_opening_input_even_after_owner_delay(cx: &mut T
                     before.focus(w, cx);
                     drop(root.open(
                         crate::menu::MenuOpenOptions {
-                            reason: Some(MenuPayloadChangeReason::TriggerPress),
-                            event: pointer.then(|| InputEvent::MouseDown(Default::default())),
+                            reason,
+                            event: event.clone(),
                             ..Default::default()
                         },
                         w,
@@ -1951,20 +1967,79 @@ fn controller_return_follows_the_opening_input_even_after_owner_delay(cx: &mut T
                     view.read(|_, w, cx| assert!(w.focused(cx).is_none()));
                     up(&mut view, plain());
                 }
-                let expected = if pointer {
-                    &trigger
-                } else if controlled {
-                    &after
-                } else {
-                    &before
-                };
+                let expected =
+                    if matches!(event, Some(InputEvent::MouseDown(_) | InputEvent::Click(_))) {
+                        &trigger
+                    } else if controlled {
+                        &after
+                    } else {
+                        &before
+                    };
                 view.read(|_, w, _| {
                     assert!(
                         expected.is_focused(w),
-                        "pointer={pointer} controlled={controlled} press={press}"
+                        "event={event:?} reason={reason:?} controlled={controlled} press={press}"
                     )
                 });
             }
         }
+    }
+}
+
+#[gpui::test]
+fn forwarded_key_prefers_the_new_trigger_in_an_open_or_just_closed_menu(cx: &mut TestAppContext) {
+    for start in ["panel", "trigger", "same dispatch", "later", "outside"] {
+        let (mut view, first) = fixture(
+            cx,
+            false,
+            MenuOptions {
+                modal: Some(MenubarModal::None),
+                ..options()
+            },
+        );
+        let second = mount_other(&mut view);
+        let first_trigger = open(&mut view, &first);
+        let field = view.read(|host, _, _| host.before.clone());
+        if start == "later" {
+            view.context()
+                .update(|_, cx| assert!(first.close(Default::default(), cx)));
+            view.settle();
+        }
+        view.context().update(|window, cx| {
+            match start {
+                "panel" => assert!(first.popup_element(cx).unwrap().focus.is_focused(window)),
+                "trigger" => first_trigger.focus(window, cx),
+                _ => field.focus(window, cx),
+            }
+            if start == "same dispatch" {
+                assert!(first.close(Default::default(), cx));
+            }
+            drop(second.open(
+                crate::menu::MenuOpenOptions {
+                    event: Some(forwarded_key()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+        });
+        view.settle();
+        view.read(|_, w, cx| assert!(second.popup_element(cx).unwrap().focus.is_focused(w)));
+        view.keys("escape");
+        view.settle();
+        assert!(!second.is_open());
+        assert_eq!(
+            first.is_open(),
+            matches!(start, "panel" | "trigger" | "outside")
+        );
+        view.read(|_, w, cx| {
+            let trigger = second.trigger_element(cx).unwrap().focus;
+            let expected = if matches!(start, "later" | "outside") {
+                &field
+            } else {
+                &trigger
+            };
+            assert!(expected.is_focused(w), "{start}");
+        });
     }
 }

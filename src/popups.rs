@@ -424,6 +424,23 @@ pub(crate) fn first_return_target(
     })
 }
 
+fn containing_route(
+    origin: &FocusHandle,
+    window: &Window,
+    cx: &gpui::App,
+) -> Option<Rc<ReturnRoute>> {
+    cx.try_global::<ReturnRoutes>()?
+        .0
+        .iter()
+        .rev()
+        .filter_map(std::rc::Weak::upgrade)
+        .find(|route| route.panel.contains(origin, window))
+}
+
+pub(crate) fn in_popup_content(origin: &FocusHandle, window: &Window, cx: &gpui::App) -> bool {
+    containing_route(origin, window, cx).is_some()
+}
+
 fn return_path(
     window: &mut Window,
     cx: &mut gpui::App,
@@ -433,14 +450,7 @@ fn return_path(
         return Vec::new();
     };
     let mut path = vec![origin.clone()];
-    if let Some(parent) = cx.try_global::<ReturnRoutes>().and_then(|routes| {
-        routes
-            .0
-            .iter()
-            .rev()
-            .filter_map(std::rc::Weak::upgrade)
-            .find(|route| route.panel.contains(&origin, window))
-    }) {
+    if let Some(parent) = containing_route(&origin, window, cx) {
         path.extend(
             parent
                 .targets
@@ -1487,7 +1497,16 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         let reason = outcome.reason;
         if !open {
             popup.open_anchor = None;
-            popup.route = None;
+            if popup.route.take().is_some()
+                && popup
+                    .opener
+                    .iter()
+                    .chain(&popup.trigger_focus)
+                    .chain(&popup.return_path)
+                    .any(|target| target.is_rendered(window))
+            {
+                crate::platform::mark_layer_closed(window.window_handle().window_id(), cx);
+            }
             if !exiting {
                 popup.content_bounds.set(None);
             }

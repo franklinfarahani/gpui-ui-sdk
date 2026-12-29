@@ -797,3 +797,142 @@ fn full_owner_open_releases_page_focus_during_exit_and_captures_a_new_return_on_
         });
     }
 }
+
+fn forwarded_key() -> InputEvent {
+    InputEvent::Key(KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("ctrl-j").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    })
+}
+
+#[gpui::test]
+fn forwarded_key_tab_uses_the_trigger_and_escape_skips_a_removed_origin(cx: &mut TestAppContext) {
+    for key in ["tab", "shift-tab", "escape"] {
+        let (mut view, controller) = fixture(cx, false, options());
+        let origin = view.read(|host, _, _| host.before_panel.clone());
+        view.context().update(|w, cx| {
+            origin.focus(w, cx);
+            assert!(controller.set_open(
+                true,
+                crate::menu::MenuChangeOptions {
+                    event: Some(forwarded_key()),
+                    ..Default::default()
+                },
+                w,
+                cx
+            ));
+        });
+        view.settle();
+        view.read(|_, w, cx| assert!(controller.popup_element(cx).unwrap().focus.is_focused(w)));
+        if key == "escape" {
+            view.root().clone().update(view.context(), |host, cx| {
+                host.before_panel = cx.focus_handle().tab_stop(true);
+                cx.notify();
+            });
+            view.settle();
+            view.read(|_, w, _| assert!(!origin.is_rendered(w)));
+        }
+        view.keys(key);
+        view.settle();
+        assert!(!controller.is_open());
+        view.read(|host, w, cx| {
+            let expected = match key {
+                "tab" => host.after.clone(),
+                "shift-tab" => host.before.clone(),
+                _ => controller.trigger_element(cx).unwrap().focus,
+            };
+            assert!(expected.is_focused(w), "{key}");
+        });
+    }
+}
+
+#[gpui::test]
+fn forwarded_key_from_a_popover_returns_to_the_menu_button(cx: &mut TestAppContext) {
+    use crate::popups::{self, POPOVER_PRESET, PopupController};
+
+    struct Page {
+        popover: PopupController,
+        opener: FocusHandle,
+        panel: FocusHandle,
+        field: FocusHandle,
+        menu: Entity<Menu>,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let field = self.field.clone();
+            div()
+                .child(div().track_focus(&self.opener).child("Outside"))
+                .children(popups::popup_content(
+                    &self.popover,
+                    self.panel.clone(),
+                    Default::default(),
+                    window,
+                    cx,
+                    move |_| {
+                        div()
+                            .size(px(80.))
+                            .child(div().track_focus(&field).child("Field"))
+                    },
+                ))
+                .child(self.menu.clone())
+        }
+    }
+
+    for close_first in [false, true] {
+        let controller = create_menu_controller();
+        let popover = popups::create_popup(POPOVER_PRESET, None, None);
+        let mut view = mount(cx, |window, cx| Page {
+            popover: popover.clone(),
+            opener: cx.focus_handle(),
+            panel: cx.focus_handle(),
+            field: cx.focus_handle().tab_stop(true),
+            menu: cx.new(|cx| {
+                Menu::from_options(
+                    "Menu",
+                    MenuOptions {
+                        controller: Some(controller.clone()),
+                        ..options()
+                    },
+                    window,
+                    cx,
+                )
+            }),
+        });
+        let (opener, field) = view.read(|host, _, _| (host.opener.clone(), host.field.clone()));
+        view.context().update(|window, cx| {
+            window.activate_window();
+            opener.focus(window, cx);
+            drop(popover.open(Default::default(), window, cx));
+        });
+        view.settle();
+        view.context().update(|window, cx| {
+            assert!(field.is_rendered(window));
+            field.focus(window, cx);
+            if close_first {
+                assert!(popover.close(Default::default(), None, window, cx));
+                opener.focus(window, cx);
+            }
+            drop(controller.open(
+                crate::menu::MenuOpenOptions {
+                    event: Some(forwarded_key()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+        });
+        view.settle();
+        view.read(|_, w, cx| assert!(controller.popup_element(cx).unwrap().focus.is_focused(w)));
+        view.keys("escape");
+        view.settle();
+        assert!(!controller.is_open());
+        view.read(|_, w, cx| {
+            assert!(
+                controller.trigger_element(cx).unwrap().focus.is_focused(w),
+                "close_first={close_first}"
+            )
+        });
+    }
+}

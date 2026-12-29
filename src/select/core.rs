@@ -1959,7 +1959,9 @@ impl SelectApi {
             return_focus: true,
         });
         self.pending.set(None);
-        self.layer.take();
+        if self.layer.take().is_some() && self.focus_of("trigger", "", cx).is_rendered(window) {
+            crate::platform::mark_layer_closed(window.window_handle().window_id(), cx);
+        }
         self.focus_out.take();
         self.field.take();
         self.composing_from.take();

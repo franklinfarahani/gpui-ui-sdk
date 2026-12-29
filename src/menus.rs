@@ -957,6 +957,16 @@ fn trigger_focus(event: Option<&InputEvent>) -> MenuInitialFocus {
     }
 }
 
+// A keyboard click and a context-menu invocation can both report Keyboard,
+// but only a keydown away from the trigger prefers the previous field.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum OpenOrigin {
+    #[default]
+    Imperative,
+    KeyDown,
+    Trigger,
+}
+
 struct RootOpen {
     placement: Placement,
     opener: Option<gpui::ElementId>,
@@ -1052,7 +1062,7 @@ pub struct Menu {
     focus: FocusHandle,
     focus_before: Option<gpui::WeakFocusHandle>,
     last_allowed: Option<gpui::WeakFocusHandle>,
-    pending_from_trigger: bool,
+    pending_origin: OpenOrigin,
     root: usize,
     state: Rc<MenuState>,
     // Mounted submenu triggers in opening order. Only sheets are a single path.
@@ -1703,9 +1713,9 @@ impl Menu {
         take_focus: bool,
         cx: &mut Context<Self>,
     ) {
-        // Only a root opened without trigger input prefers the control
-        // focused when the owner applies the change.
-        let remember = child.is_none() && !std::mem::take(&mut self.pending_from_trigger);
+        let origin = child
+            .is_none()
+            .then(|| std::mem::take(&mut self.pending_origin));
         let window = self.window;
         let session = self.open_session;
         let menu = cx.weak_entity();
@@ -1721,8 +1731,8 @@ impl Menu {
                     {
                         return;
                     }
-                    if remember {
-                        menu.remember_origin(window, cx);
+                    if let Some(origin) = origin {
+                        menu.remember_origin(origin, window, cx);
                     }
                     if take_focus {
                         menu.focus.focus(window, cx);
@@ -2012,7 +2022,6 @@ impl Menu {
             return false;
         }
         let focus = initial_focus(&options);
-        let imperative = options.event.is_none();
         let request = RootOpen {
             placement: options.anchor.map_or(Placement::Trigger, Placement::Anchor),
             opener: None,
@@ -2024,16 +2033,11 @@ impl Menu {
             payload: options.payload.flatten(),
             event: options.event,
         };
-        if !self.request_root_open(0, focus, request, cx) {
+        if !self.request_root_open(0, focus, request, Some(window), cx) {
             return false;
         }
-        if !self.controlled_open {
-            if imperative {
-                self.remember_origin(window, cx);
-            }
-            if focus == MenuInitialFocus::Popup || self.active.is_some() {
-                self.focus.focus(window, cx);
-            }
+        if !self.controlled_open && (focus == MenuInitialFocus::Popup || self.active.is_some()) {
+            self.focus.focus(window, cx);
         }
         true
     }
@@ -2157,7 +2161,7 @@ impl Menu {
             focus,
             focus_before: None,
             last_allowed: None,
-            pending_from_trigger: false,
+            pending_origin: OpenOrigin::default(),
             root,
 
             trail: Vec::new(),
@@ -2385,12 +2389,16 @@ impl Menu {
                                 this.commit(root, id, MenuSource::Keyboard, event, cx);
                             }
                         } else {
-                            if !this.open_root_with_event(
-                                root,
-                                MenuInitialFocus::First,
+                            let request = this.inline_request(
                                 None,
                                 ChangeReason::Shortcut,
                                 Some(InputEvent::Key(event.clone())),
+                            );
+                            if !this.request_root_open(
+                                root,
+                                MenuInitialFocus::First,
+                                request,
+                                Some(window),
                                 cx,
                             ) || !this.is_open()
                             {
@@ -2699,6 +2707,16 @@ impl Menu {
                 .pending_close
                 .as_ref()
                 .map_or(FocusReturn::Now, |close| close.restore_focus);
+            if self.state.measured.borrow().contains_key(&Root)
+                && (self.controller_focus(&[], cx).is_some()
+                    || self
+                        .focus_before
+                        .as_ref()
+                        .and_then(gpui::WeakFocusHandle::upgrade)
+                        .is_some())
+            {
+                crate::platform::mark_layer_closed(self.window.window_id(), cx);
+            }
             if mode != FocusReturn::Skip {
                 self.restore_focus(mode, cx);
             }
@@ -2738,14 +2756,27 @@ impl Menu {
         }
     }
 
-    fn remember_origin(&mut self, window: &Window, cx: &App) {
-        self.focus_before = window
-            .focused(cx)
-            .filter(|target| {
-                !self.focus.contains(target, window)
-                    && self.controller_focus(&[], cx).as_ref() != Some(target)
-            })
-            .map(|target| target.downgrade());
+    fn remember_origin(&mut self, origin: OpenOrigin, window: &Window, cx: &App) {
+        if origin == OpenOrigin::Trigger {
+            return;
+        }
+        let Some(before) = window.focused(cx) else {
+            return;
+        };
+        if self.focus.contains(&before, window)
+            || self
+                .controller_focus(&[], cx)
+                .is_some_and(|trigger| trigger.contains(&before, window))
+        {
+            return;
+        }
+        if origin == OpenOrigin::KeyDown
+            && (crate::platform::key_open_prefers_trigger(&before, window, cx)
+                || crate::popups::in_popup_content(&before, window, cx))
+        {
+            return;
+        }
+        self.focus_before = Some(before.downgrade());
     }
 
     fn return_trigger(&self, cx: &App) -> (Option<FocusHandle>, bool) {
@@ -2943,18 +2974,13 @@ impl Menu {
         position: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
-        self.open_root_with_event(
-            index,
-            focus,
-            position,
-            if position.is_some() {
-                ChangeReason::TriggerPress
-            } else {
-                ChangeReason::Imperative
-            },
-            None,
-            cx,
-        );
+        let reason = if position.is_some() {
+            ChangeReason::TriggerPress
+        } else {
+            ChangeReason::Imperative
+        };
+        let request = self.inline_request(position, reason, None);
+        self.request_root_open(index, focus, request, None, cx);
     }
 
     fn request_root_open(
@@ -2962,6 +2988,7 @@ impl Menu {
         index: usize,
         focus: MenuInitialFocus,
         request: RootOpen,
+        window: Option<&Window>,
         cx: &mut Context<Self>,
     ) -> bool {
         let RootOpen {
@@ -2975,6 +3002,12 @@ impl Menu {
         if !self.has_panel(index) {
             return false;
         }
+        let origin = match (&placement, &event) {
+            (Placement::Context(_) | Placement::ContextArea, _) => OpenOrigin::Trigger,
+            (_, Some(InputEvent::Key(_))) => OpenOrigin::KeyDown,
+            (_, Some(_)) => OpenOrigin::Trigger,
+            (_, None) => OpenOrigin::Imperative,
+        };
         let pointer = matches!(placement, Placement::Context(_))
             || PanelInput::pointer_opener(event.as_ref(), reason);
         if self.is_open() {
@@ -3005,7 +3038,7 @@ impl Menu {
             if self.controlled_open {
                 self.pending_pointer = pointer;
                 self.pending_focus = focus;
-                self.pending_from_trigger = event.is_some();
+                self.pending_origin = origin;
             }
             self.state.placement.replace(placement);
             let previous_opener =
@@ -3030,40 +3063,36 @@ impl Menu {
                 return false;
             }
         }
-        if self.is_open() || !self.controlled_open {
+        let was_open = self.is_open();
+        if was_open || !self.controlled_open {
             self.pending_pointer = pointer;
             self.show_root(index, focus, cx);
+            if !was_open && let Some(window) = window {
+                self.remember_origin(origin, window, cx);
+            }
         }
         true
     }
 
-    fn open_root_with_event(
-        &mut self,
-        index: usize,
-        focus: MenuInitialFocus,
+    fn inline_request(
+        &self,
         position: Option<Point<Pixels>>,
         reason: ChangeReason,
         event: Option<InputEvent>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> RootOpen {
         let payload = match &self.context_area {
             Some(area) => area.payload.clone(),
             None if position.is_some() => None,
             None => self.trigger_props.payload.clone(),
         };
-        self.request_root_open(
-            index,
-            focus,
-            RootOpen {
-                placement: position.map_or(Placement::Trigger, Placement::Context),
-                opener: None,
-                reason,
-                payload_reason: reason,
-                payload,
-                event,
-            },
-            cx,
-        )
+        RootOpen {
+            placement: position.map_or(Placement::Trigger, Placement::Context),
+            opener: None,
+            reason,
+            payload_reason: reason,
+            payload,
+            event,
+        }
     }
 
     fn context_open(
@@ -3093,7 +3122,7 @@ impl Menu {
             payload: gesture.payload.clone(),
             event: Some(event),
         };
-        if !self.request_root_open(0, focus, request, cx) || !self.is_open() {
+        if !self.request_root_open(0, focus, request, Some(window), cx) || !self.is_open() {
             return;
         }
         if was_open && position.is_none() {
@@ -3415,8 +3444,8 @@ impl Menu {
         } else if self.has_panel(index) {
             let press = TriggerPress::new(event.as_ref(), None, cx);
             let focus = trigger_focus(event.as_ref());
-            if self.open_root_with_event(index, focus, None, ChangeReason::TriggerPress, event, cx)
-            {
+            let request = self.inline_request(None, ChangeReason::TriggerPress, event);
+            if self.request_root_open(index, focus, request, Some(window), cx) {
                 self.state.press.replace(press);
             }
             if bar.is_none() && !self.is_open() && focus == MenuInitialFocus::Popup {
@@ -3928,16 +3957,13 @@ impl Menu {
         let focus = trigger_focus(Some(&input));
         if self.is_open() {
             self.refocus_root(focus, window, cx);
-        } else if self.open_root_with_event(
-            self.root,
-            focus,
-            None,
-            ChangeReason::TriggerPress,
-            Some(input),
-            cx,
-        ) && self.active.is_some()
-        {
-            self.focus.focus(window, cx);
+        } else {
+            let request = self.inline_request(None, ChangeReason::TriggerPress, Some(input));
+            if self.request_root_open(self.root, focus, request, Some(window), cx)
+                && self.active.is_some()
+            {
+                self.focus.focus(window, cx);
+            }
         }
     }
 
@@ -5076,13 +5102,44 @@ impl Menu {
         // The Menubar triggers are external to the panel and keep their own
         // hitboxes. The dismissal callback consumes outside presses for a
         // modal menu without blocking movement among those triggers.
-        let root = menu.clone();
-        let full = self.is_open() && self.effective_modal() == MenubarModal::Full;
+        let root = Rc::downgrade(&self.state);
         crate::platform::bind_popup_input(
             panel,
-            full.then(|| self.focus.clone()),
+            self.is_open().then(|| {
+                let bar = self.menubar.clone();
+                let buttons = self.external_triggers.then(|| self.state.external.clone());
+                let inline = self
+                    .context_area
+                    .is_none()
+                    .then(|| self.button_focus.clone());
+                crate::platform::MenuLayer {
+                    panel: self.focus.clone(),
+                    full: self.effective_modal() == MenubarModal::Full,
+                    on_trigger: Box::new(move |target, window| {
+                        if bar
+                            .upgrade()
+                            .is_some_and(|bar| bar.contains_trigger(target, window))
+                        {
+                            return true;
+                        }
+                        // Layer lookup has no pointer event. Context areas only
+                        // count as inside on a secondary press.
+                        match &buttons {
+                            Some(buttons) => {
+                                !buttons.is_context()
+                                    && buttons
+                                        .focus()
+                                        .is_some_and(|trigger| trigger.contains(target, window))
+                            }
+                            None => inline
+                                .as_ref()
+                                .is_some_and(|trigger| trigger.contains(target, window)),
+                        }
+                    }),
+                }
+            }),
             Some(contains),
-            move |_, cx| root.upgrade().is_some_and(|menu| menu.read(cx).is_open()),
+            move |_, _| root.upgrade().is_some_and(|state| state.open.get()),
             move |reason, event, window, cx| {
                 _ = menu.update(cx, |menu, cx| {
                     let reason = crate::popups::layer_reason(reason);
@@ -5282,23 +5339,19 @@ impl MenubarMember for MenuBarMember {
                 MenubarMemberFocus::Popup => MenuInitialFocus::Popup,
             };
             let reason = options.reason.into();
-            if let Some((key, payload)) = &self.button {
-                menu.request_root_open(
-                    0,
-                    focus,
-                    RootOpen {
-                        placement: Placement::Trigger,
-                        opener: Some(key.clone()),
-                        payload: payload.clone(),
-                        reason,
-                        payload_reason: reason,
-                        event: options.event,
-                    },
-                    cx,
-                );
+            let request = if let Some((key, payload)) = &self.button {
+                RootOpen {
+                    placement: Placement::Trigger,
+                    opener: Some(key.clone()),
+                    payload: payload.clone(),
+                    reason,
+                    payload_reason: reason,
+                    event: options.event,
+                }
             } else {
-                menu.open_root_with_event(0, focus, None, reason, options.event, cx);
-            }
+                menu.inline_request(None, reason, options.event)
+            };
+            menu.request_root_open(0, focus, request, Some(window), cx);
             if menu.is_open() {
                 menu.focus.focus(window, cx);
             }

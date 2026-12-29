@@ -185,9 +185,11 @@ A submenu can receive Escape only while its immediate parent is open. If you kee
 
 From the popup or a menu item, Tab and Shift+Tab request a `FocusOut` close for the whole menu, including open submenus. Focus moves forward or backward from the trigger, even when the menu content renders elsewhere. Inside a modal dialog, focus wraps at the dialog edges.
 
-If you open a menu from code while another control has focus, Escape returns focus to that control when it’s still available. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
+When you call `MenuController::open` without an event, Escape returns focus to the previously focused control if it’s still available. If you use a `MenuTriggerProps::shortcut` or forward a keydown to the controller from a field on the page, Escape returns focus to that field. For a controlled menu, the field that has focus when you apply the open state gets focus back.
 
-Pressing empty space closes the menu on mouse-down. Focus returns to the trigger or `final_focus` after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
+If you press the key on the trigger or inside another menu or dialog, Escape returns focus to the trigger. When you switch menus in a Menubar, Escape takes you to the new menu’s trigger. Set `MenuContentProps::final_focus` to choose a specific destination or skip the return.
+
+Pressing empty space closes the menu on mouse-down. Focus returns after release unless another control took focus. If GPUI misses the release, the menu waits one second from the close. A touch tap closes the menu and returns focus when GPUI delivers the tap.
 
 Pressing a focusable SDK button, input, or menu trigger outside the menu skips the return even when `MenubarModal::Pointer` consumes the press. With `MenubarModal::Full`, a press over an inert page control counts as empty space, so focus can return after release.
 

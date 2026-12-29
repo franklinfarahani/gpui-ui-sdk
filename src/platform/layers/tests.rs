@@ -364,8 +364,10 @@ fn an_outside_press_listener_leaves_escape_with_the_native_layer(cx: &mut TestAp
             )
         }
     }
-    let (host, cx) =
-        cx.add_window_view(|window, cx| Host(NativeLayer::push(window, cx, |_, _| false)));
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let panel = cx.focus_handle();
+        Host(NativeLayer::push(window, cx, &panel, |_, _| false))
+    });
     crate::testing::settle(cx);
     cx.update(|window, cx| host.update(cx, |host, cx| assert!(host.0.topmost(window, cx))));
 }

@@ -240,7 +240,7 @@ impl Menu {
             payload_reason: ChangeReason::Shortcut,
             event,
         };
-        if self.request_root_open(root, MenuInitialFocus::First, request, cx)
+        if self.request_root_open(root, MenuInitialFocus::First, request, Some(window), cx)
             && self.is_open()
             && self.active.is_some()
         {

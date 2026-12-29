@@ -99,8 +99,16 @@ fn point_hit(contains: Contains) -> PopupContains {
 
 type TakesEscape = Box<dyn Fn(&Window, &App) -> bool>;
 
+type TriggerContains = Box<dyn Fn(&gpui::FocusHandle, &Window) -> bool>;
+
+pub(crate) struct MenuLayer {
+    pub(crate) panel: gpui::FocusHandle,
+    pub(crate) on_trigger: TriggerContains,
+    pub(crate) full: bool,
+}
+
 struct MenuInput {
-    full_panel: Option<gpui::FocusHandle>,
+    root: Option<MenuLayer>,
     takes_escape: TakesEscape,
 }
 
@@ -116,7 +124,7 @@ struct LayerOptions {
 }
 
 struct Entry {
-    native: Option<NativeHit>,
+    native: Option<(gpui::FocusHandle, NativeHit)>,
     window: WindowId,
     persistent: bool,
     pressed_outside: Cell<bool>,
@@ -143,7 +151,7 @@ impl Entry {
     }
 
     fn holds(&self, at: Point<Pixels>, button: MouseButton, cx: &App) -> bool {
-        if let Some(hit) = &self.native {
+        if let Some((_, hit)) = &self.native {
             return hit(at, cx);
         }
         self.bounds.get().is_some_and(|bounds| bounds.contains(&at))
@@ -188,11 +196,12 @@ impl NativeLayer {
     pub(crate) fn push(
         window: &Window,
         cx: &mut App,
+        panel: &gpui::FocusHandle,
         hit: impl Fn(Point<Pixels>, &App) -> bool + 'static,
     ) -> Self {
         let entry = Rc::new(Entry {
             window: window.window_handle().window_id(),
-            native: Some(Box::new(hit)),
+            native: Some((panel.clone(), Box::new(hit))),
             persistent: false,
             pressed_outside: Cell::default(),
             bounds: Cell::default(),
@@ -287,7 +296,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
 #[track_caller]
 pub(crate) fn bind_popup_input(
     panel: Option<AnyElement>,
-    full_menu: Option<gpui::FocusHandle>,
+    root: Option<MenuLayer>,
     contains: Option<PopupContains>,
     takes_escape: impl Fn(&Window, &App) -> bool + 'static,
     on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
@@ -299,7 +308,7 @@ pub(crate) fn bind_popup_input(
         false,
         LayerOptions {
             menu: Some(MenuInput {
-                full_panel: full_menu,
+                root,
                 takes_escape: Box::new(takes_escape),
             }),
             shield_content,
@@ -465,7 +474,9 @@ pub(crate) fn menu_scope(panel: &gpui::FocusHandle, window: WindowId, cx: &App) 
         if let Some(menu) = options
             .menu
             .as_ref()
-            .and_then(|menu| menu.full_panel.as_ref())
+            .and_then(|menu| menu.root.as_ref())
+            .filter(|root| root.full)
+            .map(|root| &root.panel)
         {
             if found {
                 // The lower Menu only exempts the newer panel, not its trigger.
@@ -511,6 +522,58 @@ pub(crate) fn covered_focus(focus: &gpui::FocusHandle, window: &Window, cx: &App
         }
     }
     false
+}
+
+// A shortcut can open another popup during the same dispatch, including
+// a Menubar switch that has already closed its previous member. Keep this
+// through deferred owner updates and expire it on the next foreground turn.
+#[derive(Default)]
+struct ClosedLayers(std::collections::HashSet<WindowId>);
+impl Global for ClosedLayers {}
+
+pub(crate) fn mark_layer_closed(window: WindowId, cx: &mut App) {
+    if cx.default_global::<ClosedLayers>().0.insert(window) {
+        cx.spawn(async move |cx| {
+            cx.update(|cx| cx.default_global::<ClosedLayers>().0.remove(&window));
+        })
+        .detach();
+    }
+}
+
+pub(crate) fn key_open_prefers_trigger(
+    focus: &gpui::FocusHandle,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    let id = window.window_handle().window_id();
+    if cx
+        .try_global::<ClosedLayers>()
+        .is_some_and(|closed| closed.0.contains(&id))
+        || dialog_order_for(focus, window, cx).is_some()
+    {
+        return true;
+    }
+    let Some(stack) = cx.try_global::<Stack>() else {
+        return false;
+    };
+    stack
+        .0
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|entry| entry.window == id)
+        .any(|entry| {
+            if let Some((panel, _)) = &entry.native {
+                return panel.contains(focus, window);
+            }
+            let options = entry.options.borrow();
+            let Some(menu) = options.as_ref().and_then(|options| options.menu.as_ref()) else {
+                return false;
+            };
+            menu.root.as_ref().is_some_and(|root| {
+                (menu.takes_escape)(window, cx)
+                    && (root.panel.contains(focus, window) || (root.on_trigger)(focus, window))
+            })
+        })
 }
 
 /// The closest painted dialog containing a shortcut owner, including non-modal panels.

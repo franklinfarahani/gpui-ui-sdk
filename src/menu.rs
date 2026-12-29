@@ -1115,6 +1115,8 @@ pub struct MenuTriggerProps {
     pub payload: Option<crate::lists::Value>,
     /// The chord that toggles the menu through the window's shortcut registry.
     /// Bind the window root with [`crate::shortcuts::bind_shortcuts`].
+    /// A shortcut pressed in a page field returns focus to that field on
+    /// Escape. [`MenuContentProps::final_focus`] can override the destination.
     pub shortcut: Option<SharedString>,
 }
 

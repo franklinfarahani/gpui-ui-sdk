@@ -387,7 +387,7 @@ impl Menu {
             payload_reason: ChangeReason::TriggerPress,
             event,
         };
-        if self.request_root_open(0, focus, request, cx) {
+        if self.request_root_open(0, focus, request, Some(window), cx) {
             self.state.press.replace(press);
             if !was_open
                 && self.is_open()

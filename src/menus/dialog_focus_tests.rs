@@ -49,6 +49,28 @@ fn focused_menu_buttons_open_with_enter_inside_a_dialog(cx: &mut TestAppContext)
             (dialog, other)
         });
         cx.run_until_parked();
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            other.focus(window, cx);
+            drop(controller.open(
+                crate::menu::MenuOpenOptions {
+                    event: Some(InputEvent::Key(KeyDownEvent {
+                        keystroke: Keystroke::parse("ctrl-j").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+        });
+        crate::testing::settle(cx);
+        cx.update(|w, cx| assert!(controller.popup_element(cx).unwrap().focus.is_focused(w)));
+        cx.simulate_keystrokes("escape");
+        crate::testing::settle(cx);
+        cx.update(|w, cx| assert!(controller.trigger_element(cx).unwrap().focus.is_focused(w)));
+        assert_eq!(host.read_with(cx, |host, _| host.top()), Some(dialog));
         for settle_after_focus in [true, false] {
             // Paint with a different focused element to start both cases from
             // the same state.

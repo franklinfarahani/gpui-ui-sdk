@@ -1,7 +1,10 @@
 use super::pending_tests::announcement_regions;
 use super::*;
 use crate::kernel::ChangeSource;
-use crate::menu::{MenuController, MenuOpenOptions, MenuOptions, MenuTrigger, MenuTriggerProps};
+use crate::menu::{
+    MenuContent, MenuContentProps, MenuController, MenuFinalFocus, MenuOpenOptions, MenuOptions,
+    MenuTrigger, MenuTriggerProps,
+};
 use crate::shortcuts::{SHORTCUTS, bind_shortcuts};
 use futures_util::FutureExt;
 use gpui::TestAppContext;
@@ -173,7 +176,7 @@ fn detached_trigger_shortcuts_toggle_with_the_invoking_button_and_key(cx: &mut T
             view.read(|_, window, cx| {
                 let opener = controller.trigger_element(cx).unwrap();
                 assert!(opener.bounds.contains(&second));
-                assert!(opener.focus.is_focused(window));
+                assert!(outside.is_focused(window));
             });
             assert_eq!(
                 *opens.borrow(),
@@ -289,10 +292,9 @@ fn detached_menubar_shortcuts_follow_live_disabled_state_and_roving(cx: &mut Tes
     view.settle();
     assert!(!bar.is_open());
     assert!(!edit.is_open());
-    assert!(
-        view.read(|_, window, cx| { edit.trigger_element(cx).unwrap().focus.is_focused(window) })
-    );
+    assert!(view.read(|_, window, _| outside.is_focused(window)));
 
+    view.context().update(|window, cx| edit.focus(window, cx));
     view.keys("left");
     view.settle();
     assert!(
@@ -311,7 +313,9 @@ fn detached_menubar_shortcuts_follow_live_disabled_state_and_roving(cx: &mut Tes
 
 struct Page {
     menu: Entity<Menu>,
+    controller: MenuController,
     outside: FocusHandle,
+    final_target: Option<FocusHandle>,
     button: Option<(MenuController, MenuTriggerProps)>,
     show: bool,
     bar: Option<crate::menubar::MenubarOptions>,
@@ -321,6 +325,9 @@ struct Page {
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut content = div().child(div().track_focus(&self.outside).child("Outside"));
+        if let Some(final_target) = &self.final_target {
+            content = content.child(div().track_focus(final_target).child("Final target"));
+        }
         if self.show {
             content = if let Some(options) = &self.bar {
                 content.child(
@@ -362,9 +369,20 @@ fn page(
     chord: Option<&'static str>,
     options: MenuOptions,
 ) -> crate::testing::Mounted<Page> {
+    page_with_final_focus(cx, detached, chord, options, false)
+}
+
+fn page_with_final_focus(
+    cx: &mut TestAppContext,
+    detached: bool,
+    chord: Option<&'static str>,
+    options: MenuOptions,
+    explicit_final_focus: bool,
+) -> crate::testing::Mounted<Page> {
     cx.update(|cx| crate::platform::set_platform(cx, ShortcutPlatform::Other));
     let mut view = crate::testing::mount(cx, |window, cx| {
         let controller = crate::menu::create_menu_controller();
+        let final_target = explicit_final_focus.then(|| cx.focus_handle());
         let props = MenuTriggerProps {
             shortcut: chord.map(Into::into),
             payload: Some("Initial".into()),
@@ -381,6 +399,17 @@ fn page(
                     window,
                     cx,
                 );
+                let menu = if let Some(target) = &final_target {
+                    menu.content(MenuContent::new(
+                        MenuContentProps {
+                            final_focus: Some(MenuFinalFocus::Handle(target.clone())),
+                            ..Default::default()
+                        },
+                        |_| div(),
+                    ))
+                } else {
+                    menu
+                };
                 if detached {
                     menu.external_triggers()
                 } else {
@@ -391,7 +420,9 @@ fn page(
                     )
                 }
             }),
+            controller: controller.clone(),
             outside: cx.focus_handle(),
+            final_target,
             button: detached.then_some((controller, props)),
             show: true,
             bar: None,
@@ -574,6 +605,76 @@ fn inline_trigger_shortcut_toggles_and_respects_live_disabling(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn registered_trigger_shortcut_returns_focus_to_the_opening_location(cx: &mut TestAppContext) {
+    use crate::popups::Presentation::{Popover, Sheet};
+
+    for presentation in [Popover, Sheet] {
+        for detached in [false, true] {
+            for controlled in [false, true] {
+                for explicit_final_focus in [false, true] {
+                    let mut view = page_with_final_focus(
+                        cx,
+                        detached,
+                        Some("ctrl+f"),
+                        MenuOptions {
+                            presentation,
+                            open: controlled.then_some(false),
+                            ..save(Rc::default())
+                        },
+                        explicit_final_focus,
+                    );
+                    let (menu, controller, outside, trigger, final_target) =
+                        view.read(|page, _, cx| {
+                            (
+                                page.menu.clone(),
+                                page.controller.clone(),
+                                page.outside.clone(),
+                                page.controller.trigger_element(cx).unwrap().focus,
+                                page.final_target.clone(),
+                            )
+                        });
+
+                    for origin in [&outside, &trigger] {
+                        view.context().update(|window, cx| origin.focus(window, cx));
+                        view.keys("ctrl-f");
+                        view.settle();
+                        if controlled {
+                            assert!(!controller.is_open());
+                            assert!(view.read(|_, window, _| origin.is_focused(window)));
+                            menu.update(view.context(), |menu, cx| {
+                                menu.set_controlled_open(true, cx)
+                            });
+                            view.settle();
+                        }
+                        assert!(controller.is_open());
+                        let panel = view.read(|_, window, cx| {
+                            let panel = controller.popup_element(cx).unwrap().focus;
+                            assert!(panel.is_focused(window));
+                            assert_eq!(menu.read(cx).highlighted().unwrap().value, "save");
+                            panel
+                        });
+
+                        view.keys("escape");
+                        view.settle();
+                        if controlled {
+                            assert!(controller.is_open());
+                            assert!(view.read(|_, window, _| panel.is_focused(window)));
+                            menu.update(view.context(), |menu, cx| {
+                                menu.set_controlled_open(false, cx)
+                            });
+                            view.settle();
+                        }
+                        assert!(!controller.is_open());
+                        let expected = final_target.as_ref().unwrap_or(origin);
+                        assert!(view.read(|_, window, _| expected.is_focused(window)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn menu_shortcut_conflicts_follow_registration_order(cx: &mut TestAppContext) {
     for detached in [false, true] {
         for item_shortcuts in [true, false] {
@@ -626,6 +727,7 @@ fn menu_shortcuts_belong_to_the_trigger_dialog_layer(cx: &mut TestAppContext) {
             });
         });
         change(&mut view, |page, cx| page.panel = Some(cx.focus_handle()));
+        view.read(|page, window, _| assert!(page.outside.is_focused(window)));
         view.keys("ctrl-b ctrl-s ctrl-f");
         view.settle();
         assert_eq!(actions.get(), 1);
@@ -633,6 +735,15 @@ fn menu_shortcuts_belong_to_the_trigger_dialog_layer(cx: &mut TestAppContext) {
         view.keys("ctrl-f");
         view.settle();
         assert!(!view.read(|page, _, cx| page.menu.read(cx).is_open()));
+        view.read(|page, window, cx| {
+            assert!(
+                page.controller
+                    .trigger_element(cx)
+                    .unwrap()
+                    .focus
+                    .is_focused(window)
+            );
+        });
         change(&mut view, |page, _| page.show = false);
         view.context().update(|window, cx| {
             let registry = SHORTCUTS(window, cx);
