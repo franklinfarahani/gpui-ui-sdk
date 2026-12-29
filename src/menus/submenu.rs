@@ -12,6 +12,8 @@ pub(super) struct Node {
     pub(super) trigger: Rc<crate::platform::TriggerBox>,
     pub(super) attached: Cell<bool>,
     pub(super) open: Cell<bool>,
+    // Re-showing an ancestor lifts this still-open layer above it.
+    pub(super) layer_generation: Cell<u64>,
     payload: RefCell<Option<crate::lists::Value>>,
     pub(super) anchor: RefCell<Option<crate::platform::Anchor>>,
     pub(super) pending_open: Cell<Option<PendingOpen>>,
@@ -38,6 +40,11 @@ pub(super) struct PendingOpen {
 }
 
 impl Node {
+    fn raise_layer(&self) {
+        self.layer_generation
+            .set(self.layer_generation.get().wrapping_add(1));
+    }
+
     pub(super) fn session(&self) -> u64 {
         self.session.borrow().get()
     }
@@ -489,11 +496,14 @@ impl Menu {
         restore_focus: FocusReturn,
         cx: &mut Context<Self>,
     ) -> bool {
-        let visible = self.trail.contains(&id) && self.in_branch(self.keyboard_panel(), Child(id));
-        let exiting = self.exiting_panel(Child(id));
+        let held = !self.trail.contains(&id);
+        let visible = !held && self.in_branch(self.keyboard_panel(), Child(id));
+        let layers = self.child_layers.len();
         let accepted = self.propose_child_close(id, reason, event, return_value, restore_focus);
         self.prune_closed_panels(cx);
-        if exiting && !self.child_open(id) {
+        // Pruning only notifies for painted branches. A held child can stay
+        // open even when its parent-close request closed a descendant.
+        if held && self.child_layers.len() != layers {
             cx.notify();
         }
         if visible && !self.child_open(id) && restore_focus == FocusReturn::Now {
@@ -818,6 +828,7 @@ impl Menu {
         if self.node(id).open.replace(true) {
             return;
         }
+        self.node(id).raise_layer();
         if !self.keeps_child(id) {
             self.child_layers.push(id);
             self.attach_children(Some(id));
@@ -829,6 +840,9 @@ impl Menu {
         let nested = layers
             .extract_if(.., |&mut row| self.in_branch(Child(row), Child(id)))
             .collect::<Vec<_>>();
+        for &row in &nested {
+            self.node(row).raise_layer();
+        }
         layers.push(id);
         layers.extend(nested);
         self.child_layers = layers;

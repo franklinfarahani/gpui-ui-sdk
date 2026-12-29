@@ -115,6 +115,10 @@ fn outside_button_skips_final_focus_even_when_the_press_is_consumed(cx: &mut Tes
 }
 
 fn mount_other(view: &mut Mounted<Fixture>) -> MenuController {
+    mount_other_with_options(view, options())
+}
+
+fn mount_other_with_options(view: &mut Mounted<Fixture>, options: MenuOptions) -> MenuController {
     let other = create_menu_controller();
     let menu = view.context().update(|window, cx| {
         cx.new(|cx| {
@@ -122,7 +126,7 @@ fn mount_other(view: &mut Mounted<Fixture>) -> MenuController {
                 "Another menu",
                 MenuOptions {
                     controller: Some(other.clone()),
-                    ..options()
+                    ..options
                 },
                 window,
                 cx,
@@ -356,12 +360,24 @@ fn consumed_press_recognizes_native_fields_only_while_mounted(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn held_sheet_child_receives_outside_presses_only_while_attached(cx: &mut TestAppContext) {
-    use crate::popups::Presentation;
-    use MenuOpenChangeReason::{OutsidePress, ParentClose, TriggerPress};
+fn held_child_receives_outside_presses_only_while_attached(cx: &mut TestAppContext) {
+    for presentation in [
+        crate::popups::Presentation::Popover,
+        crate::popups::Presentation::Sheet,
+    ] {
+        check_held_child(cx, presentation);
+    }
+}
+
+fn check_held_child(cx: &mut TestAppContext, presentation: crate::popups::Presentation) {
+    use MenuOpenChangeReason::{AnchorHidden, OutsidePress, ParentClose, TriggerPress};
 
     for keep in [false, true] {
-        for modal in [MenubarModal::None, MenubarModal::Full] {
+        for modal in [
+            MenubarModal::None,
+            MenubarModal::Pointer,
+            MenubarModal::Full,
+        ] {
             let events = Rc::new(RefCell::new(Vec::new()));
             let child = MenuItem::submenu(
                 "more",
@@ -382,7 +398,7 @@ fn held_sheet_child_receives_outside_presses_only_while_attached(cx: &mut TestAp
                     open: Some(false),
                     modal: Some(modal),
                     exit_duration: Duration::from_millis(500),
-                    presentation: Presentation::Sheet,
+                    presentation,
                     items: vec![child.into()],
                     on_open_change: Some(Rc::new({
                         let events = events.clone();
@@ -440,6 +456,9 @@ fn held_sheet_child_receives_outside_presses_only_while_attached(cx: &mut TestAp
             press(&mut view, outside, true);
             advance(&mut view, 600);
             view.settle();
+            if presentation == crate::popups::Presentation::Popover {
+                assert_eq!(events.take(), [AnchorHidden]);
+            }
             press(&mut view, outside, keep);
             press(&mut view, trigger, keep);
             menu.update(view.context(), |menu, cx| {
@@ -451,7 +470,182 @@ fn held_sheet_child_receives_outside_presses_only_while_attached(cx: &mut TestAp
     }
 }
 
-mod nested_sheets {
+#[gpui::test]
+fn held_popover_acceptance_settles_once_and_releases_the_next_press(cx: &mut TestAppContext) {
+    use MenuOpenChangeReason::{AnchorHidden, OutsidePress, ParentClose};
+    for controlled in [false, true] {
+        for settled in [false, true] {
+            let reasons = Rc::new(RefCell::new(Vec::new()));
+            let item = MenuItem::submenu(
+                "more",
+                "More",
+                vec![MenuItem::action("save", "Save").into()],
+            )
+            .on_submenu_open_change({
+                let reasons = reasons.clone();
+                move |open, details| {
+                    if open {
+                        return;
+                    }
+                    reasons.borrow_mut().push(details.reason);
+                    if details.reason == OutsidePress {
+                        assert_eq!(details.source, ChangeSource::Mouse);
+                        assert!(matches!(details.event, Some(InputEvent::MouseDown(_))));
+                    } else {
+                        details.cancel();
+                    }
+                }
+            });
+            let (mut view, root) = fixture_with_content(
+                cx,
+                false,
+                MenuOptions {
+                    presentation: crate::popups::Presentation::Popover,
+                    modal: Some(MenubarModal::Pointer),
+                    items: vec![item.into()],
+                    exit_duration: Duration::from_millis(500),
+                    ..Default::default()
+                },
+                None,
+                true,
+            );
+            let trigger = open(&mut view, &root);
+            let path = &["Detached menu", "more"];
+            let (child, menu) =
+                view.read(|host, _, cx| (root.submenu(path, cx).unwrap(), host.menu.clone()));
+            let result = view
+                .context()
+                .update(|window, cx| child.open(Default::default(), window, cx));
+            view.settle();
+            assert!(child.is_open());
+            if controlled {
+                menu.update(view.context(), |menu, cx| {
+                    assert!(menu.set_controlled_submenu_open(path, true, cx))
+                });
+            }
+            menu.update(view.context(), |menu, cx| {
+                menu.set_controlled_open(false, cx)
+            });
+            view.settle();
+            assert_eq!(reasons.take(), [ParentClose]);
+            if settled {
+                advance(&mut view, 600);
+                view.settle();
+                assert_eq!(reasons.take(), [AnchorHidden]);
+            }
+            let at = view.part("outside-button").unwrap();
+            down(&mut view, at);
+            assert_eq!(reasons.take(), [OutsidePress]);
+            assert_eq!(child.is_open(), controlled);
+            if controlled {
+                menu.update(view.context(), |menu, cx| {
+                    assert!(menu.set_controlled_submenu_open(path, false, cx))
+                });
+                view.settle();
+            }
+            let result = result.now_or_never().unwrap();
+            assert_eq!(result.reason, PopupResultReason::Closed(OutsidePress));
+            assert_eq!(result.source, ChangeSource::Mouse);
+            assert!(result.return_value.is_none());
+            up(&mut view, at);
+            view.read(|host, window, _| {
+                assert!(trigger.is_focused(window));
+                assert_eq!(host.clicks.get(), 0);
+            });
+            down(&mut view, at);
+            up(&mut view, at);
+            assert!(reasons.take().is_empty());
+            view.read(|host, window, _| {
+                assert!(!trigger.is_focused(window));
+                assert_eq!(host.clicks.get(), 1);
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn a_held_grandchild_can_accept_parent_close_after_vetoing_the_press(cx: &mut TestAppContext) {
+    use MenuOpenChangeReason::{OutsidePress, ParentClose};
+    for settled in [false, true] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let grand = MenuItem::submenu(
+            "grand",
+            "Grand",
+            vec![MenuItem::action("save", "Save").into()],
+        )
+        .on_submenu_open_change({
+            let events = events.clone();
+            move |open, details| {
+                if !open {
+                    if details.source == ChangeSource::Mouse {
+                        events.borrow_mut().push(details.reason);
+                    }
+                    if details.source != ChangeSource::Mouse || details.reason != ParentClose {
+                        details.cancel();
+                    }
+                }
+            }
+        });
+        let child = MenuItem::submenu("child", "Child", vec![grand.into()]);
+        let (mut view, root) = fixture_with_content(
+            cx,
+            false,
+            MenuOptions {
+                open: Some(true),
+                presentation: crate::popups::Presentation::Popover,
+                modal: Some(MenubarModal::Pointer),
+                items: vec![child.into()],
+                exit_duration: Duration::from_millis(500),
+                ..Default::default()
+            },
+            None,
+            true,
+        );
+        let (menu, grand) = view.read(|host, _, cx| {
+            (
+                host.menu.clone(),
+                root.submenu(&["Detached menu", "child", "grand"], cx)
+                    .unwrap(),
+            )
+        });
+        menu.update(view.context(), |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(&["Detached menu", "child"], true, cx));
+        });
+        view.settle();
+        let result = view
+            .context()
+            .update(|w, cx| grand.open(Default::default(), w, cx));
+        view.settle();
+        menu.update(view.context(), |menu, cx| {
+            menu.set_controlled_open(false, cx)
+        });
+        view.settle();
+        if settled {
+            advance(&mut view, 600);
+            view.settle();
+        }
+        assert!(grand.is_open());
+        let closed = Rc::new(Cell::new(false));
+        let _watch = view.context().update(|_, cx| {
+            let closed = closed.clone();
+            let grand = grand.clone();
+            cx.observe(&menu, move |_, _| closed.set(!grand.is_open()))
+        });
+        down(&mut view, plain());
+        assert_eq!(events.take(), [OutsidePress, ParentClose]);
+        let result = result.now_or_never().unwrap();
+        assert_eq!(result.reason, PopupResultReason::Closed(ParentClose));
+        assert_eq!(result.source, ChangeSource::Mouse);
+        assert!(!grand.is_open());
+        assert!(
+            closed.get(),
+            "observers missed the accepted close, settled={settled}"
+        );
+        up(&mut view, plain());
+    }
+}
+
+mod nested {
     use super::*;
     use crate::popups::Presentation;
     use MenuOpenChangeReason::{ItemPress, OutsidePress, ParentClose, TriggerPress};
@@ -462,18 +656,23 @@ mod nested_sheets {
     const SIBLING: Request = ("sibling", false, OutsidePress);
     const ROOT: Request = ("root", false, OutsidePress);
 
-    struct Sheets {
+    struct Tree {
         view: Mounted<Fixture>,
         root: MenuController,
         events: Rc<RefCell<Vec<Request>>>,
     }
 
-    impl Sheets {
-        fn new(
+    impl Tree {
+        fn new(cx: &mut TestAppContext, modal: MenubarModal, keep: [bool; 2], veto: bool) -> Self {
+            Self::with_presentation(cx, modal, keep, veto, Presentation::Sheet)
+        }
+
+        fn with_presentation(
             cx: &mut TestAppContext,
             modal: MenubarModal,
             [root_keep, child_keep]: [bool; 2],
             veto: bool,
+            presentation: Presentation,
         ) -> Self {
             let events = Rc::new(RefCell::new(Vec::new()));
             let record = |name: &'static str| {
@@ -502,6 +701,10 @@ mod nested_sheets {
                                 assert!(matches!(details.event, Some(InputEvent::Click(_))));
                             }
                         }
+                        MenuOpenChangeReason::AnchorHidden => {
+                            assert_eq!(details.source, ChangeSource::Programmatic);
+                            assert!(details.event.is_none());
+                        }
                         other => panic!("unexpected request from {name}: {other:?}"),
                     }
                 }
@@ -519,7 +722,7 @@ mod nested_sheets {
                 MenuOptions {
                     open: Some(false),
                     modal: Some(modal),
-                    presentation: Presentation::Sheet,
+                    presentation,
                     exit_duration: Duration::from_millis(500),
                     on_open_change: Some(Rc::new({
                         let root = record("root");
@@ -536,6 +739,24 @@ mod nested_sheets {
                 root_keep,
             );
             Self { view, root, events }
+        }
+
+        fn mount_other(&mut self) -> MenuController {
+            mount_other_with_options(
+                &mut self.view,
+                MenuOptions {
+                    modal: Some(MenubarModal::None),
+                    on_open_change: Some(Rc::new({
+                        let events = self.events.clone();
+                        move |open, details| {
+                            if !open {
+                                events.borrow_mut().push(("other", open, details.reason));
+                            }
+                        }
+                    })),
+                    ..options()
+                },
+            )
         }
 
         fn write(&mut self, key: &str, open: bool) {
@@ -600,7 +821,7 @@ mod nested_sheets {
         ] {
             let consumed = modal != MenubarModal::None;
             for keep in [false, true] {
-                let mut t = Sheets::new(cx, modal, [keep, true], true);
+                let mut t = Tree::new(cx, modal, [keep, true], true);
                 t.write("child", false);
                 t.write("grand", true);
                 t.outside(if keep { &[GRAND] } else { &[] }, keep && consumed);
@@ -647,7 +868,7 @@ mod nested_sheets {
         for modal in [MenubarModal::None, MenubarModal::Full] {
             for newer_grand in [false, true] {
                 for veto in [false, true] {
-                    let mut t = Sheets::new(cx, modal, [true; 2], veto);
+                    let mut t = Tree::new(cx, modal, [true; 2], veto);
                     t.write("root", true);
                     let (first, last) = if newer_grand {
                         (SIBLING, GRAND)
@@ -692,7 +913,7 @@ mod nested_sheets {
         let child_outside = ("child", false, OutsidePress);
         for keep in [false, true] {
             for veto in [false, true] {
-                let mut t = Sheets::new(cx, MenubarModal::Full, [true, keep], veto);
+                let mut t = Tree::new(cx, MenubarModal::Full, [true, keep], veto);
                 t.write("root", true);
                 t.write("grand", true);
                 t.write("child", true);
@@ -729,6 +950,229 @@ mod nested_sheets {
                 t.write("child", true);
                 t.outside(&open_press, true);
             }
+        }
+    }
+
+    #[gpui::test]
+    fn retained_grandchild_hears_presses_outside_a_closed_popover(cx: &mut TestAppContext) {
+        for modal in [
+            MenubarModal::None,
+            MenubarModal::Pointer,
+            MenubarModal::Full,
+        ] {
+            let mut t = Tree::with_presentation(cx, modal, [true; 2], false, Presentation::Popover);
+            t.write("root", true);
+            t.write("child", true);
+            t.write("grand", true);
+            let child = ("child", false, OutsidePress);
+            let parent = ("grand", false, ParentClose);
+            let consumed = modal != MenubarModal::None;
+            t.write("root", false);
+            assert_eq!(t.events.take(), [parent, ("child", false, ParentClose)]);
+            t.outside(&[GRAND, parent, child], consumed);
+            t.write("root", true);
+            t.outside(
+                &[
+                    GRAND,
+                    parent,
+                    child,
+                    parent,
+                    ("child", false, ParentClose),
+                    ROOT,
+                ],
+                consumed,
+            );
+            t.write("child", false);
+            assert_eq!(
+                t.events.take(),
+                [parent, ("grand", false, MenuOpenChangeReason::AnchorHidden)]
+            );
+            t.outside(&[GRAND, ROOT], consumed);
+            let mut row = vec![GRAND];
+            if !consumed {
+                row.push(("root", false, ItemPress));
+            }
+            assert_eq!(t.press("menu-item-0"), row);
+            t.write("grand", false);
+            t.outside(&[ROOT], consumed);
+        }
+    }
+
+    #[gpui::test]
+    fn reversing_a_popover_exit_raises_the_whole_tree(cx: &mut TestAppContext) {
+        for modal in [
+            MenubarModal::None,
+            MenubarModal::Pointer,
+            MenubarModal::Full,
+        ] {
+            let mut t = Tree::with_presentation(cx, modal, [true; 2], false, Presentation::Popover);
+            let controller = t.mount_other();
+            t.write("root", true);
+            t.write("sibling", true);
+            t.write("child", true);
+            t.view
+                .context()
+                .update(|window, cx| drop(controller.open(Default::default(), window, cx)));
+            t.view.settle();
+            t.write("root", false);
+            t.events.take();
+            t.write("root", true);
+            t.outside(
+                &[
+                    ("child", false, OutsidePress),
+                    SIBLING,
+                    ("child", false, ParentClose),
+                    ROOT,
+                    ("other", false, OutsidePress),
+                ],
+                modal != MenubarModal::None,
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn exiting_popovers_keep_their_order_among_other_menus(cx: &mut TestAppContext) {
+        let child = ("child", false, OutsidePress);
+        let other = ("other", false, OutsidePress);
+        for modal in [
+            MenubarModal::None,
+            MenubarModal::Pointer,
+            MenubarModal::Full,
+        ] {
+            for reverse in [false, true] {
+                for slot in 0..=2 {
+                    let mut t =
+                        Tree::with_presentation(cx, modal, [true; 2], true, Presentation::Popover);
+                    let controller = t.mount_other();
+                    let (first, last) = if reverse {
+                        (child, SIBLING)
+                    } else {
+                        (SIBLING, child)
+                    };
+                    let show = |view: &mut Mounted<Fixture>| {
+                        view.context().update(|window, cx| {
+                            drop(controller.open(Default::default(), window, cx))
+                        });
+                        view.settle();
+                    };
+                    if slot == 0 {
+                        show(&mut t.view);
+                    }
+                    t.write("root", true);
+                    t.write(first.0, true);
+                    if slot == 1 {
+                        show(&mut t.view);
+                    }
+                    t.write(last.0, true);
+                    if slot == 2 {
+                        show(&mut t.view);
+                    }
+                    t.write("root", false);
+                    assert_eq!(
+                        t.events.take(),
+                        [
+                            ("child", false, ParentClose),
+                            ("sibling", false, ParentClose)
+                        ]
+                    );
+                    let mut expected = vec![last, first];
+                    let shielded = slot == 0 && modal != MenubarModal::None;
+                    if !shielded {
+                        expected.insert(2 - slot, other);
+                    }
+                    t.outside(&expected, modal != MenubarModal::None);
+                    assert_eq!(controller.is_open(), shielded);
+                    advance(&mut t.view, 600);
+                    t.view.settle();
+                    let hidden = |r: Request| (r.0, false, MenuOpenChangeReason::AnchorHidden);
+                    assert_eq!(t.events.take(), [hidden(first), hidden(last)]);
+                    let mut expected = vec![last, first];
+                    if shielded {
+                        expected.push(other);
+                    }
+                    t.outside(&expected, modal != MenubarModal::None);
+                    assert!(!controller.is_open());
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn pressing_an_interleaved_menu_reaches_only_the_newer_held_sibling(cx: &mut TestAppContext) {
+        for modal in [MenubarModal::None, MenubarModal::Pointer] {
+            let mut t = Tree::with_presentation(cx, modal, [true; 2], true, Presentation::Popover);
+            let controller = t.mount_other();
+            t.write("root", true);
+            t.write("child", true);
+            t.view
+                .context()
+                .update(|window, cx| drop(controller.open(Default::default(), window, cx)));
+            t.view.settle();
+            t.write("sibling", true);
+            t.write("root", false);
+            t.events.take();
+            let at = t
+                .view
+                .read(|_, _, cx| controller.popup_element(cx).unwrap().bounds.center());
+            down(&mut t.view, at);
+            assert_eq!(t.events.take(), [SIBLING]);
+            up(&mut t.view, at);
+            if modal == MenubarModal::None {
+                assert_eq!(t.events.take(), [("other", false, ItemPress)]);
+            } else {
+                assert!(t.events.take().is_empty());
+            }
+            assert_eq!(controller.is_open(), modal != MenubarModal::None);
+        }
+    }
+
+    #[gpui::test]
+    fn held_grandchild_result_uses_the_last_accepted_request_before_the_owner_write(
+        cx: &mut TestAppContext,
+    ) {
+        for middle_open in [true, false] {
+            let mut t = Tree::with_presentation(
+                cx,
+                MenubarModal::None,
+                [true; 2],
+                false,
+                Presentation::Popover,
+            );
+            t.write("root", true);
+            t.write("child", true);
+            t.write("grand", true);
+            let grand = t.view.read(|_, _, cx| {
+                t.root
+                    .submenu(&["Detached menu", "child", "grand"], cx)
+                    .unwrap()
+            });
+            let result = t
+                .view
+                .context()
+                .update(|window, cx| grand.open(Default::default(), window, cx));
+            t.write(if middle_open { "root" } else { "child" }, false);
+            t.events.take();
+            let outside = t.view.part("outside-button").unwrap();
+            down(&mut t.view, outside);
+            let expected = if middle_open {
+                assert_eq!(
+                    t.events.take(),
+                    [
+                        GRAND,
+                        ("grand", false, ParentClose),
+                        ("child", false, OutsidePress)
+                    ]
+                );
+                ParentClose
+            } else {
+                assert_eq!(t.events.take(), [GRAND, ROOT]);
+                OutsidePress
+            };
+            t.write("grand", false);
+            let result = result.now_or_never().unwrap();
+            assert_eq!(result.reason, PopupResultReason::Closed(expected));
+            assert_eq!(result.source, ChangeSource::Mouse);
+            up(&mut t.view, outside);
         }
     }
 }

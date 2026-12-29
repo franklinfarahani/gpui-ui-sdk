@@ -68,7 +68,9 @@ A child can cancel a parent’s close request in `on_submenu_open_change`. Calli
 
 If a submenu popover stays open after `ParentClose`, expect one `AnchorHidden` request each time its visible trigger row disappears inside retained content. The request has no input event and doesn’t apply to virtual anchors.
 
-Apply `set_controlled_submenu_open` with `false` to close a controlled child too. A child left open in a hidden, retained sheet still receives outside presses. In a modal sheet, it can block a press on the parent trigger.
+A submenu left open while its parent fades or stays hidden with `keep_mounted` still receives outside presses. This applies to both popovers and sheets, even though their hidden rows cannot activate.
+
+To let a press reach the parent trigger again in a modal menu, close the controlled child with `set_controlled_submenu_open` and `false`.
 
 If a child stays open until its parent unmounts it, a pending command can still request a root close when it succeeds. Close the child before unmounting it to cancel that request.
 

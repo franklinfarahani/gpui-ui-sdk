@@ -1039,6 +1039,9 @@ pub struct Menu {
     state: Rc<MenuState>,
     // Mounted submenu triggers in opening order. Only sheets are a single path.
     trail: Vec<usize>,
+    // A new group on open raises the root and all still-open descendants.
+    // Keep the same group while exiting and while retained.
+    layer_group: SharedString,
     // Open primitives in layer order, including covered and retained branches.
     child_layers: Vec<usize>,
     // A held popover follows its anchor even when it has no painted panel.
@@ -2114,6 +2117,7 @@ impl Menu {
             root,
 
             trail: Vec::new(),
+            layer_group: format!("menu-panels-{}", cx.entity_id()).into(),
             child_layers: Vec::new(),
             positions: HashMap::new(),
             sheet_covers: Vec::new(),
@@ -3043,6 +3047,8 @@ impl Menu {
         self.root = index;
         self.state.open.set(true);
         if !was_open {
+            self.layer_group =
+                format!("menu-panels-{}-{}", cx.entity_id(), self.open_session).into();
             self.attach_children(None);
         }
         if let Some(bar) = self.menubar_scope() {
@@ -4367,7 +4373,6 @@ impl Menu {
         if self.contains_pointer(event.position, Some(event.button)) {
             return;
         }
-        self.press_above(None, event, window, cx);
         let modal = self.effective_modal();
         let input = Self::outside_input(event, window);
         let mode = if self.on_inline_trigger(event.position)
@@ -4386,14 +4391,23 @@ impl Menu {
         };
         self.propose_close(ChangeReason::OutsidePress, Some(input), None, mode, cx);
         if modal != Some(MenubarModal::None) {
-            window.prevent_default();
-            // Core delivers contextmenu after pointerdown. GPUI delivers
-            // both on right-down, so let the new area handle the second step.
-            if event.button != MouseButton::Right
-                || !self.state.external.on_enabled_context(event.position)
-            {
-                cx.stop_propagation();
-            }
+            self.consume_outside(event, window, cx);
+        }
+    }
+
+    fn consume_outside(
+        &self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        // Core delivers contextmenu after pointerdown. GPUI delivers
+        // both on right-down, so let the new area handle the second step.
+        if event.button != MouseButton::Right
+            || !self.state.external.on_enabled_context(event.position)
+        {
+            cx.stop_propagation();
         }
     }
 
@@ -4883,8 +4897,7 @@ impl Menu {
         if self.resolved_sheet {
             return;
         }
-        let layers = self.child_layers.clone();
-        for &id in &layers {
+        for id in self.child_layers.clone() {
             let key = Child(id);
             if !self.child_open(id)
                 || self.exiting_panel(key)
@@ -4906,10 +4919,44 @@ impl Menu {
                 self.anchor_hidden(key, &position, cx);
             }
         }
-        // These closes have no visible branch to prune and notify observers.
-        if self.child_layers.len() != layers.len() {
-            cx.notify();
-        }
+    }
+
+    fn root_input(&self, panel: Option<gpui::AnyElement>, cx: &Context<Self>) -> gpui::AnyElement {
+        let hit = cx.weak_entity();
+        let contains: crate::platform::PopupContains = Rc::new(move |position, button, cx| {
+            hit.upgrade().is_some_and(|menu| {
+                let menu = menu.read(cx);
+                // An exiting modal stops dismissal below it, without consuming
+                // the press or making its former rows interactive.
+                !menu.is_open() || menu.contains_pointer(position, Some(button))
+            })
+        });
+        let menu = cx.weak_entity();
+        // The Menubar triggers are external to the panel and keep their own
+        // hitboxes. The dismissal callback consumes outside presses for a
+        // modal menu without blocking movement among those triggers.
+        crate::platform::bind_popup_input(
+            panel,
+            Some(contains),
+            move |reason, event, window, cx| {
+                _ = menu.update(cx, |menu, cx| {
+                    let reason = crate::popups::layer_reason(reason);
+                    if !menu.is_open() {
+                        return;
+                    }
+                    if let Some(InputEvent::MouseDown(event)) = &event {
+                        menu.outside_pointer(event, window, cx);
+                    } else if reason == ChangeReason::EscapeKey && !menu.trail.is_empty() {
+                        menu.close_submenu(reason, event, cx);
+                    } else {
+                        menu.close_with_reason(reason, event, cx);
+                        if reason == ChangeReason::EscapeKey && !menu.is_open() {
+                            menu.return_after_key(window, cx);
+                        }
+                    }
+                });
+            },
+        )
     }
 
     fn render_panel(
@@ -4988,40 +5035,7 @@ impl Menu {
             .child(content);
         let panel = panel.into_any_element();
         let panel = if key == Root && self.parts.is_some() {
-            let hit = cx.weak_entity();
-            let contains: crate::platform::PopupContains = Rc::new(move |position, button, cx| {
-                hit.upgrade()
-                    .is_some_and(|menu| menu.read(cx).contains_pointer(position, Some(button)))
-            });
-            let menu = cx.weak_entity();
-            // The Menubar triggers are external to the panel and keep their own
-            // hitboxes. The dismissal callback consumes outside presses for a
-            // modal menu without blocking movement among those triggers.
-            crate::platform::bind_popup_layer(
-                panel,
-                Some(contains),
-                false,
-                false,
-                false,
-                move |reason, event, window, cx| {
-                    _ = menu.update(cx, |menu, cx| {
-                        let reason = crate::popups::layer_reason(reason);
-                        if !menu.is_open() {
-                            return;
-                        }
-                        if let Some(InputEvent::MouseDown(event)) = &event {
-                            menu.outside_pointer(event, window, cx);
-                        } else if reason == ChangeReason::EscapeKey && !menu.trail.is_empty() {
-                            menu.close_submenu(reason, event, cx);
-                        } else {
-                            menu.close_with_reason(reason, event, cx);
-                            if reason == ChangeReason::EscapeKey && !menu.is_open() {
-                                menu.return_after_key(window, cx);
-                            }
-                        }
-                    });
-                },
-            )
+            self.root_input(Some(panel), cx)
         } else {
             panel
         };
@@ -5262,11 +5276,13 @@ impl Render for Menu {
             });
         }
         let exiting = self.render_exit(window, cx);
-        let dialog = if self.is_open() {
-            DialogPanels::current(window, cx)
-        } else {
-            None
-        };
+        let shield = !self.resolved_sheet
+            && self.exit.is_some()
+            && self.effective_modal() != Some(MenubarModal::None);
+        let group_input = self.is_open() || shield || !self.child_layers.is_empty();
+        let dialog = group_input
+            .then(|| DialogPanels::current(window, cx))
+            .flatten();
         let panels = if self.is_open() {
             self.state.arrows.borrow_mut().clear();
             let surfaces = self.surfaces().collect::<Vec<_>>();
@@ -5306,27 +5322,24 @@ impl Render for Menu {
         // The panel group owns virtual row focus, even when a dialog
         // renders it elsewhere. Only the actual button is a tab stop.
         let mut trigger = div().id("menus").children(self.hidden_panels(cx));
-        let sheet_input = (self.resolved_sheet && !self.child_layers.is_empty()).then(|| {
-            let menu = cx.weak_entity();
-            crate::platform::bind_outside_press(move |event, window, cx| {
-                _ = menu.update(cx, |menu, cx| menu.press_sheet(event, window, cx));
-            })
-        });
-        if self.is_open() {
+        if group_input {
             let group = div()
-                .id(("menu-panels", entity))
+                .id(self.layer_group.clone())
                 .absolute()
                 .size_0()
-                .role(Role::Group)
-                .aria_label(self.label.clone())
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(|this, event, window, cx| {
-                    this.key_down(event, false, window, cx);
-                }))
-                .child(self.watch_pointer(cx))
-                .children(panels)
-                // Register above the root layer, including on remount.
-                .children(sheet_input);
+                .when(self.is_open(), |group| {
+                    group
+                        .role(Role::Group)
+                        .aria_label(self.label.clone())
+                        .track_focus(&self.focus)
+                        .on_key_down(cx.listener(|this, event, window, cx| {
+                            this.key_down(event, false, window, cx);
+                        }))
+                        .child(self.watch_pointer(cx))
+                        .children(panels)
+                })
+                .when(shield, |group| group.child(self.root_input(None, cx)))
+                .children(self.child_inputs(cx));
             if let Some(dialog) = dialog {
                 dialog.push(group);
             } else {
@@ -5334,8 +5347,6 @@ impl Render for Menu {
                 // accessibility ancestry in the same paint pass.
                 trigger = trigger.child(deferred(group));
             }
-        } else {
-            trigger = trigger.children(sheet_input);
         }
         if !self.external_triggers && self.context_area.is_none() {
             self.state

@@ -274,14 +274,19 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
     )
 }
 
-// An inline popup can remain open under a closed ancestor. There is
-// no interactive surface or Escape target, but its outside presses still
-// participate in the window's layer order.
+// A popup without a live surface still participates in press planning.
+// It contributes no hitbox and cannot take Escape. Keeping the same element
+// ID across exit preserves its position relative to other open layers.
 #[track_caller]
-pub(crate) fn bind_outside_press(
-    on_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+pub(crate) fn bind_popup_input(
+    panel: Option<AnyElement>,
+    contains: Option<PopupContains>,
+    on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     use gpui::Styled;
+    if let Some(panel) = panel {
+        return bind_popup_layer(panel, contains, false, false, false, on_dismiss);
+    }
     layer_element(
         gpui::div().absolute().size_0(),
         false,
@@ -289,15 +294,11 @@ pub(crate) fn bind_outside_press(
             takes_escape: false,
             shield_content: false,
             scope: None,
-            contains: None,
+            contains,
             modal: false,
             close_on_blur: false,
             dialog: false,
-            on_dismiss: Rc::new(move |_, event, window, cx| {
-                if let Some(InputEvent::MouseDown(event)) = event {
-                    on_press(&event, window, cx);
-                }
-            }),
+            on_dismiss: Rc::new(on_dismiss),
         },
     )
 }

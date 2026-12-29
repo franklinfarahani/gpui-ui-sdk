@@ -33,75 +33,120 @@ impl Menu {
         key: PanelId,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        PanelInput::bind(panel, cx, move |menu| menu.panel_input.get_mut(&key))
-            .on_mouse_move(cx.listener(move |this, event, window, cx| {
+        PanelInput::bind(panel, cx, move |menu| menu.panel_input.get_mut(&key)).on_mouse_move(
+            cx.listener(move |this, event, window, cx| {
                 this.pointer_move(key, None, event, window, cx);
-            }))
-            .capture_any_mouse_down(cx.listener(move |this, event, window, cx| {
-                this.press_above(Some(key), event, window, cx);
-            }))
+            }),
+        )
     }
 
-    // GPUI binds one dismissal layer for the menu tree. Inside that layer
-    // the popovers above the pressed panel dismiss newest first. Pressing
-    // a submenu trigger also counts as pressing inside its popover.
-    pub(super) fn press_above(
-        &mut self,
-        panel: Option<PanelId>,
-        event: &gpui::MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.resolved_sheet || self.trail.is_empty() {
-            return;
+    // An exiting panel is still measured, but cannot be the event target.
+    // Check the top painted surface before its opener, which can be covered
+    // by another popover. The platform stops at the first containing layer.
+    fn popover_contains(&self, id: usize, at: Point<Pixels>) -> bool {
+        if self.menubar_scope().is_some_and(|bar| bar.on_trigger(at)) {
+            return true;
         }
-        let dismissed: Vec<_> = self
+        if !self.is_open() || !self.trail.contains(&id) {
+            return false;
+        }
+        let measured = self.state.measured.borrow();
+        let arrows = self.state.arrows.borrow();
+        let panel = self
             .trail
             .iter()
             .rev()
             .copied()
-            .take_while(|&id| {
-                panel != Some(Child(id))
-                    && !(panel == Some(self.parent_panel(id))
-                        && self
-                            .node(id)
-                            .trigger
-                            .bounds
-                            .get()
-                            .is_some_and(|bounds| bounds.contains(&event.position)))
-            })
-            .collect();
-        if dismissed.is_empty() {
-            return;
-        }
-        self.dismiss_children(dismissed, event, window, cx);
-        // A modal popup consumes even a vetoed press. Outside the entire
-        // tree the root handles consumption and focus return.
-        if panel.is_some() && self.effective_modal() != Some(MenubarModal::None) {
-            window.prevent_default();
-            cx.stop_propagation();
-        }
+            .map(Child)
+            .chain([Root])
+            .find(|key| {
+                measured
+                    .get(key)
+                    .and_then(|panel| panel.bounds)
+                    .is_some_and(|bounds| bounds.contains(&at))
+                    || arrows
+                        .get(key)
+                        .is_some_and(|(_, bounds)| bounds.contains(&at))
+            });
+        panel == Some(Child(id))
+            || (panel == Some(self.parent_panel(id))
+                && self
+                    .node(id)
+                    .trigger
+                    .bounds
+                    .get()
+                    .is_some_and(|bounds| bounds.contains(&at)))
     }
 
-    // Plan the whole press before a close can change the remaining layers.
-    fn dismiss_children(
+    pub(super) fn child_inputs(&self, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+        if self.resolved_sheet {
+            if self.child_layers.is_empty() {
+                return Vec::new();
+            }
+            let menu = cx.weak_entity();
+            return vec![crate::platform::bind_popup_input(
+                None,
+                None,
+                move |_, event, window, cx| {
+                    if let Some(InputEvent::MouseDown(event)) = event {
+                        _ = menu.update(cx, |menu, cx| menu.press_sheet(&event, window, cx));
+                    }
+                },
+            )];
+        }
+
+        self.child_layers
+            .iter()
+            .map(|&id| self.popover_input(id, cx))
+            .collect()
+    }
+
+    // Register independently: another menu can open between two siblings.
+    fn popover_input(&self, id: usize, cx: &Context<Self>) -> gpui::AnyElement {
+        let hit = cx.weak_entity();
+        let menu = hit.clone();
+        let contains: crate::platform::PopupContains = Rc::new(move |at, _, cx| {
+            hit.upgrade()
+                .is_some_and(|menu| menu.read(cx).popover_contains(id, at))
+        });
+        let layer =
+            crate::platform::bind_popup_input(None, Some(contains), move |_, event, window, cx| {
+                let Some(InputEvent::MouseDown(event)) = event else {
+                    return;
+                };
+                _ = menu.update(cx, |menu, cx| {
+                    if !menu.child_open(id) {
+                        return;
+                    }
+                    menu.dismiss_child(id, &event, window, cx);
+                    if menu.effective_modal() != Some(MenubarModal::None) {
+                        menu.consume_outside(&event, window, cx);
+                    }
+                });
+            });
+        div()
+            .id(("menu-press", id))
+            .absolute()
+            .size_0()
+            .child(div().id(self.node(id).layer_generation.get()).child(layer))
+            .into_any_element()
+    }
+
+    fn dismiss_child(
         &mut self,
-        dismissed: Vec<usize>,
+        id: usize,
         event: &gpui::MouseDownEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let input = Self::outside_input(event, window);
-        for id in dismissed {
-            self.close_child(
-                id,
-                ChangeReason::OutsidePress,
-                Some(input.clone()),
-                None,
-                FocusReturn::Skip,
-                cx,
-            );
-        }
+        self.close_child(
+            id,
+            ChangeReason::OutsidePress,
+            Some(Self::outside_input(event, window)),
+            None,
+            FocusReturn::Skip,
+            cx,
+        );
     }
 
     // Only painted sheet rows and panels can stop a press. Hidden layers
@@ -133,7 +178,7 @@ impl Menu {
         Some((panel, row))
     }
 
-    pub(super) fn press_sheet(
+    fn press_sheet(
         &mut self,
         event: &gpui::MouseDownEvent,
         window: &mut Window,
@@ -153,7 +198,9 @@ impl Menu {
         if dismissed.is_empty() {
             return;
         }
-        self.dismiss_children(dismissed, event, window, cx);
+        for id in dismissed {
+            self.dismiss_child(id, event, window, cx);
+        }
         // A press still focuses the hit row when the modal layer prevents
         // the subsequent click. In GPUI all rows share one focus handle.
         if let Some((panel, Some(id))) = target

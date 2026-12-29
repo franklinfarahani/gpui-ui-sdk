@@ -355,7 +355,7 @@ fn an_outside_press_listener_leaves_escape_with_the_native_layer(cx: &mut TestAp
     struct Host(NativeLayer);
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            bind_outside_press(|_, _, _| panic!("unexpected outside press"))
+            bind_popup_input(None, None, |_, _, _, _| panic!("unexpected outside press"))
         }
     }
     let (host, cx) =
