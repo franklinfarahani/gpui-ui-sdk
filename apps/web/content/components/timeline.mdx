@@ -10,10 +10,10 @@ import Upstream from "@/components/Upstream";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/timeline.mdx">UI SDK Timeline page</Upstream> at <Revision of="upstream" />.
 
-Present events in time order, such as a changelog, order status, or activity feed.
+Present events in time order, such as a changelog, order status, or activity feed. The events share one tab stop and support arrow-key navigation.
 
 <Demo
-  file="examples/demos/timeline/mod.rs"
+  file="examples/demos/timeline/demo.rs"
   name="timeline/demo"
   caption="Tab into the activity, then use Up and Down to move between events. Home and End jump to the first and last."
 />
@@ -30,13 +30,16 @@ gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
 
 ```text
 Timeline
+├── TimelineItem
+│   ├── TimelineMarker
+│   ├── TimelineConnector
+│   ├── TimelineTitle
+│   ├── TimelineTime
+│   └── TimelineDescription
 └── TimelineItem
-    ├── TimelineMarker
-    ├── TimelineConnector
-    ├── TimelineTitle
-    ├── TimelineTime
-    └── TimelineDescription
 ```
+
+The parts inside each item are optional. The marker and connector are decorative and hidden from assistive technology.
 
 ## Usage
 
@@ -58,7 +61,7 @@ Timeline::new().aria_label("Activity").child(
 Set `TimelineOrientation::Horizontal` and lay out the event parts across a row. Use `r#loop(false)` to stop at the first or last event. A horizontal right-to-left layout also sets `rtl(true)`.
 
 <Demo
-  file="examples/demos/timeline/mod.rs"
+  file="examples/demos/timeline/horizontal.rs"
   name="timeline/horizontal"
   caption="Tab into the roadmap and press Right to reach Launch. Right again stays there."
 />
@@ -68,27 +71,29 @@ Set `TimelineOrientation::Horizontal` and lay out the event parts across a row. 
 Choose Complete, Current, or Upcoming to present a process. The Current event is the preferred first focus target. Use the external controller to move focus back to it.
 
 <Demo
-  file="examples/demos/timeline/mod.rs"
+  file="examples/demos/timeline/status.rs"
   name="timeline/status"
   caption="Tab into the order status. Focus starts on Shipped, the current step. Move away, then choose Go to Current Step."
 />
 
+Include important status information in the title or description so it reaches people who cannot see the marker.
+
 ## Details
 
-Place interactive elements within an event to reveal its details. The event's arrow navigation and the inner controls' ordinary keyboard handling have their own focus targets.
+Place a [Collapsible](/components/collapsible/) within an event to reveal its details. Tab moves from the event to the trigger. Arrow keys on the event move between events, while focus inside a control leaves its ordinary arrow handling in place.
 
 <Demo
-  file="examples/demos/timeline/mod.rs"
+  file="examples/demos/timeline/details.rs"
   name="timeline/details"
   caption="Tab to What Changed under Version 2.4 and press Enter. Shift+Tab back to the event, then press Down for Version 2.3."
 />
 
 ## Feed
 
-Enable `feed(true)` to present events as articles. Set `busy(true)` while loading, then append events with stable values to preserve focus as the feed grows.
+Enable `feed(true)` to present events as articles. Page Up and Page Down navigate from the article or one of its controls, provided that the control allows the key to propagate. Set `busy(true)` while loading, then append events with stable values to preserve focus as the feed grows. Use a list for timelines with a fixed set of events.
 
 <Demo
-  file="examples/demos/timeline/mod.rs"
+  file="examples/demos/timeline/feed.rs"
   name="timeline/feed"
   caption="Tab into the updates and press Page Down. Choose Load More: the feed is busy until three more updates arrive. The console logs each load."
 />
@@ -97,49 +102,51 @@ Enable `feed(true)` to present events as articles. Set `busy(true)` while loadin
 
 Compose any GPUI content alongside the parts. Give each event a TimelineTitle so it has an accessible name. Use the time and description parts to add context.
 
+See [Parts and Composition](/gpui/parts-and-composition/) for the native rendering contract.
+
 ## Styling
 
-The Timeline supplies focus and accessibility semantics. Style the rail, markers, and event spacing with GPUI element methods.
+The Timeline supplies focus and accessibility semantics. Style the rail, markers, and event spacing with GPUI element methods. Use `TimelineItemState` to distinguish the first and last events when drawing connectors.
 
 ### Timeline [#styling-timeline]
 
-Apply spacing and layout to this part with ordinary GPUI style methods.
+Choose a row or column layout to match the root orientation.
 
 ### TimelineItem [#styling-timelineitem]
 
-Apply spacing and layout to this part with ordinary GPUI style methods.
+Place the marker and connector alongside the event content.
 
 ## Data Attributes
 
-Read orientation, feed, busy or event status from native slot state.
+Native slot state carries the information represented by data attributes in the web parts.
 
 ### Timeline [#data-attributes-timeline]
 
-Use the part's native render state for conditional styles.
+Read orientation, feed and busy from `TimelineState`.
 
 ### TimelineItem [#data-attributes-timelineitem]
 
-Use the part's native render state for conditional styles.
+Read orientation, status, index and count from `TimelineItemState`.
 
 ### TimelineMarker [#data-attributes-timelinemarker]
 
-Use the part's native render state for conditional styles.
+The marker receives `TimelineItemState`, which includes the event status.
 
 ### TimelineConnector [#data-attributes-timelineconnector]
 
-Use the part's native render state for conditional styles.
+The connector receives `TimelineItemState`, including the position and event count for hiding the final connector.
 
 ### TimelineTime [#data-attributes-timelinetime]
 
-Use the part's native render state for conditional styles.
+The time receives `TimelineItemState`. Its text contributes to the event description.
 
 ### TimelineTitle [#data-attributes-timelinetitle]
 
-Use the part's native render state for conditional styles.
+The title receives `TimelineItemState`. Its text supplies the accessible event name.
 
 ### TimelineDescription [#data-attributes-timelinedescription]
 
-Use the part's native render state for conditional styles.
+The description receives `TimelineItemState`. Its text adds context to the accessible event description.
 
 ## API Reference
 
@@ -165,7 +172,7 @@ The options and state below are the native types used by the parts.
 
 ## Accessibility
 
-Set an accessible label on the root. Events in a list are list items, and events in a feed are articles. Feed articles expose their position and set size. TimelineTitle names an event, and TimelineTime and TimelineDescription provide context. The Current status identifies a current step.
+Set an accessible label on the root. Events in a list are list items, and events in a feed are articles. Feed articles expose their position and set size, and the feed exposes its busy state during loading. TimelineTitle names an event, and TimelineTime and TimelineDescription provide context. TimelineTime supplies native text. The application can hold the corresponding timestamp in its data. The Current status identifies a current step.
 
 ### Keyboard
 

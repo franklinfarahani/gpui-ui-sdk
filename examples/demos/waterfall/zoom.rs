@@ -1,12 +1,12 @@
-use super::trace::span;
+use super::shared::{axis, bar_frame, focus_frame, indicator, span};
 use crate::shared::styles;
-use gpui::{App, Context, Render, SharedString, Window, div, prelude::*, relative};
+use gpui::{App, Context, Render, SharedString, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     button::Button,
     waterfall::{
-        Waterfall, WaterfallAxis, WaterfallAxisProps, WaterfallBar, WaterfallColumnHeader,
-        WaterfallHeaderRow, WaterfallIndicator, WaterfallOptions, WaterfallRow, WaterfallRowHeader,
-        WaterfallRowProps, WaterfallTick, WaterfallTickProps, visible_waterfall_rows,
+        Waterfall, WaterfallAxisProps, WaterfallBar, WaterfallColumnHeader, WaterfallHeaderRow,
+        WaterfallOptions, WaterfallRow, WaterfallRowHeader, WaterfallRowProps,
+        visible_waterfall_rows,
     },
 };
 use std::rc::Rc;
@@ -26,8 +26,9 @@ struct Zoom {
 }
 
 impl Render for Zoom {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
+        let viewport_width = window.viewport_size().width;
         let items = vec![gpui_ui_sdk::waterfall::WaterfallDataItem {
             children: Some(vec![
                 span("session", "session", 20., 80.),
@@ -87,35 +88,28 @@ impl Render for Zoom {
                     .child(
                         WaterfallHeaderRow::with_props(())
                             .flex()
+                            .px(px(1.))
                             .border_b_1()
                             .border_color(colors.line)
-                            .child(WaterfallColumnHeader::with_props(()).w_32().child("Span"))
+                            .child(WaterfallColumnHeader::with_props(()).w_40().child("Span"))
                             .child(
                                 WaterfallColumnHeader::with_props(())
                                     .aria_label("Timeline")
                                     .flex_1()
-                                    .child(
-                                        WaterfallAxis::with_props(WaterfallAxisProps::default())
-                                            .with_state(|axis, state| {
-                                                axis.relative().h_5().children(
-                                                    state.ticks.iter().map(|tick| {
-                                                        WaterfallTick::with_props(
-                                                            WaterfallTickProps { time: tick.time },
-                                                        )
-                                                        .absolute()
-                                                        .left(relative(tick.position as f32 / 100.))
-                                                        .text_xs()
-                                                        .child(tick.label.clone())
-                                                    }),
-                                                )
-                                            }),
-                                    ),
+                                    .min_w_0()
+                                    .px(px(1.))
+                                    .child(axis(
+                                        WaterfallAxisProps::default().max_ticks,
+                                        viewport_width,
+                                        160.,
+                                    )),
                             ),
                     )
                     .children(rows.into_iter().map(|row| {
                         WaterfallRow::with_props(WaterfallRowProps {
                             value: row.item.value.clone(),
                         })
+                        .map(focus_frame)
                         .flex()
                         .h_7()
                         .items_center()
@@ -124,38 +118,23 @@ impl Render for Zoom {
                         })
                         .child(
                             WaterfallRowHeader::with_props(())
-                                .w_32()
+                                .map(focus_frame)
+                                .self_stretch()
+                                .flex_none()
+                                .truncate()
+                                .w_40()
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .pl(gpui::px((row.level.saturating_sub(1) * 8) as f32))
                                 .when(row.item.children.is_some(), |header| {
-                                    header.child(WaterfallIndicator::with_props(()).with_state(
-                                        |indicator, state| {
-                                            indicator.child(if state.expanded {
-                                                "⌄"
-                                            } else {
-                                                "›"
-                                            })
-                                        },
-                                    ))
+                                    header.child(indicator())
                                 })
                                 .child(row.item.label.clone()),
                         )
                         .child(
-                            WaterfallBar::with_props(()).render(move |props, state, _, _| {
-                                props.apply(
-                                    div().relative().h_4().flex_1().child(
-                                        div()
-                                            .absolute()
-                                            .left(relative(state.start as f32 / 100.))
-                                            .w(relative(state.size as f32 / 100.))
-                                            .h_4()
-                                            .rounded_sm()
-                                            .bg(colors.ink),
-                                    ),
-                                )
-                            }),
+                            WaterfallBar::with_props(())
+                                .render(|props, state, _, _| props.apply(bar_frame(state))),
                         )
                     })),
             )

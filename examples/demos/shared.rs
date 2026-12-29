@@ -87,6 +87,15 @@ impl Render for Stage {
             id if id.starts_with("slider/") => {
                 (f32::from(window.viewport_size().width) - 24.).clamp(0., 320.)
             }
+            "timeline/horizontal" => {
+                (f32::from(window.viewport_size().width) - 24.).clamp(0., 512.)
+            }
+            id if id.starts_with("timeline/") => {
+                (f32::from(window.viewport_size().width) - 24.).clamp(0., 352.)
+            }
+            id if id.starts_with("waterfall/") => {
+                waterfall::shared::width(window.viewport_size().width)
+            }
             id if id.starts_with("resizable/") => {
                 (f32::from(window.viewport_size().width) - 16.).clamp(0., 448.)
             }

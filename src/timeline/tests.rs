@@ -19,6 +19,7 @@ struct TimelineFixture {
     untitled: bool,
     third: bool,
     nested: Option<gpui::FocusHandle>,
+    cancel_page: bool,
     during_draw: Option<Rc<RefCell<Option<TimelineStore>>>>,
 }
 
@@ -33,6 +34,7 @@ impl TimelineFixture {
             untitled: false,
             third: false,
             nested: None,
+            cancel_page: false,
             during_draw: None,
         }
     }
@@ -57,13 +59,14 @@ impl Render for TimelineFixture {
                 .child(TimelineDescription::new().child("All steps passed"));
         }
         if let Some(focus) = &self.nested {
+            let cancel = self.cancel_page;
             first = first.child(
                 div()
                     .id("child")
                     .size(px(50.))
                     .track_focus(focus)
-                    .on_key_down(|event, window, _| {
-                        if event.keystroke.key == "pagedown" {
+                    .on_key_down(move |event, window, _| {
+                        if cancel && event.keystroke.key == "pagedown" {
                             window.prevent_default();
                         }
                     }),
@@ -370,6 +373,7 @@ fn feed_uses_current_stop_and_exposes_positions(cx: &mut TestAppContext) {
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     cx.update(|window, cx| controller.focus(None, window, cx));
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "b").is_focused(window)));
     cx.simulate_keystrokes("pagedown pagedown");
     cx.update(|window, cx| {
         assert!(timeline_item_handle(&controller, "c").is_focused(window));
@@ -646,16 +650,51 @@ fn timeline_feed_busy_follows_options(cx: &mut TestAppContext) {
     let controller = create_timeline_controller();
     let (view, cx) = cx.add_window_view(|_, _| {
         let mut view = TimelineFixture::new(controller.clone());
-        view.options.feed = true;
+        view.second = true;
         view
     });
-    for busy in [false, true, false] {
+    cx.simulate_accessibility_activation();
+    for (feed, busy) in [
+        (false, true),
+        (true, false),
+        (true, true),
+        (true, false),
+        (false, true),
+    ] {
         view.update(cx, |view, cx| {
+            view.options.feed = feed;
             view.options.busy = busy;
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(controller.0.instance().unwrap().get().root.busy, busy);
+        let instance = controller.0.instance().unwrap();
+        assert_eq!(instance.get().root.busy, busy);
+        cx.update(|window, app| {
+            let root = instance
+                .part::<(), TimelineState>("root", Default::default(), Rc::new(()), app)
+                .unwrap();
+            assert_eq!(crate::kernel::attrs(&root).busy, feed && busy);
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let role = if feed { "Feed" } else { "List" };
+            assert!(nodes.values().any(|n| n["aria"]["role"] == role));
+            for (index, label) in ["First", "Second"].into_iter().enumerate() {
+                let node = nodes
+                    .values()
+                    .find(|n| n["aria"]["label"] == label)
+                    .unwrap();
+                assert_eq!(
+                    node["aria"]["role"],
+                    if feed { "Article" } else { "ListItem" }
+                );
+                assert_eq!(
+                    node["aria"]["position_in_set"].as_u64(),
+                    feed.then_some(index as u64 + 1)
+                );
+                assert_eq!(node["aria"]["size_of_set"].as_u64(), feed.then_some(2));
+            }
+        });
     }
 }
 
@@ -838,6 +877,7 @@ fn feed_page_navigation_respects_a_child_that_prevents_default(cx: &mut TestAppC
         view.second = true;
         view.options.feed = true;
         view.nested = Some(cx.focus_handle());
+        view.cancel_page = true;
         view
     });
     cx.run_until_parked();
@@ -848,11 +888,17 @@ fn feed_page_navigation_respects_a_child_that_prevents_default(cx: &mut TestAppC
         assert!(row.contains_focused(window, cx));
         assert!(!row.is_focused(window));
     });
-    cx.simulate_keystrokes("pagedown");
-    cx.update(|window, cx| {
-        assert!(timeline_item_handle(&controller, "a").contains_focused(window, cx));
-        controller.focus(Some("b".into()), window, cx);
+    cx.simulate_keystrokes("pagedown down end");
+    cx.update(|window, cx| assert!(view.read(cx).nested.as_ref().unwrap().is_focused(window)));
+    view.update(cx, |view, cx| {
+        view.cancel_page = false;
+        cx.notify();
     });
+    crate::testing::settle(cx);
+    cx.simulate_keystrokes("shift-pagedown ctrl-pagedown alt-pagedown");
+    cx.update(|window, cx| assert!(view.read(cx).nested.as_ref().unwrap().is_focused(window)));
+    cx.simulate_keystrokes("pagedown");
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "b").is_focused(window)));
     cx.simulate_keystrokes("pageup");
     cx.update(|window, _| assert!(timeline_item_handle(&controller, "a").is_focused(window)));
 }
@@ -949,6 +995,11 @@ fn timeline_current_status_sets_the_accessibility_step(cx: &mut TestAppContext) 
             })
             .unwrap();
         assert_eq!(part.attrs().current, current);
+        assert_eq!(part.state().orientation, TimelineOrientation::Vertical);
+        assert_eq!(
+            part.state().status,
+            current.map(|_| TimelineStatus::Current)
+        );
     }
 }
 
@@ -1189,13 +1240,13 @@ fn timeline_publishes_bound_text_and_item_order_together(cx: &mut TestAppContext
 
 #[gpui::test]
 fn timeline_title_disappears_and_rebinds_without_a_stale_accessible_name(cx: &mut TestAppContext) {
-    let mut view =
-        crate::testing::mount(
-            cx,
-            |_, _| TimelineFixture::new(create_timeline_controller()),
-        );
+    let mut view = crate::testing::mount(cx, |_, _| {
+        let mut fixture = TimelineFixture::new(create_timeline_controller());
+        fixture.untitled = true;
+        fixture
+    });
     let root = view.root().clone();
-    for untitled in [false, true, false] {
+    for untitled in [true, false, true, false] {
         root.update(view.context(), |view, cx| {
             view.untitled = untitled;
             cx.notify();
@@ -1270,4 +1321,296 @@ fn timeline_live_insertion_and_removal_reconcile_roving_order_and_feed_positions
         assert_eq!(last["aria"]["position_in_set"], 2);
         assert_eq!(last["aria"]["size_of_set"], 2);
     });
+}
+
+#[gpui::test]
+fn timeline_focus_moves_notify_only_the_two_items(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, subscribe};
+
+    let controller = create_timeline_controller();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut fixture = TimelineFixture::new(controller.clone());
+        fixture.second = true;
+        fixture.current = true;
+        fixture.third = true;
+        fixture
+    });
+    crate::testing::settle(cx);
+    let instance = controller.0.instance().unwrap();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let _listeners = cx.update(|_, app| {
+        let root = instance
+            .part::<(), TimelineState>("root", Default::default(), Rc::new(()), app)
+            .unwrap();
+        let log = heard.clone();
+        let mut listeners = vec![subscribe(&root, move |_| log.borrow_mut().push("root"))];
+        for key in ["a", "b", "c"] {
+            let props = instance
+                .context()
+                .parts()
+                .get("item", key)
+                .unwrap()
+                .props::<TimelineItemProps>()
+                .unwrap();
+            let item = instance
+                .part::<_, TimelineItemState>("item", Default::default(), props.clone(), app)
+                .unwrap();
+            let log = heard.clone();
+            listeners.push(subscribe(&item, move |_| log.borrow_mut().push(key)));
+            let scope = Scope::default().with(Rc::new(TimelineOwner {
+                root: instance.clone(),
+                key: key.into(),
+                status: props.status,
+            }));
+            scope.enter(|| {
+                for slot in ["marker", "connector", "title", "time", "description"] {
+                    let part = instance
+                        .part::<(), TimelineItemState>(
+                            slot,
+                            BaseSlotProps {
+                                id: Some(key.into()),
+                            },
+                            Rc::new(()),
+                            app,
+                        )
+                        .unwrap();
+                    let log = heard.clone();
+                    listeners.push(subscribe(&part, move |_| log.borrow_mut().push(slot)));
+                }
+            });
+        }
+        listeners
+    });
+    cx.update(|window, app| controller.focus(Some("a".into()), window, app));
+    crate::testing::settle(cx);
+    for (feed, target, expected) in [(false, "b", ["a", "b"]), (true, "c", ["b", "c"])] {
+        view.update(cx, |view, cx| {
+            view.options.feed = feed;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        heard.borrow_mut().clear();
+        cx.update(|window, app| controller.focus(Some(target.into()), window, app));
+        crate::testing::settle(cx);
+        assert_eq!(instance.get().stop.as_deref(), Some(target));
+        let mut actual = heard.take();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+    // The three text parts bind together. Only their own item reads the new text.
+    view.update(cx, |fixture, cx| {
+        fixture.described = true;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(heard.take(), ["a"]);
+    view.update(cx, |fixture, cx| {
+        fixture.third = false;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(instance.get().order, ["a", "b"]);
+    assert_eq!(instance.get().stop.as_deref(), Some("b"));
+}
+
+#[gpui::test]
+fn timeline_complete_decorations_are_hidden(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, attrs, define_primitive, part_state};
+    let instance = define_primitive::<TimelineApi>().create("timeline", TimelineOptions::default());
+    cx.update(|app| {
+        let first = PartContext {
+            instance: instance.clone(),
+            handle: instance.context().parts().ensure("item", &"a".into(), app),
+            props: Rc::new(TimelineItemProps {
+                value: "a".into(),
+                status: Some(TimelineStatus::Complete),
+            }),
+            around: Scope::default(),
+        };
+        let scope = TimelineItemPart::provide(&first);
+        scope.enter(|| {
+            for slot in ["marker", "connector"] {
+                let part = instance
+                    .part::<(), TimelineItemState>(
+                        slot,
+                        BaseSlotProps {
+                            id: Some("a".into()),
+                        },
+                        Rc::new(()),
+                        app,
+                    )
+                    .unwrap();
+                assert!(attrs(&part).hidden);
+                assert_eq!(part_state(&part).status, Some(TimelineStatus::Complete));
+            }
+        })
+    });
+}
+
+#[gpui::test]
+fn timeline_generated_items_follow_rendered_text_and_live_direction(cx: &mut TestAppContext) {
+    struct Events(TimelineController, bool);
+    impl Render for Events {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Timeline::new()
+                .controller(self.0.clone())
+                .rtl(self.1)
+                .orientation(TimelineOrientation::Horizontal)
+                .r#loop(false)
+                .child(
+                    TimelineItem::new()
+                        .status(TimelineStatus::Current)
+                        .child(TimelineTitle::new().with_state(|title, state| {
+                            title.child(if state.status == Some(TimelineStatus::Current) {
+                                "Now"
+                            } else {
+                                "Other"
+                            })
+                        }))
+                        .child(TimelineTime::new().with_state(|time, _| time.child("Noon"))),
+                )
+                .child(TimelineItem::new().child(TimelineTitle::new().child("Later")))
+        }
+    }
+    let controller = create_timeline_controller();
+    let (view, cx) = cx.add_window_view(|_, _| Events(controller.clone(), false));
+    cx.simulate_accessibility_activation();
+    crate::testing::settle(cx);
+    let state = controller.0.instance().unwrap().get();
+    let [first, second] = state.order.as_slice() else {
+        panic!("{state:?}")
+    };
+    assert_ne!(first, second);
+    cx.update(|window, app| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        assert!(
+            nodes.values().any(|n| n["aria"]["role"] == "ListItem"
+                && n["aria"]["label"] == "Now"
+                && n["aria"]["description"] == "Noon"),
+            "{tree}"
+        );
+        assert!(
+            nodes
+                .values()
+                .any(|n| n["aria"]["role"] == "ListItem" && n["aria"]["label"] == "Later")
+        );
+        controller.focus(None, window, app);
+    });
+    cx.simulate_keystrokes("left down shift-right");
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, first).is_focused(window)));
+    cx.simulate_keystrokes("right right");
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, second).is_focused(window)));
+    view.update(cx, |view, cx| {
+        view.1 = true;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    cx.simulate_keystrokes("right");
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, first).is_focused(window)));
+}
+
+#[gpui::test]
+fn timeline_first_item_claims_the_stop_before_binding(cx: &mut TestAppContext) {
+    let instance = crate::kernel::define_primitive::<TimelineApi>()
+        .create("timeline", TimelineOptions::default());
+    cx.update(|app| {
+        for (value, tab) in [("a", true), ("b", false)] {
+            let context = PartContext {
+                instance: instance.clone(),
+                handle: instance
+                    .context()
+                    .parts()
+                    .ensure("item", &value.into(), app),
+                props: Rc::new(TimelineItemProps {
+                    value: value.into(),
+                    ..Default::default()
+                }),
+                around: Scope::default(),
+            };
+            let item = TimelineItemPart::slot().part(&context).unwrap();
+            assert_eq!(item.into_props(None, vec![]).1.focus.unwrap().1, tab);
+        }
+    });
+}
+
+#[gpui::test]
+fn timeline_reordered_events_match_a_fresh_feed(cx: &mut TestAppContext) {
+    struct Events(TimelineController, Vec<&'static str>);
+    impl Render for Events {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Timeline::new()
+                .feed(true)
+                .aria_label("Releases")
+                .controller(self.0.clone())
+                .children(self.1.iter().map(|&key| {
+                    div().child(
+                        TimelineItem::new()
+                            .value(key)
+                            .child(TimelineTitle::new().child(key))
+                            .child(TimelineTime::new().child("Today")),
+                    )
+                }))
+        }
+    }
+    let controller = create_timeline_controller();
+    let mut live =
+        crate::testing::mount(cx, |_, _| Events(controller.clone(), vec!["a", "b", "c"]));
+    for keys in [
+        vec!["c", "a", "b"],
+        vec!["c", "b"],
+        vec![],
+        vec!["b", "d", "c"],
+    ] {
+        live.root().clone().update(live.context(), |events, cx| {
+            events.1.clone_from(&keys);
+            cx.notify();
+        });
+        live.settle();
+        let other = create_timeline_controller();
+        let _fresh = crate::testing::mount(cx, |_, _| Events(other.clone(), keys.clone()));
+        let state = controller.0.instance().unwrap().get();
+        assert_eq!(state.order, keys);
+        assert_eq!(state, other.0.instance().unwrap().get());
+    }
+}
+
+#[gpui::test]
+fn timeline_focus_reveals_the_event_in_a_scrolling_feed(cx: &mut TestAppContext) {
+    struct Feed(TimelineController, gpui::ScrollHandle);
+    impl Render for Feed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui::StatefulInteractiveElement;
+            Timeline::new()
+                .controller(self.0.clone())
+                .feed(true)
+                .aria_label("Activity")
+                .w(px(160.))
+                .h(px(80.))
+                .overflow_y_scroll()
+                .track_scroll(&self.1)
+                .children(["a", "b", "c", "d"].map(|key| {
+                    TimelineItem::new()
+                        .value(key)
+                        .h(px(40.))
+                        .child(TimelineTitle::new().child(key))
+                }))
+        }
+    }
+    let controller = create_timeline_controller();
+    let scroll = gpui::ScrollHandle::new();
+    let (_, cx) = cx.add_window_view(|_, _| Feed(controller.clone(), scroll.clone()));
+    cx.update(|window, _| window.activate_window());
+    crate::testing::settle(cx);
+    cx.update(|window, app| controller.focus(None, window, app));
+    cx.simulate_keystrokes("pagedown pagedown");
+    crate::testing::settle(cx);
+    assert_eq!(scroll.offset().y, px(-40.));
+    cx.update(|window, app| controller.focus(Some("d".into()), window, app));
+    crate::testing::settle(cx);
+    assert_eq!(scroll.offset().y, px(-80.));
+    cx.simulate_keystrokes("home");
+    crate::testing::settle(cx);
+    assert_eq!(scroll.offset().y, px(0.));
 }

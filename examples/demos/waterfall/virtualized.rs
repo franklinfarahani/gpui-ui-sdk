@@ -1,11 +1,12 @@
+use super::shared::{bar_frame, focus_frame, indicator};
 use crate::shared::styles;
 use gpui::{
-    App, ScrollStrategy, SharedString, UniformListScrollHandle, Window, div, prelude::*, px,
-    relative, uniform_list,
+    App, ScrollStrategy, SharedString, UniformListScrollHandle, Window, prelude::*, px,
+    uniform_list,
 };
 use gpui_ui_sdk::waterfall::{
-    Waterfall, WaterfallBar, WaterfallDataItem, WaterfallIndicator, WaterfallOptions, WaterfallRow,
-    WaterfallRowHeader, WaterfallRowProps, visible_waterfall_rows,
+    Waterfall, WaterfallBar, WaterfallDataItem, WaterfallOptions, WaterfallRow, WaterfallRowHeader,
+    WaterfallRowProps, visible_waterfall_rows,
 };
 use std::rc::Rc;
 
@@ -76,6 +77,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         })),
         ..Default::default()
     })
+    .w_full()
     .aria_label("Build trace")
     .aria_row_count(rows.len())
     .child(
@@ -87,44 +89,36 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         value: value.clone(),
                     })
                     .aria_row_index(index + 1)
+                    .map(focus_frame)
+                    .with_state(move |row, state| {
+                        row.when(state.selected, |row| row.bg(colors.surface_2))
+                    })
+                    .w_full()
                     .h(px(ROW_HEIGHT as f32))
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(
                         WaterfallRowHeader::with_props(())
+                            .map(focus_frame)
+                            .self_stretch()
+                            .truncate()
                             .flex()
                             .items_center()
                             .gap_2()
                             .w(px(112.))
                             .pl(px(8. + (*level - 1) as f32 * 16.))
-                            .when(*branch, |header| {
-                                header.child(WaterfallIndicator::with_props(()).with_state(
-                                    |indicator, state| {
-                                        indicator.child(if state.expanded { "⌄" } else { "›" })
-                                    },
-                                ))
-                            })
+                            .when(*branch, |header| header.child(indicator()))
                             .child(label.clone()),
                     )
                     .child(
-                        WaterfallBar::with_props(()).render(move |props, state, _, _| {
-                            props.apply(
-                                div().relative().flex_1().h_4().overflow_hidden().child(
-                                    div()
-                                        .absolute()
-                                        .left(relative(state.start as f32 / 100.))
-                                        .w(relative(state.size as f32 / 100.))
-                                        .h_4()
-                                        .rounded_sm()
-                                        .bg(colors.ink),
-                                ),
-                            )
-                        }),
+                        WaterfallBar::with_props(())
+                            .render(|props, state, _, _| props.apply(bar_frame(state))),
                     )
                 })
                 .collect()
         })
+        .w_full()
         .h(px(VIEW_HEIGHT as f32))
         .track_scroll(&scroll),
     )
@@ -138,6 +132,8 @@ mod tests {
     #[gpui::test]
     fn waterfall_virtualized_page_keys_mount_and_focus_the_target_row(cx: &mut TestAppContext) {
         let cx = crate::tests::mount("waterfall/virtualized", cx);
+        let row = cx.debug_bounds("waterfall-row-job-1").unwrap();
+        assert!(row.size.width > gpui::px(240.), "{row:?}");
         let focus_id = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _| {
                 let tree: Value =

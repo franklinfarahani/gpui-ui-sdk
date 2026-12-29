@@ -1514,3 +1514,42 @@ fn gauges_check_the_applied_name_once_after_labels_mount(cx: &mut TestAppContext
     crate::testing::settle(cx);
     assert!(dev::WARNINGS.take().is_empty());
 }
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn timeline_checks_the_applied_name_once_when_a_feed_binds(cx: &mut TestAppContext) {
+    use crate::timeline::Timeline;
+    use gpui::{ParentElement as _, div};
+    if !dev::enabled() {
+        return;
+    }
+
+    struct Timelines;
+    impl Render for Timelines {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(Timeline::new().id("list"))
+                .child(Timeline::new().id("named").feed(true).aria_label("Updates"))
+                .child(
+                    Timeline::new()
+                        .id("hidden")
+                        .feed(true)
+                        .render(|mut props, _, _, _| {
+                            props.attrs_mut().hidden = true;
+                            props.apply(div())
+                        }),
+                )
+                .child(Timeline::new().id("blank").feed(true).aria_label("  "))
+        }
+    }
+
+    dev::WARNINGS.take();
+    let (_, cx) = cx.add_window_view(|_, _| Timelines);
+    crate::testing::settle(cx);
+    let warnings = dev::WARNINGS.take();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("timeline#"));
+    assert!(warnings[0].ends_with("Timeline has no accessible name. Add text or an aria-label."));
+    crate::testing::settle(cx);
+    assert!(dev::WARNINGS.take().is_empty());
+}

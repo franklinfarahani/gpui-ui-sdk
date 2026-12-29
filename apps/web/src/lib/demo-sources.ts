@@ -204,6 +204,15 @@ examples(
 );
 
 examples(
+  ["demo", "details", "feed", "horizontal", "status"].map((name) => `timeline/${name}`),
+  "timeline/shared",
+);
+examples(
+  ["network", "trace", "virtualized", "zoom"].map((name) => `waterfall/${name}`),
+  "waterfall/shared",
+);
+
+examples(
   [
     "demo",
     "inline",

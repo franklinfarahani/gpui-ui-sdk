@@ -1,9 +1,10 @@
+use super::shared::{axis, bar_frame, focus_frame, width};
 use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, relative};
+use gpui::{App, Window, div, prelude::*, px, relative};
 use gpui_ui_sdk::waterfall::{
-    Waterfall, WaterfallAxis, WaterfallAxisProps, WaterfallBar, WaterfallCell,
-    WaterfallColumnHeader, WaterfallDataItem, WaterfallHeaderRow, WaterfallMark, WaterfallOptions,
-    WaterfallRow, WaterfallRowHeader, WaterfallRowProps, WaterfallTimeProps,
+    Waterfall, WaterfallBar, WaterfallCell, WaterfallColumnHeader, WaterfallDataItem,
+    WaterfallHeaderRow, WaterfallMark, WaterfallOptions, WaterfallRow, WaterfallRowHeader,
+    WaterfallRowProps, WaterfallTimeProps,
 };
 use std::rc::Rc;
 
@@ -16,8 +17,9 @@ const REQUESTS: [(&str, &str, f64, f64, &str); 6] = [
     ("avatar", "avatar.png", 860.0, 150.0, "36 kB"),
 ];
 
-pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, _: &mut App) -> impl IntoElement {
     let colors = styles::colors();
+    let narrow = width(window.viewport_size().width) < 480.;
     Waterfall::with_options(WaterfallOptions {
         items: REQUESTS
             .map(|(value, label, start, duration, _)| WaterfallDataItem {
@@ -48,50 +50,60 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         WaterfallHeaderRow::with_props(())
             .flex()
             .items_center()
+            .px(px(1.))
             .border_b_1()
             .border_color(colors.line)
-            .child(WaterfallColumnHeader::with_props(()).w_24().child("Name"))
             .child(
                 WaterfallColumnHeader::with_props(())
-                    .w(gpui::px(56.))
+                    .flex_none()
+                    .w_24()
+                    .child("Name"),
+            )
+            .child(
+                WaterfallColumnHeader::with_props(())
+                    .flex_none()
+                    .w(px(56.))
                     .child("Size"),
             )
             .child(
                 WaterfallColumnHeader::with_props(())
                     .relative()
                     .flex_1()
+                    .min_w_0()
                     .h_10()
+                    .px(px(1.))
                     .aria_label("Timeline")
-                    .child(
-                        WaterfallAxis::with_props(WaterfallAxisProps { max_ticks: 5 }).render(
-                            move |props, state, _, _| {
-                                props.apply(
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .text_xs()
-                                        .text_color(colors.muted)
-                                        .children(state.ticks.iter().map(|tick| {
-                                            div()
-                                                .absolute()
-                                                .left(relative(tick.position as f32 / 100.))
-                                                .child(tick.label.clone())
-                                        })),
-                                )
-                            },
-                        ),
-                    )
+                    .child(axis(5, window.viewport_size().width, 152.))
                     .child(
                         WaterfallMark::with_props(WaterfallTimeProps { time: 620. }).render(
                             move |props, state, _, _| {
                                 props.apply(
                                     div()
                                         .absolute()
-                                        .top_4()
+                                        .top_10()
+                                        .h(px(28. * REQUESTS.len() as f32))
                                         .left(relative(state.position as f32 / 100.))
                                         .text_xs()
-                                        .text_color(colors.muted)
-                                        .child("DOMContentLoaded"),
+                                        .whitespace_nowrap()
+                                        .w(px(1.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.))
+                                        .children(
+                                            (0..REQUESTS.len() * 4).map(|_| {
+                                                div().w_full().h(px(3.)).bg(colors.danger)
+                                            }),
+                                        )
+                                        .text_color(colors.danger)
+                                        .when(state.outside, |mark| mark.hidden())
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .bottom(relative(1.))
+                                                .when(narrow, |label| label.right_0())
+                                                .when(!narrow, |label| label.left_1())
+                                                .child("DOMContentLoaded"),
+                                        ),
                                 )
                             },
                         ),
@@ -102,30 +114,35 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         WaterfallRow::with_props(WaterfallRowProps {
             value: value.into(),
         })
+        .map(focus_frame)
         .flex()
         .items_center()
         .h_7()
-        .child(WaterfallRowHeader::with_props(()).w_24().child(label))
+        .with_state(move |row, state| row.when(state.selected, |row| row.bg(colors.surface_2)))
+        .child(
+            WaterfallRowHeader::with_props(())
+                .map(focus_frame)
+                .self_stretch()
+                .flex_none()
+                .w_24()
+                .flex()
+                .items_center()
+                .truncate()
+                .child(label),
+        )
         .child(
             WaterfallCell::with_props(())
-                .w(gpui::px(56.))
+                .map(focus_frame)
+                .self_stretch()
+                .flex_none()
+                .w(px(56.))
+                .flex()
+                .items_center()
                 .text_color(colors.muted)
                 .child(size),
         )
         .child(
-            WaterfallBar::with_props(()).render(move |props, state, _, _| {
-                props.apply(
-                    div().relative().flex_1().h_4().child(
-                        div()
-                            .absolute()
-                            .left(relative(state.start as f32 / 100.))
-                            .w(relative(state.size as f32 / 100.))
-                            .h_4()
-                            .bg(colors.ink)
-                            .rounded_sm(),
-                    ),
-                )
-            }),
+            WaterfallBar::with_props(()).render(|props, state, _, _| props.apply(bar_frame(state))),
         )
     }))
 }

@@ -56,6 +56,13 @@ const minHeights: Record<string, number> = {
   "select/disabled": 31,
   "select/form": 31,
   "select/positioning": 30,
+  // The native preview has a fixed viewport. Longer feeds and expanded
+  // release notes scroll inside it.
+  "timeline/demo": 27,
+  "timeline/status": 29,
+  "timeline/details": 30,
+  "timeline/feed": 26,
+  "waterfall/trace": 24,
 };
 
 /** The height of a demo's frame in pixels. */

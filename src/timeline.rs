@@ -16,7 +16,8 @@ use crate::{
     },
     kernel::{
         Attrs, Controller, Focusable, PartContext, Primitive, PrimitiveContext, PrimitiveInstance,
-        PropKind, PropSchema, Scope, SlotDefinition, SlotFactory, StatePatch, create_controller,
+        PropKind, PropSchema, Scope, Selects, SlotDefinition, SlotFactory, StatePatch,
+        create_controller, selects,
     },
     navigation::Orientation,
     parts::{PartElement, PartSpec, Root, RootPart},
@@ -253,14 +254,21 @@ impl Primitive for TimelineApi {
     }
 }
 
+fn ignore(field: &'static str) -> Selects<TimelineApi, ()> {
+    selects(field, field, |_| Vec::new(), |_| serde_json::Value::Null)
+}
+
 impl PartSpec for TimelineApi {
     type Primitive = Self;
     type Props = ();
     type State = TimelineState;
 
     fn slot() -> SlotDefinition<Self, (), TimelineState> {
-        SlotDefinition::<Self, (), _>::new("root", |s: &TimelineStore, _| s.root)
+        let slot = SlotDefinition::<Self, (), _>::new("root", |s: &TimelineStore, _| s.root)
             .roles(&[Role::Feed, Role::List])
+            .selects(ignore("stop"))
+            .selects(ignore("text"))
+            .selects(ignore("order"))
             .attrs(|s, _| Attrs {
                 role: Some(if s.root.feed { Role::Feed } else { Role::List }),
                 busy: s.root.feed && s.root.busy,
@@ -269,7 +277,26 @@ impl PartSpec for TimelineApi {
                     TimelineOrientation::Horizontal => gpui::Orientation::Horizontal,
                 }),
                 ..Attrs::default()
-            })
+            });
+        #[cfg(debug_assertions)]
+        let slot = slot.bind_native(|p, _, cx| {
+            if p.instance.get().root.feed
+                && crate::kernel::dev::enabled()
+                && p.around
+                    .find::<crate::parts::HiddenFromAccessibility>()
+                    .is_none()
+            {
+                let id = p.instance.id().clone();
+                p.handle.lease().check_name_after_mount(cx, move || {
+                    crate::kernel::warn(
+                        "Timeline has no accessible name. Add text or an aria-label.",
+                        Some((Self::NAME, Some(&id))),
+                    );
+                });
+            }
+            crate::kernel::Subscription::new(|| {})
+        });
+        slot
     }
 }
 
@@ -430,6 +457,51 @@ fn item_keydown(
     }
 }
 
+// DOM focus reveals the event. GPUI tracks each scroll offset separately.
+// Apply the inner displacement before checking a containing viewport.
+fn reveal_event(item: &crate::kernel::PartHandle, window: &mut Window) {
+    let Some(mut bounds) = item.bounds() else {
+        return;
+    };
+    let path = item.scroll_path.borrow();
+    let Some(path) = path.as_ref() else { return };
+    for (_, scroll) in path.0.iter().rev() {
+        let viewport = scroll.bounds();
+        let offset = scroll.offset();
+        let start = bounds.origin - viewport.origin - offset;
+        let max = scroll.max_offset();
+        let reveal = |offset: gpui::Pixels,
+                      size,
+                      start: gpui::Pixels,
+                      length: gpui::Pixels,
+                      max| {
+            -crate::lists::reveal_in_list(-offset, size, start..start + length, gpui::px(0.), max)
+        };
+        let target = gpui::point(
+            reveal(
+                offset.x,
+                viewport.size.width,
+                start.x,
+                bounds.size.width,
+                max.x,
+            ),
+            reveal(
+                offset.y,
+                viewport.size.height,
+                start.y,
+                bounds.size.height,
+                max.y,
+            ),
+        );
+        if target != offset {
+            scroll.set_offset(target);
+            bounds.origin += target - offset;
+            // Focus enters during draw, when GPUI ignores refresh requests.
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
+}
+
 /// Core timeline item definition.
 #[derive(Debug)]
 pub struct TimelineItemPart;
@@ -445,6 +517,28 @@ impl PartSpec for TimelineItemPart {
         })
         .roles(&[Role::Article, Role::ListItem])
         .key(|p| p.value.clone())
+        .selects(selects(
+            "stop",
+            "stop",
+            |p| vec![p.handle.key().clone(), "null".into()],
+            |s| serde_json::json!(s.stop),
+        ))
+        .selects(Selects::reader(
+            "text",
+            "text",
+            |p| vec![p.handle.key().clone()],
+            |before, after, notify| {
+                for key in &after.order {
+                    if ["title", "time", "description"].iter().any(|slot| {
+                        let part = (key.clone(), *slot);
+                        before.text.get(&part) != after.text.get(&part)
+                    }) {
+                        notify(key);
+                    }
+                }
+                false
+            },
+        ))
         .props(
             PropSchema::default()
                 .with("value", PropKind::Id)
@@ -488,7 +582,13 @@ impl PartSpec for TimelineItemPart {
         })
         .bind_native(|p, w, c| {
             let binding = p.instance.roving.bind(p.handle.clone(), w, c);
-            crate::kernel::Subscription::new(move || drop(binding))
+            let handle = Rc::downgrade(&p.handle);
+            let reveal = w.on_focus_in(p.handle.focus(), c, move |window, _| {
+                if let Some(item) = handle.upgrade() {
+                    reveal_event(&item, window);
+                }
+            });
+            crate::kernel::Subscription::new(move || drop((binding, reveal)))
         })
         .on_key_down(item_keydown)
     }
@@ -546,6 +646,11 @@ macro_rules! event_part {
                     event_state(s, p.handle.key(), owner.and_then(|owner| owner.status))
                 })
                 .requires_scope(|root, scope| belongs(root, scope).is_some())
+                // Index and count replace inherited CSS variables, so a change
+                // in order still reaches parts that lay out an event.
+                .selects(ignore("stop"))
+                .selects(ignore("text"))
+                .bind_rendered_text()
                 .attrs(|_, _| Attrs {
                     hidden: $hidden,
                     ..Attrs::default()
