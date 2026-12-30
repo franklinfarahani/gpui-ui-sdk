@@ -671,7 +671,9 @@ impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedRootPart<D
         .attrs(|state, part| {
             let options = part.instance.context.options();
             let field = &options.field;
-            let invalid = state.invalid || field.invalid;
+            let invalid = field
+                .invalid_override
+                .unwrap_or(state.invalid || field.invalid);
             let description = match (invalid, &field.description) {
                 (true, Some(message)) => Some(format!("Invalid value. {message}").into()),
                 (true, None) => Some("Invalid value".into()),
@@ -1378,6 +1380,102 @@ mod tests {
             assert!(instance.set_value(Some("09:08:07.123"), Default::default(), cx));
             assert_eq!(instance.get_value().as_deref(), Some("09:08:07"));
         });
+    }
+
+    #[gpui::test]
+    fn segmented_field_suppression_preserves_descriptions_and_validity(cx: &mut TestAppContext) {
+        use crate::field::{Field as FormField, FieldDescription};
+
+        type Projection = [(bool, Option<SharedString>); 2];
+        const DESCRIPTIONS: [&str; 2] = ["Use a future date", "Use business hours"];
+
+        struct Schedule {
+            invalid: Option<bool>,
+            date: DateInputController,
+            time: TimeInputController,
+            projected: Rc<RefCell<Projection>>,
+        }
+
+        impl Render for Schedule {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let field = |description| {
+                    let field = FormField::new().child(FieldDescription::new().child(description));
+                    match self.invalid {
+                        Some(value) => field.invalid(value),
+                        None => field,
+                    }
+                };
+                let capture = |index| {
+                    let projected = self.projected.clone();
+                    move |mut props: crate::kernel::PartProps,
+                          _: &DateInputState,
+                          _: &mut Window,
+                          _: &mut App| {
+                        let attrs = props.attrs_mut();
+                        projected.borrow_mut()[index] = (attrs.invalid, attrs.description.clone());
+                        props.apply(gpui::div())
+                    }
+                };
+                gpui::div()
+                    .child(
+                        field(DESCRIPTIONS[0]).child(
+                            DateInput::new()
+                                .controller(self.date.clone())
+                                .default_value("2026-10-16")
+                                .min("2026-10-17")
+                                .child(DateInputSegment::new("day"))
+                                .render(capture(0)),
+                        ),
+                    )
+                    .child(
+                        field(DESCRIPTIONS[1]).child(
+                            TimeInput::new()
+                                .controller(self.time.clone())
+                                .default_value("18:00")
+                                .max("17:00")
+                                .child(TimeInputSegment::new("hour"))
+                                .render(capture(1)),
+                        ),
+                    )
+            }
+        }
+
+        let date = create_date_input_controller();
+        let time = create_time_input_controller();
+        let projected = Rc::default();
+        let mut page = crate::testing::mount(cx, |_, _| Schedule {
+            invalid: None,
+            date: date.clone(),
+            time: time.clone(),
+            projected: Rc::clone(&projected),
+        });
+        let root = page.root().clone();
+        for (override_value, invalid) in [(None, true), (Some(false), false), (None, true)] {
+            root.update(page.context(), |state, cx| {
+                state.invalid = override_value;
+                cx.notify();
+            });
+            page.settle();
+            assert_eq!(
+                *projected.borrow(),
+                DESCRIPTIONS.map(|description| {
+                    let text = if invalid {
+                        format!("Invalid value. {description}").into()
+                    } else {
+                        description.into()
+                    };
+                    (invalid, Some(text))
+                }),
+            );
+            assert_eq!(
+                date.0.instance().unwrap().validity().flags,
+                [ValidityKey::RangeUnderflow]
+            );
+            assert_eq!(
+                time.0.instance().unwrap().validity().flags,
+                [ValidityKey::RangeOverflow]
+            );
+        }
     }
 
     struct FormView {

@@ -1108,6 +1108,8 @@ impl RenderOnce for FieldGroup {
 /// What a field and labels around a control pass down to it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FieldProps {
+    /// Explicit application override for controls with their own invalid state.
+    pub invalid_override: Option<bool>,
     pub label: Option<SharedString>,
     pub description: Option<SharedString>,
     pub name: Option<SharedString>,
@@ -1149,6 +1151,7 @@ impl Around {
             name: field.and_then(|field| field.name()),
             disabled: self.set_disabled || field.is_some_and(|field| field.disabled()),
             invalid: field.is_some_and(|field| field.api().invalid()),
+            invalid_override: field.and_then(|field| field.options().invalid),
         }
     }
 

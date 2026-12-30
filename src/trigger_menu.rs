@@ -671,6 +671,7 @@ pub struct TriggerMenuInput;
 
 impl TriggerMenuInput {
     /// Attaches a native Token Input or detaches the current one.
+    /// Cancelling the close of an open menu keeps the current editor attached.
     pub fn bind(
         menu: &mut TriggerMenu,
         editor: Option<&gpui::Entity<crate::token_input::TokenInput>>,

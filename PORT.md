@@ -106,8 +106,10 @@ live replacements in `set_items` and results from `with_loader`. Wrap each
 `TriggerMenuDataItem` in `TriggerMenuDataEntry::Item`, or use
 `TriggerMenuDataEntry::Text` for a string. Replace `with_groups` with
 `with_data` and build each group with `TriggerMenuGroup::entry`. The native
-loader drops a superseded future to cancel the request. When switching
-editors, the menu discards the old match and ignores its queued events.
+loader drops a superseded future to cancel the request. Replacing or detaching
+an editor requests a close if the menu is open. Cancelling that close keeps
+the original editor and its match. After a switch, the menu discards the old
+match and ignores queued events from the previous editor.
 The host owns the accessible properties of an external editor.
 
 For controlled reorder and transfer lists, replace the `controlled` flag
@@ -212,7 +214,8 @@ Custom controls receive the field's validation state in `kernel::Attrs::invalid`
 When constructing `Attrs` with an exhaustive struct literal, supply `invalid`
 or use `..Default::default()`. Applying the part props sets AccessKit's invalid
 state when the field exposes an error. Date and time input groups include
-the field’s description and visible errors. Application errors supplied through
+the field’s description and visible errors. `Field::invalid(false)` suppresses
+the group's invalid state and keeps its help text. Application errors supplied through
 `Field::invalid` and `FieldError` control presentation. The component’s own
 validation determines whether the form submits.
 

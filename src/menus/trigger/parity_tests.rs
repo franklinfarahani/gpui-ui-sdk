@@ -1456,6 +1456,73 @@ fn overlapping_trigger_actions_keep_the_first_announcement_deadline(cx: &mut Tes
 }
 
 #[gpui::test]
+fn cancelling_a_close_keeps_the_current_editor_and_its_subscription(cx: &mut TestAppContext) {
+    use crate::text::{TextInput, text_field_adapter};
+
+    for detach in [false, true] {
+        let (editor, cx) = cx.add_window_view(|window, cx| TextInput::new("Message", window, cx));
+        let veto = Rc::new(std::cell::Cell::new(true));
+        let completions = Rc::new(RefCell::new(Vec::new()));
+        let (menu, next) = cx.update(|window, cx| {
+            let next = cx.new(|cx| TextInput::new("Other", window, cx));
+            let focus = editor.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
+            let menu = cx.new(|cx| {
+                TriggerMenu::from_options(
+                    "People",
+                    focus,
+                    TriggerMenuOptions {
+                        editor: Some(Rc::new(text_field_adapter(&editor))),
+                        triggers: vec![people("@")],
+                        on_open_change: Some(Rc::new({
+                            let veto = veto.clone();
+                            move |open, _, details| {
+                                if !open && veto.get() {
+                                    details.cancel();
+                                }
+                            }
+                        })),
+                        on_open_change_complete: Some(Rc::new({
+                            let completions = completions.clone();
+                            move |open| completions.borrow_mut().push(open)
+                        })),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            (menu, next)
+        });
+        let rebind =
+            |menu: &mut TriggerMenu, window: &mut Window, cx: &mut Context<TriggerMenu>| {
+                if detach {
+                    menu.follow_token_editor(None, cx);
+                } else {
+                    menu.follow_editor(Rc::new(text_field_adapter(&next)), window, cx);
+                }
+            };
+        crate::testing::settle(cx);
+        cx.simulate_input("@");
+        crate::testing::settle(cx);
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        menu.update_in(cx, rebind);
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+        assert_eq!(*completions.borrow(), [true]);
+        cx.simulate_input("a");
+        crate::testing::settle(cx);
+        menu.read_with(cx, |menu, _| assert_eq!(menu.matched().unwrap().query, "a"));
+
+        veto.set(false);
+        menu.update_in(cx, rebind);
+        cx.simulate_input("l");
+        crate::testing::settle(cx);
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+        assert_eq!(*completions.borrow(), [true, false]);
+    }
+}
+
+#[gpui::test]
 fn a_queued_editor_update_cannot_open_suggestions_for_its_replacement(cx: &mut TestAppContext) {
     use crate::text::{
         EditorChange, EditorContent, EditorReplaceOptions, TextEditorAdapter, TextRange, TextRect,

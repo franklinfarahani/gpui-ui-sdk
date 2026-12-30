@@ -950,23 +950,24 @@ impl TriggerMenu {
     }
 
     /// Follows a native text editor adapter until another editor is attached.
+    /// Cancelling the close of an open menu keeps the current editor attached.
     pub fn follow_editor(
         &mut self,
         editor: Rc<dyn crate::text::TextEditorAdapter>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editor_attachment = self.editor_attachment.wrapping_add(1);
-        let attachment = self.editor_attachment;
-        self.editor_subscription.take();
-        if self.token_editor.is_some()
+        let replacing = self.token_editor.is_some()
             || self
                 .external_editor
                 .as_ref()
-                .is_some_and(|old| !Rc::ptr_eq(old, &editor))
-        {
-            self.reset_editor_match(cx);
+                .is_some_and(|old| !Rc::ptr_eq(old, &editor));
+        if replacing && !self.try_reset_editor_match(cx) {
+            return;
         }
+        self.editor_attachment = self.editor_attachment.wrapping_add(1);
+        let attachment = self.editor_attachment;
+        self.editor_subscription.take();
         self.token_editor = None;
         self.external_window = Some(window.window_handle());
         self.external_editor = Some(editor.clone());
@@ -1068,8 +1069,13 @@ impl TriggerMenu {
         self
     }
 
-    fn reset_editor_match(&mut self, cx: &mut Context<Self>) {
-        self.dismiss(cx);
+    fn try_reset_editor_match(&mut self, cx: &mut Context<Self>) -> bool {
+        // A closed menu or an already approved close has no proposal to veto.
+        let needs_close = self.is_open() && self.pending_owner_close.is_none();
+        let dismissed = self.dismiss_with_options(Default::default(), cx);
+        if needs_close && !dismissed {
+            return false;
+        }
         self.cancel_load();
         self.command = None;
         self.continuation = None;
@@ -1078,18 +1084,22 @@ impl TriggerMenu {
         self.editor_caret = None;
         self.editor_text.clear();
         self.refresh(cx);
+        true
     }
 
     /// Follows a token editor's edits until detached. Forward caret-only moves and keys separately.
+    /// Cancelling the close of an open menu prevents replacement or detachment.
     pub fn follow_token_editor(
         &mut self,
         editor: Option<&Entity<TokenInput>>,
         cx: &mut Context<Self>,
     ) {
+        if !self.try_reset_editor_match(cx) {
+            return;
+        }
         self.editor_subscription.take();
         self.external_editor = None;
         self.external_window = None;
-        self.reset_editor_match(cx);
         self.token_editor = editor.map(Entity::downgrade);
         if let Some(editor) = editor {
             self.sync_token_editor(editor, false, cx);
