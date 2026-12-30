@@ -37,7 +37,12 @@ export function Docs({
 
   return (
     <Provider {...props}>
-      <DocsLayout {...baseOptions()} tree={data.tree}>
+      <DocsLayout
+        {...baseOptions()}
+        tree={data.tree}
+        // Release the desktop sidebar column as soon as the mobile layout takes over.
+        containerProps={{ className: "max-md:transition-none" }}
+      >
         <DocsPage toc={toc}>
           <DocsTitle>{title}</DocsTitle>
           <DocsDescription>{description}</DocsDescription>

@@ -47,6 +47,21 @@ for (const width of [360, 640]) {
   }
 }
 
+test("the Popup guide fits on the first frame after resizing to a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await open(page, "/behaviors/create-popup/");
+  // Reading after setViewportSize resolves can miss the sidebar's first frame.
+  const resize = await page.evaluateHandle(() => ({
+    width: new Promise<number>((resolve) => {
+      window.addEventListener("resize", () => resolve(document.documentElement.scrollWidth), {
+        once: true,
+      });
+    }),
+  }));
+  await page.setViewportSize({ width: 390, height: 820 });
+  expect(await resize.evaluate(({ width }) => width)).toBeLessThanOrEqual(390);
+});
+
 test("search and the example come before technical detail on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await open(page, "/components/select/");
