@@ -142,6 +142,7 @@ test("keyboard alone reaches search, a guide and the live example and back out",
     await page.keyboard.press("Tab");
   await expect(search).toBeFocused();
   await page.keyboard.press("Enter");
+  await expect(page.getByPlaceholder("Search", { exact: true })).toBeFocused();
   await page.keyboard.type("create-typeahead");
   await expect(page.getByRole("option").first()).toHaveText(/Typeahead/);
   await page.keyboard.press("Enter");
