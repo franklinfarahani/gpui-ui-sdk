@@ -668,12 +668,23 @@ impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedRootPart<D
         SlotDefinition::new("root", |state: &DateInputState, _: &Part<DATE, G>| {
             state.clone()
         })
-        .attrs(|state, part| Attrs {
-            role: Some(Role::Group),
-            label: part.instance.context.options().field.label.clone(),
-            disabled: state.disabled,
-            description: state.invalid.then(|| "Invalid value".into()),
-            ..Default::default()
+        .attrs(|state, part| {
+            let options = part.instance.context.options();
+            let field = &options.field;
+            let invalid = state.invalid || field.invalid;
+            let description = match (invalid, &field.description) {
+                (true, Some(message)) => Some(format!("Invalid value. {message}").into()),
+                (true, None) => Some("Invalid value".into()),
+                (false, message) => message.clone(),
+            };
+            Attrs {
+                role: Some(Role::Group),
+                label: field.label.clone(),
+                disabled: state.disabled,
+                invalid,
+                description,
+                ..Default::default()
+            }
         })
         .on_mouse_down(|part, event, window, cx| {
             let state = part.instance.context.store().get();
@@ -1596,7 +1607,7 @@ mod tests {
     fn date_fields_clear_component_errors_even_while_disabled(cx: &mut TestAppContext) {
         use crate::{
             calendar::DateMatcher,
-            field::{Field as DateField, FieldError},
+            field::{Field as DateField, FieldError, FieldLabel},
             form::{Form, FormController},
         };
         struct Booking {
@@ -1604,12 +1615,17 @@ mod tests {
             date: DateInputController,
             unavailable: bool,
             disabled: bool,
+            server_error: Option<&'static str>,
             submissions: Rc<RefCell<Vec<Option<SharedString>>>>,
         }
         impl Render for Booking {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let submissions = self.submissions.clone();
                 let blocked = self.unavailable;
+                let mut field = DateField::new().name("due");
+                if !blocked && self.server_error.is_some() {
+                    field = field.invalid(true);
+                }
                 Form::new()
                     .controller(&self.form)
                     .on_submit(move |data, _, _| {
@@ -1620,8 +1636,8 @@ mod tests {
                         );
                     })
                     .child(
-                        DateField::new()
-                            .name("due")
+                        field
+                            .child(FieldLabel::new().child("Due date"))
                             .child(
                                 DateInput::new()
                                     .controller(self.date.clone())
@@ -1634,6 +1650,12 @@ mod tests {
                                     .child(DateInputSegment::new("month"))
                                     .child(DateInputSegment::new("year")),
                             )
+                            .children(self.server_error.map(|message| {
+                                FieldError::new()
+                                    .value("server")
+                                    .r#match(true)
+                                    .child(message)
+                            }))
                             .child(
                                 FieldError::new()
                                     .r#match(ValidityKey::CustomError)
@@ -1648,6 +1670,20 @@ mod tests {
                     )
             }
         }
+        fn assert_description(page: &mut crate::testing::Mounted<Booking>, expected: &str) {
+            let tree = page.accessibility_tree().unwrap();
+            let date = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == "Group" && node["aria"]["label"] == "Due date")
+                .expect("mounted date input group");
+            assert_eq!(
+                date["aria"]["description"].as_str().unwrap_or_default(),
+                expected
+            );
+        }
+
         for clear_disabled in [false, true] {
             let form = FormController::new();
             let date = create_date_input_controller();
@@ -1655,11 +1691,21 @@ mod tests {
             let mut page = crate::testing::mount(cx, |_, _| Booking {
                 form: form.clone(),
                 date: date.clone(),
-                unavailable: true,
+                unavailable: !clear_disabled,
                 disabled: false,
+                server_error: clear_disabled.then_some("Taken by the server."),
                 submissions: submissions.clone(),
             });
             page.settle();
+            let root = page.root().clone();
+            if clear_disabled {
+                assert_description(&mut page, "Invalid value. Taken by the server.");
+                root.update(page.context(), |host, cx| {
+                    host.unavailable = true;
+                    cx.notify();
+                });
+                page.settle();
+            }
             assert!(page.context().debug_bounds("date-error").is_none());
             page.context().update(|window, cx| form.submit(window, cx));
             page.settle();
@@ -1680,7 +1726,6 @@ mod tests {
             let problem = instance.validity();
             assert_eq!(problem.flags, [ValidityKey::CustomError]);
             assert_eq!(problem.message, "This date isn't available.");
-            let root = page.root().clone();
             if clear_disabled {
                 root.update(page.context(), |host, cx| {
                     host.disabled = true;
@@ -1706,6 +1751,15 @@ mod tests {
             assert!(Rc::ptr_eq(&instance, &date.0.instance().unwrap()));
             assert!(instance.validity().is_valid());
             assert!(page.context().debug_bounds("date-error").is_none());
+            if clear_disabled {
+                assert_description(&mut page, "Invalid value. Taken by the server.");
+                root.update(page.context(), |host, cx| {
+                    host.server_error = None;
+                    cx.notify();
+                });
+                page.settle();
+                assert_description(&mut page, "");
+            }
             page.context().update(|window, cx| form.submit(window, cx));
             assert_eq!(submissions.take(), [Some("2026-10-16".into())]);
         }

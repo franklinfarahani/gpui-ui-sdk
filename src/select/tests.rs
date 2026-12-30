@@ -535,6 +535,60 @@ fn the_mouse_opens_on_press_and_chooses_on_click(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn delayed_stationary_select_release_leaves_covering_option_unselected(cx: &mut TestAppContext) {
+    for (shift_trigger, dx, delay, selected) in [
+        (false, 0., 300, false),
+        (true, 0., 300, false),
+        (true, 4., 300, false),
+        (true, 5., 0, true),
+    ] {
+        let shift = Rc::new(std::cell::Cell::new(px(0.)));
+        let offset = shift.clone();
+        let page = mount(cx, move |select| {
+            select.child(trigger().ml(offset.get())).child(
+                SelectContent::new()
+                    .anchor(point(px(0.), px(10.)))
+                    .align(crate::platform::Align::Start)
+                    .side_offset(px(0.))
+                    .collision_padding(px(0.))
+                    .w(px(120.))
+                    .child(item("viewer", "Viewer")),
+            )
+        });
+        let at = page.cx.debug_bounds("select-trigger").unwrap().center();
+        page.cx
+            .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        if shift_trigger {
+            shift.set(px(180.));
+            page.cx.update(|window, _| window.refresh());
+        }
+        crate::testing::settle(page.cx);
+        let release = at + point(px(dx), px(0.));
+        assert!(
+            page.cx
+                .debug_bounds("select-item-viewer")
+                .unwrap()
+                .contains(&release)
+        );
+        assert_eq!(
+            page.cx
+                .debug_bounds("select-trigger")
+                .unwrap()
+                .contains(&release),
+            !shift_trigger
+        );
+        page.cx
+            .executor()
+            .advance_clock(Duration::from_millis(delay));
+        page.cx
+            .simulate_mouse_up(release, MouseButton::Left, Modifiers::default());
+        crate::testing::settle(page.cx);
+        assert_eq!(page.value().as_deref(), selected.then_some("viewer"));
+        assert_eq!(page.select.is_open(), !selected);
+    }
+}
+
+#[gpui::test]
 fn dragging_from_the_trigger_chooses_on_release(cx: &mut TestAppContext) {
     let mut page = mount(cx, roles);
     let trigger = page.at("select-trigger");

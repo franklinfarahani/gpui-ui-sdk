@@ -611,15 +611,15 @@ impl Agent {
         let policy = self.policy.clone().unwrap_or_default();
         let ticket = self.calls.reserve();
         cx.spawn_in(window, async move |agent, cx| {
-            let step_index = std::cell::Cell::new(0);
-            let awaiting = std::cell::Cell::new(None::<String>);
+            let mut step_index = 0;
+            let mut awaiting = None;
             use futures_util::{
                 FutureExt,
                 future::{Either, select},
             };
             let signal = cancellation(signal);
-            let report = std::cell::RefCell::new(None::<Batch>);
-            let mut cancellation_cx = cx.clone();
+            let mut report = None;
+            let mut inspection = None;
             let capture = |cx: &mut gpui::AsyncWindowContext| {
                 cx.update(|_, cx| agent.upgrade().map(|a| a.read(cx).capture(cx)))
                     .ok()
@@ -639,16 +639,15 @@ impl Agent {
                 batch.finish(result, after, retired)
             };
             let check_signal = || signal.clone().now_or_never().is_some();
-            let run = std::pin::pin!(async {
+            let run = async {
                 ticket.enter().await;
-                report.replace(Some(Batch::new(capture(cx).unwrap_or_default())));
+                let batch = report.insert(Batch::new(capture(cx).unwrap_or_default()));
                 let mut result = Ok(());
                 'steps: for (step, request) in steps.iter().enumerate() {
-                    step_index.set(step);
+                    step_index = step;
                     let mut remaining = super::OWNER_ATTEMPTS;
                     let mut approved: Option<Approval> = None;
                     let mut discovery = super::Discovery::default();
-                    let mut inspection = None;
                     loop {
                         if check_signal() {
                             result = Err(super::cancelled_step(step, request));
@@ -681,7 +680,7 @@ impl Agent {
                                         request,
                                         &authorize,
                                         Some(window),
-                                        &mut report.borrow_mut().as_mut().unwrap().warning,
+                                        &mut batch.warning,
                                         &mut discovery,
                                         cx,
                                     )?;
@@ -722,9 +721,6 @@ impl Agent {
                                         .await;
                                 }
                                 if !ready() {
-                                    if let Some(mut inspection) = inspection.take() {
-                                        inspection.close(cx);
-                                    }
                                     result = Err(Failure::action(
                                         step,
                                         steps.len(),
@@ -736,11 +732,11 @@ impl Agent {
                             continue;
                         }
                         if let Some(prompt) = decision.take() {
-                            awaiting.set(Some(format!(
+                            awaiting = Some(format!(
                                 "{} on {} was cancelled.",
                                 prompt.goal.action, prompt.component.id
-                            )));
-                            let checked = |answer| {
+                            ));
+                            let mut checked = |answer| {
                                 if check_signal() {
                                     Err(awaiting.take().expect("approval is active"))
                                 } else {
@@ -758,11 +754,8 @@ impl Agent {
                                 || prompt.timeout_message(timeout),
                             )
                             .await;
-                            awaiting.set(None);
+                            awaiting = None;
                             if let Err(message) = answer {
-                                if let Some(mut inspection) = inspection.take() {
-                                    inspection.close(cx);
-                                }
                                 result = Err(Failure { step, message });
                                 break 'steps;
                             }
@@ -810,9 +803,10 @@ impl Agent {
                                     break 'steps;
                                 }
                                 None => {
+                                    if let Some(mut inspection) = inspection.take() {
+                                        inspection.close(cx);
+                                    }
                                     let after = capture(cx).unwrap_or_default();
-                                    let mut report = report.borrow_mut();
-                                    let batch = report.as_mut().unwrap();
                                     batch.record(&outcome.info, &goal, after);
                                     batch.log[step]["result"] =
                                         json!(format!("{} is still running.", request.action));
@@ -846,12 +840,7 @@ impl Agent {
                             }
                         }
                         if outcome.deferred {
-                            report
-                                .borrow_mut()
-                                .as_mut()
-                                .unwrap()
-                                .order
-                                .push(outcome.info.id);
+                            batch.order.push(outcome.info.id);
                             if remaining == 0 {
                                 result = Err(Failure {
                                     step,
@@ -872,34 +861,37 @@ impl Agent {
                             });
                             break 'steps;
                         };
-                        report
-                            .borrow_mut()
-                            .as_mut()
-                            .unwrap()
-                            .record(&outcome.info, &goal, after);
+                        batch.record(&outcome.info, &goal, after);
                         break;
                     }
                 }
-                finish(report.take().unwrap(), result, cx)
-            });
-            match select(signal.clone(), run).await {
-                Either::Right((result, _)) => result,
-                Either::Left(_) => {
-                    let step = step_index.get();
-                    if let Some(batch) = report.take() {
-                        finish(
-                            batch,
-                            Err(awaiting.take().map_or_else(
-                                || super::cancelled_step(step, &steps[step]),
-                                |message| Failure { step, message },
-                            )),
-                            &mut cancellation_cx,
-                        )
-                    } else {
-                        cancelled(&steps, step)
-                    }
+                result
+            };
+            let outcome = {
+                let run = std::pin::pin!(run);
+                match select(signal.clone(), run).await {
+                    Either::Right((result, _)) => Some(result),
+                    Either::Left(_) => None,
                 }
+            };
+            // Finish temporary UI before taking the response snapshot or releasing
+            // the queue ticket, including when cancellation interrupted an await.
+            if let Some(mut inspection) = inspection {
+                inspection.close(cx);
             }
+            let Some(batch) = report else {
+                return cancelled(&steps, step_index);
+            };
+            let result = outcome.unwrap_or_else(|| {
+                Err(awaiting.map_or_else(
+                    || super::cancelled_step(step_index, &steps[step_index]),
+                    |message| Failure {
+                        step: step_index,
+                        message,
+                    },
+                ))
+            });
+            finish(batch, result, cx)
         })
     }
 }

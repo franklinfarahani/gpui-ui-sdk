@@ -502,12 +502,6 @@ pub(super) struct SearchField {
     pub _changes: Subscription,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct TriggerPress {
-    pub at: Duration,
-    pub position: Point<Pixels>,
-}
-
 /// The select's API, which its slots and controller call.
 pub struct SelectApi {
     pub(super) context: PrimitiveContext<Self>,
@@ -522,7 +516,7 @@ pub struct SelectApi {
     pub(super) layout: Rc<PopupLayout>,
     pub(super) content: RefCell<SelectContentProps>,
     pub(super) typeahead: RefCell<Typeahead>,
-    pub(super) press: Cell<Option<TriggerPress>>,
+    pub(super) press: Cell<Option<Point<Pixels>>>,
     pub(super) pointer: Cell<Option<Point<Pixels>>>,
     pub(super) label: RefCell<Option<SharedString>>,
     headings: crate::lists::group_labels::Headings,

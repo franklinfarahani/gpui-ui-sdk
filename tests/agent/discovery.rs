@@ -137,6 +137,72 @@ fn choose(
 }
 
 #[gpui::test]
+async fn cancellation_closes_a_temporary_select_before_reporting_page_values(
+    cx: &mut TestAppContext,
+) {
+    use gpui_ui_sdk::page::{AgentActOptions, create_agent};
+
+    let (page, _agent, cx) = mount_discovery(cx, false, false, false, false);
+    let binding = page.update_in(cx, |page, window, cx| {
+        page.outside.focus(window, cx);
+        page.binding.clone()
+    });
+    let bridge = cx.update(|_, cx| create_agent(Default::default(), cx));
+    let id = bridge.entity().update(cx, |agent, cx| {
+        agent.track(&binding, Access::Interactive, cx);
+        // An independent control can observe the temporary popup through on_open_change.
+        agent.bind(
+            &page,
+            ("input", "Popup visible"),
+            Access::Interactive,
+            |page| State::writable(json!(page.opened)),
+            |_, _, _, _| unreachable!(),
+            cx,
+        )
+    });
+    let (cancel, signal) = futures_channel::oneshot::channel();
+    let task = cx.update(|window, cx| {
+        bridge.act_in(
+            &[AgentStep {
+                r#ref: "Plan".into(),
+                action: "setValue".into(),
+                args: vec![json!("Free plan")],
+            }],
+            AgentActOptions {
+                signal: Some(signal),
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    page.read_with(cx, |page, _| assert_eq!(*page.requested.borrow(), [true]));
+    cancel.send(()).unwrap();
+    let result = task.await;
+    assert_eq!(result["ok"], false, "{result}");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled"),
+        "{result}"
+    );
+    assert_eq!(
+        result["values"][format!("{id} Popup visible")],
+        false,
+        "{result}"
+    );
+    page.update_in(cx, |page, window, _| {
+        assert_eq!(*page.requested.borrow(), [true, false]);
+        assert!(!page.select.is_open());
+        assert!(page.select.get_value().is_none());
+        assert!(page.outside.is_focused(window));
+    });
+    let retry = choose(bridge.entity(), cx, json!("Free plan")).await;
+    assert_eq!(retry["ok"], true, "{retry}");
+}
+
+#[gpui::test]
 async fn select_inspection_canonicalizes_then_checks_marks_without_leaving_focus(
     cx: &mut TestAppContext,
 ) {

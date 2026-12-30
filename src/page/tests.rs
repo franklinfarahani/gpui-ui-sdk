@@ -1558,6 +1558,43 @@ async fn closed_queries_ask_once_per_route_and_do_not_open_sections(cx: &mut Tes
     assert_eq!(labels(&result), ["Settings"]);
     assert_eq!(host.take(), [json!("Notifications"), json!("Advanced")]);
     assert_eq!(asked.take().len(), 3);
+
+    // Stop during nested discovery. No later sibling or section should be probed.
+    let (cancel, signal) = oneshot::channel();
+    let dispatch = register_tools(&page, {
+        let cancel = std::cell::RefCell::new(Some(cancel));
+        let host = host.clone();
+        move |step| {
+            host.borrow_mut().push(step.args[0].clone());
+            if step.component == "accordion" {
+                cancel.take().unwrap().send(()).unwrap();
+            }
+            gpui::Task::ready(true)
+        }
+    });
+    let result = cx
+        .update(|window, cx| {
+            dispatch(
+                "act",
+                &json!({"steps":[set("Nothing by this name", "Rome")]}),
+                AgentActOptions {
+                    signal: Some(signal),
+                },
+                window,
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(result["ok"], false, "{result}");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cancelled"),
+        "{result}"
+    );
+    assert_eq!(host.take(), [json!("Notifications"), json!("email")]);
+    assert_eq!(asked.take().len(), 3);
     cx.update(|_, cx| {
         assert_eq!(settings.read(cx), "General");
         assert_eq!(nested.read(cx), &json!([]));

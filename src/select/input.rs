@@ -1,6 +1,6 @@
 //! A select's keys and pointer presses, as a native select takes them.
 
-use super::core::{InitialHighlight, SelectApi, SelectModal, TriggerPress, how};
+use super::core::{InitialHighlight, SelectApi, SelectModal, how};
 use crate::{
     kernel::{ChangeReason, InputEvent, Press, is_composing},
     lists::{Step, arrow_step, typed},
@@ -10,10 +10,7 @@ use gpui::{
     App, ClickEvent, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Window,
 };
-use std::time::Duration;
-
-// How long a press, or how far a drag, before releasing over an item chooses it.
-const HOLD: Duration = Duration::from_millis(200);
+// How far a drag must go before releasing over an item chooses it.
 const DRAG: f64 = 4.;
 
 fn used(window: &mut Window, cx: &mut App) {
@@ -230,10 +227,7 @@ impl SelectApi {
             self.hide(how, true, window, cx);
             return;
         }
-        self.press.set(Some(TriggerPress {
-            at: self.now(cx),
-            position: event.position,
-        }));
+        self.press.set(Some(event.position));
         self.focus(window, cx);
         self.show(InitialHighlight::Selected, how, window, cx);
     }
@@ -259,8 +253,7 @@ impl SelectApi {
         }
     }
 
-    /// Releasing over an item after dragging or holding from the trigger
-    /// chooses it. A quick click never does, even when the list covers the trigger.
+    /// Releasing over an item after dragging from the trigger chooses it.
     pub(super) fn release_over(
         &self,
         key: &str,
@@ -271,9 +264,10 @@ impl SelectApi {
         let Some(press) = self.press.take() else {
             return;
         };
-        let held = self.now(cx).saturating_sub(press.at) >= HOLD;
-        let moved = (event.position - press.position).magnitude() > DRAG;
-        if (held || moved) && !self.on_trigger(event.position) {
+        // GPUI has no physical mouse event timestamps. A redraw can delay a
+        // release and move the trigger under a stationary pointer.
+        let moved = (event.position - press).magnitude() > DRAG;
+        if moved && !self.on_trigger(event.position) {
             let input = InputEvent::MouseUp(event.clone());
             self.choose(key, how(ChangeReason::ItemPress, Some(input)), window, cx);
         }

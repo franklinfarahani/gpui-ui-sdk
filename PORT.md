@@ -44,6 +44,11 @@ When migrating a query, use `from: Some(50)` with `within` to skip 50 items.
 Leave `from` at `None` for a page-wide search. Core rejects even an explicit
 zero offset without a list.
 
+Closed-section searches use registered metadata and leave the original tab and
+accordion state intact. Cancelling an action ends temporary option inspection
+before the agent reports page values. A section deliberately revealed for a
+known target stays open.
+
 Replace `AgentButton::set_pending` with `with_async_action`. Return the
 future for the work that blocks another press. `is_pending()` follows
 that future until it completes.
@@ -101,7 +106,9 @@ live replacements in `set_items` and results from `with_loader`. Wrap each
 `TriggerMenuDataItem` in `TriggerMenuDataEntry::Item`, or use
 `TriggerMenuDataEntry::Text` for a string. Replace `with_groups` with
 `with_data` and build each group with `TriggerMenuGroup::entry`. The native
-loader drops a superseded future to cancel the request.
+loader drops a superseded future to cancel the request. When switching
+editors, the menu discards the old match and ignores its queued events.
+The host owns the accessible properties of an external editor.
 
 For controlled reorder and transfer lists, replace the `controlled` flag
 and calls to `replace_order` or `replace_lists` with a `key` callback that
@@ -204,7 +211,10 @@ Hosts that support autofill can read `forms::InputHints::auto_complete`.
 Custom controls receive the field's validation state in `kernel::Attrs::invalid`.
 When constructing `Attrs` with an exhaustive struct literal, supply `invalid`
 or use `..Default::default()`. Applying the part props sets AccessKit's invalid
-state when the field exposes an error.
+state when the field exposes an error. Date and time input groups include
+the field’s description and visible errors. Application errors supplied through
+`Field::invalid` and `FieldError` control presentation. The component’s own
+validation determines whether the form submits.
 
 ### Components
 
@@ -338,7 +348,7 @@ state when the field exposes an error.
 - **Images.** Use `crop_image` for bytes, a path or decoded pixels and `crop_image_url` for an HTTP or HTTPS request through the GPUI app. Image Cropper accepts both paths and HTTP URLs in `src`. The host supplies codecs and the Avatar resource cache. Browser image attributes, canvas filtering, ellipse antialiasing and exact encoded bytes can differ. GPUI supplies phased drag and pinch events. Forward the slider's event to `ImageCropperZoom::input` and `commit` to preserve the source of an adjustment.
 - **Automation.** Hosts explicitly register views, section relationships and approval rules. There is no automatic browser discovery. Immediate actions and window tasks have different timing. Pending work can outlive the caller. An unacknowledged controlled update can time out. `seek_in` waits up to one second for each owner acknowledgment. Native history requires a visible original registration. Synchronous seek and selective undo require an idle queue and immediate acceptance. Observers report applied changes by default. Checkboxes, switches and sliders supply request timing and input details. Registered password and OTP kinds are redacted automatically. Other sensitive controls need an explicit access policy. A replacement view can reuse a retired ref. It cannot inherit a pending approval or an undo request from the original view.
 - **Language and input.** Date parsing and display share 949 locale profiles. Hawaiian input also accepts Roman month names from Node’s short dates. Labels use midnight UTC and the five calendars whose months match the Gregorian grid. Named time zones use Jiff and its available time zone database. Number parsing learns symbols from the formatter, including regional currency and unit names. The generated profiles sample plural forms and range layouts. Unusual compound units, sparse date and time fields in ranges, and options beyond the Rust formatter types can differ from the host’s Intl. Caret behavior in mixed-direction text and platform IME composition need testing outside GPUI's simulated environment.
-- **Interaction.** The host supplies relative deltas and lock-loss notifications for pointer lock. GPUI 0.3 omits physical mouse event timestamps. To avoid selecting an item that appears under a stationary click during a slow render, Menu requires at least 200 ms between dispatched events and more than four logical pixels of movement for the opening release to select or dismiss. GPUI sets a minimum touch hold delay. The immediate touch handle consumes short taps. Use `DragBinding::touch_hold_handle` to allow clicks and scrolling before pickup. Drawer handles and sheet surfaces track native pointer gestures. Pass the scroll handle for a scrolling panel. Browser scroll snapping uses native GPUI gesture handling here. The OS owns edge navigation and GPUI has no Safari toolbar. A `Connect` gesture tracks one pointer. `CanvasViewport` can track several raw touch IDs or handle a GPUI pinch event. Route one representation of a gesture to avoid applying it twice. The desktop portal eyedropper requires a Linux portal or a host callback. Screen reader announcements, hardware gestures and camera capture still need device testing.
+- **Interaction.** The host supplies relative deltas and lock-loss notifications for pointer lock. GPUI 0.3 omits physical mouse event timestamps. To avoid selecting an item that appears under a stationary click during a slow render, Menu requires at least 200 ms between dispatched events and more than four logical pixels of movement for the opening release to select or dismiss. Select accepts an opening drag of more than four logical pixels released off the trigger, even on a quick drag. A stationary hold leaves the list open. GPUI sets a minimum touch hold delay. The immediate touch handle consumes short taps. Use `DragBinding::touch_hold_handle` to allow clicks and scrolling before pickup. Drawer handles and sheet surfaces track native pointer gestures. Pass the scroll handle for a scrolling panel. Browser scroll snapping uses native GPUI gesture handling here. The OS owns edge navigation and GPUI has no Safari toolbar. A `Connect` gesture tracks one pointer. `CanvasViewport` can track several raw touch IDs or handle a GPUI pinch event. Route one representation of a gesture to avoid applying it twice. The desktop portal eyedropper requires a Linux portal or a host callback. Screen reader announcements, hardware gestures and camera capture still need device testing.
 - **Component options.** A mapped control can expose fewer event hooks than its web counterpart. Resizable reports changes and commits separately. Popup triggers register their measured bounds with their controller. Applications using `OverlayHost` supply sibling trigger bounds themselves. Menu, Menubar and Select panels render alongside the dialog’s scrolling content, including submenus beyond its edge. Independently deferred descendants can still escape the modal’s accessibility subtree.
 
 ### Verification scope

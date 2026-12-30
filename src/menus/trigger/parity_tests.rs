@@ -1454,3 +1454,117 @@ fn overlapping_trigger_actions_keep_the_first_announcement_deadline(cx: &mut Tes
             .contains("Loading")
     );
 }
+
+#[gpui::test]
+fn a_queued_editor_update_cannot_open_suggestions_for_its_replacement(cx: &mut TestAppContext) {
+    use crate::text::{
+        EditorChange, EditorContent, EditorReplaceOptions, TextEditorAdapter, TextRange, TextRect,
+    };
+
+    type Listener = Box<dyn FnMut(EditorChange, &mut App)>;
+
+    #[derive(Default)]
+    struct Editor {
+        text: std::cell::Cell<&'static str>,
+        listener: RefCell<Option<Listener>>,
+    }
+
+    impl TextEditorAdapter for Editor {
+        fn element(&self, _: &App) -> Option<FocusHandle> {
+            None
+        }
+
+        fn text_before(&self, _: usize, _: &Window, _: &App) -> Option<(String, usize)> {
+            Some((self.text.get().into(), 0))
+        }
+
+        fn selection(&self, _: &Window, _: &App) -> Option<TextRange> {
+            let end = self.text.get().len();
+            Some((end..end).into())
+        }
+
+        fn rect_at(&self, _: usize, _: &App) -> Option<TextRect> {
+            None
+        }
+
+        fn replace(
+            &self,
+            _: TextRange,
+            _: EditorContent,
+            _: EditorReplaceOptions,
+            _: &mut Window,
+            _: &mut App,
+        ) {
+            panic!("no suggestion should be applied");
+        }
+
+        fn subscribe(&self, listener: Listener, _: &mut App) -> Option<Subscription> {
+            self.listener.replace(Some(listener));
+            None
+        }
+
+        fn composing(&self, _: &App) -> bool {
+            false
+        }
+
+        fn tokens(&self) -> bool {
+            false
+        }
+
+        fn submit(&self, _: &mut Window, _: &mut App) {}
+    }
+
+    for same_adapter in [false, true] {
+        let old = Rc::new(Editor::default());
+        let replacement = if same_adapter {
+            old.clone()
+        } else {
+            Rc::new(Editor::default())
+        };
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let focus = cx.focus_handle();
+            let mut menu = TriggerMenu::from_options(
+                "People",
+                focus,
+                TriggerMenuOptions {
+                    triggers: vec![people("@")],
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            menu.follow_editor(old.clone(), window, cx);
+            menu
+        });
+
+        cx.update(|window, cx| {
+            old.listener.borrow_mut().as_mut().unwrap()(EditorChange::CompositionEnd, cx);
+            menu.update(cx, |menu, cx| {
+                menu.follow_editor(replacement.clone(), window, cx)
+            });
+            replacement.text.set("@");
+        });
+        crate::testing::settle(cx);
+
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+        menu.update(cx, |menu, cx| {
+            assert!(!menu.handle_key(&Keystroke::parse("enter").unwrap(), cx));
+        });
+
+        cx.update(|_, cx| {
+            replacement.listener.borrow_mut().as_mut().unwrap()(EditorChange::CompositionEnd, cx);
+        });
+        crate::testing::settle(cx);
+        assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+
+        // The same trigger at the same offset in another document isn't a user edit.
+        let next = Rc::new(Editor::default());
+        next.text.set("@");
+        menu.update_in(cx, |menu, window, cx| menu.follow_editor(next, window, cx));
+        crate::testing::settle(cx);
+        assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+        menu.update(cx, |menu, cx| {
+            assert!(!menu.handle_key(&Keystroke::parse("enter").unwrap(), cx));
+        });
+    }
+}
