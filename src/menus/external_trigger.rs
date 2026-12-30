@@ -492,9 +492,11 @@ impl MenuTrigger {
                 state.bind_shortcuts(Some(id.clone()), &self.props, &trigger.focus, window, cx);
             });
         }
-        let open = target
+        let active = target
             .upgrade()
-            .is_some_and(|state| state.open.get() && state.external.expanded(&id));
+            .filter(|state| state.external.expanded(&id));
+        let open = active.as_ref().is_some_and(|state| state.open.get());
+        let controls = active.map(|state| state.panel_target.clone());
         let menu = controller.target();
         let member = menu.as_ref().and_then(|target| {
             let menu = target.upgrade()?;
@@ -580,6 +582,9 @@ impl MenuTrigger {
         .child(trigger.clone().measure(target, Some(button), cx))
         .a11y_synthetic_children(move |tree| {
             super::menu_trigger_accessibility(tree.parent_node(), disabled, true);
+            if let Some(controls) = &controls {
+                controls.link(tree.parent_node());
+            }
         })
         .when(!focusable, |element| {
             element.on_any_mouse_down(|_, window, _| window.prevent_default())
@@ -783,8 +788,10 @@ mod tests {
                 ..Default::default()
             },
         );
+        view.context().simulate_accessibility_activation();
         view.context().update(|window, _| window.activate_window());
         view.settle();
+        crate::platform::assert_link(view.context(), Some("Menu"));
         let first = view.part("First").unwrap();
         let second = view.part("Second").unwrap();
         assert_eq!(view.part("First-open"), Some(first));
@@ -793,6 +800,7 @@ mod tests {
         assert_eq!(controller.get_payload(), None);
         view.click(second, Modifiers::default());
         view.settle();
+        crate::platform::assert_link(view.context(), Some("Menu"));
         assert_eq!(view.part("Second-open"), Some(second));
         assert_eq!(view.part("First-open"), None);
         view.context().update(|window, cx| {
@@ -807,11 +815,13 @@ mod tests {
             drop(controller.open(Default::default(), window, cx));
         });
         view.settle();
+        crate::platform::assert_link(view.context(), Some("Menu"));
         assert_eq!(view.part("Second-open"), Some(second));
         assert!(controller.anchor().unwrap().contains(&second));
         assert_eq!(controller.get_payload(), None);
         view.context().update(|_, cx| assert!(controller.hide(cx)));
         view.settle();
+        crate::platform::assert_link(view.context(), None);
         view.context().update(|window, cx| {
             assert!(
                 controller

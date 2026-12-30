@@ -356,6 +356,7 @@ fn an_outside_press_listener_leaves_escape_with_the_native_layer(cx: &mut TestAp
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             bind_popup_input(
+                "test-input",
                 None,
                 None,
                 None,

@@ -4,6 +4,61 @@ use gpui::{Context, IntoElement, Render, TestAppContext, prelude::*};
 use std::cell::Cell;
 
 #[gpui::test]
+fn trigger_controls_panel_only_while_mounted(app: &mut TestAppContext) {
+    struct Disclosure {
+        controller: CollapsibleController,
+        panel: bool,
+        keep: bool,
+    }
+
+    impl Render for Disclosure {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let root = Collapsible::new()
+                .controller(self.controller.clone())
+                .child(CollapsibleTrigger::new().child("Details"));
+            if self.panel {
+                root.child(
+                    CollapsiblePanel::new()
+                        .keep_mounted(self.keep)
+                        .child("More information"),
+                )
+            } else {
+                root
+            }
+        }
+    }
+
+    fn check(cx: &mut gpui::VisualTestContext, mounted: bool) {
+        crate::testing::settle(cx);
+        crate::platform::assert_link(cx, mounted.then_some("Group"));
+    }
+
+    let controller = create_collapsible_controller();
+    let (view, cx) = app.add_window_view(|_, _| Disclosure {
+        controller: controller.clone(),
+        panel: true,
+        keep: false,
+    });
+    cx.simulate_accessibility_activation();
+    check(cx, false);
+    cx.update(|_, cx| assert!(controller.open(CollapsibleChangeOptions::default(), cx)));
+    check(cx, true);
+    cx.update(|_, cx| assert!(controller.close(CollapsibleChangeOptions::default(), cx)));
+    check(cx, false);
+    view.update(cx, |host, cx| {
+        host.keep = true;
+        cx.notify();
+    });
+    check(cx, true);
+    view.update(cx, |host, cx| {
+        host.panel = false;
+        cx.notify();
+    });
+    cx.update(|_, cx| assert!(controller.open(CollapsibleChangeOptions::default(), cx)));
+    check(cx, false);
+}
+
+#[gpui::test]
 fn closed_disclosure_binds_its_panel_on_press_or_when_retained(cx: &mut TestAppContext) {
     struct Disclosure {
         controller: CollapsibleController,

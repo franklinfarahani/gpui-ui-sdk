@@ -807,6 +807,7 @@ pub struct Command {
     composed: Rc<Vec<ComposedPage>>,
     input: CommandInput,
     list: CommandList,
+    list_target: crate::platform::ControlTarget,
     separator: Rc<dyn Fn() -> Div>,
     empty: CommandEmpty,
     status: CommandStatus,
@@ -1057,6 +1058,7 @@ impl Command {
         }));
         let cause = Rc::new(std::cell::Cell::new(CommandValueChangeReason::InputChange));
         let pending_page = PendingPage::default();
+        let list_target = crate::platform::ControlTarget::default();
         let engine = cx.new(|cx| {
             let mut engine = Engine::new(
                 label.clone(),
@@ -1072,6 +1074,9 @@ impl Command {
                 window,
                 cx,
             );
+            engine.input.update(cx, |input, _| {
+                input.controls = Some(list_target.clone());
+            });
             engine.sync_pages(
                 options.pages.as_deref().unwrap_or(&options.default_pages),
                 cx,
@@ -1151,6 +1156,7 @@ impl Command {
             composed: Rc::default(),
             input: CommandInput::default(),
             list: CommandList::default(),
+            list_target,
             separator: Rc::new(div),
             empty: CommandEmpty::default(),
             status: CommandStatus::default(),
@@ -1761,7 +1767,7 @@ impl Render for Command {
             .child(input)
             .children(status)
             .children(empty)
-            .child(list)
+            .child(self.list_target.wrap(list))
             .children(
                 pending.map(|text| crate::foundation::forms::announcement("command-pending", text)),
             )

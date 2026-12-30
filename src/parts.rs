@@ -207,6 +207,7 @@ fn wrap_at(
         scope,
         child: child.into_any_element(),
         id,
+        control_target: None,
         leases: handles.iter().map(|handle| handle.lease()).collect(),
         handles,
     }
@@ -219,6 +220,9 @@ struct Scoped {
     scope: Scope,
     child: AnyElement,
     id: Option<ElementId>,
+    // The scoped element is the panel boundary even when an author supplies
+    // a custom host. The flag marks a panel retained in the closed state.
+    control_target: Option<(crate::platform::ControlTarget, bool)>,
     handles: Vec<Rc<PartHandle>>,
     leases: Vec<Rc<Lease>>,
 }
@@ -254,6 +258,18 @@ impl Element for Scoped {
         None
     }
 
+    fn a11y_role(&self) -> Option<gpui::accesskit::Role> {
+        self.control_target
+            .as_ref()
+            .map(|_| gpui::accesskit::Role::Group)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        if let Some((_, true)) = self.control_target {
+            node.set_hidden();
+        }
+    }
+
     fn request_layout(
         &mut self,
         id: Option<&GlobalElementId>,
@@ -261,6 +277,9 @@ impl Element for Scoped {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        if let (Some(id), Some((target, _))) = (id, &self.control_target) {
+            target.register(id, window, cx);
+        }
         let child = &mut self.child;
         let layout = self.scope.enter(|| child.request_layout(window, cx));
         for handle in &self.handles {
@@ -678,6 +697,7 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
         S::place(
             Mount {
                 translation: (0., 0.),
+                control: None,
                 element: self,
                 declared,
                 context,
@@ -692,9 +712,16 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
 #[derive(Debug)]
 pub struct Mount<S: PartSpec> {
     translation: (f32, f32),
+    control: Option<Control>,
     element: PartElement<S>,
     declared: SlotDefinition<S::Primitive, S::Props, S::State>,
     context: PartContext<S::Primitive, S::Props>,
+}
+
+#[derive(Debug)]
+enum Control {
+    Source(crate::platform::ControlTarget),
+    Target(crate::platform::ControlTarget),
 }
 
 #[cfg(debug_assertions)]
@@ -707,6 +734,16 @@ enum MountMode {
 }
 
 impl<S: PartSpec> Mount<S> {
+    pub(crate) fn controls(mut self, target: crate::platform::ControlTarget) -> Self {
+        self.control = Some(Control::Source(target));
+        self
+    }
+
+    pub(crate) fn controlled_by(mut self, target: crate::platform::ControlTarget) -> Self {
+        self.control = Some(Control::Target(target));
+        self
+    }
+
     pub(crate) fn tracked_scroll(&self) -> Option<gpui::ScrollHandle> {
         self.element.scroll.clone()
     }
@@ -754,6 +791,7 @@ impl<S: PartSpec> Mount<S> {
     fn build_inner(self, mode: MountMode, window: &mut Window, cx: &mut App) -> AnyElement {
         let Self {
             translation,
+            control,
             mut element,
             declared,
             context,
@@ -815,6 +853,14 @@ impl<S: PartSpec> Mount<S> {
                 .replace(Some(element.text.into()));
         }
         let (state, mut props) = part.into_props(element.id, element.children);
+        let control_target = match control {
+            Some(Control::Source(target)) => {
+                props.controls = Some(target);
+                None
+            }
+            Some(Control::Target(target)) => Some((target, matches!(mode, MountMode::Retained))),
+            None => None,
+        };
         #[cfg(debug_assertions)]
         {
             lease.hidden.set(false);
@@ -893,15 +939,16 @@ impl<S: PartSpec> Mount<S> {
         } else {
             built
         };
-        wrap_at(
+        let mut scoped = wrap_at(
             scope,
             built,
             Some(id),
             vec![context.handle.clone()],
             translation,
             tab_stop,
-        )
-        .into_any_element()
+        );
+        scoped.control_target = control_target;
+        scoped.into_any_element()
     }
 
     /// Lays out only the children, without showing them, so that the parts

@@ -54,16 +54,16 @@ fn menu_release_over_a_covering_item_uses_the_painted_target(cx: &mut TestAppCon
     });
     cx.update(|window, _| window.activate_window());
     for dx in [0., 4., 5.] {
-        for ms in [199, 200] {
+        for ms in [0, 199, 200, 300] {
             let at = press(cx) + point(px(dx), px(0.));
             assert!(cx.debug_bounds("menu-trigger-0").unwrap().contains(&at));
             assert!(cx.debug_bounds("menu-item-0").unwrap().contains(&at));
             release(cx, at, ms);
-            if ms == 199 {
+            if ms < 200 || dx <= 4. {
                 assert!(actions.borrow().is_empty());
                 assert!(menu.read_with(cx, |menu, _| menu.is_open()));
-                // The quick release has already consumed the press.
-                release(cx, at, 1);
+                // Even a suppressed release consumes the opening press.
+                release(cx, at + point(px(5.), px(0.)), 200);
                 assert!(actions.borrow().is_empty());
                 menu.update(cx, |menu, cx| menu.close(cx));
                 crate::testing::settle(cx);
@@ -74,12 +74,47 @@ fn menu_release_over_a_covering_item_uses_the_painted_target(cx: &mut TestAppCon
         }
     }
     // Keyboard input suppresses hover, but the item still covers the button.
-    let at = press(cx);
+    let at = press(cx) + point(px(5.), px(0.));
     cx.simulate_keystrokes("down");
     crate::testing::settle(cx);
     release(cx, at, 200);
     assert_eq!(actions.take(), [at]);
     assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+}
+
+#[gpui::test]
+fn stationary_opening_release_does_not_dismiss_when_the_trigger_moves(cx: &mut TestAppContext) {
+    let trigger_offset = Rc::new(Cell::new(px(0.)));
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        let trigger_offset = trigger_offset.clone();
+        Menu::from_options(
+            "File",
+            MenuOptions {
+                items: vec![MenuItem::action("save", "Save").into()],
+                on_open_change: Some(Rc::new(|open, details| {
+                    assert!(open, "unexpected close: {:?}", details.reason);
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+        .trigger(
+            MenuTrigger::new(MenuTriggerProps::default(), move |_| {
+                div().ml(trigger_offset.get()).w(px(90.)).h(px(30.))
+            }),
+            window,
+            cx,
+        )
+    });
+    let at = press(cx);
+    trigger_offset.set(px(100.));
+    menu.update(cx, |_, cx| cx.notify());
+    crate::testing::settle(cx);
+    assert!(!cx.debug_bounds("menu-trigger-0").unwrap().contains(&at));
+    assert!(!cx.debug_bounds("menu-item-0").unwrap().contains(&at));
+    release(cx, at, 300);
+    assert!(menu.read_with(cx, |menu, _| menu.is_open()));
 }
 
 #[gpui::test]

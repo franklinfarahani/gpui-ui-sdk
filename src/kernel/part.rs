@@ -1597,6 +1597,7 @@ impl<V> RenderedPart<V> {
             attrs: self.attrs,
             focus: self.focus,
             scroll: self.scroll,
+            controls: None,
             handlers: self.handlers,
             children,
         };
@@ -1615,6 +1616,7 @@ pub struct PartProps {
     attrs: Attrs,
     pub(crate) focus: Option<(FocusHandle, bool)>,
     pub(crate) scroll: Option<ScrollHandle>,
+    pub(crate) controls: Option<crate::platform::ControlTarget>,
     handlers: Handlers,
     children: Vec<AnyElement>,
 }
@@ -1724,7 +1726,13 @@ impl PartProps {
         if attrs.active_descendant {
             element = element.aria_active_descendant();
         }
-        if attrs.disabled || attrs.invalid || attrs.hidden || attrs.busy || attrs.current.is_some()
+        let controls = self.controls;
+        if attrs.disabled
+            || attrs.invalid
+            || attrs.hidden
+            || attrs.busy
+            || attrs.current.is_some()
+            || controls.is_some()
         {
             element = element.a11y_synthetic_children(move |builder| {
                 let node = builder.parent_node();
@@ -1742,6 +1750,9 @@ impl PartProps {
                 }
                 if let Some(current) = attrs.current {
                     node.set_aria_current(current);
+                }
+                if let Some(controls) = &controls {
+                    controls.link(node);
                 }
             });
         }

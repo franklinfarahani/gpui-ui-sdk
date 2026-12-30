@@ -174,6 +174,7 @@ impl Menu {
             // All inline panels share a press target and viewport.
             let menu = cx.weak_entity();
             inputs.push(crate::platform::bind_popup_input(
+                "sheet-input",
                 None,
                 None,
                 None,
@@ -203,6 +204,7 @@ impl Menu {
         });
         let sheet = self.resolved_sheet;
         let layer = crate::platform::bind_popup_input(
+            "child-input",
             None,
             None,
             contains,

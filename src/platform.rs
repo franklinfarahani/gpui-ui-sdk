@@ -43,12 +43,14 @@
 //! Native keyboard, locale, input and appearance services.
 
 mod announce;
+mod control_target;
 mod layers;
 mod position;
 mod shortcuts;
 mod viewport;
 
 pub use announce::*;
+pub(crate) use control_target::*;
 pub use layers::*;
 pub use position::*;
 pub use shortcuts::*;

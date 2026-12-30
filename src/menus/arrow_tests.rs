@@ -28,6 +28,42 @@ fn share(window: &mut Window, cx: &mut Context<Menu>, options: MenuOptions) -> M
 }
 
 #[gpui::test]
+fn menu_trigger_controls_content_until_exit_unmounts_it(cx: &mut TestAppContext) {
+    use crate::platform::assert_link;
+    for keep_mounted in [false, true] {
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            share(
+                window,
+                cx,
+                MenuOptions {
+                    exit_duration: Duration::from_millis(200),
+                    ..Default::default()
+                },
+            )
+            .content(MenuContent::new(
+                MenuContentProps {
+                    keep_mounted,
+                    ..Default::default()
+                },
+                |_| div().w(px(120.)),
+            ))
+        });
+        cx.simulate_accessibility_activation();
+        assert_link(cx, keep_mounted.then_some("Group"));
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        assert_link(cx, Some("Menu"));
+        menu.update(cx, |menu, cx| menu.close(cx));
+        settle(cx);
+        assert_link(cx, Some("Group"));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        settle(cx);
+        assert_link(cx, keep_mounted.then_some("Group"));
+    }
+}
+
+#[gpui::test]
 fn menu_arrow_hides_authored_semantics_and_adds_no_menu_item(cx: &mut TestAppContext) {
     let (menu, cx) = cx.add_window_view(|window, cx| {
         share(window, cx, Default::default()).content(

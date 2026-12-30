@@ -583,6 +583,7 @@ struct PopupDiagnostic {
 }
 
 struct Popup<P, R> {
+    panel_target: crate::platform::ControlTarget,
     #[cfg(debug_assertions)]
     diagnostic: PopupDiagnostic,
     #[cfg(debug_assertions)]
@@ -888,6 +889,7 @@ pub(crate) fn create_popup_for<P, R>(
         diagnostic,
         #[cfg(debug_assertions)]
         open_warning: None,
+        panel_target: Default::default(),
         open_observer: None,
         drawer: None,
         rules: None,

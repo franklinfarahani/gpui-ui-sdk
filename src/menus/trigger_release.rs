@@ -34,8 +34,7 @@ impl TriggerPress {
         Some(Rc::new(Self {
             opener,
             start: event.position,
-            // GPUI 0.3 has no mouse event timestamps. Sample dispatch time
-            // before any application callbacks, on the executor's clock.
+            // Sample dispatch time before any application callbacks.
             at: cx.background_executor().now(),
             on_trigger: Cell::new(false),
             target: Cell::new(Target::Outside),
@@ -45,8 +44,10 @@ impl TriggerPress {
     }
 }
 
-fn qualifies(elapsed: Duration, displacement: Point<Pixels>, on_trigger: bool) -> bool {
-    elapsed >= Duration::from_millis(200) && (!on_trigger || displacement.magnitude() > 4.0)
+fn qualifies(elapsed: Duration, displacement: Point<Pixels>) -> bool {
+    // GPUI does not expose physical event timestamps. A redraw or slow
+    // handler can make a quick release look held and change its hit target.
+    elapsed >= Duration::from_millis(200) && displacement.magnitude() > 4.0
 }
 
 impl MenuState {
@@ -216,7 +217,6 @@ impl Menu {
             || !qualifies(
                 now.saturating_duration_since(press.at),
                 event.position - press.start,
-                press.on_trigger.get(),
             )
         {
             return;
@@ -253,7 +253,7 @@ impl Menu {
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 #[test]
-fn release_threshold_uses_distance_only_when_still_on_the_trigger() {
+fn release_threshold_requires_both_time_and_distance() {
     for (x, y, moved) in [
         (0., 0., false),
         (4., 0., false),
@@ -261,16 +261,7 @@ fn release_threshold_uses_distance_only_when_still_on_the_trigger() {
         (3., 3., true),
     ] {
         let displacement = point(px(x), px(y));
-        for on_trigger in [true, false] {
-            assert!(!qualifies(
-                Duration::from_millis(199),
-                displacement,
-                on_trigger
-            ));
-            assert_eq!(
-                qualifies(Duration::from_millis(200), displacement, on_trigger),
-                moved || !on_trigger
-            );
-        }
+        assert!(!qualifies(Duration::from_millis(199), displacement));
+        assert_eq!(qualifies(Duration::from_millis(200), displacement), moved);
     }
 }

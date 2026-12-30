@@ -777,6 +777,7 @@ pub fn position(
 ) -> impl IntoElement {
     position_with_anchor(
         anchor.into(),
+        None,
         move |geometry, _, w, cx| el(geometry, w, cx),
         options,
         on_anchor_hidden,
@@ -788,11 +789,13 @@ pub fn position(
 #[track_caller]
 pub(crate) fn position_with_anchor(
     anchor: Anchor,
+    controls: Option<(crate::platform::ControlTarget, &'static str, &'static str)>,
     el: impl Fn(PopupGeometry, Bounds<Pixels>, &mut Window, &mut App) -> AnyElement + 'static,
     options: PositionOptions,
     on_anchor_hidden: Option<OnAnchorHidden>,
 ) -> impl IntoElement {
     deferred(Positioned {
+        controls,
         id: ElementId::CodeLocation(*Location::caller()),
         anchor: PositionAnchor::Explicit(anchor),
         build: Rc::new(el),
@@ -803,6 +806,7 @@ pub(crate) fn position_with_anchor(
 }
 
 struct Positioned {
+    controls: Option<(crate::platform::ControlTarget, &'static str, &'static str)>,
     id: ElementId,
     anchor: PositionAnchor,
     build: Build,
@@ -853,6 +857,11 @@ impl Element for Positioned {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        // The layer is only built during prepaint, after its trigger has
+        // already emitted its accessibility metadata.
+        if let Some((target, layer, panel)) = &self.controls {
+            target.register_path(Some((*layer).into()), (*panel).into(), window, cx);
+        }
         let style = Style {
             position: gpui::Position::Absolute,
             ..Style::default()

@@ -1528,6 +1528,7 @@ fn render_panel(
         content
     } else {
         bind_popup_layer(
+            "navigation-menu-layer",
             div()
                 .id(SharedString::from(format!("nav-content-hover-{key}")))
                 .child(content)

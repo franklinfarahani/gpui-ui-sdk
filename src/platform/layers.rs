@@ -302,6 +302,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         close_on_blur,
     } = options;
     layer_element(
+        ElementId::CodeLocation(*Location::caller()),
         el,
         top_layer,
         LayerOptions {
@@ -319,8 +320,8 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
 
 // Menu layers can outlive their surfaces. Keep the same element ID across
 // exit for press ordering and decide Escape eligibility at dispatch time.
-#[track_caller]
 pub(crate) fn bind_popup_input(
+    id: &'static str,
     panel: Option<AnyElement>,
     root: Option<MenuLayer>,
     contains: Option<PopupContains>,
@@ -330,6 +331,7 @@ pub(crate) fn bind_popup_input(
     use gpui::Styled;
     let shield_content = panel.is_some();
     layer_element(
+        id.into(),
         panel.unwrap_or_else(|| gpui::div().absolute().size_0().into_any_element()),
         false,
         LayerOptions {
@@ -348,8 +350,8 @@ pub(crate) fn bind_popup_input(
     )
 }
 
-#[track_caller]
 pub(crate) fn bind_popup_layer(
+    id: &'static str,
     el: impl IntoElement,
     contains: Option<PopupContains>,
     modal: bool,
@@ -358,6 +360,7 @@ pub(crate) fn bind_popup_layer(
     on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     layer_element(
+        id.into(),
         el,
         false,
         LayerOptions {
@@ -373,10 +376,14 @@ pub(crate) fn bind_popup_layer(
     )
 }
 
-#[track_caller]
-fn layer_element(el: impl IntoElement, top: bool, options: LayerOptions) -> AnyElement {
+fn layer_element(
+    id: ElementId,
+    el: impl IntoElement,
+    top: bool,
+    options: LayerOptions,
+) -> AnyElement {
     let layer = Layer {
-        id: ElementId::CodeLocation(*Location::caller()),
+        id,
         child: el.into_any_element(),
         options: Some(options),
         persistent: false,
@@ -670,6 +677,7 @@ pub(crate) fn bind_dialog_layer(
     on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     layer_element(
+        ElementId::CodeLocation(*Location::caller()),
         el,
         false,
         LayerOptions {

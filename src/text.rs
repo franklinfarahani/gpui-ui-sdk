@@ -32,6 +32,7 @@ pub use typeahead::{Typeahead, create_typeahead, is_typeahead_key, label_of};
 pub(crate) use typeahead::{space as js_space, visible_label};
 
 use crate::kernel::{Cause, ChangeDetails, ChangeReason, EventDetails, InputEvent, dispatch};
+use crate::platform::ControlTarget;
 use std::ops::Range;
 
 use gpui::{
@@ -202,6 +203,7 @@ pub struct TextField<const PASSWORD: bool> {
     read_only: bool,
     required: bool,
     described: Option<SharedString>,
+    pub(crate) controls: Option<ControlTarget>,
 }
 
 impl<const PASSWORD: bool> std::fmt::Debug for TextField<PASSWORD> {
@@ -294,6 +296,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             read_only: false,
             required: false,
             described: None,
+            controls: None,
         }
     }
 
@@ -1492,10 +1495,14 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
         if disabled && self.focus.is_focused(window) {
             window.blur(cx);
         }
+        let controls = self.controls.clone();
         let mut editor = div()
             .id("text-editor")
             .a11y_synthetic_children(move |builder| {
                 let node = builder.parent_node();
+                if let Some(controls) = &controls {
+                    controls.link(node);
+                }
                 if disabled {
                     node.set_disabled();
                 }

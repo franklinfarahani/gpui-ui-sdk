@@ -128,6 +128,7 @@ pub struct CollapsibleApi {
     pending: Rc<RefCell<PendingReason<PanelOpening>>>,
     opened: Rc<std::cell::Cell<PanelOpening>>,
     panels: RefCell<Option<Entity<PanelBinding>>>,
+    control_target: crate::platform::ControlTarget,
     change: Change<CollapsibleState, &'static str, bool>,
 }
 
@@ -195,6 +196,7 @@ impl Primitive for CollapsibleApi {
             context: context.clone(),
             change,
             panels: RefCell::default(),
+            control_target: Default::default(),
         }
     }
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
@@ -539,6 +541,11 @@ impl PartSpec for TriggerPart {
     type Primitive = CollapsibleApi;
     type Props = CollapsibleTriggerProps;
     type State = CollapsibleTriggerState;
+    fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let target = mount.context().instance.control_target.clone();
+        mount.controls(target).build(window, cx)
+    }
+
     fn bind(
         part: &crate::kernel::PartContext<CollapsibleApi, Self::Props>,
         text: SharedString,
@@ -692,7 +699,15 @@ impl PartSpec for PanelPart {
                 panel.set_open(open, mode, window, cx);
             }
         });
-        crate::disclosure::render_panel(mount, &panel, retain, animated, window, cx)
+        let target = api.control_target.clone();
+        crate::disclosure::render_panel(
+            mount.controlled_by(target),
+            &panel,
+            retain,
+            animated,
+            window,
+            cx,
+        )
     }
     fn slot() -> SlotDefinition<CollapsibleApi, CollapsiblePanelProps, CollapsiblePanelState> {
         SlotDefinition::<CollapsibleApi, CollapsiblePanelProps, _>::new("panel", |s, _| *s)

@@ -575,6 +575,7 @@ where
     let disabled = props.disabled;
     let active = popup.state.trigger.get_or_insert_with(|| id.clone()) == &id;
     let open = popup.state.open && active;
+    let controls = (preset.press && active).then(|| popup.panel_target.clone());
     let expanded = trigger_expanded(preset, popup.state.modal, open);
     popup.triggers.retain(|target| target.strong_count() != 0);
     drop(popup);
@@ -595,6 +596,9 @@ where
     if preset.press || (disabled && preset.behavior != PopupBehavior::HoverCard) {
         el = el.a11y_synthetic_children(move |tree| {
             trigger_accessibility(tree.parent_node(), preset, disabled);
+            if let Some(controls) = &controls {
+                controls.link(tree.parent_node());
+            }
         });
     }
     if !disabled || props.focusable_when_disabled {
@@ -1354,6 +1358,9 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         ),
         payload: popup.state.payload.clone(),
     };
+    const LAYER: &str = "popup-input";
+    const PANEL: &str = "popup-content";
+    let target = popup.panel_target.clone();
     let presentation = state.presentation;
     if !state.open {
         let duration = popup.options.exit_duration;
@@ -1424,10 +1431,10 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 .h(bounds.size.height)
                 .id(id.clone())
                 .map(hidden_surface)
-                .with_animation(id, Animation::new(duration), |panel, progress| {
+                .with_animation(id.clone(), Animation::new(duration), |panel, progress| {
                     panel.opacity(1. - progress)
                 });
-            let panel = ExitingPanel(panel.into_any_element());
+            let panel = ExitingPanel(target.wrap_at(Some(id.clone().into()), id.into(), panel));
             let exit = if presentation == Presentation::Sheet {
                 // Anchored would flip a partially expanded sheet back into
                 // the window. Keep its last position within the viewport.
@@ -1445,7 +1452,8 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             };
             return Some(with_listener(deferred(exit).into_any_element()));
         }
-        let hidden = panel.hidden();
+        let id = SharedString::from(format!("popup-kept-{:p}", Rc::as_ptr(&controller.0)));
+        let hidden = target.wrap(hidden_surface(panel.hidden().id(id)));
         return Some(with_listener(if presentation == Presentation::Sheet {
             deferred(popup_viewport(presentation, hidden)).into_any_element()
         } else {
@@ -1502,6 +1510,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     let layer_id = SharedString::from(format!("popup-layer-{:p}", Rc::as_ptr(&controller.0)));
     let controller = controller.clone();
     let modal = state.modal;
+    let mounted = target.clone();
     let build = move |geometry, arrow_anchor, window: &mut Window, cx: &mut App| {
         {
             let mut popup = controller.0.borrow_mut();
@@ -1522,7 +1531,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 .absolute()
                 .inset_0(),
             )
-            .id("popup-content")
+            .id(PANEL)
             .track_focus(&focus);
         {
             let mut popup = controller.0.borrow_mut();
@@ -1609,7 +1618,12 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             }));
         }
         let layer = bind_popup_layer(
-            el,
+            LAYER,
+            if preset.press && el.a11y_role().is_some() {
+                mounted.wrap(el)
+            } else {
+                el.into_any_element()
+            },
             contains,
             matches!(modal, Modal::Full | Modal::Pointer),
             matches!(
@@ -1656,6 +1670,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 .id(layer_id)
                 .child(position_with_anchor(
                     anchor,
+                    (preset.press && preset.role.is_some()).then_some((target, LAYER, PANEL)),
                     move |geometry, anchor, window, cx| {
                         build(Some(geometry), Some((anchor, padding)), window, cx)
                     },
@@ -2137,6 +2152,7 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
     let dismissible = popup.options.dismissible.unwrap_or(true);
     let bounds = popup.content_bounds.clone();
     let id = SharedString::from(format!("dialog-content-{:p}", Rc::as_ptr(&controller.0)));
+    let target = popup.panel_target.clone();
     let mut panel = panel.id(id.clone());
     let name = props
         .label
@@ -2163,6 +2179,7 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
                 .inset_0(),
             )
         });
+        let panel = target.wrap(panel);
         if let Some(model) = drawer {
             return crate::drawer::surface::place(id, &model, panel, window);
         }
@@ -2290,7 +2307,7 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
     });
     let controller = controller.clone();
     let layer = crate::platform::bind_dialog_layer(
-        panel,
+        target.wrap(panel),
         modal == Modal::Full,
         scope,
         contains,

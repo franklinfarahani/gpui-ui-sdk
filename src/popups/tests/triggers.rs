@@ -165,6 +165,43 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+fn popup_trigger_controls_only_mounted_content(cx: &mut TestAppContext) {
+    use crate::platform::assert_link;
+    let controller = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| Page::new(controller.clone(), cx));
+    cx.simulate_accessibility_activation();
+    assert_link(cx, None);
+    let exit = std::time::Duration::from_millis(200);
+    cx.update(|window, cx| {
+        controller.configure(
+            PopupOptions {
+                exit_duration: exit,
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        drop(controller.open(PopupOpenOptions::default(), window, cx));
+    });
+    crate::testing::settle(cx);
+    assert_link(cx, Some("Dialog"));
+    cx.simulate_keystrokes("escape");
+    crate::testing::settle(cx);
+    assert!(!controller.is_open());
+    assert_link(cx, Some("Group"));
+    cx.executor().advance_clock(exit);
+    crate::testing::settle(cx);
+    assert_link(cx, None);
+    for keep in [true, false] {
+        view.update(cx, |page, cx| {
+            page.props.keep_mounted = keep;
+            cx.notify();
+        });
+        assert_link(cx, keep.then_some("Group"));
+    }
+}
+
+#[gpui::test]
 fn return_focus_stops_resolving_after_the_first_usable_handle(cx: &mut TestAppContext) {
     let popup = create_popup(POPOVER_PRESET, None, None);
     let (view, cx) = cx.add_window_view(|_, cx| Page::new(popup, cx));

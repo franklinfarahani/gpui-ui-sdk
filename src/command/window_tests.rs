@@ -2,6 +2,17 @@ use super::*;
 use crate::shortcuts::{SHORTCUTS, Shortcuts, bind_shortcuts};
 use ::core::prelude::v1::test;
 
+#[gpui::test]
+fn command_input_controls_its_mounted_list(app: &mut TestAppContext) {
+    let (_, cx) = app.add_window_view(|window, cx| {
+        Command::new("Run", CommandOptions::default(), window, cx).input(CommandInput::new(
+            |_, input| div().id("custom-input-host").child(input),
+        ))
+    });
+    cx.simulate_accessibility_activation();
+    crate::platform::assert_link(cx, Some("ListBox"));
+}
+
 struct Host {
     command: Entity<Command>,
     focus: FocusHandle,

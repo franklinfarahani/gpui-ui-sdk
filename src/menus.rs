@@ -725,9 +725,12 @@ impl PanelInput {
     }
 }
 
+const MENU_INPUT: &str = "menu-root-input";
+
 // A controller may be read from a change callback while GPUI has leased the
 // entity for update. Keep these values on the menu and lend controllers a Weak.
 pub(crate) struct MenuState {
+    panel_target: crate::platform::ControlTarget,
     origin: RefCell<ReturnOrigin>,
     released_path: Rc<OnceCell<ReturnPath>>,
     pub(crate) entity: gpui::WeakEntity<Menu>,
@@ -2411,6 +2414,7 @@ impl Menu {
         .detach();
         Self {
             state: Rc::new(MenuState {
+                panel_target: Default::default(),
                 origin: RefCell::default(),
                 released_path: Rc::default(),
                 entity: cx.weak_entity(),
@@ -5139,15 +5143,19 @@ impl Menu {
                 div().child(content)
             };
             // Visibility skips paint, but GPUI still prepaints hitboxes.
-            hidden.push(
-                div()
-                    .absolute()
-                    .size_0()
-                    .overflow_hidden()
-                    .hidden()
-                    .child(container)
-                    .into_any_element(),
-            );
+            let retained = div()
+                .absolute()
+                .size_0()
+                .overflow_hidden()
+                .hidden()
+                .child(container);
+            hidden.push(if key == Root {
+                self.state
+                    .panel_target
+                    .wrap(crate::popups::hidden_surface(retained.id("menu-retained")))
+            } else {
+                retained.into_any_element()
+            });
         }
         hidden
     }
@@ -5180,13 +5188,15 @@ impl Menu {
             return visual_only(self.sheet_viewport())
                 .size_full()
                 .child(
-                    surface
-                        .id("menu-exiting-sheet")
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll[&self.panel_anchor(Root)])
-                        .absolute()
-                        .top(bounds.origin.y)
-                        .left(bounds.origin.x),
+                    self.state.panel_target.wrap(crate::popups::hidden_surface(
+                        surface
+                            .id("menu-exiting-sheet")
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll[&self.panel_anchor(Root)])
+                            .absolute()
+                            .top(bounds.origin.y)
+                            .left(bounds.origin.x),
+                    )),
                 )
                 .into_any_element();
         }
@@ -5194,6 +5204,13 @@ impl Menu {
             .id(("menu-exiting-content", self.panel_anchor(key)))
             .overflow_y_scroll()
             .track_scroll(&self.scroll[&self.panel_anchor(key)]);
+        let content = if key == Root {
+            self.state
+                .panel_target
+                .wrap(crate::popups::hidden_surface(content))
+        } else {
+            content.into_any_element()
+        };
         let mut panel = div().child(content);
         if let Some(arrow) = &self.content_arrow
             && let Some(&(side, arrow_bounds)) = self.state.arrows.borrow().get(&key)
@@ -5564,6 +5581,7 @@ impl Menu {
         // modal menu without blocking movement among those triggers.
         let root = Rc::downgrade(&self.state);
         crate::platform::bind_popup_input(
+            MENU_INPUT,
             panel,
             self.is_open().then(|| {
                 let bar = self.menubar.clone();
@@ -5656,6 +5674,9 @@ impl Menu {
         } else {
             self.render_content(key, window, cx)
         };
+        if inert && key == Root {
+            content = crate::popups::hidden_surface(content);
+        }
         let submenu_inset = (key != Root && self.content_props.align_offset.is_none()).then(|| {
             let style = content.style();
             (
@@ -5684,6 +5705,11 @@ impl Menu {
             )
         } else {
             content
+        };
+        let content = if key == Root && self.resolved_sheet {
+            self.state.panel_target.wrap(content)
+        } else {
+            content.into_any_element()
         };
         let panel = div()
             .on_children_prepainted(move |children, window, cx| {
@@ -5717,7 +5743,7 @@ impl Menu {
             options.side_offset = px(0.);
         }
         let menu = cx.weak_entity();
-        crate::menu::PlacedMenuPanel {
+        let placed = crate::menu::PlacedMenuPanel {
             element: panel,
             anchor,
             in_dialog: dialog.is_some(),
@@ -5728,8 +5754,18 @@ impl Menu {
             options,
             submenu_inset,
             arrow: self.panel_arrow(key, owner, cx),
+        };
+        if key == Root {
+            // The positioner only lays out its child during prepaint. Publish
+            // the same layer and panel path during ordinary layout.
+            self.state.panel_target.wrap_at(
+                self.parts.is_some().then(|| MENU_INPUT.into()),
+                ("menu-panel", bounds_id).into(),
+                placed,
+            )
+        } else {
+            placed.into_any_element()
         }
-        .into_any_element()
     }
 }
 
@@ -6109,7 +6145,13 @@ impl Render for Menu {
                                     .aria_label(section.label.clone())
                                     .a11y_synthetic_children({
                                         let has_popup = self.context_area.is_none();
-                                        move |tree| menu_trigger_accessibility(tree.parent_node(), disabled, has_popup)
+                                        let controls = (has_popup && self.root == index).then(|| self.state.panel_target.clone());
+                                        move |tree| {
+                                            menu_trigger_accessibility(tree.parent_node(), disabled, has_popup);
+                                            if let Some(controls) = &controls {
+                                                controls.link(tree.parent_node());
+                                            }
+                                        }
                                     })
                                     .aria_expanded(expanded)
                                     .when(self.root == index, |trigger| {
